@@ -724,7 +724,7 @@ token（按 `providerData.model` 分组，展示名取全库得票最多的写�
 都从它生成。新增端点只需加一行，不会再出现「页面能开但文档没写」或反过来。
 
 ```bash
-python3 -B scripts/selftest.py                    # 308 项检查
+python3 -B scripts/selftest.py                    # 310 项检查
 TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 ```
 
@@ -739,7 +739,7 @@ TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 运行期零写盘与 `write_files=false`。结束自动 `POST /shutdown` 退出，
 有失败返回 1。分页统一走 `clamp_p()`，与 `pager()` 同步夹取页码。
 
-实测本机一次跑完 **308 项全绿**，19 条 HTML 路由全部 200、零脚本，最大单页 64.1 KB（`/search?q=token`，96 KB 硬闸内）。
+实测本机一次跑完 **310 项全绿**，19 条 HTML 路由全部 200、零脚本，最大单页 64.1 KB（`/search?q=token`，96 KB 硬闸内）。
 其中「真实累计输入 token」一项改为在主进程独立累加 `rawUsage` 原值后与 `build()` 结果比对：
 早期版本拿服务子进程与主进程的两次解析互比，遇到会话文件正在写入时会偶发误报，
 现在既不受数据漂移影响，也真正验证了「压缩修正没有改动真实账单」。
