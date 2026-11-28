@@ -314,8 +314,9 @@ tar 成员与 gzip 容器头的 `mtime` 都固定为 0（`GzipFile(..., mtime=0)
 
 ### 版本与更新
 
-当前版本 **v2.1.4**（正式版；版本号写在 `scripts/VERSION`，去掉 `-exp` 后 GitHub Release 会进入 `/releases/latest`）：
+当前版本 **v2.1.5**（正式版；版本号写在 `scripts/VERSION`，去掉 `-exp` 后 GitHub Release 会进入 `/releases/latest`）：
 
+- **v2.1.5（2026-11-29）远程部署修复与文档对齐**：`--host 0.0.0.0 --token` 下 `/shutdown` 与 `/download` 原先因同源校验把 Host 钉死 loopback 而恒 403（与 `main()` 允许的远程启动形态互斥），现改为 Host 非 loopback 时以合法令牌为准：跨站 Origin 仍拒、无令牌仍拒，DNS rebinding 不受影响；`--no-update-check` 的 help 与“默认不查”对齐。README 修六处漂移：宽表 16 → **18 列**、`PAGE_SESSIONS` 40 → **32**、deb “两个 `.py`” → 3 个顶层 py + `sources/` + `core/`、bat “两个文件” → 12 个运行期模块、四源 → **五源**并补 `AG_HOME`、`src=` 补 `antigravity`、Windows 真机验证陈述统一；配置表补 `--idle-timeout` / `--no-update-check`；`docs/architecture.mmd` / `.svg` 补 Antigravity 数据源。自检 302 → **310 项**（新增文档一致性与同源校验用例）
 - **v2.1.4（2026-11-28）DSH 工具字段修复**：真实 DSH 的工具参数在 `data.arguments`、工具返回在 `data.message.content[].text`，旧代码只读 `data.input` / `data.content`，导致 563 个工具参数块与 563 个工具返回块全部是空 `{}`；`callId` 藏在 `message.toolCallId` / `message.source.callId`，旧代码读不到只能退到 `last_tool` 猜工具名。三处改为真实字段优先、旧简化写法兼容；调用切分与轮次口径不变。自检 **302 项全过**
 - **v2.1.3（2026-11-27）Antigravity 新版数据源**：适配 v2.35.1 起把调用写到 `brain/<sid>/transcript_full.jsonl` 的变化，恢复 11/26–27 的调用与热力图；修复 `gen_metadata.idx` 被误当 step 索引导致整段会话挤到同一天的问题；transcript 完整覆盖时优先使用，老会话回退 gen，空模型名按调用序号补齐；缓存键纳入 WAL 与 transcript 签名。自检 **300 项全过**
 - **v2.1.3 价目表补齐**：新增 Gemini 4 Neon、Claude Sonnet 5.5（含点号别名）、hy4-flash；hy4-flash 原先被 hy4 前缀匹配成 12 倍价，已修正；无独立公开价的 Antigravity 路由后缀标 `approx`
