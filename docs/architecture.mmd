@@ -6,13 +6,15 @@ flowchart TB
     B["Codex<br/>sessions/**/rollout-*.jsonl[.zst]<br/><small>token · 工具 · 轮次</small>"]
     C["ZCode<br/>cli/db/db.sqlite<br/><small>token · 工具 · 会话</small>"]
     D["DSH<br/>session.v4.jsonl.zstd<br/><small>usage · 多帧事件流</small>"]
+    AG["Antigravity<br/>conversations/*.db + brain 传录<br/><small>token · protobuf 遥测</small>"]
 
     A -->|只读| E
     B -->|只读| E
     C -->|只读| E
     D -->|只读| E
+    AG -->|只读| E
 
-    E["sources/bridge.py · 统一入口<br/><small>scan_all() 合并四源摘要 · build(src://sid) 分发<br/>归一成同一套 ctx[] / calls[]</small>"]
+    E["sources/bridge.py · 统一入口<br/><small>scan_all() 合并五源摘要 · build(src://sid) 分发<br/>归一成同一套 ctx[] / calls[]</small>"]
 
     E -->|一次解析，派生索引一次算好| F
 
@@ -44,7 +46,7 @@ flowchart TB
     classDef html fill:#eafaf1,stroke:#1a7f37,color:#1f2328;
     classDef api fill:#fff1f0,stroke:#cf222e,color:#1f2328;
     classDef term fill:#f6f8fa,stroke:#57606a,color:#1f2328;
-    class A,B,C,D src;
+    class A,B,C,D,AG src;
     class E bridge;
     class F data;
     class G calc;

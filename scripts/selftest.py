@@ -1615,6 +1615,64 @@ def main():
         finally:
             _shutil.rmtree(_aghome, ignore_errors=True)
 
+        print("== 同源校验：远程部署（--host 0.0.0.0 + 令牌） ==")
+        rd = open(os.path.join(ROOT, "README.md"), encoding="utf-8").read()
+        check("PAGE_SESSIONS=%d" % T.PAGE_SESSIONS in rd
+              and "`PAGE_SESSIONS` | %d" % T.PAGE_SESSIONS in rd,
+              "README 首页分页常量与代码一致（PAGE_SESSIONS=%d）" % T.PAGE_SESSIONS)
+        check("%d 列，含" % len(T.ANALYTICS_FIELDS) in rd and "四个源" not in rd,
+              "README 宽表列数与数据源表述与代码一致（%d 列 / 五源）"
+              % len(T.ANALYTICS_FIELDS))
+        svg = open(os.path.join(ROOT, "docs", "architecture.svg"),
+                   encoding="utf-8").read()
+        check("Antigravity" in svg and "四个只读数据源" not in svg,
+              "架构图包含 Antigravity（五源）")
+
+        class _Srv(object):
+            server_address = ("0.0.0.0", PORT)
+
+        class _Hdr(dict):
+            def get(self, k, d=None):
+                return dict.get(self, k, d)
+
+        def _same_origin(host, token="", origin="", sfs=""):
+            h = T.Handler.__new__(T.Handler)
+            h.server = _Srv()
+            h.path = "/"
+            h._set_cookie = False
+            hd = _Hdr()
+            if host:
+                hd["Host"] = host
+            if token:
+                hd["Authorization"] = "Bearer " + token
+            if origin:
+                hd["Origin"] = origin
+            if sfs:
+                hd["Sec-Fetch-Site"] = sfs
+            h.headers = hd
+            return h._same_origin_ok()
+
+        _tok0 = T.TOKEN
+        try:
+            T.TOKEN = ""
+            check(_same_origin("127.0.0.1:%d" % PORT),
+                  "同源校验：默认 loopback 部署（无令牌）放行")
+            check(not _same_origin("192.168.1.9:%d" % PORT),
+                  "同源校验：无令牌时非 loopback Host 一律拒绝（防 DNS rebinding）")
+            T.TOKEN = "selftest-token"
+            check(not _same_origin("192.168.1.9:%d" % PORT),
+                  "同源校验：非 loopback 且不带令牌拒绝")
+            check(_same_origin("192.168.1.9:%d" % PORT, token="selftest-token",
+                               origin="http://192.168.1.9:%d" % PORT,
+                               sfs="same-origin"),
+                  "同源校验：--host 0.0.0.0 + 合法令牌 + 同源 Origin 放行"
+                  "（/shutdown、/download 不再恒 403）")
+            check(not _same_origin("192.168.1.9:%d" % PORT, token="selftest-token",
+                                   origin="https://evil.example", sfs="cross-site"),
+                  "同源校验：带令牌也不接受跨站 Origin")
+        finally:
+            T.TOKEN = _tok0
+
         print("== 运行期零写盘 ==")
         check(not os.path.isdir(os.path.join(ROOT, "__pycache__")),
               "项目目录无 __pycache__")

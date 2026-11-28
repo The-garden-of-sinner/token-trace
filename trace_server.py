@@ -5821,21 +5821,28 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def _same_origin_ok(self):
-        """挡住跨站请求与 DNS rebinding：Host 必须 loopback，来源必须同源。
+        """挡住跨站请求与 DNS rebinding：来源必须同源，远程访问必须带令牌。
 
         /shutdown 与 /download 都靠它：前者会关服务，后者会联网写下载目录，
-        都不该被任意网页静默触发。
+        都不该被任意网页静默触发。默认部署 Host 是 loopback，按 loopback 钉死；
+        `--host 0.0.0.0` 时 Host 天然不是 loopback（argparse 已强制要求 --token），
+        此时以令牌为准——令牌不会随跨站请求发出，DNS rebinding 也拿不到它，
+        否则远程部署下这两个端点会恒 403。
         """
         port = self.server.server_address[1]
         host = (self.headers.get("Host") or "").lower()
         host_only = host[1:].split("]")[0] if host.startswith("[") else host.split(":")[0]
-        if host_only not in LOOPBACK:
+        local = host_only in LOOPBACK
+        if not local and not (TOKEN and self._authorized()):
             return False
         origin = (self.headers.get("Origin") or "").rstrip("/").lower()
-        if origin and origin not in ("http://127.0.0.1:%d" % port,
-                                    "http://localhost:%d" % port,
-                                    "http://[::1]:%d" % port):
-            return False
+        if origin:
+            allowed = ("http://127.0.0.1:%d" % port,
+                       "http://localhost:%d" % port,
+                       "http://[::1]:%d" % port)
+            if origin not in allowed and not (not local and host
+                                              and origin == "http://" + host):
+                return False
         sfs = (self.headers.get("Sec-Fetch-Site") or "").lower()
         if sfs and sfs not in ("same-origin", "none"):
             return False
@@ -6059,7 +6066,7 @@ def main():
                     help="访问令牌；绑定非本机地址时必填，也可由 TRACE_TOKEN 提供")
     ap.add_argument("--no-update-check", action="store_true",
                     help="不联网查 GitHub 最新版本（也可用 TRACE_NO_UPDATE_CHECK=1）；"
-                         "默认启动时静默查一次，只写内存")
+                         "默认不查（新安装关闭，页眉开关只对本次进程生效）")
     ap.add_argument("--idle-timeout", type=int,
                     default=_env_int("TRACE_IDLE_TIMEOUT", IDLE_SECONDS),
                     help="多少秒无页面访问后自动停止，释放内存；默认 %d（10 小时），"

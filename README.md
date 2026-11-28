@@ -72,7 +72,7 @@ python3 trace_server.py        # http://127.0.0.1:8765/，Ctrl+C 退出
 | **ZCode** | `~/.zcode/cli/db/db.sqlite`（+ `model-io-*.jsonl` 补充） | 调用 / 工具 / token | 逐调用认 `model_usage`，`turn_usage` 只做交叉校验 |
 | **DSH** | `~/.dsh/sessions/**/session.v4.jsonl.zstd` | 调用 / 消息块 / usage | 追加写的多帧 zstd；事件流只到消息粒度 |
 
-四个路径都可以用环境变量覆盖（`WORKBUDDY_HOME` / `CODEX_HOME` / `ZCODE_HOME` / `DSH_HOME`），数据全程**只读**。某个平台没装或没有会话时，首页与统计页的那一项会**置灰不可点**并给出原因，不会点进去看到一页空白；单个源解析失败只跳过该源。逐平台的字段映射与已知坑见 [数据来源与口径](#数据来源与口径)。
+五个路径都可以用环境变量覆盖（`WORKBUDDY_HOME` / `CODEX_HOME` / `ZCODE_HOME` / `DSH_HOME` / `AG_HOME`），数据全程**只读**。某个平台没装或没有会话时，首页与统计页的那一项会**置灰不可点**并给出原因，不会点进去看到一页空白；单个源解析失败只跳过该源。逐平台的字段映射与已知坑见 [数据来源与口径](#数据来源与口径)。
 
 ### 架构一览
 
@@ -264,15 +264,15 @@ token-trace status           # 查看状态
 TRACE_PORT=9000 token-trace  # 换端口
 ```
 
-装到 `/usr/share/token-trace/`（两个 `.py` + README + LICENSE）、`/usr/bin/token-trace`
+装到 `/usr/share/token-trace/`（3 个顶层 `.py` + `sources/`、`core/` 两个包 + `docs/` + README + LICENSE）、`/usr/bin/token-trace`
 和 `/usr/share/applications/token-trace.desktop`。依赖只有 `python3 (>= 3.8)` ——
 探活与关停都走 Python 标准库，不依赖 `curl`；没有 `xdg-open` 时只打印 URL，不会失败。
 只读 `~/.workbuddy`，不写系统数据目录。
 
 #### Windows：单文件 bat
 
-`TokenTrace.bat` 是**自包含**的：`trace_server.py`、`gen_trace.py` 与
-`assets/TokenTrace.ico` 经 zlib + base64 压缩后内嵌在文件尾部。双击时脚本自动寻找
+`TokenTrace.bat` 是**自包含**的：12 个运行期模块（3 个顶层 `.py` + `core/` 2 个 +
+`sources/` 7 个）与 `assets/TokenTrace.ico` 经 zlib + base64 压缩后内嵌在文件尾部。双击时脚本自动寻找
 Python 3.8+（`py -3` → PATH → 常见安装目录 → WorkBuddy 内置运行时），把一段纯 ASCII
 loader 释放到 `%LOCALAPPDATA%\TokenTrace\launcher.py`，由它在内存里注册 `gen_trace`
 并启动服务，等就绪后打开浏览器。
@@ -291,7 +291,7 @@ loader 释放到 `%LOCALAPPDATA%\TokenTrace\launcher.py`，由它在内存里注
   （Windows 的图标与签名都针对 PE）。图标通过快捷方式实现，完整性由 Release 的
   `SHA256SUMS` 保证；`windows/sign-release.ps1` 是给维护者用自有证书签 `.ps1`
   的可选入口，仓库不附带任何证书。详见「已知限制」；
-- **尚未在真实 Windows 机器上验证**，见「已知限制」。
+- **Windows 真机只在 2026-11-07 试过一轮，覆盖面仍有限**，见「已知限制」第 8 条。
 
 #### 从源码重建
 
@@ -394,7 +394,7 @@ v1.4.0 及更早的变更（Antigravity 接入、月历热力图、环图闭合�
 
 *全局统计：成本三段拆分（缓存 / 未命中 / 输出）、按工具的未命中 token 归因、会话热力图与最贵调用排行；同一套平台切换，`?src=dsh` 时只算 DSH 的会话。*
 
-`src=` 取 `workbuddy` / `codex` / `zcode` / `dsh`，省略即全部；本机没有该平台会话时页面上的对应项置灰。
+`src=` 取 `workbuddy` / `codex` / `zcode` / `dsh` / `antigravity`，省略即全部；本机没有该平台会话时页面上的对应项置灰。
 
 `<sid>` 必须匹配 `[0-9A-Za-z_-]+` 且存在于会话索引，防目录穿越；所有输出统一 `html.escape`。
 
@@ -411,7 +411,7 @@ v1.4.0 及更早的变更（Antigravity 接入、月历热力图、环图闭合�
 | `GET /api/health` | 状态、`pid`、`rss_mb`、`uptime_s`、`version`、`update.state`、会话数、缓存数、`write_files=false`、同机监视器 `monitor=up\|down\|disabled` |
 | `GET /api/sessions` | 全部会话摘要（含 `hit` / `miss` / `rate`） |
 | `GET /api/stats` | 跨会话全量聚合 |
-| `GET /api/analytics/calls?from=&to=&model=&ws=&tool=&sid=&fields=&refresh=&offset=&limit=` | 跨会话扁平调用宽表（16 列，含 `is_sub` / `root`；`sid` 精筛、`refresh=1` 强制重扫并给出数据新鲜度；字段与量纲见 `docs/API.md`） |
+| `GET /api/analytics/calls?from=&to=&model=&ws=&tool=&sid=&fields=&refresh=&offset=&limit=` | 跨会话扁平调用宽表（18 列，含 `is_sub` / `root`；`sid` 精筛、`refresh=1` 强制重扫并给出数据新鲜度；字段与量纲见 `docs/API.md`） |
 | `GET /api/s/<sid>` | 会话统计 + 每轮摘要 + 冷启动调用号 |
 | `GET /api/s/<sid>/calls?offset=&limit=&turn=` | 调用列表（不含正文） |
 | `GET /api/s/<sid>/calls/<seq>` | 单次调用：usage、缓存边界、块总数、输出段索引 |
@@ -450,6 +450,8 @@ curl -s "http://127.0.0.1:8765/api/s/<sid>/compact"
 | `--port` | `TRACE_PORT` | `8765` | 监听端口，启动器同样支持 |
 | `--host` | — | `127.0.0.1` | 绑定非本机地址时**必须**同时给 `--token`，否则拒绝启动 |
 | `--token` | `TRACE_TOKEN` | 空 | 访问令牌；非空时所有请求都要带 `?token=` 或 `Authorization: Bearer` |
+| `--idle-timeout` | `TRACE_IDLE_TIMEOUT` | `36000`（10 小时） | 无页面访问多少秒后自动停止；`0` 表示不自动停止 |
+| `--no-update-check` | `TRACE_NO_UPDATE_CHECK=1` | 关 | 永久禁用更新检查；页眉开关只对本次进程生效 |
 | `--cache` | — | `0`（自适应） | LRU 保留几个已解析会话；0 = `max(32, 会话数 + 8)`，上限 256 |
 | `--warm` | — | 关 | 启动时预解析全部会话（约 3–7 s，换更快的首次搜索） |
 | 不开浏览器 | `TRACE_NO_BROWSER=1` | — | 无头 / 自动化场景 |
@@ -464,6 +466,7 @@ Windows 的 `start.ps1` 对应参数是 `-Port` / `-NoBrowser` / `-Token`（别�
 | 常量 | 值 | 含义 |
 | --- | --- | --- |
 | `PAGE_TURNS` / `PAGE_CALLS` / `PAGE_BLOCKS` | 20 / 40 / 40 | 各列表每页条数 |
+| `PAGE_SESSIONS` | 32 | 首页会话列表每页条数（多平台接入后单页基数变大，40 条会贴到 96 KB 硬闸） |
 | `PART_CHARS` | 12 000 | 全文每片字数 |
 | `SEARCH_MAX` / `API_MAX_LIMIT` | 80 / 500 | 搜索与 API 单次返回上限 |
 | `FIND_MAX_BLOCKS` | 40 | 块检索结果每页块数 |
@@ -658,7 +661,7 @@ token（按 `providerData.model` 分组，展示名取全库得票最多的写�
 | 渐变色带柱 | `gradient_segments()` 只输出 5 个累计百分比 `--s0..--s4`，渐变本体写在 `.trend a i` 一条规则里 | 40 根柱从约 200 个 DOM 降到 40 个，趋势页反而更小 |
 | 热力图 / 块地图 / 走势线 | `activity_heatmap()` 复用已缓存的会话索引；`block_treemap()` 只在 `/map` 页排序一次块列表；`visible_series()` 直接读 `_derive()` 的前缀和 | 不新增索引、不缓存大对象 |
 | 按需 CSS | `page(need=...)` 显式声明 + body 里 `class="viz"` / `hm` / `map` / `chart` 探测，二者取并集；首页固定声明 `need=("index",)` | 检索 / 全文页不带图表 CSS；空库首页也不会丢 `.hero` / `.toolbar` |
-| 首页分页 | `v_index()` 先排序再按 `PAGE_SESSIONS=40` 切片，`clamp_p` + `pager` 保留 `sort` / `ws` 参数 | 单页体积与会话总数无关（400 会话仍 46.8 KB） |
+| 首页分页 | `v_index()` 先排序再按 `PAGE_SESSIONS=32` 切片，`clamp_p` + `pager` 保留 `sort` / `ws` 参数 | 单页体积与会话总数无关（400 会话仍 46.8 KB） |
 | 缓存容量 | `Store(0)` 自适应 `cap = max(32, 会话数 + 8)`，上限 256；索引刷新时同步 | 避免 cap < 会话数 导致的全库重解析（33 会话 / cap 32 时 /stats 约 5 s → 40 ms） |
 | 过渡 | `@view-transition{navigation:auto}` 跨文档淡入（root 只做 opacity，整页快照不做位移）、`.kpi` 单独 `view-transition-name` 做数字区 morph、`@keyframes` 入场覆盖数字带 / 工具条 / 检索区 / 分段控件 / 入口卡 / 会话分组 / 图表卡，按 40–140 ms 错峰、`::details-content` 展开高度渐变；构成环各段按起始角度错峰生长、折线用 `clip-path` 从左往右揭开（不用 dash，`non-scaling-stroke` 下 dash 会按屏幕像素切段）、渐变色带柱 `scaleY` 拉起；交互过渡用 `--ease: cubic-bezier(.22,.68,.24,1)`，入场用 `--ease-in: cubic-bezier(.4,0,.2,1)`（整段可见，前倾曲线会把 0.5s 看成 100ms 硬切），淡出 200ms / 淡入 460ms / 入场 520ms / 展开 480ms；动画用 `backwards` 填充，结束即释放合成层 | 纯 CSS，服务端零开销；比旧版少 20+ 个同时活动的动画，兆芯集显实测首页 28 → 42 fps、p50 33.3 → 16.7 ms；`prefers-reduced-motion` 与打印一并关闭 |
 | 返回上一层 | `back_link()` 从面包屑倒数第二项**往前找第一个带链接的层级**（不带 `ref` 的块全文页中间一级无链接，会回退到会话概览），输出固定胶囊 + 页脚文字链接 | 一处推导覆盖全部视图，每页多一个 `<a>` |
@@ -720,7 +723,7 @@ token（按 `providerData.model` 分组，展示名取全库得票最多的写�
 都从它生成。新增端点只需加一行，不会再出现「页面能开但文档没写」或反过来。
 
 ```bash
-python3 -B scripts/selftest.py                    # 144 项检查
+python3 -B scripts/selftest.py                    # 308 项检查
 TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 ```
 
@@ -735,7 +738,7 @@ TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 运行期零写盘与 `write_files=false`。结束自动 `POST /shutdown` 退出，
 有失败返回 1。分页统一走 `clamp_p()`，与 `pager()` 同步夹取页码。
 
-实测本机一次跑完 **144 项全绿**，19 条 HTML 路由全部 200、零脚本，最大单页 64.1 KB（`/search?q=token`，96 KB 硬闸内）。
+实测本机一次跑完 **308 项全绿**，19 条 HTML 路由全部 200、零脚本，最大单页 64.1 KB（`/search?q=token`，96 KB 硬闸内）。
 其中「真实累计输入 token」一项改为在主进程独立累加 `rawUsage` 原值后与 `build()` 结果比对：
 早期版本拿服务子进程与主进程的两次解析互比，遇到会话文件正在写入时会偶发误报，
 现在既不受数据漂移影响，也真正验证了「压缩修正没有改动真实账单」。
@@ -931,7 +934,7 @@ fps 50~58（上限 60）、全程 34~39（被首屏长帧拉低，不是持续�
 
 ### 数据来源与口径
 
-全部来自本地文件，只读、不写盘；除「自动检查更新」这一条可关闭的外联外不联网；四个源的路径与粒度见 [支持的数据源](#支持的数据源)。
+全部来自本地文件，只读、不写盘；除「自动检查更新」这一条可关闭的外联外不联网；五个源的路径与粒度见 [支持的数据源](#支持的数据源)。
 
 **各平台的口径与坑**（都是实测得出，不是推测）：
 
@@ -1092,7 +1095,9 @@ ZCode 的 sqlite 没有 system 角色，`sources/zcode.py` 的 `system_prompts()
    命中比例」在块边界上切，块级基本准确，跨界那一块内部有误差；两个模式口径一致。
 4. **搜索是流式扫描而非倒排索引**：冷缓存首次全库搜索约 2.4 s，加 `--warm` 后不到 0.5 s。
 5. **默认只监听 `127.0.0.1` 且无鉴权**。绑定非本机地址时强制要求 `--token`；
-   `POST /shutdown` 校验 Host / Origin / Sec-Fetch-Site，避免跨站关停。
+   `POST /shutdown` 校验 Host / Origin / Sec-Fetch-Site 与令牌：Host 为 loopback 时
+   与默认部署一致，Host 非 loopback（`--host 0.0.0.0`）时以合法令牌为准，否则
+   `/shutdown` 与 `/download` 在远程访问下会恒 403。
    它是唯一的写操作端点（只让进程退出，不动磁盘）。
 6. **`start.sh stop` 的 `pkill` 兜底**在 PID namespace 隔离的环境（如 WorkBuddy 的
    exec 沙箱）里看不到桌面进程，但优先走的 HTTP `/shutdown` 不受影响。
@@ -1159,7 +1164,7 @@ ZCode 的 sqlite 没有 system 角色，`sources/zcode.py` 的 `system_prompts()
     「按调用浏览」每页 40 行折叠摘要约 +8 KB；逐块清单放在调用详情页（那里同样折叠），
     不在此重复铺开。单轮详情 `/s/<sid>/t/<n>` 已补分页，避免一轮几百次调用把单页
     撑过 96 KB 硬闸（长会话实测修复前 89.4 KB、修复后回到 56 KB 量级）；首页会话
-    列表同样按 40 条/页分页，单页体积与会话总数无关（放大索引 400 个会话仍 46.8 KB）。
+    列表同样按 32 条/页分页，单页体积与会话总数无关（放大索引 400 个会话仍 46.8 KB）。
     页脚「本页 HTML x KB」按**整页响应字节**计算（含内联 CSS 与 header），与 96 KB
     硬闸同口径。
     单平台视图「按模型」环按归一的 `providerData.model` 分组、展示名取全库得票最多的

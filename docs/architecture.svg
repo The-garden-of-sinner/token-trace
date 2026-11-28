@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 660" width="1000" height="660" role="img" aria-label="Token 轨迹架构图：四个只读数据源经 bridge 归一，进入数据层与计算层，最后渲染成一屏 HTML 或一条 JSON">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 660" width="1000" height="660" role="img" aria-label="Token 轨迹架构图：五个只读数据源经 bridge 归一，进入数据层与计算层，最后渲染成一屏 HTML 或一条 JSON">
   <title>Token 轨迹 · 架构</title>
-  <desc>WorkBuddy / Codex / ZCode / DSH 四个只读数据源经 sources/bridge.py 归一到同一套块与调用模型，由数据层与计算层处理后，每请求只返回一屏 HTML 或一条 JSON。</desc>
+  <desc>WorkBuddy / Codex / ZCode / DSH / Antigravity 五个只读数据源经 sources/bridge.py 归一到同一套块与调用模型，由数据层与计算层处理后，每请求只返回一屏 HTML 或一条 JSON。</desc>
   <defs>
     <marker id="arw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path class="arw" d="M0 0 L10 5 L0 10 Z"/>
@@ -46,7 +46,7 @@
 
   <rect class="bg" x="0" y="0" width="1000" height="660"/>
   <text class="t h1" x="40" y="38">Token 轨迹 · 架构</text>
-  <text class="t sub s" x="40" y="60">四个只读数据源 → 统一成块与调用 → 每请求只返回一屏</text>
+  <text class="t sub s" x="40" y="60">五个只读数据源 → 统一成块与调用 → 每请求只返回一屏</text>
   <rect class="term" x="742" y="20" width="218" height="28" rx="14" stroke-width="1"/>
   <text class="t sub xs" x="851" y="38" text-anchor="middle">零 JS · 零第三方包 · 零写盘</text>
   <path class="line" d="M40 72 H960" stroke-width="1" opacity=".45"/>
@@ -55,39 +55,48 @@
   <text class="t sub xs" x="60" y="94">数据源（只读）</text>
   <text class="t sub xs" x="960" y="94" text-anchor="end">路径可用环境变量覆盖；单源不可用只跳过该源</text>
 
-  <rect class="blue" x="60" y="102" width="204" height="80" rx="10" stroke-width="1.5"/>
-  <text class="t b" x="74" y="126">WorkBuddy</text>
-  <text class="t sub xs mono" x="74" y="146">projects/**/*.jsonl</text>
-  <text class="t sub xs mono" x="74" y="162">+ workbuddy.db</text>
-  <text class="t sub xs" x="74" y="176">token · 积分 · 上下文块</text>
+  <rect class="blue" x="60" y="102" width="168" height="80" rx="10" stroke-width="1.5"/>
+  <text class="t b" x="72" y="126">WorkBuddy</text>
+  <text class="t sub xs mono" x="72" y="146">projects/**/*.jsonl</text>
+  <text class="t sub xs mono" x="72" y="162">+ workbuddy.db</text>
+  <text class="t sub xs" x="72" y="176">token · 积分 · 上下文块</text>
 
-  <rect class="blue" x="292" y="102" width="204" height="80" rx="10" stroke-width="1.5"/>
-  <text class="t b" x="306" y="126">Codex</text>
-  <text class="t sub xs mono" x="306" y="146">sessions/**/rollout-*</text>
-  <text class="t sub xs mono" x="306" y="162">.jsonl / .jsonl.zst</text>
-  <text class="t sub xs" x="306" y="176">token · 工具 · 轮次</text>
+  <rect class="blue" x="243" y="102" width="168" height="80" rx="10" stroke-width="1.5"/>
+  <text class="t b" x="255" y="126">Codex</text>
+  <text class="t sub xs mono" x="255" y="146">sessions/**/rollout-*</text>
+  <text class="t sub xs mono" x="255" y="162">.jsonl / .zst</text>
+  <text class="t sub xs" x="255" y="176">token · 工具 · 轮次</text>
 
-  <rect class="blue" x="524" y="102" width="204" height="80" rx="10" stroke-width="1.5"/>
-  <text class="t b" x="538" y="126">ZCode</text>
-  <text class="t sub xs mono" x="538" y="146">cli/db/db.sqlite</text>
-  <text class="t sub xs mono" x="538" y="162">+ model-io-*.jsonl</text>
-  <text class="t sub xs" x="538" y="176">token · 工具 · 会话</text>
+  <rect class="blue" x="426" y="102" width="168" height="80" rx="10" stroke-width="1.5"/>
+  <text class="t b" x="438" y="126">ZCode</text>
+  <text class="t sub xs mono" x="438" y="146">cli/db/db.sqlite</text>
+  <text class="t sub xs mono" x="438" y="162">+ model-io-*.jsonl</text>
+  <text class="t sub xs" x="438" y="176">token · 工具 · 会话</text>
 
-  <rect class="blue" x="756" y="102" width="204" height="80" rx="10" stroke-width="1.5"/>
-  <text class="t b" x="770" y="126">DSH</text>
-  <text class="t sub xs mono" x="770" y="146">sessions/**/session.v4</text>
-  <text class="t sub xs mono" x="770" y="162">.jsonl.zstd（多帧）</text>
-  <text class="t sub xs" x="770" y="176">usage · 事件流</text>
+  <rect class="blue" x="609" y="102" width="168" height="80" rx="10" stroke-width="1.5"/>
+  <text class="t b" x="621" y="126">DSH</text>
+  <text class="t sub xs mono" x="621" y="146">sessions/**/session.v4</text>
+  <text class="t sub xs mono" x="621" y="162">.jsonl.zstd（多帧）</text>
+  <text class="t sub xs" x="621" y="176">usage · 事件流</text>
+
+  <rect class="blue" x="792" y="102" width="168" height="80" rx="10" stroke-width="1.5"/>
+  <text class="t b" x="804" y="126">Antigravity</text>
+  <text class="t sub xs mono" x="804" y="146">conversations/*.db</text>
+  <text class="t sub xs mono" x="804" y="162">+ transcript_full</text>
+  <text class="t sub xs" x="804" y="176">token · protobuf 遥测</text>
 
   <!-- 汇入 bridge -->
-  <path class="line" d="M162 182 V200 H500" marker-end="url(#arw)"/>
-  <path class="line" d="M394 182 V200 H500" marker-end="url(#arw)"/>
-  <path class="line" d="M626 182 V200 H500" marker-end="url(#arw)"/>
-  <path class="line" d="M858 182 V200 H500" marker-end="url(#arw)"/>
+  <path class="line" d="M144 182 V198"/>
+  <path class="line" d="M327 182 V198"/>
+  <path class="line" d="M510 182 V198"/>
+  <path class="line" d="M693 182 V198"/>
+  <path class="line" d="M876 182 V198"/>
+  <path class="line" d="M144 198 H876"/>
+  <path class="line" d="M500 198 V204" marker-end="url(#arw)"/>
 
   <rect class="pill" x="60" y="204" width="900" height="54" rx="10" stroke-width="1.4"/>
   <text class="t b" x="78" y="226">sources/bridge.py　统一入口</text>
-  <text class="t sub s" x="78" y="245">scan_all() 合并四源摘要 · build(&lt;src&gt;://&lt;sid&gt;) 分发 · 下游统计 / 检索 / 路由不关心原始格式</text>
+  <text class="t sub s" x="78" y="245">scan_all() 合并五源摘要 · build(&lt;src&gt;://&lt;sid&gt;) 分发 · 下游统计 / 检索 / 路由不关心原始格式</text>
   <text class="t sub xs" x="942" y="245" text-anchor="end">zstd 走 ctypes</text>
 
   <path class="line" d="M500 258 V282" marker-end="url(#arw)"/>
