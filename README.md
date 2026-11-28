@@ -14,50 +14,16 @@
 
 ## 1 概览
 
-### 设计原则：零前端依赖与只读架构
+### 主要功能
 
-浏览器端只保留 HTML 与 CSS：没有 `<script>`、没有第三方依赖、没有构建步骤，运行期不写盘。这几条是硬约束，下面的实现方式都由它们决定：
+- **逐条取证**：按工作区分组的会话索引；逐轮、逐调用回溯 usage / 积分 / 缓存命中边界 / 带上的块；每个块可看全文、可反查哪些调用带过它
+- **压缩感知**：识别上下文压缩，只统计本次请求真正带上的块；压缩事件页把真实账单与修正前后口径并列
+- **轮来源与子代理**：每轮标为「用户消息 / 后台任务 / 压缩摘要 / 系统注入 / 内部消息」；子会话优先按 `rootRequestId` 挂到父级
+- **检索与聚合**：全库全文搜索、块检索、按工具与 shell 程序的聚合下钻、逐块 / 逐调用排行
+- **概览图表**：平台输入 token 环、近三个月月历热力图、上下文五类构成与净变化、块面积地图
+- **取数**：18 个 JSON 端点，统一 `{ok, data, meta}`；跨会话宽表含 `credit` / `cost` / `is_sub`
 
-| 硬约束 | 做法 | 换来了什么 |
-| --- | --- | --- |
-| **0 个 `<script>`** | 服务端渲染完整一屏；展开 / 折叠用原生 `<details>`，翻页与切换全是 `<a href>` | 禁用脚本、托管预览、`file://` 双击都能用；没有水合，没有首屏 JS 解析 |
-| **0 个第三方依赖** | 只用 Python 标准库；zstd 走 ctypes 调系统 libzstd，找不到再退命令行 | 不用 `pip install`、不用联网装包；deb 只声明 `python3 (>= 3.8)` |
-| **0 次构建** | 没有打包器、没有 node_modules、没有产物目录 | 改一行源码，刷新即生效；十年后还能直接跑 |
-| **运行期 0 字节写盘** | 源数据只读；启动前设 `sys.dont_write_bytecode`；不落缓存文件、不写日志 | 看一万次调用也不碰 SSD，源数据不会被工具改动 |
-| **每请求只返回一屏** | 正文不进列表；翻页、点块、看全文都是一次新请求 | 本机 92 个会话的首页 63.8 KB；同一份数据静态渲染要 1–4.6 MB |
-
-代价是每次点击都要一次完整请求，交互延迟取决于本机往返（热态 3–40 ms，见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)）。需要无刷新交互的 SPA 不适合；需要能 `curl`、能嵌入只读环境、能离线归档的场景才适用。
-
-### 快速开始
-
-**Linux**（Debian / Ubuntu / 银河麒麟 / 统信 UOS / Deepin，装完有应用菜单项）
-
-```bash
-V=2.1.5   # 换成 Release 页上的最新版本号
-curl -fLO "https://github.com/The-garden-of-sinner/token-trace/releases/download/v$V/token-trace_${V}_all.deb"
-sudo dpkg -i "token-trace_${V}_all.deb"
-token-trace
-```
-
-> **访问不了 GitHub** 时，给下载 URL 加一个镜像前缀即可，例如
-> `https://ghfast.top/https://github.com/.../token-trace_${V}_all.deb`；装好后若想在页面里
-> 直接检查 / 下载更新，用 `TRACE_MIRROR=https://ghfast.top token-trace` 启动，检查与下载
-> 都走镜像。镜像由第三方提供，只改变下载来源，`SHA256SUMS` 校验照做。
-
-**Windows**（单文件、自包含，不需要管理员权限）
-
-```powershell
-Invoke-WebRequest "https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/TokenTrace.bat" -OutFile TokenTrace.bat
-.\TokenTrace.bat
-```
-
-**源码运行**（任意平台，Python 3.8+）
-
-```bash
-python3 trace_server.py        # http://127.0.0.1:8765/，Ctrl+C 退出
-```
-
-安装细节、端口、自启、卸载见 [2 安装与发行](#2-安装与发行)。
+完整清单见 [docs/FEATURES.md](docs/FEATURES.md)。
 
 ### 支持的数据源
 
@@ -71,21 +37,6 @@ python3 trace_server.py        # http://127.0.0.1:8765/，Ctrl+C 退出
 
 五个路径都可以用环境变量覆盖（`WORKBUDDY_HOME` / `CODEX_HOME` / `ZCODE_HOME` / `DSH_HOME` / `AG_HOME`），数据全程**只读**。某个平台没装或没有会话时，首页与统计页的那一项会**置灰不可点**并给出原因，不会点进去看到一页空白；单个源解析失败只跳过该源。逐平台的字段映射与已知坑见 [docs/DATA.md](docs/DATA.md)。
 
-### 架构与主要功能
-
-![Token 轨迹 · 架构图](docs/architecture.svg)
-
-分层职责与「刻意不做」的边界见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
-
-- **逐条取证**：按工作区分组的会话索引；逐轮、逐调用回溯 usage / 积分 / 缓存命中边界 / 带上的块；每个块可看全文、可反查哪些调用带过它
-- **压缩感知**：识别上下文压缩，只统计本次请求真正带上的块；压缩事件页把真实账单与修正前后口径并列
-- **轮来源与子代理**：每轮标为「用户消息 / 后台任务 / 压缩摘要 / 系统注入 / 内部消息」；子会话优先按 `rootRequestId` 挂到父级
-- **检索与聚合**：全库全文搜索、块检索、按工具与 shell 程序的聚合下钻、逐块 / 逐调用排行
-- **概览图表**：平台输入 token 环、近三个月月历热力图、上下文五类构成与净变化、块面积地图
-- **取数**：18 个 JSON 端点，统一 `{ok, data, meta}`；跨会话宽表含 `credit` / `cost` / `is_sub`
-
-完整清单见 [docs/FEATURES.md](docs/FEATURES.md)。
-
 ### 两种模式
 
 | 维度 | 完整模式（推荐） | 静态模式（离线兜底） |
@@ -97,13 +48,42 @@ python3 trace_server.py        # http://127.0.0.1:8765/，Ctrl+C 退出
 | 额外要求 | 本地起一个服务 | 无，`file://` 双击即开 |
 | 适用 | 日常排查、看全文、脚本取数 | 拷给别人、归档、无 Python 环境查看 |
 
-完整模式每次只返回一屏：翻页、打开某次调用、读取某个块的全文，都是一次新的后端请求，由服务端查数据、算缓存边界、渲染 HTML。页面不预加载其他视图，其余内容通过链接逐层进入。
+两种模式共用同一套解析原语，同一份数据算出的数字一致。
 
-零 JavaScript 也有现实原因：托管预览（`/static-html/<hash>/`）不执行 `<script>`，所以核心路径只能用 `<a href>` 与原生 `<details>`，禁用脚本照样能用。两种模式共用同一套解析原语，数字只有一个来源。
+### 设计约束
 
-## 2 安装与发行
+浏览器端只保留 HTML 与 CSS：没有 `<script>`、没有第三方依赖、没有构建步骤，运行期不写盘。
 
-### 一键安装（推荐）
+| 硬约束 | 做法 | 换来了什么 |
+| --- | --- | --- |
+| **0 个 `<script>`** | 服务端渲染完整一屏；展开 / 折叠用原生 `<details>`，翻页与切换全是 `<a href>` | 禁用脚本、托管预览、`file://` 双击都能用；没有水合，没有首屏 JS 解析 |
+| **0 个第三方依赖** | 只用 Python 标准库；zstd 走 ctypes 调系统 libzstd，找不到再退命令行 | 不用 `pip install`、不用联网装包；deb 只声明 `python3 (>= 3.8)` |
+| **0 次构建** | 没有打包器、没有 node_modules、没有产物目录 | 改一行源码，刷新即生效；十年后还能直接跑 |
+| **运行期 0 字节写盘** | 源数据只读；启动前设 `sys.dont_write_bytecode`；不落缓存文件、不写日志 | 看一万次调用也不碰 SSD，源数据不会被工具改动 |
+| **每请求只返回一屏** | 正文不进列表；翻页、点块、看全文都是一次新请求 | 本机 92 个会话的首页 63.8 KB；同一份数据静态渲染要 1–4.6 MB |
+
+代价是每次点击都要一次完整请求，交互延迟取决于本机往返（热态 3–40 ms，见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)）。需要无刷新交互的 SPA 不适合；需要能 `curl`、能嵌入只读环境、能离线归档的场景才适用。
+
+### 架构
+
+![Token 轨迹 · 架构图](docs/architecture.svg)
+
+分层职责与「刻意不做」的边界见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+
+## 2 安装与使用
+
+### 前置条件
+
+| 组件 | 说明 |
+| --- | --- |
+| Python 3.8+ | 仅标准库；实测 3.8 与 3.13 均可 |
+| WorkBuddy 会话数据 | `~/.workbuddy/projects/**/*.jsonl` 与 `~/.workbuddy/workbuddy.db`，由客户端产生，本工具只读 |
+| 浏览器 | 任意；纯 HTML 页面，零脚本、无构建步骤 |
+| Windows：PowerShell 5.1+ | 系统自带，仅启动器用到；核心 Python 文件不依赖它 |
+
+运行期只读会话文件、不写盘；源码运行不需要安装，也不产生缓存目录。
+
+### 一键安装
 
 从 [Releases 最新页](https://github.com/The-garden-of-sinner/token-trace/releases/latest)
 下载附件即可，**不用 clone 仓库、不用 pip install、不用构建**。
@@ -120,6 +100,11 @@ token-trace                     # 起服务并自动打开浏览器
 装好后也可以从应用菜单点「Token 轨迹」。只依赖系统自带的 `python3 (>= 3.8)`，
 `dpkg` 不会联网拉第三方包；`token-trace stop` 停止、`token-trace status` 查状态、
 `TRACE_PORT=9000 token-trace` 换端口。
+
+> **访问不了 GitHub** 时，给下载 URL 加一个镜像前缀即可，例如
+> `https://ghfast.top/https://github.com/.../token-trace_${V}_all.deb`；装好后若想在页面里
+> 直接检查 / 下载更新，用 `TRACE_MIRROR=https://ghfast.top token-trace` 启动，检查与下载
+> 都走镜像。镜像由第三方提供，只改变下载来源，`SHA256SUMS` 校验照做。
 
 **Windows**
 
@@ -142,19 +127,7 @@ sha256sum -c SHA256SUMS
 Get-FileHash .\TokenTrace.bat -Algorithm SHA256   # 与 SHA256SUMS 里的值比对
 ```
 
-下面几节讲从源码运行与产物细节，只想用工具的话到这里就够了。
-
-### 前置条件
-
-| 组件 | 说明 |
-| --- | --- |
-| Python 3.8+ | 仅标准库；实测 3.8 与 3.13 均可 |
-| WorkBuddy 会话数据 | `~/.workbuddy/projects/**/*.jsonl` 与 `~/.workbuddy/workbuddy.db`，由客户端产生，本工具只读 |
-| 浏览器 | 任意；纯 HTML 页面，零脚本、无构建步骤 |
-| Windows：PowerShell 5.1+ | 系统自带，仅启动器用到；核心 Python 文件不依赖它 |
-
-全部依赖仅 Python 标准库与只读的会话文件；安装到用户目录即可，
-服务运行期保持对 WorkBuddy 数据零写入。
+没有 deb 或 bat 时可以直接跑源码（Python 3.8+）：`python3 trace_server.py`，参数见下方「命令行」。
 
 ### Linux：一键启动
 
