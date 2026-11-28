@@ -3,24 +3,21 @@
 面向数据分析脚本、Notebook 与 BI 取数。网页版 `/api` 页是给人看的接口清单，本文补充
 **字段字典、量纲、取数范式与扩展性说明**。
 
-> **适用范围**：`v2.1.1` 及以上（分析端点自该版本起进入 Release）。当前为 v2.1.3，
-> 19 个 HTML 页面 / 18 个 JSON 端点；其后的改动新增 `/rank` 页面与
-> `/api/stats.costly_blocks`（19 页 / 18 端点，见 §6）。更早版本只有 17 个端点、
-> 没有 `/api/analytics/calls`；任何版本都以服务自身的 `/api` 页为实时清单。
+> **适用范围**：`v2.1.1` 及以上（分析端点自该版本起进入 Release）。当前 v2.1.5，19 个
+> HTML 页面 / 18 个 JSON 端点；`v2.1.1` 之前没有 `/api/analytics/calls`，端点也更少。
+> 任何版本都以服务自身的 `/api` 页为实时清单。
 
 ---
 
-## 1 先理解一件事：JSON 不是前端的数据源
+## 1 HTML 与 JSON 的关系
 
 项目是**零 JavaScript 的服务端渲染**：19 个 HTML 页面由服务端直接算好、拼成完整网页
 吐给浏览器，页面里所有 `/api` 链接都是给人点开核对的 `<a href>`，没有 `fetch` / AJAX。
 
-所以：
-
-- **HTML 与 JSON 不是两套系统**，是同一份内存数据的两种导出（`df.to_html()` vs `df.to_json()`）
+两者是同一份内存数据的两种导出（`df.to_html()` vs `df.to_json()`）
 - **JSON 不写盘**：每次请求现算 `json.dumps()` → 通过 socket 发出 → 用完回收。服务端
   全程只读源 jsonl，不生成任何 JSON 文件，也不在内存里留一份「JSON 副本」
-- 网页不会因新增 API 而变化；反过来，改网页也不会影响 API 契约
+- 新增 API 不影响页面；改页面也不改 API 契约
 
 ---
 
@@ -59,7 +56,7 @@ curl -s "http://127.0.0.1:8765/api/analytics/calls?limit=3" | python3 -m json.to
 | 并发 | `ThreadingHTTPServer`；重计算路径有锁，索引与会话全文有 LRU 缓存 |
 | 写盘 | 服务进程**零写盘**（只读源数据）；详见 §9 |
 
-### 时间戳量纲（最容易踩的坑）
+### 时间戳量纲（易错点）
 
 | 位置 | 单位 | 说明 |
 | --- | --- | --- |
@@ -76,9 +73,8 @@ curl -s "http://127.0.0.1:8765/api/analytics/calls?limit=3" | python3 -m json.to
 
 ## 4 分析宽表：`GET /api/analytics/calls`
 
-跨会话的**调用级扁平宽表**——分析程序最常用的一张表。以前要先取 `/api/sessions`，
-再对每个会话调 `/api/s/<sid>/calls` 翻页（本库实测 **42 次请求 / 408 ms** 才能凑齐），
-现在一次请求即可。
+跨会话的**调用级扁平宽表**，分析程序最常用的一张表。等价于先取 `/api/sessions`、
+再逐会话调 `/api/s/<sid>/calls` 翻页（本库实测 **42 次请求 / 408 ms**），现在一次取完。
 
 ### 参数
 
@@ -198,7 +194,7 @@ by_model = df.groupby("model").agg(
 
 ---
 
-## 6 原有 17 个端点
+## 6 其余端点
 
 按用途分组，完整清单与实时说明见服务的 `/api` 页（由 `ROUTE_SPEC` 单一事实源自动生成，
 与分发、自检同步）：
@@ -211,27 +207,25 @@ by_model = df.groupby("model").agg(
 | 输出 | `/api/s/<sid>/outputs/<seq>` |
 | 检索 | `/api/search`、`/api/find` |
 
-本次同步修正：这些端点里由 `call_brief()` 返回的 `model` 原先是随客户端变化的原始展示名
-（同一模型出现三种大小写），现已与新端点、`/api/sessions` **统一为全库唯一展示名**；
-没有模型名的调用由字面量 `"?"` 收敛为空串。按 `model` 分组不会再裂成多份。
+`call_brief()` 返回的 `model` 是**全库统一展示名**：早期版本直接用客户端原始写法，同一模型
+会出现三种大小写；没有模型名的调用返回空串而不是 `"?"`。按 `model` 分组不会裂成多份。
 
 另外 `/api/stats` 多一个 `costly_blocks` 数组（最多 20 条，元素含 `sid` / `idx` /
 `kind` / `label` / `est` / `users` / `cost` / `carry_tokens`）：`est` 是**估算** token，
 `users` 是携带过该块的调用数，`cost = est * users`，`carry_tokens` 是同一数值的
 自解释别名（`cost` 在这里是 token·次，**不是**元，别和顶层的 `cost` 混淆）。
 它排的是「重复携带的累计量」，不是账单；
-口径见 README「已知限制」23。块级 `ts` / `e` 目前只供 HTML 展示，
+口径见 [LIMITS.md](LIMITS.md) 第 23 条。块级 `ts` / `e` 目前只供 HTML 展示，
 `.../calls/<seq>/context` 与 `.../blocks/<idx>` 的返回结构并未改变，
 分析程序不必为此改解析代码。`/rank` 是纯 HTML 页面，没有对应的 JSON 端点。
 
 `/api/stats` 另给出成本三段拆分：`cost_fresh`（未命中输入）/ `cost_cache`（缓存命中读取）/
-`cost_out`（输出），三者之和等于 `cost`。分开看才知道钱花在哪——命中率再高，
-缓存读的绝对量也可能压过未命中。
+`cost_out`（输出），三者之和等于 `cost`。命中率 96% 时缓存读仍可能是主要开销。
 
 同一次计算还给出 `tools`：以工具名为键的字典，每项含 `calls` / `pin` / `hit` / `pout` /
 `fresh` / `cost`。`fresh = pin - hit`（未命中输入），`cost` 为元。工具名已归一：并行调用
 记成 `Bash×2` 的并入 `Bash`，`tool` 为空与字面量 `最终回答` 合并成 `最终回答`。
-它是「谁在往上下文里灌东西」的归因，与 `/stats` 页面上那张折叠表同源。
+它按工具归因未命中输入，与 `/stats` 页面上那张折叠表同源。
 
 ---
 
@@ -261,8 +255,7 @@ by_model = df.groupby("model").agg(
 
 ## 8 规划中（尚未实现）
 
-以下都在同一套信封 / 分页 / `ROUTE_SPEC` 下扩展，不需要改动 19 个 HTML 路由。
-先落地宽表这一小步，是为了覆盖大部分取数需求，同时把范围控制住：
+以下端点沿用同一套信封 / 分页 / `ROUTE_SPEC`，不需要改动 19 个 HTML 路由：
 
 | 端点 | 用途 |
 | --- | --- |
@@ -274,11 +267,10 @@ by_model = df.groupby("model").agg(
 
 ---
 
-## 9 扩展性：数据多了要不要落盘？
+## 9 扩展性：是否需要落盘
 
-这一节回应「数据多了全放内存不妥帖、是否考虑读写盘」。结论先说：
-**写入寿命完全不是约束（判断成立，余量比预想大几个数量级）；内存也不是当前瓶颈，
-因为它已有硬上界。真正值得落盘解决的是冷启动全量扫描。**
+结论：写入寿命不是约束，余量很大；内存也有硬上界，不是当前瓶颈；真正值得落盘解决的
+是冷启动全量扫描。
 
 ### 9.1 内存里到底放了什么（本机实测）
 
@@ -294,7 +286,7 @@ by_model = df.groupby("model").agg(
 所以「数据多了全放内存」并不准确：索引只有 21 KB，全文缓存有 256 个会话的上界，
 超过就退化为 LRU（代价是 `/stats` 重新解析超出部分），**不会无限增长**。
 
-### 9.2 硬盘寿命：你的直觉是对的，而且余量极大
+### 9.2 硬盘写入寿命
 
 若只落一份**派生索引快照**（21 KB，纯摘要，不含会话全文）：
 
@@ -332,7 +324,7 @@ by_model = df.groupby("model").agg(
 | 1 | **只落派生索引快照**：用 SQLite（Python 标准库，WAL / 原子写 / 并发安全），表 `sessions(sid PRIMARY KEY, size, mtime, payload_json)`；启动时按指纹只重解析变化的文件，冷启动从秒级降到毫秒级 | 会话数长期 > 200，或冷启动 > 15 s |
 | 2 | 可选：把宽表物化成按日分区的只读视图，供 BI 直连 | 确实出现跨进程 / 跨机取数需求 |
 
-**关键不变式**：源 jsonl 永远只读，会话全文不落第二份（那才是 1.5 MB/会话的大头）。
+**关键不变式**：源 jsonl 只读，会话全文不落第二份（那才是 1.5 MB/会话的大头）。
 阶段 1 的写入量就是 §9.2 估算的几十 KB/天，寿命与容量都不是问题。
 
 验收建议：冷启动 < 1 s、二次查询不变慢、把「零写盘」断言改成「只写派生索引」
@@ -355,7 +347,8 @@ by_model = df.groupby("model").agg(
 | 2026-11-17 v2.0.0.3-exp | `build_deb.sh` 补打 `core/` 包（修 deb 安装后缺模块）；`core.text._ms` 支持 ISO8601、`codex.py` 复用公共实现；`/search?src=` 概览改报该平台会话数；合成演示数据补齐模型名变体 / 压缩点 token 骤降 / 跨自然日并隔离外部源；自检 244 → 245 项；本文档补 `src` / `cost` 字段与 `?src=` 参数 |
 | 2026-11-17 v2.1.0 | 转正为三段式正式版；`_ver_key()` 补四位主版本 + 正式版权重位（预发布版可识别同名正式版）；DSH 适配器修 sid 父目录定位 / 输出块 / 工具名 / `day_key` / 子代理关联 / 缓存上限；`/search?src=` 概览改用友好平台名 |
 | 2026-11-20 v2.1.1 | 页眉版本区互换顺序并去掉「检查更新」外链箭头；检查结果由独立页改为原页 `:target` 浮窗（四态），有新版本按钮显示「有可用更新 vX」；检查回跳跳过首页启动层；更新胶囊上下收紧；首页平台环图例按 token 降序，与单平台按模型环一致；自检 261 → 265 项 |
-| 2026-11-29 v2.1.5 | `--host 0.0.0.0 --token` 下 `/shutdown` 与 `/download` 不再恒 403：同源校验在 Host 非 loopback 时以合法令牌为准，跨站 Origin 与无令牌仍拒；`--no-update-check` 的 help 与默认关闭对齐；README 修正宽表列数、分页常量、打包清单、五源表述与架构图；JSON 端点与返回结构不变；自检 302 → 310 项 |
-| 2026-11-28 v2.1.4 | DSH 工具参数取 `tool/call.data.arguments`、工具返回取 `tool/result.data.message.content[].text`（旧代码读 `data.input` / `data.content`，真实数据里这两个字段不存在，所有工具块都是空 `{}`）；工具名认领补齐 `message.toolCallId` / `message.source.callId`；JSON 端点与返回结构不变；自检 300 → 302 项 |
-| 2026-11-27 v2.1.3 | 修复 Antigravity 活跃会话缓存不随 WAL 刷新；适配 v2.35.1 写入 `brain/<sid>/transcript_full.jsonl`，按真实 UTC 时间分日，transcript 完整覆盖时优先使用、老会话回退 gen、空模型名按 gen 调用序号补齐；价目表补 Gemini 4 Neon / Sonnet 5.5 / hy4-flash，修正 hy4-flash 前缀误匹配 12 倍价；与 v2.1.2 的价目表改动合并；JSON 端点与返回结构不变；自检 300 项 |
 | 2026-11-23 v2.1.2 | JSON 端点与字段不变；价目表补入 GPT-6.2 / GPT-5.6 Terra / Gemini 3.8 Flash / Kimi K3.1 Pro / Hy3 等新模型，`codex-auto-review` 无官方按量价标 approx；修 Windows 自检的安装指引断言与 `.bat` 的 `status` 子命令；README 三张配图按当前界面重拍；自检 265 → 295 项 |
+| 2026-11-27 v2.1.3 | 修复 Antigravity 活跃会话缓存不随 WAL 刷新；适配 v2.35.1 写入 `brain/<sid>/transcript_full.jsonl`，按真实 UTC 时间分日，transcript 完整覆盖时优先使用、老会话回退 gen、空模型名按 gen 调用序号补齐；价目表补 Gemini 4 Neon / Sonnet 5.5 / hy4-flash，修正 hy4-flash 前缀误匹配 12 倍价；与 v2.1.2 的价目表改动合并；JSON 端点与返回结构不变；自检 300 项 |
+| 2026-11-28 v2.1.4 | DSH 工具参数取 `tool/call.data.arguments`、工具返回取 `tool/result.data.message.content[].text`（旧代码读 `data.input` / `data.content`，真实数据里这两个字段不存在，所有工具块都是空 `{}`）；工具名认领补齐 `message.toolCallId` / `message.source.callId`；JSON 端点与返回结构不变；自检 300 → 302 项 |
+| 2026-11-29 v2.1.5 | `--host 0.0.0.0 --token` 下 `/shutdown` 与 `/download` 不再恒 403：同源校验在 Host 非 loopback 时以合法令牌为准，跨站 Origin 与无令牌仍拒；`--no-update-check` 的 help 与默认关闭对齐；README 修正宽表列数、分页常量、打包清单、五源表述与架构图；JSON 端点与返回结构不变；自检 302 → 310 项 |
+| 2026-11-29 v2.1.6 | 文档重构：README 收敛为入口页，其余拆到 `docs/*.md`；JSON 端点与返回结构不变；自检 310 → 312 项 |

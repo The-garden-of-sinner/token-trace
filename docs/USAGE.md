@@ -1,0 +1,114 @@
+# 使用指南
+
+页面导航、配置参数与 JSON API 速查。字段字典见 [API.md](API.md)。
+
+## 页面导航
+
+打开首页后按「工作区 → 会话 → 轮 / 调用 → 上下文块 → 块全文」逐层进入。
+每一级都是独立 URL，可收藏、分享、用 `curl` 直接取。
+
+![会话概览](demo-session.png)
+
+*会话概览：12 项统计、模型切换与历史压缩提示、上下文文本构成环、可见规模与归档 / 退役对比条，以及按轮 / 按调用 / 工具 / 趋势的入口卡。同一份虚构数据。*
+
+| 路由 | 内容 |
+| --- | --- |
+| `/` | 会话索引；`?sort=mtime\|credit\|calls`、`?ws=`、`?src=`、`?refresh=1` |
+| `/stats` | 跨会话聚合、最贵 20 次调用、最大 20 个块、**成本最高的 20 个块**（≈ 估算 token × 被携带次数）、冷启动断点；`?src=` 只看单个平台 |
+| `/rank?what=&sort=&order=&k=&cx=&from=&to=&p=&cal=&calfield=` | **筛选与排序**：逐块 / 逐调用排行，每一行就是一个上下文块或一次调用本身，不做会话 / 日期聚合；`what=block\|call`，块按 `sort=token\|count\|product`（块 token / 被携带次数 / 乘积），调用按 `sort=token\|in\|out`（合计 / 输入 / 输出）；`order=asc` 切正序（缺省即降序，非法值回落降序），正序时用量为 0 的对象排在末尾；`k=` 按种类（块类型 / 模型）筛选，**支持逗号分隔多选**（如 `k=tool_result,user`，下拉里逐项点选 / 取消，是并集不是交集）；`from=`/`to=` 按本地日期闭区间筛选，可任意组合。`what=block` 时默认排除「压缩摘要」块，`cx=1` 才纳入。`cal=YYYY-MM` / `calfield=from\|to` 只控制自绘日历显示哪个月、哪个弹层保持展开，**不参与筛选** |
+| `/search?q=&scope=&mode=&src=` | 全文搜索；`scope=blocks\|outputs\|turns\|all`；`mode=blocks` 由服务端转交按块检索；会话内为 `/s/<sid>/search` |
+| `/find?q=&p=` | **按块精确检索**（跨会话）；`/s/<sid>/find?q=` 为会话内；也可从搜索框切「按块匹配」进入 |
+| `/tools?tool=&view=&q=&p=&src=` | **工具与命令聚合**；`view=tools\|progs` 切换，`tool=` 下钻到该工具全部调用；会话内为 `/s/<sid>/tools` |
+| `/s/<sid>/trend?g=&mode=&p=` | **上下文趋势**；`g=call\|turn` 粒度，`mode=total\|delta` 累计组成 / 净变化 |
+| `/s/<sid>/map?k=&n=` | **上下文块地图**；`k=` 按块类型聚焦（`user` / `injected` / `tool_result` / `tool_call` / `assistant`），`n=4..48` 控制铺砖数，默认 24 |
+| `/s/<sid>/compact` | **压缩事件校验**：真实账单与修正前 / 后统计逐条并列 |
+| `/s/<sid>?view=turns\|calls&p=&kind=` | 会话概览，按轮或按调用分页；按轮时 `kind=all\|user\|task\|compact\|injected\|other` 按来源筛选 |
+| `/s/<sid>/t/<n>?p=` | 单轮的全部调用，每页 40 条（一轮几百次调用也不会撑破单页上限） |
+| `/s/<sid>/c/<seq>?state=&p=` | 单次调用的上下文块清单；`state=all\|hit\|miss\|part` |
+| `/s/<sid>/b/<idx>?part=&q=&ref=` | 块全文分片；`raw=1` 纯文本，`q=` 高亮命中并列出命中片 |
+| `/s/<sid>/o/<seq>?seg=&part=` | 该次调用的输出（思考 / 回答）分片 |
+| `/api` | API 文档页 |
+
+![全局统计](demo-stats.png)
+
+*全局统计：成本三段拆分（缓存 / 未命中 / 输出）、按工具的未命中 token 归因、会话热力图与最贵调用排行；同一套平台切换，`?src=dsh` 时只算 DSH 的会话。*
+
+`src=` 取 `workbuddy` / `codex` / `zcode` / `dsh` / `antigravity`，省略即全部；本机没有该平台会话时页面上的对应项置灰。
+
+`<sid>` 必须匹配 `[0-9A-Za-z_-]+` 且存在于会话索引，防目录穿越；所有输出统一 `html.escape`。
+
+## JSON API
+
+统一信封 `{"ok":true,"data":...,"meta":{...}}`；出错是 `{"ok":false,"error":"..."}` 加 4xx/5xx。
+分页统一 `offset` / `limit`，`meta` 给 `total` / `offset` / `limit`，有下一页时给 `next` 完整 URL。
+
+> **给数据分析程序 / Notebook / BI 取数**：完整的字段字典、时间戳量纲、pandas 示例与
+> 扩展性说明见 **[API.md](API.md)**。本节只做人可读的接口速查。
+
+| 端点 | 说明 |
+| --- | --- |
+| `GET /api/health` | 状态、`pid`、`rss_mb`、`uptime_s`、`version`、`update.state`、会话数、缓存数、`write_files=false`、同机监视器 `monitor=up\|down\|disabled` |
+| `GET /api/sessions` | 全部会话摘要（含 `hit` / `miss` / `rate`） |
+| `GET /api/stats` | 跨会话全量聚合 |
+| `GET /api/analytics/calls?from=&to=&model=&ws=&tool=&sid=&fields=&refresh=&offset=&limit=` | 跨会话扁平调用宽表（18 列，含 `is_sub` / `root`；`sid` 精筛、`refresh=1` 强制重扫并给出数据新鲜度；字段与量纲见 `docs/API.md`） |
+| `GET /api/s/<sid>` | 会话统计 + 每轮摘要 + 冷启动调用号 |
+| `GET /api/s/<sid>/calls?offset=&limit=&turn=` | 调用列表（不含正文） |
+| `GET /api/s/<sid>/calls/<seq>` | 单次调用：usage、缓存边界、块总数、输出段索引 |
+| `GET /api/s/<sid>/calls/<seq>/context?offset=&limit=&state=` | 块清单（不含正文，可按状态筛选） |
+| `GET /api/s/<sid>/blocks/<idx>?offset=&limit=&full=1` | 块全文，Range 语义（`limit` 按字符）；`full=1` 一次取完 |
+| `GET /api/s/<sid>/blocks/<idx>/users` | 哪些调用带上了这个块 |
+| `GET /api/s/<sid>/outputs/<seq>?seg=&offset=&limit=` | 输出全文，分段 + 分片 |
+| `GET /api/s/<sid>/turns/<n>` | 某一轮的全部调用 |
+| `GET /api/search?q=&sid=&scope=&limit=` | 全文搜索，返回命中位置、片段与跳转链接（块结果带 `part`） |
+| `GET /api/find?q=&sid=&offset=&limit=` | 按块聚合检索：命中块、块内命中数、命中分片与直跳链接 |
+| `GET /api/s/<sid>/blocks/<idx>/find?q=&offset=&limit=` | 单块内全部命中位置与所在分片（分页） |
+| `GET /api/tools?sid=&view=&tool=&offset=&limit=` | 工具 usage 聚合 / Shell 程序频次；带 `tool` 时下钻到该工具的全部调用 |
+| `GET /api/s/<sid>/trend?g=&offset=&limit=` | 逐调用上下文演化：按类型组成、字数、命中率、积分与相邻 delta；每行带 `compact` |
+| `GET /api/s/<sid>/compact` | 压缩事件：真实 `pin`/`hit`/`credit` 与修正前后可见字数对照、`consistent` 计数 |
+| `POST /shutdown` | 停止服务，供 `start.sh stop` 调用；校验 Host / Origin / Sec-Fetch-Site |
+
+```bash
+curl -s "http://127.0.0.1:8765/api/analytics/calls?limit=3" | python3 -m json.tool
+curl -s "http://127.0.0.1:8765/api/analytics/calls?sid=<sid>&refresh=1&limit=500" | python3 -m json.tool
+curl -s "http://127.0.0.1:8765/api/sessions" | python3 -m json.tool
+curl -s "http://127.0.0.1:8765/api/s/<sid>/calls?limit=5"
+curl -s "http://127.0.0.1:8765/api/s/<sid>/blocks/42?offset=0&limit=1000"
+curl -s "http://127.0.0.1:8765/api/search?q=缓存冷启动"
+curl -s "http://127.0.0.1:8765/api/find?q=缓存冷启动&limit=5"
+curl -s "http://127.0.0.1:8765/api/s/<sid>/blocks/42/find?q=缓存"
+curl -s "http://127.0.0.1:8765/api/s/<sid>/compact"
+```
+
+`/health`（纯文本 `ok`）、`HEAD`、404 / 500 都按 HTTP 语义处理；响应带
+`Cache-Control: no-store`，源文件改了刷新即可看到新数据，不会拿到陈旧页。
+
+## 配置
+
+| 参数 | 环境变量 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `--port` | `TRACE_PORT` | `8765` | 监听端口，启动器同样支持 |
+| `--host` | — | `127.0.0.1` | 绑定非本机地址时**必须**同时给 `--token`，否则拒绝启动 |
+| `--token` | `TRACE_TOKEN` | 空 | 访问令牌；非空时所有请求都要带 `?token=` 或 `Authorization: Bearer` |
+| `--idle-timeout` | `TRACE_IDLE_TIMEOUT` | `36000`（10 小时） | 无页面访问多少秒后自动停止；`0` 表示不自动停止 |
+| `--no-update-check` | `TRACE_NO_UPDATE_CHECK=1` | 关 | 永久禁用更新检查；页眉开关只对本次进程生效 |
+| `--cache` | — | `0`（自适应） | LRU 保留几个已解析会话；0 = `max(32, 会话数 + 8)`，上限 256 |
+| `--warm` | — | 关 | 启动时预解析全部会话（约 3–7 s，换更快的首次搜索） |
+| 不开浏览器 | `TRACE_NO_BROWSER=1` | — | 无头 / 自动化场景 |
+| 数据目录 | `WORKBUDDY_HOME` | `~/.workbuddy` | Windows 启动器也支持 `-WorkBuddyHome` |
+| 用量监视地址 | `TRACE_MONITOR_URL` | `http://127.0.0.1:8791/` | 同机监视器的地址；置空则关闭互链探测（不再尝试连接） |
+
+Windows 的 `start.ps1` 对应参数是 `-Port` / `-NoBrowser` / `-Token`（别名 `-ShutdownToken`）/
+`-WorkBuddyHome`，动作支持 `start | stop | restart | status`。
+
+单页渲染上限在 `trace_server.py` 顶部：
+
+| 常量 | 值 | 含义 |
+| --- | --- | --- |
+| `PAGE_TURNS` / `PAGE_CALLS` / `PAGE_BLOCKS` | 20 / 40 / 40 | 各列表每页条数 |
+| `PAGE_SESSIONS` | 32 | 首页会话列表每页条数（多平台接入后单页基数变大，40 条会贴到 96 KB 硬闸） |
+| `PART_CHARS` | 12 000 | 全文每片字数 |
+| `SEARCH_MAX` / `API_MAX_LIMIT` | 80 / 500 | 搜索与 API 单次返回上限 |
+| `FIND_MAX_BLOCKS` | 40 | 块检索结果每页块数 |
+| `FIND_MAX_HITS` / `FIND_MAX_PARTS` | 500 / 60 | 单块最多记录多少处命中 / 导航最多列多少片 |
+| `FIND_CACHE_MAX` / `FIND_CACHE_TTL` | 8 / 60 s | 检索结果缓存条数与有效期 |
+| `HL_MAX` | 200 | 单片最多高亮多少处（守住单页体积） |

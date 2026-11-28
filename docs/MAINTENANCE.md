@@ -1,0 +1,54 @@
+# 维护
+
+仓库内容、路由声明与自检。发版流程见 [RELEASE.md](RELEASE.md)。
+
+## 仓库内容
+
+| 文件 | 作用 |
+| --- | --- |
+| `trace_server.py` | 完整模式：数据层 + 计算层 + HTML 渲染 + JSON API + HTTP 服务；运行期零写盘 |
+| `gen_trace.py` | 解析原语 + 静态模式生成器；`build(path, full=True)` 供服务复用 |
+| `start.sh` / `install-desktop.sh` / `token-trace.desktop` | Linux 一键启动、启动器安装与模板 |
+| `windows/` | Windows 版 `start.cmd` / `start.ps1` / `install-shortcut.ps1`，可选签名入口 `sign-release.ps1` |
+| `scripts/` | 发行构建（`build_win_bat.py`、`build_deb.sh`、`build_deb.py`、`release.sh`、`VERSION`）、回归自检（`selftest.py`）、独立压缩校验（`verify_compact.py`）、演示数据生成（`make_demo.py`，虚构排查会话）、图标生成（`make_icon.py`）、校验清单（`make_checksums.py`） |
+| `assets/` | `TokenTrace.ico`（内嵌进单 bat、供快捷方式用）与 `token-trace.png`（Linux hicolor 图标） |
+| `docs/` | `API.md`（程序接入指南：字段字典、量纲、pandas 示例与扩展性评估）；`architecture.svg` / `architecture.mmd` 架构图与图源；`demo.png`（会话索引）、`demo-session.png`（会话概览）与 `demo-stats.png`（全局统计）界面截图，均由 `scripts/make_demo.py` 的虚构数据渲染 |
+| `REVIEW_CHANGES.md` | 安全与跨平台改造的分阶段变更记录 |
+| `.gitignore` | 排除含会话原文的静态页与运行时产物 |
+| `trace/` | 静态模式产物（不入库），随时可由 `gen_trace.py` 重建 |
+
+**刻意不入库**：`trace/*.html`（约 45 MB，内嵌会话原文、工作区绝对路径与工具输出全文，
+隐私密度最高）、`__pycache__/`、`*.pyc` / `*.log` / `*.bak*`、临时单页输出，
+以及 `patch_cli.sh`（本机系统补丁，与工具无关）。代码里的本机绝对路径都已去掉，
+文档只保留聚合统计，不含会话 id。
+
+仓库地址：<https://github.com/The-garden-of-sinner/token-trace>（分支 `main`）。
+
+
+## 路由声明与自检
+
+`trace_server.py` 里的 `ROUTE_SPEC` 是 **37 条**（19 HTML + 18 JSON）路由 / 端点的单一事实源。
+每条声明带 `pattern`（HTML 正则）、`view`（处理函数）、`route`（文档路径）、
+`doc`（说明）与 `sample`（自检样例）；`HTML_ROUTES` 分发表和 `/api` 文档页的两张表
+都从它生成。新增端点只需加一行，不会再出现「页面能开但文档没写」或反过来。
+
+```bash
+python3 -B scripts/selftest.py                    # 312 项检查
+TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
+```
+
+自检脚本起临时服务（默认 8899）后依次核对：声明无重复且与分发逐条一致、
+全部 view 可调用、19 个 HTML 路由的状态码 / 单页 ≤ 96 KB / 严格零脚本
+（`<script>`、内联事件、`javascript:`、外链资源与 `<link>` 全为 0）/ 页脚体积与
+实际响应一致、18 个 API 的 `{ok:true}` 信封、`/api` 文档覆盖全部声明、
+**压缩感知专项**（方向一致、旧块仍可打开、区间外返回 `None`、
+真实 `pin` 不受影响、未压缩会话 `vf` 全 0）、7 个分页路由 `p=999` 不出现空表、
+首页放大索引 33 / 132 / 400 会话均 ≤ 96 KB、空库首页样式完整、
+缓存容量自适应、命中块折叠后块行不丢、
+运行期零写盘与 `write_files=false`。结束自动 `POST /shutdown` 退出，
+有失败返回 1。分页统一走 `clamp_p()`，与 `pager()` 同步夹取页码。
+
+实测本机一次跑完 **312 项全绿**，19 条 HTML 路由全部 200、零脚本，最大单页 64.1 KB（`/search?q=token`，96 KB 硬闸内）。
+其中「真实累计输入 token」一项改为在主进程独立累加 `rawUsage` 原值后与 `build()` 结果比对：
+早期版本拿服务子进程与主进程的两次解析互比，遇到会话文件正在写入时会偶发误报，
+现在既不受数据漂移影响，也真正验证了「压缩修正没有改动真实账单」。

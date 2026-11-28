@@ -1625,19 +1625,30 @@ def main():
         finally:
             _shutil.rmtree(_aghome, ignore_errors=True)
 
-        print("== 同源校验：远程部署（--host 0.0.0.0 + 令牌） ==")
+        print("== 文档与代码一致性 ==")
+        ddir = os.path.join(ROOT, "docs")
         rd = open(os.path.join(ROOT, "README.md"), encoding="utf-8").read()
-        check("PAGE_SESSIONS=%d" % T.PAGE_SESSIONS in rd
-              and "`PAGE_SESSIONS` | %d" % T.PAGE_SESSIONS in rd,
-              "README 首页分页常量与代码一致（PAGE_SESSIONS=%d）" % T.PAGE_SESSIONS)
-        check("%d 列，含" % len(T.ANALYTICS_FIELDS) in rd and "四个源" not in rd,
-              "README 宽表列数与数据源表述与代码一致（%d 列 / 五源）"
+        docs = rd + "".join(
+            open(os.path.join(ddir, fn), encoding="utf-8").read()
+            for fn in sorted(os.listdir(ddir)) if fn.endswith(".md"))
+        check("PAGE_SESSIONS=%d" % T.PAGE_SESSIONS in docs
+              and "`PAGE_SESSIONS` | %d" % T.PAGE_SESSIONS in docs,
+              "文档里的首页分页常量与代码一致（PAGE_SESSIONS=%d）" % T.PAGE_SESSIONS)
+        check("%d 列，含" % len(T.ANALYTICS_FIELDS) in docs and "四个源" not in docs,
+              "文档里的宽表列数与数据源表述与代码一致（%d 列 / 五源）"
               % len(T.ANALYTICS_FIELDS))
+        check(len(rd.encode()) < 40 * 1024,
+              "README 保持入口页体量（< 40 KB，实际 %.1f KB）"
+              % (len(rd.encode()) / 1024.0))
+        missing = [m for m in re.findall(r"\]\((docs/[\w./-]+\.md)\)", rd)
+                   if not os.path.exists(os.path.join(ROOT, m))]
+        check(not missing, "README 指向的文档都存在（%s）" % (missing or "无缺失"))
         svg = open(os.path.join(ROOT, "docs", "architecture.svg"),
                    encoding="utf-8").read()
         check("Antigravity" in svg and "四个只读数据源" not in svg,
               "架构图包含 Antigravity（五源）")
 
+        print("== 同源校验：远程部署（--host 0.0.0.0 + 令牌） ==")
         class _Srv(object):
             server_address = ("0.0.0.0", PORT)
 

@@ -1,0 +1,95 @@
+# 架构与实现
+
+四层职责与「刻意不做」的边界，以及各层的实现要点。改代码前先看这一篇。
+
+## 架构一览
+
+![Token 轨迹 · 架构图](architecture.svg)
+
+| 层 | 职责 | 刻意不做 |
+| --- | --- | --- |
+| 数据源 | `sources/` 下每平台一个模块：WorkBuddy（`projects/**/*.jsonl` + `workbuddy.db`）、Codex（`~/.codex/sessions/**/rollout-*.jsonl[.zst]`）、ZCode（`~/.zcode/cli/db/db.sqlite` + model-io 补充源）、DeepSeek Harness（`~/.dsh/sessions/**/session.v4.jsonl.zstd` 事件流）、Antigravity（`~/.gemini/antigravity/conversations/*.db` 的 protobuf 遥测），全部只读；`bridge.py` 把五个源归一成同一套 `ctx[]` / `calls[]` | 不写回、不复制一份数据、不建中间库 |
+| 数据层 | `build(path, full=True)` 重建块序列；`Store` 按会话数自适应常驻 + 前缀和派生索引 | 不建倒排索引、不落盘 |
+| 计算层 | `call_state` / `call_outline` / `block_users` / `search` / `trend_rows` 等，O(1) 或二分 | 不把整段上下文展开到页面 |
+| 渲染 / API 层 | 每请求只产出一屏 HTML 或一条 `{ok, data, meta}` JSON；CSS 按页注入 | 不一次性注入大 JSON、不截断全文 |
+
+外部源统一走 `sources/bridge.py`：会话 id 带平台前缀（`codex-` / `zcode-` / `dsh-` / `antigravity-`），伪路径 `<src>://<sid>` 在 `build()` 入口分发，下游的统计、检索、路由不需要知道原始数据是 JSONL、SQLite、zstd 事件流还是 protobuf。
+
+## 实现要点
+
+四层都在 `trace_server.py` 一个文件里；`gen_trace.py` 只提供解析原语（`build`、
+`scan_all`、`brief`、`cmd_html`、`seg_user`），两个模式共用同一套口径。
+
+架构图的源文件是 `docs/architecture.mmd`，改完导出 `docs/architecture.svg`（README 引用的是 SVG）。
+
+**数据层：一次解析，全文常驻。** `Store.sessions()` 常驻会话索引（60 秒或
+`/?refresh=1` 失效），从 `workbuddy.db` 补 `cwd` / 标题，从 jsonl 补统计与按模型拆分的输入
+token（按 `providerData.model` 分组，展示名取全库得票最多的写法）。索引按**文件**做增量缓存：
+每个 jsonl 以 `(mtime_ns, size)` 为签名，未变动的会话直接复用上次摘要，只重读正在追加的那个文件；
+全库签名未变时返回同一个索引列表对象，`rank_rows` / `rank_sorted` 等下游缓存继续命中。
+实测 35 个会话全量 2.5 s，数据未变时刷新 7.7 ms、单文件变更 15 ms。db 不可读时只影响标题 / 工作区的兜底，
+模型环与所有 token 统计照常可用。
+`Store.get(sid)` 第一次访问某会话时调 `build(path, full=True)`，最大会话解析 0.69 s；
+`_derive()` 一次算好 `pref[]` 累积字数前缀和、`ctxns[]` 每次调用前的块数、
+`by_turn` 归属、冷启动断点与全量 KPI。**不建倒排索引、不落盘、不改源文件。**
+服务启动后另起后台线程预热全部会话，`/stats`、`/rank` 这类全量页首访不必再等冷启动。
+
+**计算层。**
+
+| 函数 | 做的事 | 复杂度 |
+| --- | --- | --- |
+| `call_state(d, seq, i)` | 第 seq 次调用里第 i 块是命中 / 未命中 / 跨边界 | **O(1)**，用前缀和比边界，不展开上下文 |
+| `call_outline(d, seq)` | 本次带上几块 / 多少字 / 命中比例 / 边界落在第几块 | 边界用 `bisect` 定位 |
+| `block_users(d, idx)` | 哪些调用带上了这个块 | `bisect_right(ctxns, idx)` |
+| `block_use_counts(d)` | 一次算出**每个块**被多少调用携带（区间差分 + 前缀和） | **O(B + C)**，替代逐块两次二分 `O(B log C)`；本机 3906 块实测 3.6 ms vs 43 ms |
+| `global_stats()` | 跨会话聚合、最贵调用、最贵块 / 最大块、冷启动断点、单价 | 内存遍历一次 |
+| `search()` | 940 万字原文里找关键词，返回片段与跳转链接 | `re.compile(escape(q), I)` 直接扫原文，不复制小写副本 |
+
+**前端：列表页只放引用。** 浏览器只做三件事：显示 HTML、点链接、原生
+`<details>` 折叠。没有虚拟滚动库、没有一次性注入的大 JSON、没有前端模板。
+**正文不进列表页**：调用详情页只列块的「序号 / 状态 / 类型 / 标题 /
+字数 / 命令摘要」，点进去才由 `/b/<idx>` 单独返回一片正文。同一个 58 万字的大块
+无论被 800 次调用带上，列表页都只出现一行引用，全文放在自己那一页分 49 片。
+
+**前端视觉：服务端算好的 CSS / SVG。** 图形全是服务端算好的 CSS / SVG 属性字符串，
+没有图表库、没有 canvas、没有 `<script>`，也不新增一次全库遍历：
+
+| 手法 | 落点 | 开销 |
+| --- | --- | --- |
+| 设计令牌 + 深浅色 | `CSS` 的 `:root` 与末尾 `prefers-color-scheme` media；主色 `--accent` 为低饱和墨青，文字链接用 `--link` / `--link-h` 并有全局 `a` 兜底；分类色 `--p0..--p4` 同时供行内 style、SVG 与渐变 | 基础 CSS 每页固定 +1.4 KB；行内颜色不再写死，深浅色各切一次 |
+| 连续数字带与概览面板 | `kpi()` 先用 `kpi_cols()` 按项数选列（6/7/4…），再用 `kpi_weights()` 按每格「文字宽度估算」输出 `--kcols` 的 `fr` 表：CJK 记 1em、西文 0.56em，同一列的多个单元格取最宽值，加固定底盘并按 2.6 倍封顶。grid + 1px 间隙露出底色当分隔线，数值 `white-space:nowrap`；首页 `CSS_INDEX` 的 `.hero` 再把 KPI 与三张图合成一块面板、细竖线分栏 | 列数固定后每行填满，列宽随内容伸缩（28 项实测 1 : 1.9），窄屏 3 列 / 2 列自动降级；纯服务端算宽度，无脚本 |
+| 工作区递归卡片 | 第三列的「父目录 → 工作区」树收进原生 `<details class="wsfold">`，收起时是**三行树状摘要**（`N 个 parent 目录` / `├─ M 个工作区` / `│ └─ K 个会话`，逐层右移、连接符等宽对齐）+ 分隔线下的**按 parent 目录 · 会话分布色带**（每段一个 parent，段宽 = 该目录会话数，色深按排名连续递减，与月历共用单色连续明度语言；`[data-tip]` 给目录名与绝对数），展开才铺开完整树（父目录最多 8 个、每个最多 4 个子项，其余折叠计数） | 零 JS；三块分别是「按平台环 / 按时间月历 / 按目录色带」三种切分，右列不再靠截断目录名的残缺文字凑高度；三列主内容由 `.ovbody` 吃掉剩余高度垂直居中，图例行数 / 平台数变了也能自适应 |
+| 构成环 | `compose_bar()` 用 `stroke-dasharray` 画 5 段，配明细行与 ≈ 口径标注 | 5 个 `<circle>` |
+| 渐变色带柱 | `gradient_segments()` 只输出 5 个累计百分比 `--s0..--s4`，渐变本体写在 `.trend a i` 一条规则里 | 40 根柱从约 200 个 DOM 降到 40 个，趋势页反而更小 |
+| 热力图 / 块地图 / 走势线 | `activity_heatmap()` 复用已缓存的会话索引；`block_treemap()` 只在 `/map` 页排序一次块列表；`visible_series()` 直接读 `_derive()` 的前缀和 | 不新增索引、不缓存大对象 |
+| 按需 CSS | `page(need=...)` 显式声明 + body 里 `class="viz"` / `hm` / `map` / `chart` 探测，二者取并集；首页固定声明 `need=("index",)` | 检索 / 全文页不带图表 CSS；空库首页也不会丢 `.hero` / `.toolbar` |
+| 首页分页 | `v_index()` 先排序再按 `PAGE_SESSIONS=32` 切片，`clamp_p` + `pager` 保留 `sort` / `ws` 参数 | 单页体积与会话总数无关（400 会话仍 46.8 KB） |
+| 缓存容量 | `Store(0)` 自适应 `cap = max(32, 会话数 + 8)`，上限 256；索引刷新时同步 | 避免 cap < 会话数 导致的全库重解析（33 会话 / cap 32 时 /stats 约 5 s → 40 ms） |
+| 过渡 | `@view-transition{navigation:auto}` 跨文档淡入（root 只做 opacity，整页快照不做位移）、`.kpi` 单独 `view-transition-name` 做数字区 morph、`@keyframes` 入场覆盖数字带 / 工具条 / 检索区 / 分段控件 / 入口卡 / 会话分组 / 图表卡，按 40–140 ms 错峰、`::details-content` 展开高度渐变；构成环各段按起始角度错峰生长、折线用 `clip-path` 从左往右揭开（不用 dash，`non-scaling-stroke` 下 dash 会按屏幕像素切段）、渐变色带柱 `scaleY` 拉起；交互过渡用 `--ease: cubic-bezier(.22,.68,.24,1)`，入场用 `--ease-in: cubic-bezier(.4,0,.2,1)`（整段可见，前倾曲线会把 0.5s 看成 100ms 硬切），淡出 200ms / 淡入 460ms / 入场 520ms / 展开 480ms；动画用 `backwards` 填充，结束即释放合成层 | 纯 CSS，服务端零开销；比旧版少 20+ 个同时活动的动画，兆芯集显实测首页 28 → 42 fps、p50 33.3 → 16.7 ms；`prefers-reduced-motion` 与打印一并关闭 |
+| 返回上一层 | `back_link()` 从面包屑倒数第二项**往前找第一个带链接的层级**（不带 `ref` 的块全文页中间一级无链接，会回退到会话概览），输出固定胶囊 + 页脚文字链接 | 一处推导覆盖全部视图，每页多一个 `<a>` |
+| 命中块折叠 | `cache_hit_span()` 用前缀和 + `bisect` 求命中前缀 `[lo, hi]`，`hit_fold_html()` 输出原生 `<details>`；折叠态为紧凑胶囊、展开态铺全宽，箭头旋转 + 高度渐变 | O(log B) / 次，不逐块遍历 |
+| 轮来源标签 | `gen_trace.user_kind()` 按 `isCompacted` / `isSummary` / `<cb_summary`、`<task-notification` / `<task-id>`、`isMeta`、`startsNewUserRequest` / `<user_query` 依次判定；`user_disp()` 给非真人输入一句可读摘要，`q` 原文保留供全文检索；`turn_chip()` 输出标签，`v_session` 按 `?kind=` 筛选 | 复用解析时已在手的字段，零额外遍历、零新增索引 |
+| 静态模式同步 | `gen_trace.render()` 的每轮概要同样显示类别标签与可读摘要 | 离线兜底口径一致 |
+| 子代理标注 | `scan_all()` 在同一次逐行遍历里记 `isSubAgent` / `agent` / `rootRequestId` / 首条时间戳 / `Agent` 调用的时间与 `conversationRequestId`（`agent_reqs`）；`subagent_relations()` 先用 `rootRequestId` 精确匹配，匹配不到再退回 5 秒时间窗，会话列表按结果打「子代理」/「N 个子代理」标签 | 零额外全库遍历；精确匹配 O(子代理数)，只有未命中的才走时间窗；无子代理时无标签，页面不多一块高度 |
+| 首页全库画像 | `index_overview(ss, focus)` 按视图分发：`focus` 为空（全部）走 `_platform_charts()` 输出平台拼接环 + 月历热力图，非空走 `_model_charts()` 输出模型环 + 同款月历（平台色）；`_workspace_cell()` / `_donut_cell()` / `_overview_shell()` 复用外壳。只聚合 `STORE.sessions()` 的 `src / models / model / days / mtime / ws / pin`。平台环对 <1.2% 的段做弧宽保底后等比归一，图例仍给真实占比；模型环按占比 ≥1% 筛选主模型、其余并入「其他 N 个模型」。热力图走 `_by_day()` → `_cal_window()`（近 `CAL_MONTHS=3` 个自然月）→ `_cal_block()`：每月 7 列 × 6 行方格、`opacity=0.10+0.90*√(v/窗口峰值)` 做**连续**色阶，补位与未来日期只占位不显示、无记录才留 `--track` 实底；全部视图格子涂全天合计，`[data-tip]` 气泡给日期与各平台输入 token | 零额外全库遍历、零新增索引、不依赖 `workbuddy.db`；旧索引无 `days` 时回退 `mtime` 兜底；悬停零 JS |
+| 同机互链 | `monitor_url()` 用 `http.client` 直连 loopback 的 `/api/ping`（不走 `http_proxy`、150 ms 超时），成功与失败都按 `MONITOR_TTL` 缓存；`monitor_link()` 只在探测通过时输出 `<a target="_blank" rel="noopener">` | 每 15 s 最多一次本地连接；不通时输出 0 字节，页面不留死链 |
+| 版本与更新提示 | `_read_version()` 依次取 `TRACE_VERSION`（单文件 bat 注入）→ 程序目录 `VERSION`（deb 装到 `/usr/share/token-trace/VERSION`）→ `scripts/VERSION`（源码运行）→ `dev`；`UPDATE["auto"]` 默认 `False`，`check_update()` 只在开关打开后由 daemon 线程查一次 GitHub `releases/latest`（5 s 超时），结果只写模块级 `UPDATE` 字典；`update_newer()` 按数字元组比较，`update_banner()` 只读缓存渲染；页眉顶行 `update_tools()` 画开关 + 当前版本 + 检查更新按钮 + 结果浮窗，开关关闭态经 `#upd-confirm` 的 `:target` 弹确认层（`.upd-scrim` 独立遮罩层可点空白关闭，`blur(4px)` 轻模糊 + `.upd-card` 圆角卡片一次 `updRise` 上浮，标题/说明/按钮三级分层；`prefers-reduced-motion` 下停动画）；`/update-toggle?on=0\|1` 切 `UPDATE["auto"]`（关闭时清结果、开启时后台查一次）后 303 跳回同源 Referer，`/check` 查完同样 303 回来源页带 `#upd-result`，由 `#upd-result` 浮窗渲染已是最新 / 有可用更新 / 失败 / 禁用四种结果，不再出独立结果页；胶囊内只分两区一线（一道 `.upd-sep` 分开自动开关与版本区），外壳上下 padding 3px / 圆角 9px + 莫兰迪灰绿底（`--upd-bg` / `--upd-bd`，明暗双主题，与纯白主背景拉开），压窄整条高度，版本区是灰底细边框药丸 `.upd-ver`（`--track` 灰底 + `--upd-bd` 细边框、hover 填实色）+ `.upd-cur`「当前版本 `<code>vX</code>`」说明（版本号同走灰底 + 细边框的 markdown 行内代码风格：等宽字 + `--track` 底 + `--upd-bd` 描边 + 2px 小圆角 + 紧凑 padding，复用全局 `code` 样式并局部覆盖）；页脚去掉重复目录导航，`version_link()` 输出 `.foot-brand` 品牌签名（项目名等宽加粗 + 版本徽章，左边框与说明文字隔离）+ © 署名双链接（`ZHIHU_URL` / `GITHUB_URL`） | 零 JS、零新增依赖；页面永不等待网络；新安装默认不联网，`--no-update-check` / `TRACE_NO_UPDATE_CHECK=1` 强制禁用且开关置灰；任何失败静默 |
+| 统一检索 | `search_box()` 用 `radio + label` 分段开关（无 `id`、无脚本、同页可复用），固定 form action，`v_search()` 按 `mode` 分流到 `v_find()` | 零 JS、零新增路由；分页仍直连 `/find` |
+| 按需 CSS（续） | `CSS_FOLD` / `CSS_NAV` / `CSS_INDEX` 分别按 `hitfold` / `navgrid` / `ovgrid` 注入 | 只有用到的页面才带对应图表样式 |
+| 降级 | 渐变色标不被老浏览器识别时回落纯色轨道（柱高与链接不变）；`prefers-reduced-motion` 关动效；数据不足显示统一空态 | 信息不丢，静态预览仍可读 |
+
+静态模式（`gen_trace.py`）保留自己那套内联样式，继续作为浅色离线兜底，
+与完整模式的视觉增强互不影响。
+
+**跨平台要点。** 两个核心 Python 文件只依赖标准库：
+
+- 数据目录由 `data_dir()` 统一解析，优先级 `WORKBUDDY_HOME` > `~/.workbuddy` >
+  （仅 Windows）`APPDATA` / `LOCALAPPDATA`；
+- sqlite 只读连接用 `Path.as_uri()` 生成 `file:///C:/...?mode=ro`，
+  避开 Windows 路径里的反斜杠与盘符；
+- `/api/health` 的 `rss_mb` 在 Windows 上走 `ctypes` 调 `GetProcessMemoryInfo`，Linux 仍读 `/proc`；
+- 会话扫描用 `Path.rglob("*.jsonl")`，不依赖路径分隔符，也能覆盖多层目录；
+- 启动器用 `python.exe -WindowStyle Hidden`，不用 `pythonw.exe`
+  （后者 `sys.stdout` 为 `None`，会让 `print()` 崩）；
+- `PYTHONUTF8=1` 避免 Windows 控制台中文乱码，两个 `.ps1` 以 UTF-8 BOM 保存，
+  供 PowerShell 5.1 正确读取。

@@ -1,0 +1,121 @@
+# 发行与版本
+
+## 发行产物
+
+Release 里附两个开箱即用的包和一份校验清单，**都不需要 clone 仓库**：
+下载入口见「一键安装（推荐）」。
+
+| 产物 | 平台 | 用法 |
+| --- | --- | --- |
+| `token-trace_<版本>_all.deb` | Debian / Ubuntu / 麒麟等 | `sudo dpkg -i ...`，应用菜单或终端 `token-trace` |
+| `TokenTrace.bat` | Windows | 双击，单文件自包含；`shortcut` 建带图标的快捷方式 |
+| `SHA256SUMS` | 全平台 | `sha256sum -c SHA256SUMS` 核对附件完整性 |
+
+### Linux：deb 包
+
+```bash
+sudo dpkg -i token-trace_<版本>_all.deb
+token-trace                  # 起服务 + 开浏览器
+token-trace stop             # 停止
+token-trace status           # 查看状态
+TRACE_PORT=9000 token-trace  # 换端口
+```
+
+装到 `/usr/share/token-trace/`（3 个顶层 `.py` + `sources/`、`core/` 两个包 + `docs/` + README + LICENSE）、`/usr/bin/token-trace`
+和 `/usr/share/applications/token-trace.desktop`。依赖只有 `python3 (>= 3.8)` ——
+探活与关停都走 Python 标准库，不依赖 `curl`；没有 `xdg-open` 时只打印 URL，不会失败。
+只读 `~/.workbuddy`，不写系统数据目录。
+
+### Windows：单文件 bat
+
+`TokenTrace.bat` 是**自包含**的：12 个运行期模块（3 个顶层 `.py` + `core/` 2 个 +
+`sources/` 7 个）与 `assets/TokenTrace.ico` 经 zlib + base64 压缩后内嵌在文件尾部。双击时脚本自动寻找
+Python 3.8+（`py -3` → PATH → 常见安装目录 → WorkBuddy 内置运行时），把一段纯 ASCII
+loader 释放到 `%LOCALAPPDATA%\TokenTrace\launcher.py`，由它在内存里注册 `gen_trace`
+并启动服务，等就绪后打开浏览器。
+
+- **不需要** clone 仓库、同目录放 `.py`、`pip install` 或管理员权限；
+- 正常启动只写 `launcher.py`（纯 ASCII），两个真实源码始终在内存里，避开中文 Windows
+  控制台的编码问题；图标只在 `shortcut` 子命令时释放为同目录 `TokenTrace.ico`。
+  bat 本身纯 ASCII + CRLF、无 BOM，不写死任何路径；
+- 重复双击只开浏览器，不会多起进程；启动横幅带版本号；
+- 子命令：`stop` / `status` / `shortcut`（建带图标的桌面与开始菜单快捷方式）/
+  `version` / `help`；`TRACE_PORT=9000` 换端口，
+  `TRACE_PYTHON=C:\path\to\python.exe` 指定解释器；
+- 图标源是 `scripts/make_icon.py`（Pillow 生成 16–256 七档 ico），
+  Linux 侧同一份设计装进 hicolor 主题；`windows/install-shortcut.ps1` 也优先用它；
+- **bat 不能内嵌图标或做 Authenticode 签名**：批处理是纯文本，不是 PE 文件
+  （Windows 的图标与签名都针对 PE）。图标通过快捷方式实现，完整性由 Release 的
+  `SHA256SUMS` 保证；`windows/sign-release.ps1` 是给维护者用自有证书签 `.ps1`
+  的可选入口，仓库不附带任何证书。详见 [LIMITS.md](LIMITS.md)；
+- **Windows 真机只在 2026-11-07 试过一轮，覆盖面仍有限**，见 [LIMITS.md](LIMITS.md) 第 8 条。
+
+### 从源码重建
+
+```bash
+python3 scripts/make_icon.py         # -> assets/TokenTrace.ico / token-trace.png
+python3 scripts/build_win_bat.py     # -> dist/TokenTrace.bat（自动内嵌图标）
+./scripts/build_deb.sh               # -> dist/token-trace_<VERSION>_all.deb（需 dpkg-deb）
+python3 scripts/build_deb.py         # 无 dpkg-deb 时（如 Windows）的等价构建，纯标准库
+python3 scripts/make_checksums.py    # -> dist/SHA256SUMS
+./scripts/release.sh                 # tag 已推到远端后，建 Release 并上传三者
+```
+
+版本号统一放在 `scripts/VERSION`；`dist/` 与 `.build/` 不入库。
+`build_deb.py` 直接读取 `build_deb.sh` 的 heredoc 作为唯一内容来源，再用标准库写出
+ar + `control.tar.gz` + `data.tar.gz` 容器，因此与 `dpkg-deb` 产物同构、不会两处维护漂移；
+它只用于「本机没有 `dpkg-deb`」的场景，Linux 发版仍以 `build_deb.sh` 为准。
+tar 成员与 gzip 容器头的 `mtime` 都固定为 0（`GzipFile(..., mtime=0)`），同输入两次
+构建字节一致，可用 `sha256sum` 复核。校验：`dpkg-deb -c dist/token-trace_<VERSION>_all.deb`。
+
+
+## 版本与更新
+
+当前版本 **v2.1.6**（未发布；最新 Release 为 v2.1.5。版本号写在 `scripts/VERSION`，去掉 `-exp` 后 GitHub Release 会进入 `/releases/latest`）：
+
+- **v2.1.6（2026-11-29）文档重构**：README 从 100 KB / 1212 行收敛为入口页，功能、架构、数据口径、实测、限制、发行分别拆到 `docs/FEATURES.md` / `ARCHITECTURE.md` / `DATA.md` / `BENCHMARKS.md` / `LIMITS.md` / `RELEASE.md` / `MAINTENANCE.md`，并删去讲文档自身与设计动机的段落；`docs/API.md` 修版本号与端点计数、变更记录改为按日期升序。代码与 JSON 契约不变；自检 310 → 312 项（文档一致性与链接存在性）
+- **v2.1.5（2026-11-29）远程部署修复与文档对齐**：`--host 0.0.0.0 --token` 下 `/shutdown` 与 `/download` 原先因同源校验把 Host 钉死 loopback 而恒 403（与 `main()` 允许的远程启动形态互斥），现改为 Host 非 loopback 时以合法令牌为准：跨站 Origin 仍拒、无令牌仍拒，DNS rebinding 不受影响；`--no-update-check` 的 help 与“默认不查”对齐。README 修六处漂移：宽表 16 → **18 列**、`PAGE_SESSIONS` 40 → **32**、deb “两个 `.py`” → 3 个顶层 py + `sources/` + `core/`、bat “两个文件” → 12 个运行期模块、四源 → **五源**并补 `AG_HOME`、`src=` 补 `antigravity`、Windows 真机验证陈述统一；配置表补 `--idle-timeout` / `--no-update-check`；`docs/architecture.mmd` / `.svg` 补 Antigravity 数据源。自检 302 → **310 项**（新增文档一致性与同源校验用例）
+- **v2.1.4（2026-11-28）DSH 工具字段修复**：真实 DSH 的工具参数在 `data.arguments`、工具返回在 `data.message.content[].text`，旧代码只读 `data.input` / `data.content`，导致 563 个工具参数块与 563 个工具返回块全部是空 `{}`；`callId` 藏在 `message.toolCallId` / `message.source.callId`，旧代码读不到只能退到 `last_tool` 猜工具名。三处改为真实字段优先、旧简化写法兼容；调用切分与轮次口径不变。自检 **302 项全过**
+- **v2.1.3（2026-11-27）Antigravity 新版数据源**：适配 v2.35.1 起把调用写到 `brain/<sid>/transcript_full.jsonl` 的变化，恢复 11/26–27 的调用与热力图；修复 `gen_metadata.idx` 被误当 step 索引导致整段会话挤到同一天的问题；transcript 完整覆盖时优先使用，老会话回退 gen，空模型名按调用序号补齐；缓存键纳入 WAL 与 transcript 签名。自检 **300 项全过**
+- **v2.1.3 价目表补齐**：新增 Gemini 4 Neon、Claude Sonnet 5.5（含点号别名）、hy4-flash；hy4-flash 原先被 hy4 前缀匹配成 12 倍价，已修正；无独立公开价的 Antigravity 路由后缀标 `approx`
+- **v2.1.2（2026-11-23）**：三张演示配图按当前界面重拍（首页月历、会话概览、成本三段拆分与工具未命中归因的全局统计），价目表补入 GPT-6.2 / Gemini 3.8 Flash / Kimi K3.1 Pro / Hy3 等新模型并标清引导价与无官方按量价的口径；修 Windows 自检的安装指引断言与单文件 `status` 子命令的超时参数。自检 **295 项全过**
+- **页眉与更新交互**：版本区顺序改为「当前版本 → 检查更新」，去掉外链箭头；检查结果不再单独出页，改为原页 `:target` 浮窗（有可用更新 / 已是最新 / 失败 / 已禁用四态），有新版本时按钮显示「有可用更新 vX」；检查回跳跳过首页「会话解析中」启动层；更新胶囊上下收紧；首页平台环图例按输入 token 降序，与单平台按模型环对齐。自检 **265 项全过**
+- **DSH 适配器修复**：按 `session-<id>` 父目录定位会话，点开单个会话不再解压全库；助手回复写入调用 `out`，输出全文与 `scope=outputs` 搜索可用；`tool/result` 块标签带工具名；日期统一走 `core.text.day_key()`；子代理补 `root` / `agent_reqs`，首页可自动折叠挂载；`_PARSED` 缓存加 4096 上限清理
+- **版本比较修正**：`_ver_key()` 固定补齐四位主版本并加正式版权重位，预发布版现在能识别同名正式版更新；版本号收敛为标准三段式 `2.1.0`
+- **平台筛选文案**：`/search?src=` 概览改用友好平台名（如 `Codex`、`DeepSeek Harness`），会话数仍按该平台实际参与扫描的结果计
+- **deb 打包修正**：`build_deb.sh` 补打 `core/` 包，修复安装后启动即 `ModuleNotFoundError: core` 的问题
+- **演示与自检收尾**：合成数据补齐模型名写法变体、压缩点 token 骤降与跨自然日会话；越界检索词改为从样例正文动态提取；演示模式隔离全部外部源数据目录，避免真实会话混入
+- **时间戳口径统一**：`core.text._ms` 支持 ISO8601 字符串（Codex rollout 用），`sources/codex.py` 删除局部实现改为复用公共函数
+- **接口文档补全**：`docs/API.md` 补齐 `src` / `cost` 字段与 `?src=` 参数说明，字段数由 16 更正为 18
+
+v1.4.0 及更早的变更（Antigravity 接入、月历热力图、环图闭合弦修复、DSH 与跨平台解压等）见 Releases。
+
+每个版本的完整变更（修复细节、自检项数、产物校验值）都在 GitHub Releases，按 tag 倒序排列：
+
+**→ [github.com/The-garden-of-sinner/token-trace/releases](https://github.com/The-garden-of-sinner/token-trace/releases)**
+
+**页内更新入口**：页眉最右上角（面包屑行右侧）是「自动检查更新」开关与版本区（当前版本 +「检查更新」），
+与标题行右侧的平台切换分在两行，不再挤在一起。**新安装默认关闭**，手动开启后本次进程才查；开关开启时
+点一下即关，关闭时点一下弹确认层，写明「约几 KB 流量、不上传任何本地数据」，确认后才开启
+（纯 CSS `:target` 显隐，取消链接 `href="#"` 即收起，全程零脚本）。点击「检查更新」在本页
+主动比对版本，查完 303 回原页弹结果浮窗；有新版本时按钮变成「有可用更新 vX」，浮窗里给 Releases 入口。
+当前版本同时显示在页眉胶囊里，页脚写的是 `token-trace vX`，后面跟 © 署名「大晋帝国之谶」与知乎 / GitHub 两个主页链接。
+开启后查到新版（5 秒超时）就在页面顶部出一条窄提示，直达对应 Release 页。零写盘，不记住上次
+选择，每次启动都回到默认关闭。
+
+- **可选下载并校验，但不自动安装**：浮窗里的「下载到本地」会把对应 `.deb` / `.bat` 与 `SHA256SUMS`
+  下到 `~/Downloads/token-trace-updates/`，逐字节比对 SHA256 后才落盘，然后只给出安装命令
+  （Linux `sudo dpkg -i …`，Windows 关闭服务后替换 `.bat`）。不执行 root 安装、不覆盖运行中的文件，
+  避免把更新做成一条远程代码执行路径。下载目录可用 `TRACE_DOWNLOAD_DIR` 改。
+- **访问不了 GitHub 时可用镜像**：启动时设 `TRACE_MIRROR=https://ghfast.top`（或任意兼容
+  `前缀/https://github.com/...` 的加速服务），检查与下载都会走该前缀；浮窗失败提示里也会给出这条命令。
+  镜像由第三方提供，只影响下载来源，SHA256 校验仍然照做。
+- **唯一的自动外联**：启动/手动检查只请求 `api.github.com` 的 `releases/latest`，不带任何本地数据，结果只写内存
+  （不落盘、不缓存到磁盘、不参与页面渲染）。只有用户点「下载到本地」才会额外请求 GitHub 资产与 `SHA256SUMS`。
+  失败静默，页面上不出现任何错误提示。
+- **可整条关掉**：`--no-update-check` 或环境变量 `TRACE_NO_UPDATE_CHECK=1`。
+- **版本号只有一个来源**：`scripts/VERSION`。deb 把它装到 `/usr/share/token-trace/VERSION`，
+  单文件 bat 用 `set TRACE_VERSION=%VER%` 传入，源码运行直接读仓库里的那份；都没有时回落
+  `dev`，开发快照不参与新旧比较（既不提示更新，也不会被当成「比线上新」）。
+
+发版流程见上一节「从源码重建」。
