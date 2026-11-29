@@ -1,6 +1,6 @@
 # 维护
 
-仓库内容、路由声明与自检。发版流程见 [RELEASE.md](RELEASE.md)。
+仓库内容、路由声明与自检。
 
 ## 仓库内容
 
@@ -30,7 +30,7 @@
 `trace_server.py` 里的 `ROUTE_SPEC` 是 **37 条**（19 HTML + 18 JSON）路由 / 端点的单一事实源。
 每条声明带 `pattern`（HTML 正则）、`view`（处理函数）、`route`（文档路径）、
 `doc`（说明）与 `sample`（自检样例）；`HTML_ROUTES` 分发表和 `/api` 文档页的两张表
-都从它生成。新增端点只需加一行，不会再出现「页面能开但文档没写」或反过来。
+都从它生成。新增端点只改这一处，分发与文档表同步生成。
 
 ```bash
 python3 -B scripts/selftest.py                    # 312 项检查

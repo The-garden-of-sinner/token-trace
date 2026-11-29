@@ -1,6 +1,6 @@
 # 使用指南
 
-页面导航、配置参数与 JSON API 速查。字段字典见 [API.md](API.md)。
+页面导航、配置参数与 JSON API 速查。
 
 ## 页面导航
 
@@ -42,15 +42,14 @@
 统一信封 `{"ok":true,"data":...,"meta":{...}}`；出错是 `{"ok":false,"error":"..."}` 加 4xx/5xx。
 分页统一 `offset` / `limit`，`meta` 给 `total` / `offset` / `limit`，有下一页时给 `next` 完整 URL。
 
-> **给数据分析程序 / Notebook / BI 取数**：完整的字段字典、时间戳量纲、pandas 示例与
-> 扩展性说明见 **[API.md](API.md)**。本节只做人可读的接口速查。
+> 字段字典、时间戳量纲、pandas 示例与扩展性评估见 **[API.md](API.md)**。
 
 | 端点 | 说明 |
 | --- | --- |
 | `GET /api/health` | 状态、`pid`、`rss_mb`、`uptime_s`、`version`、`update.state`、会话数、缓存数、`write_files=false`、同机监视器 `monitor=up\|down\|disabled` |
 | `GET /api/sessions` | 全部会话摘要（含 `hit` / `miss` / `rate`） |
 | `GET /api/stats` | 跨会话全量聚合 |
-| `GET /api/analytics/calls?from=&to=&model=&ws=&tool=&sid=&fields=&refresh=&offset=&limit=` | 跨会话扁平调用宽表（18 列，含 `is_sub` / `root`；`sid` 精筛、`refresh=1` 强制重扫并给出数据新鲜度；字段与量纲见 `docs/API.md`） |
+| `GET /api/analytics/calls?from=&to=&model=&ws=&tool=&sid=&fields=&refresh=&offset=&limit=` | 跨会话扁平调用宽表（18 列，含 `is_sub` / `root`；`sid` 精筛、`refresh=1` 强制重扫并给出数据新鲜度；字段与量纲见 [API.md](API.md)） |
 | `GET /api/s/<sid>` | 会话统计 + 每轮摘要 + 冷启动调用号 |
 | `GET /api/s/<sid>/calls?offset=&limit=&turn=` | 调用列表（不含正文） |
 | `GET /api/s/<sid>/calls/<seq>` | 单次调用：usage、缓存边界、块总数、输出段索引 |
@@ -111,4 +110,4 @@ Windows 的 `start.ps1` 对应参数是 `-Port` / `-NoBrowser` / `-Token`（别�
 | `FIND_MAX_BLOCKS` | 40 | 块检索结果每页块数 |
 | `FIND_MAX_HITS` / `FIND_MAX_PARTS` | 500 / 60 | 单块最多记录多少处命中 / 导航最多列多少片 |
 | `FIND_CACHE_MAX` / `FIND_CACHE_TTL` | 8 / 60 s | 检索结果缓存条数与有效期 |
-| `HL_MAX` | 200 | 单片最多高亮多少处（守住单页体积） |
+| `HL_MAX` | 200 | 单片最多高亮多少处（控制单页体积） |

@@ -23,7 +23,6 @@
 - **概览图表**：平台输入 token 环、近三个月月历热力图、上下文五类构成与净变化、块面积地图
 - **取数**：18 个 JSON 端点，统一 `{ok, data, meta}`；跨会话宽表含 `credit` / `cost` / `is_sub`
 
-完整清单见 [docs/FEATURES.md](docs/FEATURES.md)。
 
 ### 支持的数据源
 
@@ -35,7 +34,7 @@
 | **DSH** | `~/.dsh/sessions/**/session.v4.jsonl.zstd` | 调用 / 消息块 / usage | 追加写的多帧 zstd；事件流只到消息粒度 |
 | **Antigravity** | `~/.gemini/antigravity/conversations/*.db`（+ `brain/<sid>/` 的 `transcript_full.jsonl`） | 调用 / token / 工具 | protobuf 遥测；新版本把调用写在 transcript，老会话回退 `gen_metadata` |
 
-五个路径都可以用环境变量覆盖（`WORKBUDDY_HOME` / `CODEX_HOME` / `ZCODE_HOME` / `DSH_HOME` / `AG_HOME`），数据全程**只读**。某个平台没装或没有会话时，首页与统计页的那一项会**置灰不可点**并给出原因，不会点进去看到一页空白；单个源解析失败只跳过该源。逐平台的字段映射与已知坑见 [docs/DATA.md](docs/DATA.md)。
+五个路径都可以用环境变量覆盖（`WORKBUDDY_HOME` / `CODEX_HOME` / `ZCODE_HOME` / `DSH_HOME` / `AG_HOME`），数据全程**只读**。未安装或无会话的平台在首页与统计页置灰不可点；单个源解析失败只跳过该源。
 
 ### 两种模式
 
@@ -54,21 +53,21 @@
 
 浏览器端只保留 HTML 与 CSS：没有 `<script>`、没有第三方依赖、没有构建步骤，运行期不写盘。
 
-| 硬约束 | 做法 | 换来了什么 |
+| 硬约束 | 做法 | 效果 |
 | --- | --- | --- |
 | **0 个 `<script>`** | 服务端渲染完整一屏；展开 / 折叠用原生 `<details>`，翻页与切换全是 `<a href>` | 禁用脚本、托管预览、`file://` 双击都能用；没有水合，没有首屏 JS 解析 |
 | **0 个第三方依赖** | 只用 Python 标准库；zstd 走 ctypes 调系统 libzstd，找不到再退命令行 | 不用 `pip install`、不用联网装包；deb 只声明 `python3 (>= 3.8)` |
-| **0 次构建** | 没有打包器、没有 node_modules、没有产物目录 | 改一行源码，刷新即生效；十年后还能直接跑 |
-| **运行期 0 字节写盘** | 源数据只读；启动前设 `sys.dont_write_bytecode`；不落缓存文件、不写日志 | 看一万次调用也不碰 SSD，源数据不会被工具改动 |
+| **0 次构建** | 没有打包器、没有 node_modules、没有产物目录 | 改一行源码，刷新即生效；没有需要升级的运行时依赖 |
+| **运行期 0 字节写盘** | 源数据只读；启动前设 `sys.dont_write_bytecode`；不落缓存文件、不写日志 | 不生成缓存或日志文件，源数据不会被工具改动 |
 | **每请求只返回一屏** | 正文不进列表；翻页、点块、看全文都是一次新请求 | 本机 92 个会话的首页 63.8 KB；同一份数据静态渲染要 1–4.6 MB |
 
-代价是每次点击都要一次完整请求，交互延迟取决于本机往返（热态 3–40 ms，见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)）。需要无刷新交互的 SPA 不适合；需要能 `curl`、能嵌入只读环境、能离线归档的场景才适用。
+每次点击都是一次完整请求，热态响应 3–40 ms（[实测](docs/BENCHMARKS.md)）。
 
 ### 架构
 
 ![Token 轨迹 · 架构图](docs/architecture.svg)
 
-分层职责与「刻意不做」的边界见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+五个源经 `sources/bridge.py` 归一为同一套 `ctx[]` / `calls[]`；`trace_server.py` 一个文件承载数据层、计算层与 HTML / JSON 输出，`gen_trace.py` 提供两种模式共用的解析原语。
 
 ## 2 安装与使用
 
@@ -127,7 +126,7 @@ sha256sum -c SHA256SUMS
 Get-FileHash .\TokenTrace.bat -Algorithm SHA256   # 与 SHA256SUMS 里的值比对
 ```
 
-没有 deb 或 bat 时可以直接跑源码（Python 3.8+）：`python3 trace_server.py`，参数见下方「命令行」。
+没有 deb 或 bat 时可以直接跑源码（Python 3.8+）：`python3 trace_server.py`。
 
 ### Linux：一键启动
 
@@ -140,10 +139,10 @@ TRACE_NO_BROWSER=1 ./start.sh  # 只起服务、不开浏览器（无头 / 自�
 
 双击桌面图标效果相同。克隆到新机器时先跑一次 `./install-desktop.sh`：它把
 `token-trace.desktop` 模板里的 `@EXEC@` 替换成当前目录的 `start.sh` 绝对路径，
-再装到桌面与 `~/.local/share/applications/`，不写死任何用户名或目录。
+再装到桌面与 `~/.local/share/applications/`。
 
 `start.sh` 用系统 `python3 -B`（`-B` 保持零写盘），实测冷启动 2.0 s、未预热常驻 23.5 MB；
-停止走 `POST /shutdown` 让服务自己退出，不依赖 `pkill` 找 PID。
+停止走 `POST /shutdown`，不用 `pkill` 找 PID。
 
 ### Windows：一键启动
 
@@ -171,8 +170,7 @@ python3 gen_trace.py path/to/x.jsonl -o out.html
 python3 gen_trace.py --all                    # 静态模式保留全部调用（正文仍截 3000 字）
 ```
 
-`Ctrl+C` 停止服务。`--all` 只取消「最多 150 次调用」的裁剪，正文截断由静态模式自身的
-`MAX_TEXT` 控制，所以它不等于完整模式。
+`Ctrl+C` 停止服务。`--all` 只取消 150 次调用上限，正文仍受 `MAX_TEXT` 截断，与完整模式不同。
 
 ## 3 文档
 
