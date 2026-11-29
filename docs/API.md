@@ -54,7 +54,7 @@ curl -s "http://127.0.0.1:8765/api/analytics/calls?limit=3" | python3 -m json.to
 | 方法 | 除 `POST /shutdown` 外全部只读 `GET` |
 | 编码 | UTF-8，`ensure_ascii=false` |
 | 并发 | `ThreadingHTTPServer`；重计算路径有锁，索引与会话全文有 LRU 缓存 |
-| 写盘 | 服务进程**零写盘**（只读源数据）；详见 §9 |
+| 写盘 | 服务进程**零写盘**（只读源数据）；更多细节参阅 §9 |
 
 ### 时间戳量纲（易错点）
 
@@ -215,7 +215,7 @@ by_model = df.groupby("model").agg(
 `users` 是携带过该块的调用数，`cost = est * users`，`carry_tokens` 是同一数值的
 自解释别名（`cost` 在这里是 token·次，**不是**元，别和顶层的 `cost` 混淆）。
 它排的是「重复携带的累计量」，不是账单；
-口径见 [LIMITS.md](LIMITS.md) 第 23 条。块级 `ts` / `e` 目前只供 HTML 展示，
+更多细节参阅 [LIMITS.md](LIMITS.md) 第 23 条。块级 `ts` / `e` 目前只供 HTML 展示，
 `.../calls/<seq>/context` 与 `.../blocks/<idx>` 的返回结构并未改变，
 分析程序不必为此改解析代码。`/rank` 是纯 HTML 页面，没有对应的 JSON 端点。
 

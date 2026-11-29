@@ -2,7 +2,7 @@
 
 ## 发行产物
 
-Release 里附两个开箱即用的包和一份校验清单，**都不需要 clone 仓库**：
+Release 里附两个开箱即用的包和一份校验清单，**都不需要 clone 仓库**。更多细节参阅 [README](../README.md) 的「一键安装」。
 
 | 产物 | 平台 | 用法 |
 | --- | --- | --- |
@@ -46,8 +46,8 @@ loader 释放到 `%LOCALAPPDATA%\TokenTrace\launcher.py`，由它在内存里注
 - **bat 不能内嵌图标或做 Authenticode 签名**：批处理是纯文本，不是 PE 文件
   （Windows 的图标与签名都针对 PE）。图标通过快捷方式实现，完整性由 Release 的
   `SHA256SUMS` 保证；`windows/sign-release.ps1` 是给维护者用自有证书签 `.ps1`
-  的可选入口，仓库不附带任何证书；
-- **Windows 真机只在 2026-11-07 试过一轮，覆盖面仍有限**。
+  的可选入口，仓库不附带任何证书；更多细节参阅 [LIMITS.md](LIMITS.md)。
+- **Windows 真机只在 2026-11-07 试过一轮，覆盖面仍有限**，更多细节参阅 [LIMITS.md](LIMITS.md) 第 8 条。
 
 ### 从源码重建
 
@@ -115,5 +115,5 @@ v1.4.0 及更早的变更（Antigravity 接入、月历热力图、环图闭合�
 - **可整条关掉**：`--no-update-check` 或环境变量 `TRACE_NO_UPDATE_CHECK=1`。
 - **版本号只有一个来源**：`scripts/VERSION`。deb 把它装到 `/usr/share/token-trace/VERSION`，
   单文件 bat 用 `set TRACE_VERSION=%VER%` 传入，源码运行直接读仓库里的那份；都没有时回落
-  `dev`，开发快照不参与新旧比较（既不提示更新，也不会被当成「比线上新」）。
+  `dev`，开发快照不参与新旧比较（既不提示更新，也不会被当成「比线上新」）。更多细节参阅上一节「从源码重建」。
 

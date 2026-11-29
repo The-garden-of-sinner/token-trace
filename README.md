@@ -23,6 +23,7 @@
 - **概览图表**：平台输入 token 环、近三个月月历热力图、上下文五类构成与净变化、块面积地图
 - **取数**：18 个 JSON 端点，统一 `{ok, data, meta}`；跨会话宽表含 `credit` / `cost` / `is_sub`
 
+更多细节参阅 [docs/FEATURES.md](docs/FEATURES.md)。
 
 ### 支持的数据源
 
@@ -34,7 +35,7 @@
 | **DSH** | `~/.dsh/sessions/**/session.v4.jsonl.zstd` | 调用 / 消息块 / usage | 追加写的多帧 zstd；事件流只到消息粒度 |
 | **Antigravity** | `~/.gemini/antigravity/conversations/*.db`（+ `brain/<sid>/` 的 `transcript_full.jsonl`） | 调用 / token / 工具 | protobuf 遥测；新版本把调用写在 transcript，老会话回退 `gen_metadata` |
 
-五个路径都可以用环境变量覆盖（`WORKBUDDY_HOME` / `CODEX_HOME` / `ZCODE_HOME` / `DSH_HOME` / `AG_HOME`），数据全程**只读**。未安装或无会话的平台在首页与统计页置灰不可点；单个源解析失败只跳过该源。
+五个路径都可以用环境变量覆盖（`WORKBUDDY_HOME` / `CODEX_HOME` / `ZCODE_HOME` / `DSH_HOME` / `AG_HOME`），数据全程**只读**。未安装或无会话的平台在首页与统计页置灰不可点；单个源解析失败只跳过该源。更多细节参阅 [docs/DATA.md](docs/DATA.md)。
 
 ### 两种模式
 
@@ -67,7 +68,7 @@
 
 ![Token 轨迹 · 架构图](docs/architecture.svg)
 
-五个源经 `sources/bridge.py` 归一为同一套 `ctx[]` / `calls[]`；`trace_server.py` 一个文件承载数据层、计算层与 HTML / JSON 输出，`gen_trace.py` 提供两种模式共用的解析原语。
+五个源经 `sources/bridge.py` 归一为同一套 `ctx[]` / `calls[]`；`trace_server.py` 一个文件承载数据层、计算层与 HTML / JSON 输出，`gen_trace.py` 提供两种模式共用的解析原语。更多细节参阅 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ## 2 安装与使用
 
@@ -126,7 +127,7 @@ sha256sum -c SHA256SUMS
 Get-FileHash .\TokenTrace.bat -Algorithm SHA256   # 与 SHA256SUMS 里的值比对
 ```
 
-没有 deb 或 bat 时可以直接跑源码（Python 3.8+）：`python3 trace_server.py`。
+没有 deb 或 bat 时可以直接跑源码（Python 3.8+）：`python3 trace_server.py`。更多细节参阅下方「命令行」。
 
 ### Linux：一键启动
 

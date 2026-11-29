@@ -1,6 +1,6 @@
 # 使用指南
 
-页面导航、配置参数与 JSON API 速查。
+页面导航、配置参数与 JSON API 速查。更多细节参阅 [API.md](API.md)。
 
 ## 页面导航
 
@@ -42,7 +42,7 @@
 统一信封 `{"ok":true,"data":...,"meta":{...}}`；出错是 `{"ok":false,"error":"..."}` 加 4xx/5xx。
 分页统一 `offset` / `limit`，`meta` 给 `total` / `offset` / `limit`，有下一页时给 `next` 完整 URL。
 
-> 字段字典、时间戳量纲、pandas 示例与扩展性评估见 **[API.md](API.md)**。
+> 更多细节参阅 **[API.md](API.md)**：字段字典、时间戳量纲、pandas 示例与扩展性评估。
 
 | 端点 | 说明 |
 | --- | --- |
