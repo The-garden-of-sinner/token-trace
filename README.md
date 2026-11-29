@@ -2,7 +2,7 @@
 
 把本机的 AI 编程会话还原成**逐次调用的 token 轨迹**：每一次调用花了多少积分或多少钱、带上了哪些上下文、缓存命中到哪里，都能逐条回溯到原文。
 
-支持 **WorkBuddy / Codex / ZCode / DeepSeek Harness / Antigravity** 五个数据源，两种模式（浏览器里的完整模式、可拷走的静态页）。**页面零 JavaScript、运行期零写盘、只依赖 Python 3.8+ 标准库** —— 不需要 `pip install`，不需要 node_modules，没有构建步骤。Linux 有 deb 包与桌面图标（银河麒麟 V10 SP1 / 兆芯集显实测），Windows 是单文件 `.bat`。
+支持 **WorkBuddy / Codex / ZCode / DeepSeek Harness / Antigravity** 五个数据源，两种模式（浏览器里的完整模式、可拷走的静态页）。**页面零 JavaScript、运行期零写盘，只依赖 Python 3.8+ 标准库。**Linux 有 deb 包与桌面图标（银河麒麟 V10 SP1 / 兆芯集显实测），Windows 是单文件 `.bat`。
 
 ![会话索引](docs/demo.png)
 
@@ -57,8 +57,8 @@
 | 硬约束 | 做法 | 效果 |
 | --- | --- | --- |
 | **0 个 `<script>`** | 服务端渲染完整一屏；展开 / 折叠用原生 `<details>`，翻页与切换全是 `<a href>` | 禁用脚本、托管预览、`file://` 双击都能用；没有水合，没有首屏 JS 解析 |
-| **0 个第三方依赖** | 只用 Python 标准库；zstd 走 ctypes 调系统 libzstd，找不到再退命令行 | 不用 `pip install`、不用联网装包；deb 只声明 `python3 (>= 3.8)` |
-| **0 次构建** | 没有打包器、没有 node_modules、没有产物目录 | 改一行源码，刷新即生效；没有需要升级的运行时依赖 |
+| **0 个第三方依赖** | 只用 Python 标准库；zstd 走 ctypes 调系统 libzstd，找不到再退命令行 | deb 只声明 `python3 (>= 3.8)` 依赖；运行时不下载包 |
+| **0 次构建** | 直接运行仓库里的源码 | 改一行源码，刷新即生效；没有需要升级的运行时依赖 |
 | **运行期 0 字节写盘** | 源数据只读；启动前设 `sys.dont_write_bytecode`；不落缓存文件、不写日志 | 不生成缓存或日志文件，源数据不会被工具改动 |
 | **每请求只返回一屏** | 正文不进列表；翻页、点块、看全文都是一次新请求 | 本机 92 个会话的首页 63.8 KB；同一份数据静态渲染要 1–4.6 MB |
 
@@ -81,12 +81,12 @@
 | 浏览器 | 任意；纯 HTML 页面，零脚本、无构建步骤 |
 | Windows：PowerShell 5.1+ | 系统自带，仅启动器用到；核心 Python 文件不依赖它 |
 
-运行期只读会话文件、不写盘；源码运行不需要安装，也不产生缓存目录。
+运行期只读会话文件、不写盘。源码运行直接执行脚本，不产生缓存目录。
 
 ### 一键安装
 
 从 [Releases 最新页](https://github.com/The-garden-of-sinner/token-trace/releases/latest)
-下载附件即可，**不用 clone 仓库、不用 pip install、不用构建**。
+下载附件安装即可。
 
 **Linux（Debian / Ubuntu / 银河麒麟 / 统信 UOS / Deepin）**
 
@@ -108,8 +108,7 @@ token-trace                     # 起服务并自动打开浏览器
 
 **Windows**
 
-下载 `TokenTrace.bat` 双击即可；单文件自包含，不需要同目录放任何 `.py`，
-也不需要管理员权限。或者一行命令下载并启动：
+下载 `TokenTrace.bat` 双击即可；单文件自包含，放在任意目录都能运行。也可一行命令下载并启动：
 
 ```powershell
 Invoke-WebRequest "https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/TokenTrace.bat" -OutFile TokenTrace.bat

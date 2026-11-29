@@ -2,7 +2,7 @@
 
 ## 发行产物
 
-Release 里附两个开箱即用的包和一份校验清单，**都不需要 clone 仓库**。更多细节参阅 [README](../README.md) 的「一键安装」。
+Release 提供两个安装包和一份校验清单。更多细节参阅 [README](../README.md) 的「一键安装」。
 
 | 产物 | 平台 | 用法 |
 | --- | --- | --- |
@@ -33,7 +33,7 @@ Python 3.8+（`py -3` → PATH → 常见安装目录 → WorkBuddy 内置运行
 loader 释放到 `%LOCALAPPDATA%\TokenTrace\launcher.py`，由它在内存里注册 `gen_trace`
 并启动服务，等就绪后打开浏览器。
 
-- **不需要** clone 仓库、同目录放 `.py`、`pip install` 或管理员权限；
+- 单文件放到任意目录均可运行，普通用户权限即可；
 - 正常启动只写 `launcher.py`（纯 ASCII），两个真实源码始终在内存里，避开中文 Windows
   控制台的编码问题；图标只在 `shortcut` 子命令时释放为同目录 `TokenTrace.ico`。
   bat 本身纯 ASCII + CRLF、无 BOM，不写死任何路径；
