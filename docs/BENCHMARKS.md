@@ -54,10 +54,9 @@
 
 ## 磁盘与内存
 
-**运行期零写盘。** 服务里没有 `open(...,'w')`、没有日志落盘、没有缓存文件、没有数据库写入；
-读源数据只有只读 `open()` 与 `sqlite3 mode=ro`，页面直接经 socket 返回。启动时在
-`import gen_trace` 之前设 `sys.dont_write_bytecode = True`，连 Python 默认会写的
-`__pycache__/*.pyc`（实测 141 KB）都不再产生。静态模式会写 `trace/`（约 45 MB），那是它的产物。
+**运行期零写盘。** 源数据只走只读 `open()` 与 `sqlite3 mode=ro`，页面经 socket 直接返回；
+写操作只发生在静态模式生成 `trace/`（约 45 MB）时。启动前设 `sys.dont_write_bytecode = True`，
+避免 Python 写出 `__pycache__/*.pyc`（实测 141 KB）。
 
 > RSS 是进程真正驻留在物理内存里的页，Linux 读 `/proc/<pid>/status` 的 `VmRSS`；
 > 不含 VSZ 里预留未驻留的部分。共享库按进程各算一份，Python 释放对象后分配器通常
