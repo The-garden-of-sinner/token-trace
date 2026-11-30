@@ -6,7 +6,7 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `trace_server.py` | 完整模式：数据层 + 计算层 + HTML 渲染 + JSON API + HTTP 服务；运行期零写盘 |
+| `trace_server.py` | 完整模式：数据层 + 计算层 + HTML 渲染 + JSON API + HTTP 服务。隐私开关写入独立设置文件 |
 | `gen_trace.py` | 解析原语 + 静态模式生成器；`build(path, full=True)` 供服务复用 |
 | `start.sh` / `install-desktop.sh` / `token-trace.desktop` | Linux 一键启动、启动器安装与模板 |
 | `windows/` | Windows 版 `start.cmd` / `start.ps1` / `install-shortcut.ps1`，可选签名入口 `sign-release.ps1` |
@@ -45,7 +45,7 @@ TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 真实 `pin` 不受影响、未压缩会话 `vf` 全 0）、7 个分页路由 `p=999` 不出现空表、
 首页放大索引 33 / 132 / 400 会话均 ≤ 96 KB、空库首页样式完整、
 缓存容量自适应、命中块折叠后块行不丢、
-运行期零写盘与 `write_files=false`。结束自动 `POST /shutdown` 退出，
+只读查询不写盘与 `write_files=false`。结束自动 `POST /shutdown` 退出，
 有失败返回 1。分页统一走 `clamp_p()`，与 `pager()` 同步夹取页码。
 
 实测本机一次跑完 **312 项全绿**，19 条 HTML 路由全部 200、零脚本，最大单页 64.1 KB（`/search?q=token`，96 KB 硬闸内）。

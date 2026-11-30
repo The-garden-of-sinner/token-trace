@@ -66,6 +66,15 @@
 | `GET /api/s/<sid>/compact` | 压缩事件：真实 `pin`/`hit`/`credit` 与修正前后可见字数对照、`consistent` 计数 |
 | `POST /shutdown` | 停止服务，供 `start.sh stop` 调用；校验 Host / Origin / Sec-Fetch-Site |
 
+### 隐私模式
+
+- 默认公开。在首页每个会话右侧点击「隐私模式」即可切换。一个会话的开关可以覆盖工作区默认值，再切回默认值时恢复继承。
+- 在分组标题右侧开启「工作区隐私模式」后，该组已有和后续的会话默认开启隐私模式。按首页显示的工作区分组识别。
+- 隐私会话保留在首页统计中，打开会话只显示汇总数字。调用、上下文、输出、会话内搜索等网页详情返回 404。跨会话网页搜索和排行也跳过隐私会话。
+- JSON API 的列表、搜索、聚合和宽表均排除隐私会话，直接按 ID 读取返回 404。
+- 开关通过本机同源网页操作，设置在重启后保留。Linux 默认存到 `${XDG_CONFIG_HOME:-$HOME/.config}/token-trace/session-privacy.json`，Windows 使用 `%LOCALAPPDATA%\TokenTrace\session-privacy.json`，也可用 `TRACE_PRIVACY_FILE` 指定文件。
+- 此设置作用于当前 token-trace 服务。客户端源日志、SQLite 和已生成的静态页仍遵循文件权限。对外部署反向代理时，在代理上屏蔽 `POST /session-privacy`，隐私开关继续通过本机地址管理。
+
 ```bash
 curl -s "http://127.0.0.1:8765/api/analytics/calls?limit=3" | python3 -m json.tool
 curl -s "http://127.0.0.1:8765/api/analytics/calls?sid=<sid>&refresh=1&limit=500" | python3 -m json.tool

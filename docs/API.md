@@ -16,7 +16,7 @@
 
 两者是同一份内存数据的两种导出（`df.to_html()` vs `df.to_json()`）
 - **JSON 不写盘**：每次请求现算 `json.dumps()` → 通过 socket 发出 → 用完回收。服务端
-  全程只读源 jsonl，不生成任何 JSON 文件，也不在内存里留一份「JSON 副本」
+  查询全程只读源数据，响应不落盘，也不在内存里留一份「JSON 副本」
 - 新增 API 不影响页面；改页面也不改 API 契约
 
 ---
@@ -43,6 +43,9 @@ curl -s "http://127.0.0.1:8765/api/analytics/calls?limit=3" | python3 -m json.to
 > 本机若设了 `HTTP_PROXY` / `HTTPS_PROXY`，`127.0.0.1` 的请求需绕过代理
 > （curl 加 `--noproxy '*'`；Python 用 `ProxyHandler({})`），否则可能拿到 502。
 
+首页启用隐私模式后，该会话从 API 列表、搜索、工具统计和聚合中排除，按 ID 请求返回
+HTTP 404。工作区默认规则覆盖该组的现有及后续会话，单个会话可以手动覆盖。 [隐私模式使用说明](USAGE.md#隐私模式)
+
 ---
 
 ## 3 统一约定
@@ -51,10 +54,10 @@ curl -s "http://127.0.0.1:8765/api/analytics/calls?limit=3" | python3 -m json.to
 | --- | --- |
 | 信封 | 成功 `{"ok":true,"data":...,"meta":{...}}`；失败 `{"ok":false,"error":"..."}` + 4xx/5xx |
 | 分页 | `offset` / `limit`；`meta` 给 `total`、`offset`、`limit`、`next`（相对 URL，已保留全部其它查询参数） |
-| 方法 | 除 `POST /shutdown` 外全部只读 `GET` |
+| 方法 | JSON 数据接口使用只读 `GET`。本机设置表单和停止服务使用 `POST` |
 | 编码 | UTF-8，`ensure_ascii=false` |
 | 并发 | `ThreadingHTTPServer`；重计算路径有锁，索引与会话全文有 LRU 缓存 |
-| 写盘 | 服务进程**零写盘**（只读源数据）；更多细节参阅 §9 |
+| 写盘 | API 读取只读源数据。保存隐私开关时写入独立的本机设置文件 |
 
 ### 时间戳量纲（易错点）
 
@@ -299,9 +302,9 @@ by_model = df.groupby("model").agg(
 **追加写入 + 读为主对 SSD 寿命的影响可以忽略。** 真正需要考虑的是下面这些工程约束，
 它们跟「磨损」无关。
 
-### 9.3 打破「运行期零写盘」契约
+### 9.3 查询缓存落盘的影响
 
-目前这是项目的显式承诺，落盘会连带改动：`/api/health` 的 `write_files` 自报字段、
+目前 API 查询不写盘。查询缓存落盘会连带改动 `/api/health` 的 `write_files` 自报字段、
 `selftest.py` 的「运行期零写盘」断言、README 口径，以及 Windows 单文件 bat
 「只把 launcher.py 和图标写进 `%LOCALAPPDATA%`、主程序从内存加载」的设计前提。
 这不是加几行代码，是一次需要明确决策的架构变更。

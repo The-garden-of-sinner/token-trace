@@ -2,7 +2,7 @@
 
 把本机的 AI 编程会话还原成**逐次调用的 token 轨迹**：每一次调用花了多少积分或多少钱、带上了哪些上下文、缓存命中到哪里，都能逐条回溯到原文。
 
-支持 **WorkBuddy / Codex / ZCode / DeepSeek Harness / Antigravity** 五个数据源，两种模式（浏览器里的完整模式、可拷走的静态页）。**页面零 JavaScript、运行期零写盘，只依赖 Python 3.8+ 标准库。**Linux 有 deb 包与桌面图标（银河麒麟 V10 SP1 / 兆芯集显实测），Windows 是单文件 `.bat`。
+支持 **WorkBuddy / Codex / ZCode / DeepSeek Harness / Antigravity** 五个数据源，两种模式（浏览器里的完整模式、可拷走的静态页）。**页面零 JavaScript，读取会话只依赖 Python 3.8+ 标准库。**Linux 有 deb 包与桌面图标（银河麒麟 V10 SP1 / 兆芯集显实测），Windows 是单文件 `.bat`。
 
 ![会话索引](docs/demo.png)
 
@@ -22,6 +22,7 @@
 - **检索与聚合**：全库全文搜索、块检索、按工具与 shell 程序的聚合下钻、逐块 / 逐调用排行
 - **概览图表**：平台输入 token 环、近三个月月历热力图、上下文五类构成与净变化、块面积地图
 - **取数**：18 个 JSON 端点，统一 `{ok, data, meta}`；跨会话宽表含 `credit` / `cost` / `is_sub`
+- **隐私模式**：在首页为会话或工作区开启。隐私会话在网页仅显示统计，详情和 JSON API 均屏蔽。[使用说明](docs/USAGE.md#隐私模式)
 
 更多细节参阅 [docs/FEATURES.md](docs/FEATURES.md)。
 
@@ -57,7 +58,7 @@
 | **0 个 `<script>`** | 服务端渲染完整一屏；展开 / 折叠用原生 `<details>`，翻页与切换全是 `<a href>` | 禁用脚本、托管预览、`file://` 双击都能用；没有水合，没有首屏 JS 解析 |
 | **0 个第三方依赖** | 只用 Python 标准库；zstd 走 ctypes 调系统 libzstd，找不到再退命令行 | deb 只声明 `python3 (>= 3.8)` 依赖；运行时不下载包 |
 | **0 次构建** | 直接运行仓库里的源码 | 改一行源码，刷新即生效；没有需要升级的运行时依赖 |
-| **运行期 0 字节写盘** | 源数据只读；启动前设 `sys.dont_write_bytecode`；不落缓存文件、不写日志 | 不生成缓存或日志文件，源数据不会被工具改动 |
+| **读取不写盘** | 源数据只读，查询和渲染不落缓存 | 修改隐私开关时保存本机设置 |
 | **每请求只返回一屏** | 正文不进列表；翻页、点块、看全文都是一次新请求 | 本机 92 个会话的首页 63.8 KB |
 
 每次点击都是一次完整请求，热态响应 3–40 ms（[实测](docs/BENCHMARKS.md)）。
@@ -136,7 +137,7 @@ TRACE_NO_BROWSER=1 ./start.sh  # 只起服务、不开浏览器（无头 / 自�
 `token-trace.desktop` 模板里的 `@EXEC@` 替换成当前目录的 `start.sh` 绝对路径，
 再装到桌面与 `~/.local/share/applications/`。
 
-`start.sh` 用系统 `python3 -B`（`-B` 保持零写盘），实测冷启动 2.0 s、未预热常驻 23.5 MB；
+`start.sh` 用系统 `python3 -B`（`-B` 禁用字节码缓存），实测冷启动 2.0 s、未预热常驻 23.5 MB；
 停止走 `POST /shutdown`，不用 `pkill` 找 PID。
 
 ### Windows：一键启动

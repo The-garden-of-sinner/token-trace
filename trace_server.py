@@ -23,16 +23,19 @@ import json
 import os
 import re
 import sys
+import tempfile
 import threading
 import time
 import traceback
 from collections import Counter, OrderedDict
+from contextvars import ContextVar
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 import urllib.request
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 # 主脚本 import gen_trace 时 Python 默认会写 __pycache__/*.pyc。
-# 服务承诺「运行期零写盘」，在 import 之前就关掉字节码落盘（代价仅几毫秒重编译）。
+# 读取和渲染不写盘，在 import 之前就关掉字节码落盘（代价仅几毫秒重编译）。
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gen_trace as G  # noqa: E402  复用 build / scan_all / brief / cmd_html
@@ -494,6 +497,57 @@ def cut(s, n):
 
 # ---------------------------------------------------------------- 数据层
 
+PUBLIC_VIEW = ContextVar("public_view", default=None)
+
+
+def privacy_path():
+    configured = os.environ.get("TRACE_PRIVACY_FILE")
+    if configured:
+        return Path(configured).expanduser()
+    local = os.environ.get("LOCALAPPDATA") if os.name == "nt" else None
+    if local:
+        return Path(local) / "TokenTrace" / "session-privacy.json"
+    config_home = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+    return Path(config_home) / "token-trace" / "session-privacy.json"
+
+
+class PrivacyRules:
+    def __init__(self, workspaces=(), sessions=None):
+        self.workspaces = frozenset(workspaces)
+        self.sessions = sessions or {}
+
+    def enabled(self, summary):
+        return self.sessions.get(summary["id"], summary["ws"] in self.workspaces)
+
+    @classmethod
+    def load(cls, path):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return cls()
+        if not isinstance(data, dict):
+            raise ValueError("隐私设置格式错误")
+        workspaces, sessions = data.get("workspaces"), data.get("sessions")
+        if (not isinstance(workspaces, list) or any(not isinstance(ws, str) for ws in workspaces)
+                or not isinstance(sessions, dict)
+                or any(type(enabled) is not bool for enabled in sessions.values())):
+            raise ValueError("隐私设置格式错误")
+        return cls(workspaces, sessions)
+
+    def save(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, temporary = tempfile.mkstemp(dir=path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump({"workspaces": sorted(self.workspaces), "sessions": self.sessions},
+                          handle, ensure_ascii=False, indent=2)
+                handle.write("\n")
+            os.replace(temporary, path)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+
+
 class Store(object):
     """会话索引 + 按需解析 + LRU 缓存。
 
@@ -507,16 +561,22 @@ class Store(object):
     可用 --cache 显式指定一个更大或更小的值。
     """
 
-    def __init__(self, cap=CACHE_SESSIONS):
+    def __init__(self, cap=CACHE_SESSIONS, settings_path=None):
         self.auto = not cap or cap <= 0
         self.cap = CACHE_MIN if self.auto else cap
         self.lock = threading.RLock()
         self._index = None
         self._index_at = 0.0
+        self._public_index = None
+        self._public_base = None
+        self._public_rules = None
+        self._public_by_id = {}
         self._cache = OrderedDict()
         self._loading = {}          # sid -> Event，防止并发首访重复解析
+        self.settings_path = settings_path
+        self.privacy = PrivacyRules.load(settings_path) if settings_path else PrivacyRules()
 
-    def sessions(self, refresh=False):
+    def sessions(self, refresh=False, *, all_sessions=False):
         with self.lock:
             if refresh or self._index is None or time.time() - self._index_at > 60:
                 # refresh=True 强制重建列表对象（即使数据未变），让下游缓存确定性
@@ -532,11 +592,50 @@ class Store(object):
             if self.auto:
                 # 索引刷新后同步容量：让「全部会话」能同时驻留，避免抖动。
                 self.cap = max(CACHE_MIN, min(len(self._index) + 8, CACHE_MAX))
+            scope = PUBLIC_VIEW.get()
+            if not all_sessions and scope is not None:
+                rules = scope["rules"]
+                if self._public_base is not self._index or self._public_rules is not rules:
+                    hidden = {s["id"] for s in self._index if rules.enabled(s)}
+                    self._public_index = self._index.without(hidden) if hidden else self._index
+                    self._public_by_id = {s["id"]: s for s in self._public_index}
+                    self._public_base, self._public_rules = self._index, rules
+                return self._public_index
             return self._index
+
+    def set_privacy(self, target, key, enabled):
+        with self.lock:
+            workspaces = set(self.privacy.workspaces)
+            sessions = dict(self.privacy.sessions)
+            if target == "session":
+                summary = self.by_id(key)
+                if enabled == (summary["ws"] in workspaces):
+                    sessions.pop(key, None)
+                else:
+                    sessions[key] = enabled
+            else:
+                if not any(s["ws"] == key for s in self.sessions()):
+                    raise KeyError(key)
+                if enabled:
+                    workspaces.add(key)
+                else:
+                    workspaces.discard(key)
+            if workspaces == self.privacy.workspaces and sessions == self.privacy.sessions:
+                return
+            rules = PrivacyRules(workspaces, sessions)
+            rules.save(self.settings_path)
+            self.privacy = rules
+            for s in self._index:
+                if rules.enabled(s):
+                    self._cache.pop(s["id"], None)
 
     def by_id(self, sid):
         if not SID_RE.match(sid or ""):
             raise KeyError("bad session id")
+        if PUBLIC_VIEW.get() is not None:
+            with self.lock:
+                self.sessions()
+                return self._public_by_id[sid]
         for s in self.sessions():
             if s["id"] == sid:
                 return s
@@ -549,6 +648,8 @@ class Store(object):
                 try:
                     s_cur = self.by_id(sid)
                 except KeyError:
+                    if PUBLIC_VIEW.get() is not None:
+                        raise
                     s_cur = None
                 cur_mtime = s_cur.get("mtime") if s_cur else None
                 cur_calls = s_cur.get("raw_calls", s_cur.get("calls")) if s_cur else None
@@ -556,6 +657,8 @@ class Store(object):
                     self._cache.pop(sid, None)
                 else:
                     self._cache.move_to_end(sid)
+                    if s_cur is not None and d["s"] is not s_cur:
+                        return dict(d, s=s_cur)
                     return d
             ev = self._loading.get(sid)
             owner = ev is None
@@ -564,9 +667,6 @@ class Store(object):
                 self._loading[sid] = ev
         if not owner:
             ev.wait()
-            with self.lock:
-                if sid in self._cache:
-                    return self._cache[sid]
             return self.get(sid)      # 缓存已被淘汰或解析失败，重新走一遍
         try:
             s = self.by_id(sid)
@@ -577,9 +677,10 @@ class Store(object):
             d["_calls"] = s.get("raw_calls", s.get("calls"))
             d["parse_ms"] = int((time.time() - t0) * 1000)
             with self.lock:
-                self._cache[sid] = d
-                while len(self._cache) > self.cap:
-                    self._cache.popitem(last=False)
+                if not self.privacy.enabled(s):
+                    self._cache[sid] = d
+                    while len(self._cache) > self.cap:
+                        self._cache.popitem(last=False)
             return d
         finally:
             with self.lock:
@@ -767,6 +868,20 @@ def block_use_counts(d):
 _MODEL_MAP = {"key": None, "val": {}}
 
 
+def session_model_map(sessions):
+    m = {}
+    for s in sessions:
+        for name in (s.get("models") or {}):
+            k = G.canon_model(name)
+            if k:
+                m[k] = name
+        if s.get("model"):
+            k = G.canon_model(s["model"])
+            if k and k not in m:
+                m[k] = s["model"]
+    return m
+
+
 def model_display_map():
     """全库统一的「归一键 -> 展示名」，让调用级 API 与会话索引口径一致。
 
@@ -775,21 +890,16 @@ def model_display_map():
     出现三种大小写）。若 API 直接吐原始值，分析程序按 model 分组就会重新
     裂成多份。索引刷新会生成新的 list，故用 (id, len) 作缓存键自动失效。
     """
+    scope = PUBLIC_VIEW.get()
+    if scope is not None:
+        if "models" not in scope:
+            scope["models"] = session_model_map(STORE.sessions())
+        return scope["models"]
     ss = STORE.sessions()
     key = (id(ss), len(ss))
     if _MODEL_MAP["key"] != key:
-        m = {}
-        for s in ss:
-            for name in (s.get("models") or {}):
-                k = G.canon_model(name)
-                if k:
-                    m[k] = name
-            if s.get("model"):
-                k = G.canon_model(s["model"])
-                if k and k not in m:
-                    m[k] = s["model"]
         _MODEL_MAP["key"] = key
-        _MODEL_MAP["val"] = m
+        _MODEL_MAP["val"] = session_model_map(ss)
     return _MODEL_MAP["val"]
 
 
@@ -810,6 +920,12 @@ def display_model(name):
     """
     if not name or name == "?":
         return ""
+    scope = PUBLIC_VIEW.get()
+    if scope is not None:
+        cache = scope["display"]
+        if name not in cache:
+            cache[name] = model_display_map().get(G.canon_model(name), name)
+        return cache[name]
     ent = _DISP_CACHE["val"].get(name)
     gen = _MODEL_MAP["key"]
     if ent is not None and ent[0] is gen:
@@ -1105,7 +1221,7 @@ def block_hits(text, term):
     return pos, sorted(parts)
 
 
-FIND_CACHE = OrderedDict()   # (term, sid) -> (ts, (rows, warn, sessions, ms))
+FIND_CACHE = OrderedDict()   # (term, sid, src) -> (ts, index, result)
 
 
 def find_blocks(term, sid=None, refresh=False, src=None):
@@ -1122,9 +1238,10 @@ def find_blocks(term, sid=None, refresh=False, src=None):
     key = (term, sid or "", src or "")
     now = time.time()
     with CALC_LOCK:
+        base = STORE.sessions()
         if not refresh and key in FIND_CACHE:
-            ts, cached = FIND_CACHE[key]
-            if now - ts < FIND_CACHE_TTL:
+            ts, index, cached = FIND_CACHE[key]
+            if index is base and now - ts < FIND_CACHE_TTL:
                 FIND_CACHE.move_to_end(key)
                 return cached
             del FIND_CACHE[key]
@@ -1134,9 +1251,9 @@ def find_blocks(term, sid=None, refresh=False, src=None):
         if sid:
             targets = [STORE.by_id(sid)]
         elif src:
-            targets = [s for s in STORE.sessions() if (s.get("src") or "workbuddy") == src]
+            targets = [s for s in base if (s.get("src") or "workbuddy") == src]
         else:
-            targets = STORE.sessions()
+            targets = base
         for s in targets:
             d = STORE.get(s["id"])
             for i, b in enumerate(d["ctx"]):
@@ -1164,7 +1281,7 @@ def find_blocks(term, sid=None, refresh=False, src=None):
         warn = ("部分块命中超过 %d 处，只记录前 %d 处位置" % (FIND_MAX_HITS, FIND_MAX_HITS)
                 if any(r["capped"] for r in rows) else "")
         result = (rows, warn, len(targets), int((time.time() - t0) * 1000))
-        FIND_CACHE[key] = (now, result)
+        FIND_CACHE[key] = (now, base, result)
         FIND_CACHE.move_to_end(key)
         while len(FIND_CACHE) > FIND_CACHE_MAX:
             FIND_CACHE.popitem(last=False)
@@ -1366,13 +1483,14 @@ def tool_stats_cached(sid=None, refresh=False, src=None):
     key = (sid or "") + "|" + (src or "")
     now = time.time()
     with CALC_LOCK:
+        base = STORE.sessions()
         if not refresh and key in TOOL_CACHE:
-            ts, val = TOOL_CACHE[key]
-            if now - ts < TOOL_CACHE_TTL:
+            ts, index, val = TOOL_CACHE[key]
+            if index is base and now - ts < TOOL_CACHE_TTL:
                 TOOL_CACHE.move_to_end(key)
                 return val
         val = tool_stats(sid, src)
-        TOOL_CACHE[key] = (now, val)
+        TOOL_CACHE[key] = (now, base, val)
         TOOL_CACHE.move_to_end(key)
         while len(TOOL_CACHE) > 8:
             TOOL_CACHE.popitem(last=False)
@@ -2086,6 +2204,20 @@ CSS_FOLD = """
 
 # 首页全库画像：只有索引页带这些规则。
 CSS_INDEX = """
+.session-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px;margin-bottom:4px}
+.session-row>.row{margin:0}
+.privacy-form{margin:0;align-self:center}
+.privacy-toggle{display:inline-flex;align-items:center;gap:5px;padding:4px 7px;border:1px solid var(--line);
+ border-radius:6px;background:var(--bg);color:var(--muted);font:inherit;font-size:11px;cursor:pointer;white-space:nowrap}
+.privacy-toggle:hover,.privacy-toggle:focus-visible{border-color:var(--accent);color:var(--fg)}
+.privacy-toggle i{display:grid;place-items:center;width:13px;height:13px;border:1px solid var(--dim);border-radius:3px;font-style:normal}
+.privacy-toggle[aria-checked=true]{border-color:var(--accent);color:var(--accent-fg);background:var(--accent-bg)}
+.privacy-toggle[aria-checked=true] i{border-color:currentColor}
+.privacy-toggle[aria-checked=true] i:after{content:"✓"}
+.workspace-group{position:relative}
+.workspace-group>form{position:absolute;z-index:1;top:4px;right:8px}
+.workspace-group>details.grp>summary{padding-right:126px;overflow-wrap:anywhere}
+@media(max-width:480px){.session-row{grid-template-columns:minmax(0,1fr);gap:3px}.session-row>form{justify-self:end}}
 /* 首屏启动层（纯 CSS、零 JS）。目标不是提高帧率，而是把首次布局 / 光栅化的
    长帧藏在一个稳定画面后面：长帧期间浏览器本来就不提交新帧，CSS 动画按文档
    时间线走到点后，第一次可见的绘制恰好是长帧结束后的那一帧 —— 「加载完成后
@@ -3598,8 +3730,33 @@ def human_size(n):
     return "%.0f KB" % (n / 1024.0)
 
 
-def v_index(q):
+INDEX_FILTERS = ("src", "ws", "sort", "order", "p")
+
+
+def index_query(q):
+    return urlencode([(key, qstr(q, key)) for key in INDEX_FILTERS if qstr(q, key)])
+
+
+def privacy_toggle(action, target, key, enabled, inherits=False):
+    workspace = target == "workspace"
+    title = ("此工作区的现有和后续会话默认开启隐私模式" if workspace else
+             "启用后后端 API 将屏蔽该会话数据，网页只显示统计")
+    if inherits:
+        title += "（跟随工作区）"
+    label = "工作区隐私模式" if workspace else "隐私模式"
+    return ('<form class="privacy-form" method="post" action="%s">'
+            '<input type="hidden" name="%s" value="%s">'
+            '<button type="submit" class="privacy-toggle" role="checkbox" aria-checked="%s" '
+            'title="%s" name="enabled" value="%d"><i aria-hidden="true"></i>%s</button></form>' %
+            (esc_attr(action), target, esc_attr(key), "true" if enabled else "false", title,
+             0 if enabled else 1, label))
+
+
+def v_index(q, can_manage=True):
     ss_all = STORE.sessions(refresh=qstr(q, "refresh") == "1")
+    rules = STORE.privacy
+    filter_query = index_query(q)
+    privacy_action = "/session-privacy" + ("?" + filter_query if filter_query else "")
     ws = qstr(q, "ws")
     src = qstr(q, "src")
     sort = qstr(q, "sort", "mtime")
@@ -3657,7 +3814,7 @@ def v_index(q):
             if p in page_ids and k["id"] in page_ids:
                 children_of.setdefault(p, []).append(k)
                 nested_ids.add(k["id"])
-    ptitle = dict((s["id"], s["title"]) for s in shown)
+    ptitle = {s["id"]: "隐私会话" if rules.enabled(s) else s["title"] for s in shown}
     meta_warn = ""
     if any(not s.get("meta_ok", True) for s in ss):
         meta_warn = ('<div class="warn">workbuddy.db 未读到：会话标题与工作区已退回路径兜底；'
@@ -3738,7 +3895,7 @@ def v_index(q):
         """会话列表一行；note 追加在第二行说明里，branch 画树状连接符。"""
         t = fmt_ts(s["mtime"], "%m-%d %H:%M", "")
         br = '<span class="branch">└</span>' if branch else ""
-        label = title if title is not None else s["title"]
+        label = title if title is not None and not rules.enabled(s) else ptitle[s["id"]]
         src = s.get("src") or "workbuddy"
         if src != "workbuddy":
             # 外部平台没有积分字段，用刊例价估算成本代替，避免整列显示 0.0 分
@@ -3749,24 +3906,28 @@ def v_index(q):
                    % (esc(PLAT_NAME.get(src, src)), esc(name))) + tag
         else:
             money = "%.1f 分" % s["credit"]
-        return ('<a class="%s" href="/s/%s" style="--cols:1fr 96px 108px 92px 92px 82px 70px">'
+        control = (privacy_toggle(privacy_action, "session", s["id"], rules.enabled(s),
+                                  inherits=s["id"] not in rules.sessions and s["ws"] in rules.workspaces)
+                   if can_manage else "")
+        return ('<div class="session-row"><a class="%s" href="/s/%s" style="--cols:1fr 76px 90px 82px 82px 72px 68px">'
                 '<span class="grow">%s%s<b style="font-weight:500">%s</b>'
                 '<span class="fine" style="display:block">%s · %s%s</span></span>'
                 '<span class="num">%d 轮</span><span class="num">%d 次调用</span>'
                 '<span class="num">输入 %s</span><span class="num">输出 %s</span>'
                 '<span class="num credit">%s</span>'
-                '<span class="num">%s</span></a>' %
+                '<span class="num">%s</span></a>%s</div>' %
                 (rowcls, esc(s["id"]), br, tag, esc(label[:70]),
                  esc(s["id"][:8]), esc(s["model"] or "?"), note,
                  s["turns"], s["calls"], kh(s["pin"]),
-                 kh(s["pout"]), money, t))
+                 kh(s["pout"]), money, t, control))
 
     def sub_row(k, parent, nested):
-        tag = ('<span class="chip ks" title="子代理会话 · %s">子代理 · %s</span>' %
-               (esc(k["agent"] or "?"), esc(k["agent"] or "?")))
+        tag = '<span class="chip ks">子代理</span>' if rules.enabled(k) else (
+            '<span class="chip ks" title="子代理会话 · %s">子代理 · %s</span>' %
+            (esc(k["agent"] or "?"), esc(k["agent"] or "?")))
         title = "派生子代理" if k["title"] == "(无标题)" else None
         if nested:
-            note = ' · 派生自「%s」' % esc(cut(parent["title"], 20))
+            note = ' · 派生自「%s」' % esc(cut(ptitle[parent["id"]], 20))
             return session_row(k, tag, "row subagent child", note, True, title)
         par = parent_of.get(k["id"])
         if par:
@@ -3810,9 +3971,11 @@ def v_index(q):
             money_note = " · ≈¥%.2f" % cost_all
         else:
             money_note = ""
-        body += ('<details class="grp" open><summary>%s<small>%d 个会话%s%s%s</small></summary>'
-                 '<div class="in">%s</div></details>' %
-                 (esc(name), n_all, money_note, part, kid_note, "".join(cards)))
+        control = privacy_toggle(privacy_action, "workspace", name, name in rules.workspaces) if can_manage else ""
+        body += ('<div class="workspace-group">%s<details class="grp" open>'
+                 '<summary>%s<small>%d 个会话%s%s%s</small></summary>'
+                 '<div class="in">%s</div></details></div>' %
+                 (control, esc(name), n_all, money_note, part, kid_note, "".join(cards)))
     if total_shown > PAGE_SESSIONS:
         # _upd=1 只是「刚查完更新、别再播首屏 boot」的一次性标记，不进翻页链接
         page_q = {k: v for k, v in q.items() if k != "_upd"}
@@ -3825,6 +3988,19 @@ def v_index(q):
                 boot_note="正在整理 %d 个会话 · %s 次模型调用" %
                           (len(ss), nfmt(total_calls)),
                 with_boot=not q.get("_upd"))
+
+
+def privacy_stats(sessions):
+    labels = (("对话轮次", "turns"), ("模型调用", "calls"), ("累计输入 token", "pin"),
+              ("缓存命中 token", "hit"), ("累计输出 token", "pout"))
+    return [(label, nfmt(sum(s[key] for s in sessions))) for label, key in labels]
+
+
+def v_private_summary(summary):
+    body = kpi(privacy_stats([summary]))
+    body += '<div class="note">隐私模式已开启。网页仅显示统计，详情与 API 读取均已屏蔽。</div>'
+    return page("隐私会话", [("索引", "/"), ("会话统计", "")], body,
+                sub="%s · %s" % (summary["ws"], summary["id"][:8]))
 
 
 def v_session(q, sid):
@@ -4664,6 +4840,15 @@ def v_stats(q):
                [("按刊例估算", "¥%.2f" % st["cost"]),
                 ("成本构成", split_txt),
                 ("估算/万未命中", "¥%.3f" % st["unit_cost_miss"])])
+    scope = PUBLIC_VIEW.get()
+    if scope is not None:
+        full = STORE.sessions(all_sessions=True)
+        private = [s for s in full if scope["rules"].enabled(s)
+                   and (not src or (s.get("src") or "workbuddy") == src)]
+        if private:
+            body += ('<h2>隐私会话统计</h2>' +
+                     kpi([("隐私会话", nfmt(len(private)))] + privacy_stats(private)))
+        ss_all = full
     # 两张卡片内容都偏窄，各占整行时右边大片留白；并排成左右两栏（窄屏回落单列）。
     body += ('<div class="viz2">' + compose_bar(st["compose"]) +
              activity_heatmap(ss) + '</div>')
@@ -5273,6 +5458,7 @@ def v_api_doc(q):
             '<code>{"ok":false,"error":"..."}</code> 加对应 HTTP 状态码。'
             '分页参数统一 <code>offset/limit</code>，<code>meta</code> 里给 <code>total</code> '
             '和下一页的 <code>next</code>。跨域默认关闭，只监听本机。</div>')
+    body += '<div class="note">隐私会话从所有接口及聚合结果中排除，直接读取返回 HTTP 404。</div>'
     body += '<h2>接口清单</h2>'
     for path, desc in api_rows:
         body += '<div class="apirow"><code>GET %s</code><span>%s</span></div>' % (
@@ -5412,6 +5598,10 @@ def analytics_calls(q):
     # /api/sessions 看到同一份最新 jsonl；分页链接不再携带它，避免每页重扫。
     with CALC_LOCK:
         sessions = STORE.sessions(refresh=refresh)
+        scope = PUBLIC_VIEW.get()
+        if sid_f and scope is not None and any(
+                s["id"] == sid_f and scope["rules"].enabled(s) for s in STORE.sessions(all_sessions=True)):
+            return {"ok": False, "error": "unknown session: " + sid_f}, 404
         total, rows = 0, []
         for s in sessions:
             if src_f and (s.get("src") or "workbuddy") != src_f:
@@ -5470,20 +5660,22 @@ def analytics_calls(q):
     return resp, 200
 
 
-def api_route(path, q):
-    def json_bytes(obj, status=200):
-        return status, "application/json; charset=utf-8", json.dumps(
-            obj, ensure_ascii=False, default=str).encode("utf-8")
+def json_bytes(obj, status=200):
+    return status, "application/json; charset=utf-8", json.dumps(
+        obj, ensure_ascii=False, default=str).encode("utf-8")
 
+
+def api_route(path, q):
     if path == "/api/health":
+        sessions = STORE.sessions()
         return json_bytes(env({
             "status": "ok", "pid": os.getpid(),
             "uptime_s": int(time.time() - START_TS),
             "rss_mb": rss_mb(),
-            "sessions": len(STORE.sessions()),
-            "cached_sessions": len(STORE._cache),
+            "sessions": len(sessions),
+            "cached_sessions": sum(s["id"] in STORE._cache for s in sessions),
             "write_files": False,
-            "write_files_basis": ("源码无写文件调用；sys.dont_write_bytecode=%s（非 OS 级探测）"
+            "write_files_basis": ("只读查询不写盘，隐私开关单独保存配置；sys.dont_write_bytecode=%s"
                                   % sys.dont_write_bytecode),
             "python": sys.version.split()[0],
             "version": APP_VERSION,
@@ -5494,7 +5686,8 @@ def api_route(path, q):
             "monitor_url": MONITOR_URL,
         }))
     if path == "/api/sessions":
-        return json_bytes(env([dict(s) for s in STORE.sessions()], total=len(STORE.sessions())))
+        sessions = STORE.sessions()
+        return json_bytes(env([dict(s) for s in sessions], total=len(sessions)))
     if path == "/api/stats":
         with CALC_LOCK:
             return json_bytes(env(global_stats()))
@@ -5848,6 +6041,12 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return self._authorized()
 
+    def _privacy_manager(self):
+        host = (self.headers.get("Host") or "").lower()
+        host_only = host.split("]", 1)[0][1:] if host.startswith("[") else host.split(":", 1)[0]
+        return (self.client_address[0] in LOOPBACK and host_only in LOOPBACK
+                and not any(self.headers.get(header) for header in ("Forwarded", "X-Forwarded-For")))
+
     def _safe_referer(self):
         """只回跳本机同源页面；外站或别的端口的 Referer 一律丢弃。"""
         u = urlsplit(self.headers.get("Referer") or "")
@@ -5903,6 +6102,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        rules = STORE.privacy
+        public_view = path.startswith("/api/") or path in ("/search", "/find", "/tools", "/rank", "/stats")
+        scope = PUBLIC_VIEW.set({"rules": rules, "display": {}}) if public_view else None
         try:
             if path == "/update-toggle":
                 # 标题栏开关：只切进程内 auto 标志，开启时顺手查一次。
@@ -5961,7 +6163,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
-            if getattr(self, "_head_only", False) and path in (
+            if getattr(self, "_head_only", False) and not qstr(q, "sid") and path in (
                     "/stats", "/api/stats", "/search", "/api/search",
                     "/find", "/api/find", "/tools", "/api/tools"):
                 # HEAD 用于探活/链路检查，不触发全库遍历；其余路径仍走真实 GET 保持状态码语义
@@ -5981,7 +6183,18 @@ class Handler(BaseHTTPRequestHandler):
                         break
                 if not found:
                     raise KeyError("no route: " + path)
-                out = found[0](q, found[1])
+                if path == "/":
+                    out = v_index(q, can_manage=self._privacy_manager())
+                elif path.startswith("/s/") and (rules.workspaces or rules.sessions):
+                    summary = STORE.by_id(found[1].group(1))
+                    if rules.enabled(summary):
+                        out = v_private_summary(summary)
+                        if path != "/s/" + summary["id"]:
+                            out = 404, "text/html; charset=utf-8", out.encode("utf-8")
+                    else:
+                        out = found[0](q, found[1])
+                else:
+                    out = found[0](q, found[1])
                 if isinstance(out, tuple):
                     status, ctype, payload = out
                 else:
@@ -5998,6 +6211,14 @@ class Handler(BaseHTTPRequestHandler):
             ctype = "text/html; charset=utf-8"
             payload = page("500", [("索引", "/"), ("错误", "")],
                            '<div class="warn">服务端出错，详见终端日志。</div>').encode("utf-8")
+        finally:
+            if scope is not None:
+                PUBLIC_VIEW.reset(scope)
+        if rules is not STORE.privacy:
+            if path.startswith("/api/"):
+                status, ctype, payload = json_bytes({"ok": False, "error": "privacy settings changed, retry"}, 409)
+            else:
+                status, ctype, payload = 409, "text/plain; charset=utf-8", "隐私设置已更新，请刷新页面。".encode("utf-8")
         self._reply(status, ctype, payload)
         if os.environ.get("TRACE_VERBOSE"):
             sys.stderr.write("  %3d %6.1f KB %5d ms  %s\n" %
@@ -6011,10 +6232,46 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             self._head_only = False
 
+    def _post_privacy(self, query):
+        self.close_connection = True
+        if not self._privacy_manager() or not self._same_origin_ok():
+            self._reply(*json_bytes({"ok": False, "error": "forbidden"}, 403))
+            return
+        try:
+            size = int(self.headers.get("Content-Length", ""))
+            if (not 0 < size <= 16384 or self.headers.get_content_type() != "application/x-www-form-urlencoded"
+                    or self.headers.get("Transfer-Encoding")):
+                raise ValueError("invalid privacy form")
+            fields = parse_qs(self.rfile.read(size).decode("utf-8"), strict_parsing=True, max_num_fields=2)
+            target = "session" if "session" in fields else "workspace"
+            if set(fields) != {target, "enabled"} or qstr(fields, "enabled") not in ("0", "1"):
+                raise ValueError("invalid privacy form")
+            STORE.set_privacy(target, qstr(fields, target), qstr(fields, "enabled") == "1")
+        except ValueError:
+            self._reply(*json_bytes({"ok": False, "error": "invalid privacy form"}, 400))
+            return
+        except KeyError:
+            self._reply(*json_bytes({"ok": False, "error": "unknown session or workspace"}, 404))
+            return
+        except OSError:
+            traceback.print_exc()
+            self._reply(500, "text/plain; charset=utf-8", "无法保存隐私设置，请检查配置目录的写入权限。".encode("utf-8"))
+            return
+        filters = index_query(parse_qs(query))
+        self.send_response(303)
+        self.send_header("Location", "/" + ("?" + filters if filters else ""))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def do_POST(self):
         """一键停止：POST /shutdown。校验来源，避免任意网页静默关停服务。"""
         touch_activity()
-        if urlsplit(self.path).path != "/shutdown":
+        url = urlsplit(self.path)
+        if url.path == "/session-privacy":
+            self._post_privacy(url.query)
+            return
+        if url.path != "/shutdown":
             self._drain_body()
             self.send_error(404)
             return
@@ -6076,6 +6333,10 @@ def main():
         ap.error("绑定非本机地址（--host %s）时必须用 --token 设置访问令牌，"
                  "否则会话原文会暴露在网络上" % a.host)
     global STORE, TOKEN, UPDATE_OFF
+    try:
+        STORE = Store(a.cache, settings_path=privacy_path())
+    except (OSError, ValueError) as exc:
+        ap.error("无法加载隐私设置：%s" % exc)
     TOKEN = a.token
     if a.no_update_check:
         UPDATE_OFF = True
@@ -6084,13 +6345,13 @@ def main():
     else:
         # 后台线程，daemon：查不到 5 秒后自己放弃，不拖慢启动、不阻塞任何请求
         threading.Thread(target=_update_boot, daemon=True).start()
-    STORE = Store(a.cache)
     ss = STORE.sessions()
     print("索引 %d 个会话 / %d 个工作区" % (len(ss), len(set(s["ws"] for s in ss))))
     if a.warm:
         t0 = time.time()
         for s in ss:
-            STORE.get(s["id"])
+            if not STORE.privacy.enabled(s):
+                STORE.get(s["id"])
         print("预热完成 %.2fs" % (time.time() - t0))
     url = "http://%s:%d/" % (a.host, a.port)
     print("服务已启动: %s" % url)
@@ -6118,12 +6379,13 @@ def main():
     if not a.warm:
         # 后台预热全部会话：不阻塞监听，首页先走；/stats、/rank 这类全量页
         # 几秒后即热。与请求并发解析同一会话时由 Store._loading 事件去重，
-        # 不会重复解析，也不改变零写盘契约。
+        # 不会重复解析，也不会预解析隐私会话。
         def _warm_bg():
             t0 = time.time()
             try:
                 for s in STORE.sessions():
-                    STORE.get(s["id"])
+                    if not STORE.privacy.enabled(s):
+                        STORE.get(s["id"])
                 print("后台预热完成 %.2fs" % (time.time() - t0), file=sys.stderr)
             except Exception:
                 pass

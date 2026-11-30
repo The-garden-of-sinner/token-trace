@@ -760,6 +760,19 @@ _SCAN_FILES = {}          # path -> ((mtime_ns, size), stats)
 _SCAN_LAST = {"sig": None, "out": None}
 
 
+class SessionIndex(list):
+    def __init__(self, stats, meta, meta_ok):
+        super().__init__(summarize_sessions(stats, meta, meta_ok))
+        self.stats = stats
+        self.meta = meta
+        self.meta_ok = meta_ok
+
+    def without(self, ids):
+        # 隐私会话也不能参与公开索引的模型名投票。
+        return summarize_sessions([s for s in self.stats if s["id"] not in ids],
+                                  self.meta, self.meta_ok)
+
+
 def scan_file(f):
     """读一个会话 jsonl，返回文件自身的统计（不含 db 标题 / 工作区）。
 
@@ -935,6 +948,12 @@ def scan_all(force=False):
     if not force and _SCAN_LAST["sig"] == sig and _SCAN_LAST["out"] is not None:
         return _SCAN_LAST["out"]
 
+    out = SessionIndex(stats, meta, meta_ok)
+    _SCAN_LAST.update(sig=sig, out=out)
+    return out
+
+
+def summarize_sessions(stats, meta, meta_ok):
     # 全库展示名投票：不能按会话各自投票，否则同一模型在不同会话里会选出
     # 不同写法，累加到首页又变回多份。这里汇总各文件的局部投票即可。
     all_labels = {}
@@ -1000,8 +1019,6 @@ def scan_all(force=False):
     for s in out:
         s["cost"] = session_cost(s)
     out.sort(key=lambda x: (x["ws"], -x["mtime"]))
-    _SCAN_LAST["sig"] = sig
-    _SCAN_LAST["out"] = out
     return out
 
 

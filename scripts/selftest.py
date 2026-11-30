@@ -15,9 +15,14 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
+from http.client import HTTPConnection
+from pathlib import Path
+from urllib.parse import urlencode
 
 sys.dont_write_bytecode = True
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -63,6 +68,124 @@ def get_noredirect(path, timeout=120, headers=None):
         return 0, {}, str(e).encode("utf-8", "replace")
 
 
+def test_session_privacy():
+    print("== 会话与工作区隐私模式 ==")
+    with tempfile.TemporaryDirectory(prefix="tt-privacy-test-") as tmp:
+        root = Path(tmp)
+        state = root / "session-privacy.json"
+        env = dict(os.environ, WORKBUDDY_HOME=tmp, TRACE_PRIVACY_FILE=str(state), TRACE_TOKEN="",
+                   TRACE_MONITOR_URL=" ")
+        for name in ("CODEX_HOME", "ZCODE_HOME", "DSH_HOME", "AG_HOME"):
+            env[name] = str(root / name)
+
+        def write_session(workspace, sid, text):
+            folder = root / "projects" / workspace
+            folder.mkdir(parents=True, exist_ok=True)
+            rows = [
+                {"type": "ai-title", "aiTitle": text},
+                {"type": "message", "role": "user", "content": [{"text": text}]},
+                {"type": "function_call", "name": "Bash", "arguments": '{"command":"ls"}',
+                 "timestamp": 1780000000000, "providerData": {"rawUsage": {"prompt_tokens": 42}}},
+                {"type": "message", "role": "assistant", "content": [{"text": text}]},
+            ]
+            (folder / (sid + ".jsonl")).write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+
+        @contextmanager
+        def service():
+            with subprocess.Popen([sys.executable, "-B", "trace_server.py", "--port", str(PORT),
+                                   "--no-update-check", "--warm"], cwd=ROOT, env=env,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
+                try:
+                    for _ in range(60):
+                        if get("/health", timeout=1)[0] == 200 or proc.poll() is not None:
+                            break
+                        time.sleep(0.1)
+                    yield
+                finally:
+                    if proc.poll() is None:
+                        proc.terminate()
+
+        def toggle(target, value, enabled, **headers):
+            conn = HTTPConnection("127.0.0.1", PORT, timeout=3)
+            try:
+                req_headers = {"Content-Type": "application/x-www-form-urlencoded", "Origin": BASE}
+                req_headers.update(headers)
+                conn.request("POST", "/session-privacy?src=workbuddy&sort=calls&p=1",
+                             urlencode({target: value, "enabled": str(int(enabled))}), req_headers)
+                response = conn.getresponse()
+                response.read()
+                return response.status, response.getheader("Location")
+            finally:
+                conn.close()
+
+        sid = "privacy-sample"
+        marker = b"private-content-sentinel"
+        write_session("shared", sid, marker.decode())
+        write_session("shared", "workspace-peer", "second session")
+        write_session("other", "public-peer", "public session")
+        with service():
+            start_status, start_page = get("/")
+            check(start_status == 200 and marker in start_page and b'aria-checked="false"' in start_page
+                  and b'name="workspace" value="shared"' in start_page and not state.exists(),
+                  "首次启动默认公开，首页提供两种开关，浏览不创建设置文件")
+            api_list = ("/api/sessions", "/api/stats", "/api/find?q=private-content",
+                        "/api/search?q=private-content", "/api/tools", "/api/tools?tool=Bash", "/api/analytics/calls")
+            for route in api_list:
+                get(route)  # 先填满公开状态下的缓存，再验证切换后是否泄露。
+            check(toggle("session", sid, True, Origin="https://other.example")[0] == 403
+                  and toggle("session", sid, True, **{"X-Forwarded-For": "192.0.2.1"})[0] == 403,
+                  "跨站和代理请求不能修改本机隐私设置")
+            check(toggle("session", sid, True) == (303, "/?src=workbuddy&sort=calls&p=1"),
+                  "会话开关提交后保留首页筛选及分页")
+            check(get("/api/s/workspace-peer")[0] == 200 and get("/api/s/public-peer")[0] == 200,
+                  "单个会话开关不影响其他会话")
+            for route in ("/api/s/" + sid, "/api/s/" + sid + "/blocks/0?full=1",
+                          "/api/s/" + sid + "/outputs/2", "/api/search?sid=" + sid,
+                          "/api/find?sid=" + sid, "/api/tools?sid=" + sid,
+                          "/api/analytics/calls?sid=" + sid):
+                status, body = get(route)
+                check(status == 404 and marker not in body and get(route, method="HEAD")[0] == 404,
+                      "GET / HEAD 都屏蔽 %s" % route.partition("?")[0])
+            for route in api_list:
+                status, body = get(route)
+                check(status == 200 and sid.encode() not in body and marker not in body,
+                      "聚合排除隐私会话 %s" % route.partition("?")[0])
+            stats = json.loads(get("/api/stats")[1])["data"]
+            tools = json.loads(get("/api/tools")[1])["meta"]
+            health = json.loads(get("/api/health")[1])["data"]
+            check(stats["sessions"] == tools["sessions"] == health["sessions"] == 2 and stats["pin"] == 84,
+                  "JSON 聚合的计数和 token 总量也排除隐私会话")
+            for subpath in ("/calls", "/t/1", "/c/1", "/b/0?raw=1", "/o/2?raw=1", "/search?q=private-content"):
+                status, body = get("/s/" + sid + subpath)
+                check(status == 404 and marker not in body, "网页详情屏蔽 %s" % subpath.partition("?")[0])
+            status, summary = get("/s/" + sid + "?details=1")
+            check(status == 200 and marker not in summary and "累计输入 token".encode() in summary,
+                  "隐私会话入口仅有统计，附加查询参数不能打开详情")
+            check("隐私会话统计".encode() in get("/stats")[1]
+                  and all(marker not in get(url)[1] for url in ("/", "/rank", "/search?q=private-content",
+                                                                "/find?q=private-content", "/tools")),
+                  "网页保留统计且跨会话详情、搜索和排行跳过隐私会话")
+            check(toggle("workspace", "shared", True)[0] == 303 and get("/api/s/workspace-peer")[0] == 404,
+                  "工作区默认规则立即应用到已有会话")
+            write_session("shared", "future-peer", "future session")
+            get("/?refresh=1")
+            check(get("/s/future-peer")[0] == 200 and get("/api/s/future-peer")[0] == 404,
+                  "同一工作区的新增会话自动开启隐私模式")
+            check(toggle("session", "workspace-peer", False)[0] == 303
+                  and get("/api/s/workspace-peer")[0] == 200 and get("/api/s/future-peer")[0] == 404,
+                  "单会话可手动覆盖工作区默认值")
+            rules = json.loads(state.read_text(encoding="utf-8"))
+            check(rules["workspaces"] == ["shared"] and rules["sessions"]["workspace-peer"] is False,
+                  "只将开关状态写入本机设置文件")
+        with service():
+            check(get("/api/s/" + sid)[0] == 404 and get("/api/s/future-peer")[0] == 404
+                  and get("/api/s/workspace-peer")[0] == 200,
+                  "重启后会话规则、工作区默认值与覆盖项继续生效")
+            check(toggle("workspace", "shared", False)[0] == 303 and get("/api/s/future-peer")[0] == 200
+                  and toggle("session", sid, False)[0] == 303 and marker in get("/s/" + sid + "/b/0?raw=1")[1],
+                  "关闭隐私模式后恢复网页详情和 API 读取")
+
+
 def main():
     demo_dir = None
     # 是否需要合成数据：只看 WorkBuddy 主源有没有 jsonl。不要在这里调
@@ -99,6 +222,7 @@ def main():
     check(all(callable(r["view"]) for r in html_items), "所有 view 可调用")
     check(len({r["sample"] for r in T.ROUTE_SPEC}) == len(T.ROUTE_SPEC),
           "sample 无重复（%d 项）" % len(T.ROUTE_SPEC))
+    test_session_privacy()
 
     print("== 发行脚本：版本号校验 ==")
     bad = subprocess.run([sys.executable, "-B", "scripts/build_deb.py", "../evil"],
@@ -435,6 +559,7 @@ def main():
             def __init__(self, ss):
                 self._ss = ss
                 self.cap = 32
+                self.privacy = T.PrivacyRules()
 
             def sessions(self, refresh=False):
                 return self._ss
