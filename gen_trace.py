@@ -787,6 +787,7 @@ def scan_file(f):
     model_tokens = {}   # 本会话：稳定分组键 -> 输入 token
     # 按「本次调用实际发生的日期」分桶，供首页时间折线与活动日历使用。
     day_bins = {}
+    day_models = {}     # 日期 -> {稳定分组键: 输入 token}，供单平台月历按模型拆分
     agent_votes = {}
     votes = {}          # 本会话：分组键 -> {展示名: 输入 token}，供全库投票汇总
     # 子代理是独立的 agent-* 会话文件，行内另有 providerData.isSubAgent 标记。
@@ -838,13 +839,16 @@ def scan_file(f):
             # 不再整段压到文件 mtime（最后修改日）。与 calls / pin 同一批记录，
             # 保证 sum(day_bins[pin]) == pin、sum(day_bins[calls]) == calls。
             dk = day_key(d.get("timestamp"))
+            # 模型构成直接从会话记录取：db 只负责补标题/工作区，db 不可读或
+            # 会话中途换过模型时，仍能得到按输入 token 加权的真实构成。
+            key, label = model_bucket(pd)
             if dk:
                 b = day_bins.setdefault(dk, [0, 0])
                 b[0] += pt
                 b[1] += 1
-            # 模型构成直接从会话记录取：db 只负责补标题/工作区，db 不可读或
-            # 会话中途换过模型时，仍能得到按输入 token 加权的真实构成。
-            key, label = model_bucket(pd)
+                if key:
+                    dm = day_models.setdefault(dk, {})
+                    dm[key] = dm.get(key, 0) + pt
             if key:
                 model_tokens[key] = model_tokens.get(key, 0) + pt
                 if label:
@@ -857,6 +861,7 @@ def scan_file(f):
         "turns": turns, "calls": calls, "credit": credit, "pin": pin, "pout": pout,
         "hit": hit, "miss": pin - hit, "rate": (hit / pin) if pin else 0,
         "models": model_tokens, "votes": votes, "days": day_bins,
+        "day_models": day_models,
         "agent": max(agent_votes, key=agent_votes.get) if agent_votes else "cli",
         "is_sub": is_sub, "root": root, "first_ts": first_ts,
         "agent_calls": agent_calls, "agent_reqs": agent_reqs,
@@ -990,6 +995,7 @@ def summarize_sessions(stats, meta, meta_ok):
             "agent_reqs": list(s["agent_reqs"]),
             "mtime": s["mtime"],
             "days": dict(s["days"]),            # YYYY-MM-DD -> [输入 token, 调用数]
+            "day_models": {d: dict(mm) for d, mm in (s.get("day_models") or {}).items()},
             "turns": s["turns"], "calls": s["calls"], "credit": s["credit"],
             "pin": s["pin"], "pout": s["pout"],
             "hit": s["hit"], "miss": s["miss"], "rate": s["rate"],
@@ -1016,6 +1022,15 @@ def summarize_sessions(stats, meta, meta_ok):
             # 没有模型名记录的会话退回 db 的 model，也统一到同一套展示名，
             # 否则会话列表里会混进一个小写 ID，看起来又像「多了一个模型」。
             s["model"] = best.get(canon_model(s["model"]), s["model"] or "")
+        dm_named = {}
+        for d, mm in s["day_models"].items():
+            dnm = {}
+            for key, token in mm.items():
+                name = best.get(key, key)
+                dnm[name] = dnm.get(name, 0) + token
+            if dnm:
+                dm_named[d] = dnm
+        s["day_models"] = dm_named
     for s in out:
         s["cost"] = session_cost(s)
     out.sort(key=lambda x: (x["ws"], -x["mtime"]))

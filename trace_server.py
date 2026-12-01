@@ -3144,11 +3144,13 @@ def _month_span(months):
             "%04d-%02d-%02d" % (y1, m1, calendar.monthrange(y1, m1)[1]))
 
 
-def _cal_block(per_day, months, today, color, short=None):
+def _cal_block(per_day, months, today, color, short=None, unit=None):
     """按月日历热力图：每月一块 7 列（周一→周日）× 6 行的方块。
 
-    per_day = {"YYYY-MM-DD": {平台: 输入 token}}，缺的日期当无记录。
-    short   给了就说明是「全部」视图：气泡里按平台拆开列明细，空格子是纯日期。
+    per_day = {"YYYY-MM-DD": {分组键: 输入 token}}，缺的日期当无记录。
+    short   给了映射字典时按 short 翻译分组键（「全部」视图按平台拆开）；
+            传 unit（如 "模型"）时直接拿分组键作展示名（单平台视图按模型拆开）；
+            两者都不传时不列明细，只显示日期 + 合计。
     返回 (html, 单日峰值)，峰值给底部说明行用。
 
     颜色连续：`opacity = 0.10 + 0.90 * √(v/峰值)`，取 √ 是因为日用量重尾
@@ -3188,18 +3190,21 @@ def _cal_block(per_day, months, today, color, short=None):
                              '<i></i></div>' % k)
                 continue
             tip = [k, "%s token" % kh(v)]
-            if short:
+            if short is not None or unit:
+                u = unit or "平台"
                 hits = [(pk, pv) for pk, pv in
                         sorted(rec.items(), key=lambda x: -x[1]) if pv > 0]
                 if len(hits) == 1:
-                    # 当天只有一家平台：合计就是它，把平台名并到数字行。
+                    # 当天只有一个分组（平台或模型）：合计就是它，把名字并到数字行。
                     # 原先「只有一份明细就不列」让气泡只剩裸 token，看不出归属。
-                    tip[1] = "%s %s" % (short.get(hits[0][0], hits[0][0]), tip[1])
+                    lbl = short.get(hits[0][0], hits[0][0]) if short else hits[0][0]
+                    tip[1] = "%s %s" % (esc(cut(lbl, 26)), tip[1])
                 elif len(hits) > 1:
                     for pk, pv in hits[:4]:
-                        tip.append("　%s %s" % (short.get(pk, pk), kh(pv)))
+                        lbl = short.get(pk, pk) if short else pk
+                        tip.append("　%s %s" % (esc(cut(lbl, 26)), kh(pv)))
                     if len(hits) > 4:
-                        tip.append("　其余 %d 个平台" % (len(hits) - 4))
+                        tip.append("　其余 %d 个%s" % (len(hits) - 4, u))
             cells.append('<div class="cal-c" data-tip="%s">'
                          '<i style="background:%s;opacity:%.3f"></i></div>'
                          % ("&#10;".join(tip), color,
@@ -3234,6 +3239,70 @@ def _by_day(ss, key_of):
         for day, pair in pairs:
             if day:
                 bucket[day] = bucket.get(day, 0.0) + pair[0]
+    return out
+
+
+def _by_day_model(ss, canon_disp=None):
+    """把会话索引摊成 {日期: {模型展示名: 输入 token}}，供单平台月历气泡分模型展示。
+
+    优先消费 scan_all 逐调用预聚合的 `day_models`（精确到每次调用的实际日期与模型，
+    跨天或中途换模型不串桶）；某天有未标模型的调用时，差额归入「未知模型」。
+    老索引或外部构造的会话缺少 `day_models` 时，按 `models` 占比分摊或回退主模型 `model`，
+    无 `days` 时回退 `mtime + pin` 兜底，保证单日合计与 `_by_day()` 完全一致。
+    """
+    canon_disp = canon_disp or {}
+
+    def _norm(name):
+        c = G.canon_model(name)
+        if not c:
+            return "未知模型"
+        return canon_disp.get(c, name)
+
+    out = {}
+    for s in ss:
+        bins = s.get("days") or {}
+        if not bins and not s.get("pin"):
+            continue
+        pairs = bins.items() if bins else [(fmt_ts(s["mtime"], "%Y-%m-%d", ""),
+                                            (s["pin"], 0))]
+        has_dm = "day_models" in s
+        dm_map = s.get("day_models") or {}
+        s_models = [(m, v) for m, v in (s.get("models") or {}).items() if v > 0]
+        s_msum = sum(v for _, v in s_models)
+        fallback = _norm(s.get("model") or "")
+        for day, pair in pairs:
+            day_pin = pair[0]
+            if not day or day_pin <= 0:
+                continue
+            bucket = out.setdefault(day, {})
+            dm = dm_map.get(day)
+            if dm:
+                assigned = 0.0
+                for m, v in dm.items():
+                    if v > 0:
+                        nm = _norm(m)
+                        bucket[nm] = bucket.get(nm, 0.0) + v
+                        assigned += v
+                rem = day_pin - assigned
+                if rem > 0:
+                    bucket["未知模型"] = bucket.get("未知模型", 0.0) + rem
+            elif has_dm:
+                # 已有逐日模型字段但当天无模型记录：全会话都缺模型时（如老数据由 db 补
+                # 主模型）走 fallback，否则说明当天调用本身未标模型，归入「未知模型」。
+                nm = "未知模型" if s_models else fallback
+                bucket[nm] = bucket.get(nm, 0.0) + day_pin
+            elif s_models and s_msum > 0:
+                for m, v in s_models:
+                    nm = _norm(m)
+                    bucket[nm] = bucket.get(nm, 0.0) + day_pin * (v / s_msum)
+            else:
+                bucket[fallback] = bucket.get(fallback, 0.0) + day_pin
+    for day in list(out):
+        merged = {k: v for k, v in G.merge_model_counter(out[day]).items() if v > 0}
+        if merged:
+            out[day] = merged
+        else:
+            out.pop(day, None)
     return out
 
 
@@ -3431,16 +3500,19 @@ def _model_charts(ss, total, raw_total, focus=""):
              '<circle class="trk" cx="21" cy="21" r="15.9155"/>' +
              "".join(arcs) + '</svg>')
 
-    # 按时间：与「全部」视图同一套月历（近 3 个自然月），只是格子用该平台的
-    # 颜色、且只有一条色标。窗口内一次都没跑时右端挪到它最后的活跃月。
+    # 按时间：与「全部」视图同一套月历（近 3 个自然月），格子用该平台的颜色，
+    # 气泡按模型拆开列明细（无模型名时只显示合计）。窗口内无记录则右端挪到最后活跃月。
     today = datetime.date.today()
-    per_day = {}
-    for d, v in (_by_day(ss, lambda _s: "all").get("all") or {}).items():
-        if v > 0:
-            per_day[d] = {"all": v}
+    canon_disp = {}
+    for nm in by_model:
+        c = G.canon_model(nm)
+        if c:
+            canon_disp[c] = nm
+    per_day = _by_day_model(ss, canon_disp)
     months, right = _cal_window(per_day, today)
     heat, peak = _cal_block(per_day, months, right,
-                            PLAT_COLOR.get(focus, "var(--accent)"))
+                            PLAT_COLOR.get(focus, "var(--accent)"),
+                            unit="模型" if usable else None)
     axis = ('<div class="ovaxis"><span>%d年%d月起</span>'
             '<span>格 = 日 · 竖向周一→周日 · 最深 = 单日 %s</span>'
             '<span>%s</span></div>' %

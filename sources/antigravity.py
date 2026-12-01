@@ -363,14 +363,18 @@ def _summary(path, r, mtime):
     pin = sum(c["pin"] for c in cs)
     hit = sum(c["hit"] for c in cs)
     pout = sum(c["pout"] for c in cs)
-    models, days, turns = {}, {}, set()
+    models, days, day_models, turns = {}, {}, {}, set()
     for c in cs:
-        models[c["model"]] = models.get(c["model"], 0) + c["pin"]
+        m = c["model"]
+        models[m] = models.get(m, 0) + c["pin"]
         if c["ts"]:
             d = time.strftime("%Y-%m-%d", time.localtime(c["ts"] / 1000.0))
             b = days.setdefault(d, [0, 0])
             b[0] += c["pin"]
             b[1] += 1
+            if m and c["pin"]:
+                dm = day_models.setdefault(d, {})
+                dm[m] = dm.get(m, 0) + c["pin"]
         turns.add(c["turn"])
     return {
         "path": _PREFIX + r["sid"], "id": "antigravity-" + r["sid"],
@@ -378,7 +382,7 @@ def _summary(path, r, mtime):
         "credit": 0, "pin": pin, "pout": pout, "hit": hit,
         "miss": pin - hit, "rate": (hit / pin) if pin else 0,
         "models": models, "votes": {k: {k: v} for k, v in models.items()},
-        "days": days, "agent": "Antigravity", "is_sub": 0, "root": "",
+        "days": days, "day_models": day_models, "agent": "Antigravity", "is_sub": 0, "root": "",
         "first_ts": cs[0]["ts"] if cs else 0,
         "agent_calls": [], "agent_reqs": [], "skipped": r["bad"], "meta_ok": True,
         "ws": r["cwd"] or "(未知工作区)", "src": "antigravity",

@@ -304,14 +304,18 @@ def _summary(path, r, mtime):
     pin = sum(c["pin"] for c in cs)
     hit = sum(c["hit"] for c in cs)
     pout = sum(c["pout"] for c in cs)
-    models, days, turns = {}, {}, set()
+    models, days, day_models, turns = {}, {}, {}, set()
     for c in cs:
-        models[c["model"]] = models.get(c["model"], 0) + c["pin"]
+        m = c["model"]
+        models[m] = models.get(m, 0) + c["pin"]
         d = day_key(c["ts"])
         if d:
             b = days.setdefault(d, [0, 0])
             b[0] += c["pin"]
             b[1] += 1
+            if m:
+                dm = day_models.setdefault(d, {})
+                dm[m] = dm.get(m, 0) + c["pin"]
         if c["turn"]:
             turns.add(c["turn"])
     return {
@@ -320,7 +324,7 @@ def _summary(path, r, mtime):
         "credit": 0, "pin": pin, "pout": pout, "hit": hit,
         "miss": pin - hit, "rate": (hit / pin) if pin else 0,
         "models": models, "votes": {k: {k: v} for k, v in models.items()},
-        "days": days,
+        "days": days, "day_models": day_models,
         "agent": "DSH",          # 子代理由 is_sub 标注，列表里显示「子代理 · DSH」
         "is_sub": 1 if r["depth"] > 0 else 0,
         # subagent_relations() 用子会话 root 去父会话 agent_reqs 里找精确对照键。

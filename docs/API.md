@@ -66,6 +66,7 @@ HTTP 404。工作区默认规则覆盖该组的现有及后续会话，单个会
 | `/api/sessions[].mtime` | **秒**（float） | `os.path.getmtime`，文件最后修改时间 |
 | `/api/sessions[].first_ts` | **毫秒** | 会话首条记录 |
 | `/api/sessions[].days` | `YYYY-MM-DD` 字符串 | 按**每次调用真实发生日**聚合，值 `[输入 token, 调用数]` |
+| `/api/sessions[].day_models` | `YYYY-MM-DD` 字符串 | 按**每次调用真实发生日**再按模型拆分的输入 token 字典 `{模型展示名: 输入 token}` |
 | `/api/analytics/calls[].ts` | **Unix 毫秒** | 新端点已统一，并在 `meta.ts_unit` 声明 |
 | `/api/analytics/calls[].date` | `YYYY-MM-DD` | 由 `ts` 换算，**服务器本地时区**，不是 UTC |
 

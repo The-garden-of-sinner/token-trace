@@ -337,15 +337,19 @@ def scan(home=None):
         pin = sum(c["pin"] for c in billed)
         hit = sum(c["hit"] for c in billed)
         pout = sum(c["pout"] for c in billed)
-        models, days = {}, {}
+        models, days, day_models = {}, {}, {}
         turns = set()
         for c in billed:      # days 与 calls/pin 同口径
-            models[c["model"]] = models.get(c["model"], 0) + c["pin"]
+            m = c["model"]
+            models[m] = models.get(m, 0) + c["pin"]
             d = _day(c["ts"])
             if d:
                 b = days.setdefault(d, [0, 0])
                 b[0] += c["pin"]
                 b[1] += 1
+                if m:
+                    dm = day_models.setdefault(d, {})
+                    dm[m] = dm.get(m, 0) + c["pin"]
             if c["turn"]:
                 turns.add(c["turn"])
         out.append({
@@ -354,7 +358,7 @@ def scan(home=None):
             "credit": 0, "pin": pin, "pout": pout, "hit": hit,
             "miss": pin - hit, "rate": (hit / pin) if pin else 0,
             "models": models, "votes": {k: {k: v} for k, v in models.items()},
-            "days": days, "agent": "codex",
+            "days": days, "day_models": day_models, "agent": "codex",
             "is_sub": 0, "root": "",
             "first_ts": cs[0]["ts"] if cs else 0,
             "agent_calls": [], "agent_reqs": [], "skipped": r["bad"], "meta_ok": True,

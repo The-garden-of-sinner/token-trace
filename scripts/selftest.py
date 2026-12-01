@@ -968,6 +968,52 @@ def main():
         solo = T.index_overview([_plat("solo", "zcode", 700, solo_day)])
         check("ZCode 700 token" in solo,
               "全部热力图单平台日：token 旁标出平台名，不再只显示裸数字")
+        # 单平台视图（如 src=codex）：热力图气泡按模型拆分（单模型 / 多模型 / 跨天换模型 / 超 4 折叠 / 无模型名）
+        d4 = time.strftime("%Y-%m-%d", time.localtime(time.time() - 4 * 86400))
+        codex_mix = [
+            {"id": "cx1", "ws": "D:/x/y", "title": "t", "model": "gpt-6.2-sol",
+             "models": {"gpt-6.2-sol": 1300, "gpt-6.2-astra": 400, "codex-auto-review": 300},
+             "mtime": time.time(), "calls": 4, "turns": 2, "pin": 2000, "pout": 1,
+             "credit": 0.0, "src": "codex",
+             "days": {today: [1000, 2], d1: [700, 1], d2: [300, 1]},
+             "day_models": {today: {"gpt-6.2-sol": 600, "gpt-6.2-astra": 400},
+                            d1: {"gpt-6.2-sol": 700},
+                            d2: {"codex-auto-review": 300}}},
+            {"id": "cx2", "ws": "D:/x/y", "title": "t2", "model": "m1",
+             "models": {"m1": 600, "m2": 500, "m3": 400, "m4": 300, "m5": 200, "m6": 100},
+             "mtime": time.time(), "calls": 6, "turns": 1, "pin": 2100, "pout": 1,
+             "credit": 0.0, "src": "codex",
+             "days": {d4: [2100, 6]},
+             "day_models": {d4: {"m1": 600, "m2": 500, "m3": 400, "m4": 300, "m5": 200, "m6": 100}}},
+        ]
+        ov_cx = T.index_overview(codex_mix, focus="codex")
+        check('data-tip="%s&#10;1.0k token&#10;　gpt-6.2-sol 600&#10;　gpt-6.2-astra 400"' % today in ov_cx,
+              "单平台热力图多模型日：气泡显示当日合计并按模型降序拆分")
+        check('data-tip="%s&#10;gpt-6.2-sol 700 token"' % d1 in ov_cx
+              and 'data-tip="%s&#10;codex-auto-review 300 token"' % d2 in ov_cx,
+              "单平台热力图单模型日与跨天换模型：各归真实日期与模型，不串桶")
+        check('data-tip="%s&#10;2.1k token&#10;　m1 600&#10;　m2 500&#10;　m3 400&#10;　m4 300&#10;　其余 2 个模型"' % d4 in ov_cx,
+              "单平台热力图超 4 模型日：列出前 4 个并折叠「其余 N 个模型」")
+        # 模型名变体合并与 HTML 转义
+        cx_var = [
+            {"id": "cv1", "ws": "D:/x/y", "title": "t", "model": "DeepSeek-V4.1-Flash",
+             "models": {"DeepSeek-V4.1-Flash": 600}, "mtime": time.time(), "calls": 1,
+             "turns": 1, "pin": 600, "pout": 1, "credit": 0.0, "src": "codex",
+             "days": {today: [600, 1]}, "day_models": {today: {"DeepSeek-V4.1-Flash": 600}}},
+            {"id": "cv2", "ws": "D:/x/y", "title": "t", "model": "deepseek-v4.1-flash",
+             "models": {"deepseek-v4.1-flash": 200}, "mtime": time.time(), "calls": 1,
+             "turns": 1, "pin": 200, "pout": 1, "credit": 0.0, "src": "codex",
+             "days": {today: [200, 1]}, "day_models": {today: {"deepseek-v4.1-flash": 200}}},
+        ]
+        ov_var = T.index_overview(cx_var, focus="codex")
+        check('data-tip="%s&#10;DeepSeek-V4.1-Flash 800 token"' % today in ov_var,
+              "单平台热力图按与环图一致的展示名合并模型变体")
+        cx_nomodel = [{"id": "cn1", "ws": "D:/x/y", "title": "t", "model": "", "models": {},
+                       "mtime": time.time(), "calls": 1, "turns": 1, "pin": 500, "pout": 1,
+                       "credit": 0.0, "src": "codex", "days": {today: [500, 1]}, "day_models": {}}]
+        ov_nm = T.index_overview(cx_nomodel, focus="codex")
+        check('data-tip="%s&#10;500 token"' % today in ov_nm and "未知模型" not in ov_nm,
+              "全平台无模型记录时热力图气泡只给合计，不刷「未知模型」")
 
         print("== 非 WorkBuddy 平台：不摆积分，只给金额估算 ==")
         orig_store = T.STORE
@@ -1061,6 +1107,15 @@ def main():
             check(all("days" in s for s in idx) and not bad,
                   "scan_all 每个会话 days 的 token/调用数与 pin/calls 自洽（%d 会话，%d 异常）"
                   % (len(idx), len(bad)))
+            bad_dm = [s["id"] for s in idx
+                      if "day_models" not in s
+                      or any(sum(mm.values()) > (s["days"].get(d) or [0])[0]
+                             for d, mm in s["day_models"].items())
+                      or sum(v for mm in s["day_models"].values() for v in mm.values())
+                         != sum(s.get("models", {}).values())]
+            check(not bad_dm,
+                  "scan_all 每个会话 day_models 与 days / models 自洽（%d 会话，%d 异常）"
+                  % (len(idx), len(bad_dm)))
             spanning = [s for s in idx if len(s.get("days") or {}) > 1]
             check(bool(spanning),
                   "真实库存在跨天会话，days 确实把调用分散到多天（%d 个）" % len(spanning))
