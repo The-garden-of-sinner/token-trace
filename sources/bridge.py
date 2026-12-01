@@ -9,6 +9,7 @@
 
 单个源不可用时只跳过该源并打印一行，不影响其他平台与 WorkBuddy 主源。
 """
+import bisect
 import os
 
 try:                      # 作为包导入（gen_trace / trace_server）
@@ -38,15 +39,9 @@ def _sig():
         except OSError:
             continue
         parts.append((f, st.st_mtime_ns, st.st_size))
-    # Antigravity 用会话库 + WAL：只读连接每次都会改 -shm 的时间戳，
-    # 把它算进签名只会造成无谓重扫，真正的内容变化在 -wal。
+    # 与 Antigravity 会话缓存共用签名，transcript 单独追加也能刷新外层索引。
     for f in antigravity.session_files():
-        for suf in ("", "-wal"):
-            try:
-                st = os.stat(f + suf)
-            except OSError:
-                continue
-            parts.append((f + suf, st.st_mtime_ns, st.st_size))
+        parts.append((f, antigravity.session_signature(f)))
     zp = zcode.db_path()
     for suf in ("", "-wal"):
         try:
@@ -118,6 +113,7 @@ def _turn_objects(ctx, calls, meta):
     所以 c["turn"] 必须与 t["i"] 完全对齐，且从 1 开始连续。
     """
     tmap, out = {}, []
+    user_blocks = [i for i, b in enumerate(ctx) if b["k"] == "user"]
     for c in calls:
         tid = c.get("turn")
         if tid in (None, ""):
@@ -125,10 +121,9 @@ def _turn_objects(ctx, calls, meta):
         t = tmap.get(tid)
         if t is None:
             q = ""
-            for b in reversed(ctx[:c.get("ctxN") or 0]):
-                if b["k"] == "user":
-                    q = " ".join(b["t"].split())[:120]
-                    break
+            before = bisect.bisect_left(user_blocks, c.get("ctxN") or 0)
+            if before:
+                q = " ".join(ctx[user_blocks[before - 1]]["t"].split())[:120]
             t = {"i": len(out) + 1, "q": q, "n": 0, "inj": 0,
                  "kind": "user", "disp": q}
             tmap[tid] = t

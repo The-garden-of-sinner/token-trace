@@ -22,7 +22,7 @@ import json
 import os
 import sys
 
-DATA = os.path.expanduser("~/.workbuddy/projects")
+DATA = os.path.join(os.environ.get("WORKBUDDY_HOME") or os.path.expanduser("~/.workbuddy"), "projects")
 PREFIX = sys.argv[1] if len(sys.argv) > 1 else ""
 
 
@@ -61,9 +61,11 @@ def main():
                 if not line:
                     continue
                 try:
-                    rows.append(json.loads(line))
+                    row = json.loads(line)
                 except (ValueError, UnicodeError):
-                    pass
+                    continue
+                if isinstance(row, dict):
+                    rows.append(row)
 
         # 逐行累积两套累计字数，并记录压缩事件所在行号
         cum_all = cum_vis = 0

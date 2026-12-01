@@ -65,6 +65,9 @@ open_browser() {
 }
 
 case "${1:-}" in
+    privacy-password)
+        exec python3 -B "$APPDIR/trace_server.py" --set-privacy-password
+        ;;
     stop)
         if python3 -c "import urllib.request;urllib.request.urlopen(urllib.request.Request('$URL/shutdown',data=b'',method='POST'),timeout=3).read()" >/dev/null 2>&1; then
             echo "Stopped."

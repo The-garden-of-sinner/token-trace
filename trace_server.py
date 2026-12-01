@@ -15,6 +15,7 @@ import argparse
 import bisect
 import calendar
 import datetime
+import getpass
 import hashlib
 import hmac
 import html
@@ -23,14 +24,12 @@ import json
 import os
 import re
 import sys
-import tempfile
 import threading
 import time
 import traceback
 from collections import Counter, OrderedDict
 from contextvars import ContextVar
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 import urllib.request
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -40,6 +39,8 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gen_trace as G  # noqa: E402  复用 build / scan_all / brief / cmd_html
 import pricing  # noqa: E402  按刊例价估算成本，只用于排序与横向对比
+from core.privacy import (PasswordRequired, PasswordUnavailable, PrivacyRules, configure_password,
+                          file_stamp, privacy_path, require_password, settings_lock)
 
 # 每屏渲染上限 —— 调大只会让单页变重，不会让内容变多
 PAGE_TURNS = 20        # 会话页每页轮数
@@ -500,54 +501,6 @@ def cut(s, n):
 PUBLIC_VIEW = ContextVar("public_view", default=None)
 
 
-def privacy_path():
-    configured = os.environ.get("TRACE_PRIVACY_FILE")
-    if configured:
-        return Path(configured).expanduser()
-    local = os.environ.get("LOCALAPPDATA") if os.name == "nt" else None
-    if local:
-        return Path(local) / "TokenTrace" / "session-privacy.json"
-    config_home = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
-    return Path(config_home) / "token-trace" / "session-privacy.json"
-
-
-class PrivacyRules:
-    def __init__(self, workspaces=(), sessions=None):
-        self.workspaces = frozenset(workspaces)
-        self.sessions = sessions or {}
-
-    def enabled(self, summary):
-        return self.sessions.get(summary["id"], summary["ws"] in self.workspaces)
-
-    @classmethod
-    def load(cls, path):
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return cls()
-        if not isinstance(data, dict):
-            raise ValueError("隐私设置格式错误")
-        workspaces, sessions = data.get("workspaces"), data.get("sessions")
-        if (not isinstance(workspaces, list) or any(not isinstance(ws, str) for ws in workspaces)
-                or not isinstance(sessions, dict)
-                or any(type(enabled) is not bool for enabled in sessions.values())):
-            raise ValueError("隐私设置格式错误")
-        return cls(workspaces, sessions)
-
-    def save(self, path):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, temporary = tempfile.mkstemp(dir=path.parent)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump({"workspaces": sorted(self.workspaces), "sessions": self.sessions},
-                          handle, ensure_ascii=False, indent=2)
-                handle.write("\n")
-            os.replace(temporary, path)
-        finally:
-            if os.path.exists(temporary):
-                os.unlink(temporary)
-
-
 class Store(object):
     """会话索引 + 按需解析 + LRU 缓存。
 
@@ -566,6 +519,7 @@ class Store(object):
         self.cap = CACHE_MIN if self.auto else cap
         self.lock = threading.RLock()
         self._index = None
+        self._by_id = {}
         self._index_at = 0.0
         self._public_index = None
         self._public_base = None
@@ -574,7 +528,27 @@ class Store(object):
         self._cache = OrderedDict()
         self._loading = {}          # sid -> Event，防止并发首访重复解析
         self.settings_path = settings_path
-        self.privacy = PrivacyRules.load(settings_path) if settings_path else PrivacyRules()
+        self._privacy_stamp = None
+        self.privacy = PrivacyRules()
+        self.current_privacy()
+
+    def current_privacy(self):
+        """每次请求检查规则版本，让使用同一配置的多个服务及时看到彼此的修改。"""
+        with self.lock:
+            if self.settings_path is not None:
+                stamp = file_stamp(self.settings_path)
+                if stamp != self._privacy_stamp:
+                    if stamp is None:
+                        raise ValueError("原有隐私设置文件已缺失，请恢复配置。")
+                    self._use_privacy(PrivacyRules.load(self.settings_path), stamp)
+            return self.privacy
+
+    def _use_privacy(self, rules, stamp):
+        self.privacy = rules
+        self._privacy_stamp = stamp
+        for sid in list(self._cache):
+            if rules.enabled(self._cache[sid]["s"]):
+                del self._cache[sid]
 
     def sessions(self, refresh=False, *, all_sessions=False):
         with self.lock:
@@ -582,7 +556,12 @@ class Store(object):
                 # refresh=True 强制重建列表对象（即使数据未变），让下游缓存确定性
                 # 失效；自动刷新走签名快速路径，数据没变时复用同一个列表对象，
                 # rank_rows / rank_sorted 等缓存继续命中，避免每 60 秒一次全量重算。
-                self._index = G.scan_all(force=refresh)
+                index = G.scan_all(force=refresh)
+                if index is not self._index:
+                    self._index = index
+                    self._by_id = {s["id"]: s for s in index}
+                    for sid in self._cache.keys() - self._by_id.keys():
+                        del self._cache[sid]
                 self._index_at = time.time()
                 if refresh:
                     # 显式刷新同时丢弃会话全文缓存：宽表 / 调用明细走 STORE.get()
@@ -603,8 +582,20 @@ class Store(object):
                 return self._public_index
             return self._index
 
-    def set_privacy(self, target, key, enabled):
+    def set_privacy(self, target, key, enabled, password=""):
+        if target not in ("session", "workspace") or type(enabled) is not bool:
+            raise ValueError("invalid privacy rule")
+        if self.settings_path is None:
+            raise ValueError("缺少隐私设置路径")
+        # 密码校验期间不占用索引锁；改密和规则写入使用同一文件锁。
+        with settings_lock(self.settings_path):
+            if not enabled:
+                require_password(self.settings_path, password)
+            self._update_rule(target, key, enabled)
+
+    def _update_rule(self, target, key, enabled):
         with self.lock:
+            self.current_privacy()
             workspaces = set(self.privacy.workspaces)
             sessions = dict(self.privacy.sessions)
             if target == "session":
@@ -624,41 +615,29 @@ class Store(object):
                 return
             rules = PrivacyRules(workspaces, sessions)
             rules.save(self.settings_path)
-            self.privacy = rules
-            for s in self._index:
-                if rules.enabled(s):
-                    self._cache.pop(s["id"], None)
+            self._use_privacy(rules, file_stamp(self.settings_path))
 
-    def by_id(self, sid):
-        if not SID_RE.match(sid or ""):
+    def by_id(self, sid, *, all_sessions=False):
+        if not SID_RE.fullmatch(sid or ""):
             raise KeyError("bad session id")
-        if PUBLIC_VIEW.get() is not None:
-            with self.lock:
-                self.sessions()
-                return self._public_by_id[sid]
-        for s in self.sessions():
-            if s["id"] == sid:
-                return s
-        raise KeyError(sid)
+        with self.lock:
+            self.sessions(all_sessions=all_sessions)
+            index = self._by_id if all_sessions or PUBLIC_VIEW.get() is None else self._public_by_id
+            return index[sid]
 
     def get(self, sid):
         with self.lock:
+            s = self.by_id(sid)
+            index = self._index
             if sid in self._cache:
                 d = self._cache[sid]
-                try:
-                    s_cur = self.by_id(sid)
-                except KeyError:
-                    if PUBLIC_VIEW.get() is not None:
-                        raise
-                    s_cur = None
-                cur_mtime = s_cur.get("mtime") if s_cur else None
-                cur_calls = s_cur.get("raw_calls", s_cur.get("calls")) if s_cur else None
-                if s_cur and (d.get("_mtime") != cur_mtime or d.get("_calls") != cur_calls):
+                if (d["s"]["path"] != s["path"] or d.get("_mtime") != s.get("mtime")
+                        or d.get("_calls") != s.get("raw_calls", s.get("calls"))):
                     self._cache.pop(sid, None)
                 else:
                     self._cache.move_to_end(sid)
-                    if s_cur is not None and d["s"] is not s_cur:
-                        return dict(d, s=s_cur)
+                    if d["s"] is not s:
+                        return dict(d, s=s)
                     return d
             ev = self._loading.get(sid)
             owner = ev is None
@@ -669,7 +648,6 @@ class Store(object):
             ev.wait()
             return self.get(sid)      # 缓存已被淘汰或解析失败，重新走一遍
         try:
-            s = self.by_id(sid)
             t0 = time.time()
             ctx, calls, meta, turns = G.build(s["path"], full=True)
             d = self._derive(s, ctx, calls, meta, turns)
@@ -677,7 +655,7 @@ class Store(object):
             d["_calls"] = s.get("raw_calls", s.get("calls"))
             d["parse_ms"] = int((time.time() - t0) * 1000)
             with self.lock:
-                if not self.privacy.enabled(s):
+                if index is self._index and not self.privacy.enabled(s):
                     self._cache[sid] = d
                     while len(self._cache) > self.cap:
                         self._cache.popitem(last=False)
@@ -1695,12 +1673,12 @@ form.searchbox{display:flex;flex-direction:row;align-items:center;gap:10px;
  flex-wrap:wrap;background:transparent;border:0;padding:0;margin:0 0 18px}
 .sb-tools{display:flex;align-items:center;gap:9px;flex-wrap:wrap;flex:none}
 .sb-main{display:flex;gap:8px;align-items:center;flex:1 1 340px;min-width:0;flex-wrap:nowrap}
-form.searchbox input[type=text]{flex:1;min-width:220px;padding:11px 16px;
+form.searchbox input[type=text],form.searchbox input[type=password]{flex:1;min-width:220px;padding:11px 16px;
  border:1px solid transparent;border-radius:11px;font:13px inherit;
  background:var(--track);color:var(--fg);box-shadow:inset 0 1px 2px #0000000a;
  transition:border-color .28s var(--ease),background-color .28s var(--ease)}
 form.searchbox input[type=text]::placeholder{color:var(--faint)}
-form.searchbox input[type=text]:focus{outline:none;border-color:var(--accent);background:var(--bg)}
+form.searchbox input[type=text]:focus,form.searchbox input[type=password]:focus{outline:none;border-color:var(--accent);background:var(--bg)}
 form.searchbox select{appearance:none;-webkit-appearance:none;-moz-appearance:none;
  padding:6px 26px 6px 11px;border:1px solid transparent;border-radius:999px;
  background-color:var(--track);background-repeat:no-repeat;background-position:right 9px center;
@@ -3815,6 +3793,8 @@ def privacy_toggle(action, target, key, enabled, inherits=False):
              "启用后后端 API 将屏蔽该会话数据，网页只显示统计")
     if inherits:
         title += "（跟随工作区）"
+    if enabled:
+        title += "。关闭时需要输入隐私密码"
     label = "工作区隐私模式" if workspace else "隐私模式"
     return ('<form class="privacy-form" method="post" action="%s">'
             '<input type="hidden" name="%s" value="%s">'
@@ -3822,6 +3802,31 @@ def privacy_toggle(action, target, key, enabled, inherits=False):
             'title="%s" name="enabled" value="%d"><i aria-hidden="true"></i>%s</button></form>' %
             (esc_attr(action), target, esc_attr(key), "true" if enabled else "false", title,
              0 if enabled else 1, label))
+
+
+def privacy_password_page(target, key, filters, message, prompt):
+    query = "?" + filters if filters else ""
+    back = esc_attr("/" + query)
+    workspace = target == "workspace"
+    label = "工作区" if workspace else "会话"
+    title = "关闭%s隐私模式" % label
+    detail = "继承此设置的会话将恢复公开。" if workspace else "验证后，此会话的详情和 API 将恢复公开。"
+    body = '<p>%s <b>%s</b>。%s</p><p>%s</p>' % (label, esc(key), detail, esc(message))
+    if prompt:
+        body += ('<form class="searchbox" method="post" action="%s">'
+                 '<input type="hidden" name="%s" value="%s"><input type="hidden" name="enabled" value="0">'
+                 '<label for="privacy-password">隐私密码</label>'
+                 '<input id="privacy-password" type="password" name="password" '
+                 'autocomplete="current-password" required autofocus>'
+                 '<button type="submit" class="btn">验证并关闭</button></form>' %
+                 (esc_attr("/session-privacy" + query), target, esc_attr(key)))
+    else:
+        command = "TokenTrace.bat privacy-password" if os.name == "nt" else "token-trace privacy-password"
+        body += ('<p>安装版运行 <code>%s</code>。从源码运行时，在仓库目录执行 '
+                 '<code>%s -B trace_server.py --set-privacy-password</code>。</p>' %
+                 (command, "py -3" if os.name == "nt" else "python3"))
+    body += '<a class="btn" href="%s">返回会话列表</a>' % back
+    return page(title, [("索引", "/" + query), (title, "")], body)
 
 
 def v_index(q, can_manage=True):
@@ -6064,6 +6069,11 @@ class Handler(BaseHTTPRequestHandler):
         if os.environ.get("TRACE_VERBOSE"):
             sys.stderr.write("  %s %s\n" % (self.address_string(), fmt % args))
 
+    def log_request(self, code="-", size="-"):
+        # 查询串可包含访问令牌和检索词；访问日志只记录路由。
+        path = getattr(self, "path", "").partition("?")[0]
+        self.log_message('"%s %s" %s %s', self.command, path, code, size)
+
     def _authorized(self):
         """--token 非空时校验 Bearer 头 / ?token= / Cookie。
 
@@ -6174,8 +6184,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        rules = STORE.privacy
-        public_view = path.startswith("/api/") or path in ("/search", "/find", "/tools", "/rank", "/stats")
+        rules = self._current_privacy()
+        if rules is None:
+            return
+        scoped_detail = path.startswith("/s/") and bool(rules.workspaces or rules.sessions)
+        public_view = (scoped_detail or path.startswith("/api/")
+                       or path in ("/search", "/find", "/tools", "/rank", "/stats"))
         scope = PUBLIC_VIEW.set({"rules": rules, "display": {}}) if public_view else None
         try:
             if path == "/update-toggle":
@@ -6257,8 +6271,9 @@ class Handler(BaseHTTPRequestHandler):
                     raise KeyError("no route: " + path)
                 if path == "/":
                     out = v_index(q, can_manage=self._privacy_manager())
-                elif path.startswith("/s/") and (rules.workspaces or rules.sessions):
-                    summary = STORE.by_id(found[1].group(1))
+                elif scoped_detail:
+                    # 仅统计入口可看完整摘要，实际读取详情仍须通过公开索引。
+                    summary = STORE.by_id(found[1].group(1), all_sessions=True)
                     if rules.enabled(summary):
                         out = v_private_summary(summary)
                         if path != "/s/" + summary["id"]:
@@ -6286,7 +6301,10 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             if scope is not None:
                 PUBLIC_VIEW.reset(scope)
-        if rules is not STORE.privacy:
+        current = self._current_privacy()
+        if current is None:
+            return
+        if rules is not current:
             if path.startswith("/api/"):
                 status, ctype, payload = json_bytes({"ok": False, "error": "privacy settings changed, retry"}, 409)
             else:
@@ -6295,7 +6313,14 @@ class Handler(BaseHTTPRequestHandler):
         if os.environ.get("TRACE_VERBOSE"):
             sys.stderr.write("  %3d %6.1f KB %5d ms  %s\n" %
                              (status, len(payload) / 1024.0,
-                              (time.time() - t0) * 1000, self.path))
+                              (time.time() - t0) * 1000, path))
+
+    def _current_privacy(self):
+        try:
+            return STORE.current_privacy()
+        except (OSError, ValueError):
+            self._reply(*json_bytes({"ok": False, "error": "无法读取隐私设置，请检查本机配置。"}, 503))
+            return None
 
     def do_HEAD(self):
         self._head_only = True
@@ -6309,16 +6334,31 @@ class Handler(BaseHTTPRequestHandler):
         if not self._privacy_manager() or not self._same_origin_ok():
             self._reply(*json_bytes({"ok": False, "error": "forbidden"}, 403))
             return
+        filters = index_query(parse_qs(query))
         try:
             size = int(self.headers.get("Content-Length", ""))
             if (not 0 < size <= 16384 or self.headers.get_content_type() != "application/x-www-form-urlencoded"
                     or self.headers.get("Transfer-Encoding")):
                 raise ValueError("invalid privacy form")
-            fields = parse_qs(self.rfile.read(size).decode("utf-8"), strict_parsing=True, max_num_fields=2)
+            body = self.rfile.read(size)
+            if len(body) != size:
+                raise ValueError("incomplete privacy form")
+            fields = parse_qs(body.decode("utf-8"), keep_blank_values=True, strict_parsing=True,
+                              errors="strict", max_num_fields=3)
             target = "session" if "session" in fields else "workspace"
-            if set(fields) != {target, "enabled"} or qstr(fields, "enabled") not in ("0", "1"):
+            flag = qstr(fields, "enabled")
+            expected = {target, "enabled"}
+            if flag == "0" and "password" in fields:
+                expected.add("password")
+            if (set(fields) != expected or flag not in ("0", "1") or not qstr(fields, target)
+                    or any(len(values) != 1 for values in fields.values())):
                 raise ValueError("invalid privacy form")
-            STORE.set_privacy(target, qstr(fields, target), qstr(fields, "enabled") == "1")
+            key = qstr(fields, target)
+            STORE.set_privacy(target, key, flag == "1", qstr(fields, "password"))
+        except (PasswordRequired, PasswordUnavailable) as exc:
+            page_html = privacy_password_page(target, key, filters, str(exc), isinstance(exc, PasswordRequired))
+            self._reply(403, "text/html; charset=utf-8", page_html.encode("utf-8"))
+            return
         except ValueError:
             self._reply(*json_bytes({"ok": False, "error": "invalid privacy form"}, 400))
             return
@@ -6329,7 +6369,6 @@ class Handler(BaseHTTPRequestHandler):
             traceback.print_exc()
             self._reply(500, "text/plain; charset=utf-8", "无法保存隐私设置，请检查配置目录的写入权限。".encode("utf-8"))
             return
-        filters = index_query(parse_qs(query))
         self.send_response(303)
         self.send_header("Location", "/" + ("?" + filters if filters else ""))
         self.send_header("Cache-Control", "no-store")
@@ -6393,6 +6432,8 @@ def main():
     ap.add_argument("--warm", action="store_true", help="启动时预解析全部会话（可选，约 3 秒）")
     ap.add_argument("--token", default=os.environ.get("TRACE_TOKEN") or "",
                     help="访问令牌；绑定非本机地址时必填，也可由 TRACE_TOKEN 提供")
+    ap.add_argument("--set-privacy-password", action="store_true",
+                    help="在当前终端设置或更改隐私密码，完成后退出")
     ap.add_argument("--no-update-check", action="store_true",
                     help="不联网查 GitHub 最新版本（也可用 TRACE_NO_UPDATE_CHECK=1）；"
                          "默认不查（新安装关闭，页眉开关只对本次进程生效）")
@@ -6401,6 +6442,15 @@ def main():
                     help="多少秒无页面访问后自动停止，释放内存；默认 %d（10 小时），"
                          "0 表示不自动停止；也可用 TRACE_IDLE_TIMEOUT 设置" % IDLE_SECONDS)
     a = ap.parse_args()
+    if a.set_privacy_password:
+        try:
+            configure_password(privacy_path())
+        except (getpass.GetPassWarning, EOFError, KeyboardInterrupt):
+            ap.exit(1, "密码配置已取消。请在可隐藏输入的本机终端操作。\n")
+        except (OSError, ValueError) as exc:
+            ap.exit(1, "隐私密码未更新：%s\n" % exc)
+        print("隐私密码已保存，下次关闭隐私时生效。")
+        return
     if a.host not in ("127.0.0.1", "localhost", "::1") and not a.token:
         ap.error("绑定非本机地址（--host %s）时必须用 --token 设置访问令牌，"
                  "否则会话原文会暴露在网络上" % a.host)

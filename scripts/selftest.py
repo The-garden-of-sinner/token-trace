@@ -13,6 +13,7 @@ import html
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,7 @@ from contextlib import contextmanager
 from http.client import HTTPConnection
 from pathlib import Path
 from urllib.parse import urlencode
+from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -68,13 +70,32 @@ def get_noredirect(path, timeout=120, headers=None):
         return 0, {}, str(e).encode("utf-8", "replace")
 
 
+def wait_for_test_server(proc, timeout):
+    deadline = time.monotonic() + timeout
+    while proc.poll() is None and time.monotonic() < deadline:
+        status, body = get("/api/health", timeout=1)
+        if status == 200:
+            try:
+                return json.loads(body)["data"]["pid"] == proc.pid
+            except (KeyError, TypeError, ValueError):
+                return False
+        time.sleep(0.1)
+    return False
+
+
 def test_session_privacy():
+    from core import privacy
+
     print("== 会话与工作区隐私模式 ==")
     with tempfile.TemporaryDirectory(prefix="tt-privacy-test-") as tmp:
         root = Path(tmp)
         state = root / "session-privacy.json"
         env = dict(os.environ, WORKBUDDY_HOME=tmp, TRACE_PRIVACY_FILE=str(state), TRACE_TOKEN="",
-                   TRACE_MONITOR_URL=" ")
+                   TRACE_MONITOR_URL=" ", TRACE_VERBOSE="1")
+        log_path = root / "server.log"
+        password = "临时 &+ " + secrets.token_hex(16)
+        new_password = secrets.token_urlsafe(24)
+        verifier = privacy.verifier_path(state)
         for name in ("CODEX_HOME", "ZCODE_HOME", "DSH_HOME", "AG_HOME"):
             env[name] = str(root / name)
 
@@ -92,31 +113,34 @@ def test_session_privacy():
 
         @contextmanager
         def service():
-            with subprocess.Popen([sys.executable, "-B", "trace_server.py", "--port", str(PORT),
-                                   "--no-update-check", "--warm"], cwd=ROOT, env=env,
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
+            args = [sys.executable, "-B", "trace_server.py", "--port", str(PORT), "--no-update-check", "--warm"]
+            with log_path.open("ab") as log, subprocess.Popen(args, cwd=ROOT, env=env, stdout=log, stderr=log) as proc:
                 try:
-                    for _ in range(60):
-                        if get("/health", timeout=1)[0] == 200 or proc.poll() is not None:
-                            break
-                        time.sleep(0.1)
+                    if not wait_for_test_server(proc, 10):
+                        raise RuntimeError("隐私测试服务未就绪，请检查 TRACE_TEST_PORT=%d" % PORT)
                     yield
                 finally:
                     if proc.poll() is None:
                         proc.terminate()
 
-        def toggle(target, value, enabled, **headers):
+        def toggle(target, value, enabled, password=None, **headers):
             conn = HTTPConnection("127.0.0.1", PORT, timeout=3)
             try:
                 req_headers = {"Content-Type": "application/x-www-form-urlencoded", "Origin": BASE}
                 req_headers.update(headers)
+                fields = {target: value, "enabled": str(int(enabled))}
+                if password is not None:
+                    fields["password"] = password
                 conn.request("POST", "/session-privacy?src=workbuddy&sort=calls&p=1",
-                             urlencode({target: value, "enabled": str(int(enabled))}), req_headers)
+                             urlencode(fields, doseq=True), req_headers)
                 response = conn.getresponse()
-                response.read()
-                return response.status, response.getheader("Location")
+                return response.status, response.getheader("Location"), response.read()
             finally:
                 conn.close()
+
+        def configure(*answers):
+            with patch.object(sys.stdin, "isatty", return_value=True), patch("getpass.getpass", side_effect=answers):
+                privacy.configure_password(state)
 
         sid = "privacy-sample"
         marker = b"private-content-sentinel"
@@ -135,7 +159,7 @@ def test_session_privacy():
             check(toggle("session", sid, True, Origin="https://other.example")[0] == 403
                   and toggle("session", sid, True, **{"X-Forwarded-For": "192.0.2.1"})[0] == 403,
                   "跨站和代理请求不能修改本机隐私设置")
-            check(toggle("session", sid, True) == (303, "/?src=workbuddy&sort=calls&p=1"),
+            check(toggle("session", sid, True)[:2] == (303, "/?src=workbuddy&sort=calls&p=1"),
                   "会话开关提交后保留首页筛选及分页")
             check(get("/api/s/workspace-peer")[0] == 200 and get("/api/s/public-peer")[0] == 200,
                   "单个会话开关不影响其他会话")
@@ -171,19 +195,150 @@ def test_session_privacy():
             get("/?refresh=1")
             check(get("/s/future-peer")[0] == 200 and get("/api/s/future-peer")[0] == 404,
                   "同一工作区的新增会话自动开启隐私模式")
-            check(toggle("session", "workspace-peer", False)[0] == 303
+            # 模拟另一个使用同一配置的服务，仍持有旧的规则对象。
+            peer = T.Store(settings_path=state)
+            peer_index = [{"id": "public-peer", "ws": "other"}]
+            check(toggle("session", "public-peer", True)[0] == 303, "当前服务开启第二条独立规则")
+            with patch.object(T.G, "scan_all", return_value=peer_index):
+                peer.set_privacy("workspace", "other", True)
+            check(json.loads(state.read_bytes())["sessions"]["public-peer"]
+                  and get("/api/s/public-peer")[0] == 404,
+                  "另一实例写入时保留并发更新的规则")
+            write_session("other", "late-other", "late peer")
+            get("/?refresh=1")
+            check(get("/api/s/late-other")[0] == 404, "运行中的服务立即采用另一实例的工作区规则")
+            before = state.read_bytes()
+            backup = root / "backup.json"
+            state.replace(backup)
+            try:
+                check(get("/api/s/" + sid)[0] == 503 and marker not in get("/s/" + sid)[1],
+                      "运行中规则文件缺失时暂停读取，不会把所有会话恢复公开")
+            finally:
+                backup.replace(state)
+            status, _, body = toggle("session", sid, False)
+            check(status == 403 and b"--set-privacy-password" in body and not verifier.exists()
+                  and toggle("workspace", "shared", False, password)[0] == 403
+                  and state.read_bytes() == before and get("/api/s/" + sid)[0] == 404,
+                  "未配置密码时，单会话和工作区都保持隐私，页面给出本机配置命令")
+            configure(password, password)
+            stored = verifier.read_bytes()
+            check(password.encode() not in stored and new_password.encode() not in stored
+                  and (os.name == "nt" or verifier.stat().st_mode & 0o077 == 0),
+                  "校验文件不含明文，POSIX 权限仅限当前用户")
+            status, location, body = toggle("session", "workspace-peer", False)
+            check(status == 403 and location is None and b'type="password"' in body
+                  and b'method="post"' in body and b'name="enabled" value="0"' in body
+                  and b'name="session" value="workspace-peer"' in body
+                  and b'src=workbuddy&amp;sort=calls&amp;p=1' in body and marker not in body,
+                  "关闭继承隐私的会话时展示独立密码表单，保留目标和首页筛选")
+            status, _, body = toggle("session", "workspace-peer", False, new_password)
+            check(status == 403 and new_password.encode() not in body
+                  and toggle("workspace", "shared", False, "")[0] == 403
+                  and toggle("session", sid, False, [password, password])[0] == 400
+                  and toggle("session", sid, False, password, Origin="https://other.example")[0] == 403
+                  and state.read_bytes() == before,
+                  "空密码、错误密码、重复字段和跨站提交均不修改设置或回显密码")
+            verifier.write_bytes(b"{}")
+            check(toggle("workspace", "shared", False, password)[0] == 403 and state.read_bytes() == before,
+                  "校验文件损坏时保持隐私")
+            verifier.write_bytes(stored)
+            check(toggle("session", "workspace-peer", False, password)[:2] == (303, "/?src=workbuddy&sort=calls&p=1")
                   and get("/api/s/workspace-peer")[0] == 200 and get("/api/s/future-peer")[0] == 404,
-                  "单会话可手动覆盖工作区默认值")
+                  "正确密码只解除指定会话，保留同组其他会话的默认隐私")
             rules = json.loads(state.read_text(encoding="utf-8"))
-            check(rules["workspaces"] == ["shared"] and rules["sessions"]["workspace-peer"] is False,
+            check(rules["workspaces"] == ["other", "shared"] and rules["sessions"]["workspace-peer"] is False,
                   "只将开关状态写入本机设置文件")
         with service():
             check(get("/api/s/" + sid)[0] == 404 and get("/api/s/future-peer")[0] == 404
                   and get("/api/s/workspace-peer")[0] == 200,
                   "重启后会话规则、工作区默认值与覆盖项继续生效")
-            check(toggle("workspace", "shared", False)[0] == 303 and get("/api/s/future-peer")[0] == 200
-                  and toggle("session", sid, False)[0] == 303 and marker in get("/s/" + sid + "/b/0?raw=1")[1],
-                  "关闭隐私模式后恢复网页详情和 API 读取")
+            try:
+                configure(new_password)
+            except privacy.PasswordRequired:
+                pass
+            check(verifier.read_bytes() == stored, "改密时旧密码错误，原校验值保持有效")
+            configure(password, new_password, new_password)
+            check(toggle("workspace", "shared", False, password)[0] == 403
+                  and toggle("workspace", "shared", False, new_password)[0] == 303
+                  and get("/api/s/future-peer")[0] == 200 and get("/api/s/" + sid)[0] == 404,
+                  "改密立即生效，解除工作区默认值保留单独开启的隐私规则")
+            check(toggle("session", sid, False)[0] == 403 and toggle("session", sid, False, new_password)[0] == 303
+                  and marker in get("/s/" + sid + "/b/0?raw=1")[1],
+                  "每次关闭都重新验证密码，成功后恢复网页详情和 API 读取")
+        check(all(p.encode() not in state.read_bytes() + log_path.read_bytes() for p in (password, new_password)),
+              "隐私规则和详细访问日志中均无明文密码")
+
+
+def test_session_data():
+    from sources.bridge import _turn_objects
+
+    with tempfile.TemporaryDirectory(prefix="tt-session-data-") as tmp:
+        path = Path(tmp) / "sample.jsonl"
+        lines = [json.dumps({"type": "message", "role": "user", "content": [{"text": "hello"}]}),
+                 "null", "[]", '{"type":"session-meta","aiTitle":"first"}', "42", '{"truncated":',
+                 '{"type":"session-meta","aiTitle":"second"}']
+        path.write_text("\n".join(lines), encoding="utf-8")
+        summary = T.G.scan_file(str(path))
+        ctx, _, meta, turns = T.G.build(str(path), full=True)
+        check(summary["skipped"] == meta["_skipped_lines"] == 4 and meta["aiTitle"] == "first"
+              and len(ctx) == len(turns) == 1,
+              "流式读取保留首条元数据，索引和详情一致跳过截断行与非对象 JSON")
+        entry = dict(id="sample", ws="fixture", path=str(path), mtime=0)
+        store = T.Store()
+        with patch.object(T.G, "scan_all", side_effect=[[entry], []]):
+            store.get("sample")
+            store._index_at = 0  # 模拟下一个自动刷新周期
+            try:
+                store.get("sample")
+            except KeyError:
+                missing = True
+            else:
+                missing = False
+            check(missing and "sample" not in store._cache, "索引自动移除会话后，旧详情从缓存淘汰")
+        summary["mtime"] = 0
+        indexes = [T.G.SessionIndex([summary], {"sample": {"cwd": ws}}, True) for ws in ("public", "private")]
+        rules = T.PrivacyRules(["private"])
+        store = T.Store()
+        scope = T.PUBLIC_VIEW.set({"rules": rules, "display": {}})
+        try:
+            with patch.object(T.G, "scan_all", side_effect=indexes):
+                initial = store.by_id("sample", all_sessions=True)
+                store._index_at = 0
+                try:
+                    store.get("sample")
+                except KeyError:
+                    hidden = True
+                else:
+                    hidden = False
+                check(not rules.enabled(initial) and hidden, "读取详情前会话移入隐私工作区，公开索引拒绝旧请求")
+        finally:
+            T.PUBLIC_VIEW.reset(scope)
+    blocks = [{"k": "user", "t": "first"}, {"k": "assistant", "t": "reply"}, {"k": "user", "t": "last"}]
+    calls = [{"turn": i, "ctxN": n} for i, n in [(3, 0), (1, 3), (2, 2), (1, 1)]]
+    turns = _turn_objects(blocks, calls, {})[3]
+    check([t["q"] for t in turns] == ["", "last", "first"] and [c["turn"] for c in calls] == [1, 2, 3, 2]
+          and turns[1]["n"] == 2, "外部源轮次查找保持上下文边界、乱序调用和重复轮次的语义")
+
+
+def test_stop_launcher():
+    if os.name != "posix":
+        return
+    with tempfile.TemporaryDirectory(prefix="tt-stop-test-") as tmp:
+        root = Path(tmp)
+        # 所有外部操作都由夹具接管，即使启动器回归也不会向真实进程发送信号。
+        for name, script in (("curl", 'printf "%s" "$TEST_HTTP_CODE"'),
+                             ("pkill", 'touch "$TEST_SIGNAL"')):
+            path = root / name
+            path.write_text("#!/bin/sh\n" + script + "\n", encoding="ascii")
+            path.chmod(0o700)
+        signal = root / "signal"
+        env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], TEST_SIGNAL=str(signal), TRACE_TOKEN="")
+        for code, expected in (("000", 0), ("403", 1), ("200", 0)):
+            env["TEST_HTTP_CODE"] = code
+            result = subprocess.run(["bash", os.path.join(ROOT, "start.sh"), "stop"], env=env,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+            check(result.returncode == expected and not signal.exists(),
+                  "指定端口停止请求返回 %s 时，启动器反馈正确且不按进程名发送信号" % code)
 
 
 def main():
@@ -200,9 +355,10 @@ def main():
         demo_dir = tempfile.mkdtemp(prefix="tt-selftest-demo-")
         # 双保险：正常路径在末尾 finally 清理；若在此之前抛异常，交给 atexit。
         atexit.register(lambda d=demo_dir: __import__("shutil").rmtree(d, ignore_errors=True))
-        subprocess.run([sys.executable, "-B", os.path.join(ROOT, "scripts", "make_demo.py"), demo_dir],
+        demo_wb = os.path.join(demo_dir, "workbuddy")  # Codex / DSH 演示源写在它的同级目录
+        subprocess.run([sys.executable, "-B", os.path.join(ROOT, "scripts", "make_demo.py"), demo_wb],
                        check=True, timeout=60)
-        os.environ["WORKBUDDY_HOME"] = demo_dir
+        os.environ["WORKBUDDY_HOME"] = demo_wb
         # 外部源模块在首次 scan 时才把 HOME 固化成模块常量，必须在第一次
         # STORE.sessions() 之前把它们指向演示目录下的空子目录。变量名以源码为准：
         # antigravity 读的是 AG_HOME（不是 ANTIGRAVITY_HOME）。
@@ -223,6 +379,8 @@ def main():
     check(len({r["sample"] for r in T.ROUTE_SPEC}) == len(T.ROUTE_SPEC),
           "sample 无重复（%d 项）" % len(T.ROUTE_SPEC))
     test_session_privacy()
+    test_session_data()
+    test_stop_launcher()
 
     print("== 发行脚本：版本号校验 ==")
     bad = subprocess.run([sys.executable, "-B", "scripts/build_deb.py", "../evil"],
@@ -404,13 +562,7 @@ def main():
          "--no-update-check"],   # 自测不联网：同时验证这个开关确实生效
         cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        ready = False
-        for _ in range(240):
-            st, body = get("/health", timeout=2)
-            if st == 200 and body.strip() == b"ok":
-                ready = True
-                break
-            time.sleep(0.25)
+        ready = wait_for_test_server(proc, 60)
         check(ready, "端口 %d 服务就绪" % PORT)
         if not ready:
             return
@@ -1802,6 +1954,25 @@ def main():
             check(_ag._ts_utc("2026-11-27T02:00:00Z") > 0
                   and not _ag._ts_utc("bad-date"),
                   "transcript 时间戳：Z 结尾 UTC 可解析，坏值不抛异常")
+            agdb = Path(_aghome) / "conversations" / (_sid + ".db")
+            agdb.parent.mkdir()
+            with sqlite3.connect(str(agdb)) as con:
+                con.execute("create table gen_metadata(idx integer primary key, data blob)")
+                con.execute("create table steps(idx integer, step_type integer, metadata blob, step_payload blob)")
+            con.close()
+            with patch.object(_ag, "AG_HOME", _aghome):
+                def ag_summary():
+                    return next(s for s in G.scan_all() if s["id"] == "antigravity-" + _sid)
+
+                previous = ag_summary()
+                with open(_tf_path, "a", encoding="utf-8") as transcript:
+                    transcript.write(json.dumps({"type": "PLANNER_RESPONSE", "step_index": 4,
+                                                 "created_at": "2026-11-28T02:00:00Z", "input_tokens": 123}) + "\n")
+                updated = ag_summary()
+                check(previous["calls"] == 2 and updated["calls"] == 3 and updated["pin"] - previous["pin"] == 123,
+                      "仅追加 transcript 时，普通扫描能穿过两层缓存更新调用数与 token")
+                with patch.object(_ag, "_transcript_calls", side_effect=AssertionError("缓存命中不应读全文")):
+                    check(_ag.scan(home=_aghome)[0]["calls"] == 3, "会话缓存命中时只读文件签名")
         finally:
             _shutil.rmtree(_aghome, ignore_errors=True)
 
@@ -1907,10 +2078,6 @@ def main():
         check(st_stop == 200 and "已停止".encode("utf-8") in b_stop,
               "页面「停止服务」POST 返回停止回执并关停进程")
     finally:
-        try:
-            get("/shutdown", timeout=3, method="POST")
-        except Exception:
-            pass
         proc.terminate()
         try:
             proc.wait(timeout=3)

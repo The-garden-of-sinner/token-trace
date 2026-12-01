@@ -7,7 +7,7 @@
     pythonw 没有控制台，sys.stdout 为 None，trace_server.main() 里的
     print() 会直接抛 AttributeError。
 .PARAMETER Action
-    start（默认）| stop | restart | status
+    start（默认）| stop | restart | status | privacy-password
 .PARAMETER Port
     服务端口，默认 8765；也可用环境变量 TRACE_PORT
 .PARAMETER NoBrowser
@@ -26,7 +26,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('start', 'stop', 'restart', 'status')]
+    [ValidateSet('start', 'stop', 'restart', 'status', 'privacy-password')]
     [string]$Action = 'start',
     [int]$Port = $(if ($env:TRACE_PORT) { [int]$env:TRACE_PORT } else { 8765 }),
     [switch]$NoBrowser,
@@ -120,15 +120,10 @@ function Stop-Service {
         Write-Host "Token 轨迹服务已停止（$Base）"
         return
     }
-    # 兜底：老实例没有 /shutdown 端点时按命令行精确匹配 PID
-    $procs = Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" -ErrorAction SilentlyContinue |
-             Where-Object { $_.CommandLine -like "*trace_server.py*" -and $_.CommandLine -like "*--port $Port*" }
-    if ($procs) {
-        $procs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-        Write-Host "Token 轨迹服务已停止（按进程匹配，端口 $Port）"
-    } else {
-        Write-Host "没有正在运行的 Token 轨迹服务（端口 $Port）"
+    if ($null -ne $r) {
+        throw "端口 $Port 停止失败（HTTP $($r.Code)），请检查端口和访问令牌。"
     }
+    Write-Host "未连接到端口 $Port 上的 Token 轨迹服务"
 }
 
 function Start-Service {
@@ -160,6 +155,11 @@ function Start-Service {
 }
 
 switch ($Action) {
+    'privacy-password' {
+        $Py = Resolve-Python
+        & $Py -B $Server --set-privacy-password
+        exit $LASTEXITCODE
+    }
     'start'   { Start-Service }
     'stop'    { Stop-Service }
     'restart' { Stop-Service; Start-Sleep -Milliseconds 400; Start-Service }

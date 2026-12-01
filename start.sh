@@ -4,6 +4,7 @@
 #     服务没在跑 → 后台启动 → 等就绪 → 打开浏览器
 #     服务已在跑 → 直接打开浏览器（不会多起一个进程）
 #   ./start.sh stop            停止服务
+#   ./start.sh privacy-password 在本机终端设置或更改隐私密码
 #   TRACE_NO_BROWSER=1 ./start.sh   只起服务、不开浏览器（无头 / 自动化用）
 #
 # 用 /usr/bin/python3：系统自带、带标准库即可，不依赖 WorkBuddy 内部解释器。
@@ -27,15 +28,20 @@ curl_auth() {
 
 alive() { [ "$(curl_auth -fsS --max-time 1 "${URL}health" 2>/dev/null)" = "ok" ]; }
 
+if [ "${1:-}" = "privacy-password" ]; then
+    exec "$PY" -B "$DIR/trace_server.py" --set-privacy-password
+fi
+
 if [ "${1:-}" = "stop" ]; then
-    # 优先让服务自己退出（HTTP），不依赖 pkill —— 沙箱/容器里常看不到桌面进程
+    # 只停止指定端口接受本次请求的实例。
     code="$(curl_auth -s -o /dev/null -w '%{http_code}' --max-time 2 -X POST "${URL}shutdown" 2>/dev/null || true)"
     if [ "$code" = "200" ]; then
         echo "Token 轨迹服务已停止（$URL）"
-    elif pkill -f "trace_server\.py.*${PORT}" 2>/dev/null || pkill -f "trace_server\.py" 2>/dev/null; then
-        echo "Token 轨迹服务已停止"
+    elif [ "$code" = "000" ]; then
+        echo "未连接到端口 $PORT 上的 Token 轨迹服务"
     else
-        echo "没有正在运行的 Token 轨迹服务（端口 $PORT）"
+        echo "端口 $PORT 停止失败（HTTP $code），请检查端口和访问令牌。" >&2
+        exit 1
     fi
     exit 0
 fi

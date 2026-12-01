@@ -159,10 +159,13 @@ def _tool(pl):
     return _str(inner, 2), _str(inner, 3)
 
 
+def _annotation_path(sid, home=None):
+    return os.path.join(home or AG_HOME, "annotations", sid + ".pbtxt")
+
+
 def _title(sid, home=None):
-    p = os.path.join(home or AG_HOME, "annotations", sid + ".pbtxt")
     try:
-        with open(p, encoding="utf-8", errors="replace") as f:
+        with open(_annotation_path(sid, home), encoding="utf-8", errors="replace") as f:
             m = re.search(r'title\s*:\s*"((?:[^"\\]|\\.)*)"', f.read())
         if m:
             return m.group(1).replace('\\"', '"').replace("\\\\", "\\")[:80]
@@ -242,7 +245,7 @@ def _transcript_calls(sid, home=None):
     return out, sig
 
 
-def parse(path, keep_ctx=True):
+def parse(path, keep_ctx=True, home=None):
     """解析单个会话库，返回 {sid, title, cwd, ctx, calls, bad, block_idxs, user_idxs}。"""
     sid = os.path.basename(path)[:-3] if path.endswith(".db") else os.path.basename(path)
     con = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=3)
@@ -287,7 +290,7 @@ def parse(path, keep_ctx=True):
 
         # 新版 transcript 覆盖全部调用时优先用它：gen_metadata.idx 是调用序号，
         # 不是 step 索引，拿它去 ts_map 查时间会把整段会话压到升级前的那天。
-        tr, _ = _transcript_calls(sid)
+        tr, _ = _transcript_calls(sid, home)
         if len(tr) >= len(gen) and tr:
             # transcript 的 model 常为空（老会话由 gen 写入模型名），按调用
             # 序号从 gen 补齐；只在 transcript 自己有值时才用它的新模型名。
@@ -314,7 +317,7 @@ def parse(path, keep_ctx=True):
                 "tool": "", "seq": len(calls) + 1,
                 "vf": 0, "credit": 0, "out": [], "src": "antigravity",
             })
-        return {"sid": sid, "title": _title(sid), "cwd": cwd, "ctx": ctx,
+        return {"sid": sid, "title": _title(sid, home), "cwd": cwd, "ctx": ctx,
                 "calls": calls, "bad": bad, "block_idxs": block_idxs,
                 "user_idxs": user_idxs}
     finally:
@@ -330,26 +333,18 @@ def _file_sig(path):
     return (st.st_mtime_ns, st.st_size)
 
 
-def _parse_cached(path):
-    """scan() 不需要块正文，按主库 + WAL 的签名缓存轻量结果。
+def session_signature(path, home=None):
+    """内外两层索引共用这组 stat；缓存命中时无需读取 transcript 正文。"""
+    sid = os.path.splitext(os.path.basename(path))[0]
+    return tuple(_file_sig(p) for p in
+                 (path, path + "-wal", _transcript_path(sid, home), _annotation_path(sid, home)))
 
-    只看主库会漏掉活跃会话：SQLite WAL 模式下新调用先落 -wal，主库
-    mtime/size 直到 checkpoint 才变，旧键会让页面一直停在上次 checkpoint。
-    """
-    key = _file_sig(path)
-    if key is None:
-        return None
-    wal = _file_sig(path + "-wal")
-    if wal is not None:
-        key = (key, wal)
-    sid = os.path.basename(path)[:-3] if path.endswith(".db") else os.path.basename(path)
-    _, trsig = _transcript_calls(sid)
-    if trsig is not None:
-        key = (key, trsig)
+
+def _parse_cached(path, key, home=None):
     hit = _PARSED.get(path)
     if hit and hit[0] == key:
         return hit[1]
-    r = parse(path, keep_ctx=False)
+    r = parse(path, keep_ctx=False, home=home)
     _PARSED[path] = (key, r)
     if len(_PARSED) > 4096:
         live = set(session_files())
@@ -394,14 +389,11 @@ def scan(home=None):
     out = []
     for p in session_files(home):
         try:
-            r = _parse_cached(p)
-            if r is None:
+            signature = session_signature(p, home)
+            if signature[0] is None:
                 continue
-            _wal = p + "-wal"
-            _tr = _transcript_path(r["sid"])
-            mt = max(os.path.getmtime(p),
-                     os.path.getmtime(_wal) if os.path.exists(_wal) else 0,
-                     os.path.getmtime(_tr) if os.path.exists(_tr) else 0)
+            r = _parse_cached(p, signature, home)
+            mt = max(st[0] for st in signature if st is not None) / 1e9
         except (OSError, sqlite3.Error) as e:
             print("token-trace: 跳过 %s（%s: %s）" % (p, type(e).__name__, e))
             continue

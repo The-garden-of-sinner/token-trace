@@ -45,7 +45,7 @@ VERSION_FILE = os.path.join(BASE, "scripts", "VERSION")
 # 相对仓库根的路径；key 同时作为 bundle 里的模块键，loader 按
 # fullname.replace(".", "/") 查 "xxx.py" / "xxx/__init__.py"。
 SOURCES = ("trace_server.py", "gen_trace.py", "pricing.py",
-           "core/__init__.py", "core/text.py",
+           "core/__init__.py", "core/text.py", "core/privacy.py",
            "sources/__init__.py", "sources/bridge.py",
            "sources/codex.py", "sources/zcode.py", "sources/dsh.py",
            "sources/_zstd.py", "sources/antigravity.py")
@@ -83,6 +83,7 @@ exit /b 1
 set "URL=http://127.0.0.1:%PORT%"
 if /i "%~1"=="version" goto version
 if /i "%~1"=="help" goto help
+if /i "%~1"=="privacy-password" goto privacy_password
 if /i "%~1"=="shortcut" goto shortcut
 if /i "%~1"=="stop" goto stop
 if /i "%~1"=="status" goto status
@@ -135,6 +136,12 @@ exit /b 0
 echo Token Trace %VER%
 exit /b 0
 
+:privacy_password
+call :extract
+if errorlevel 1 exit /b 1
+%PYEXE% %PYARGS% "%APPDIR%\launcher.py" --set-privacy-password
+exit /b %ERRORLEVEL%
+
 :help
 echo Token Trace %VER% - single-file launcher, no install needed.
 echo(
@@ -143,6 +150,7 @@ echo(
 echo   (no arg)   Start the service and open the browser
 echo   stop       Stop the service on the current port
 echo   status     Print /api/health as JSON
+echo   privacy-password   Set or change the local privacy password
 echo   shortcut   Create Desktop + Start Menu shortcuts with the app icon
 echo   version    Print the version
 echo   help       Show this help

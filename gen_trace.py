@@ -105,10 +105,13 @@ def iter_rows(path, stats=None):
             if not line:
                 continue
             try:
-                yield json.loads(line)
+                row = json.loads(line)
             except (ValueError, UnicodeError):
-                if stats is not None:
-                    stats["skipped"] += 1
+                row = None
+            if isinstance(row, dict):
+                yield row
+            elif stats is not None:
+                stats["skipped"] += 1
 
 
 def canon_model(s):
@@ -287,7 +290,7 @@ def build(path, full=False):
         return ctx, calls, meta, turns
 
     skipped = {"skipped": 0}
-    rows = list(iter_rows(path, skipped))
+    meta = {}
     ctx, calls, out_buf = [], [], []
     call_cmd = {}  # callId -> 该次调用的命令摘要，供结果块回显
     turns = []     # 一轮 = 一条用户消息触发的一串调用
@@ -301,7 +304,7 @@ def build(path, full=False):
     def push(kind, label, text, cmd=""):
         # ts / e 随块一起存：ts 是这条消息写入上下文的时间（当前行的 timestamp），
         # e 是原文 token 估算。两者都只算一次，供块全文页、最贵块排名与按时间
-        # 统计复用；调用处全在下面的 for d in rows 循环内，d 必定已绑定。
+        # 统计复用；调用处全在下面的逐行循环内，d 必定已绑定。
         ctx.append({"k": kind, "l": label, "n": len(text), "t": keep(text),
                     "c": cmd, "ts": _ms(d.get("timestamp")),
                     "e": est_tokens(text)})
@@ -323,9 +326,11 @@ def build(path, full=False):
                 return v
         return 0
 
-    for d in rows:
+    for d in iter_rows(path, skipped):
         t = d.get("type")
-        if t == "function_call":
+        if t == "session-meta" and not meta:
+            meta = d
+        elif t == "function_call":
             prov, ru, u = usage_of(d)
             rec = {
                 "seq": len(calls) + 1,
@@ -347,7 +352,8 @@ def build(path, full=False):
             out_buf = []
             args = d.get("arguments")
             if isinstance(args, str) and args.strip():
-                call_cmd[d.get("callId") or id(d)] = brief(args)
+                if d.get("callId"):
+                    call_cmd[d["callId"]] = brief(args)
                 try:
                     args = json.dumps(json.loads(args), ensure_ascii=False, indent=1)
                 except Exception:
@@ -407,7 +413,6 @@ def build(path, full=False):
             out_buf = []
             push("assistant", "助手的回答", txt)
 
-    meta = dict(next((d for d in rows if d.get("type") == "session-meta"), {}))
     if skipped["skipped"]:
         meta["_skipped_lines"] = skipped["skipped"]
     if compactions:
@@ -924,8 +929,7 @@ def scan_all(force=False):
     # db 元数据也进签名：WAL 模式下标题变更不一定改主库 mtime，用内容签名兜底。
     meta_sig = tuple(sorted((k, v["cwd"], v["title"], v["model"])
                             for k, v in meta.items()))
-    sig = [meta_sig, ("ext", tuple((s["id"], s["mtime"], s["calls"], s["pin"])
-                                   for s in ext))]
+    sig = [(meta_ok, meta_sig)]
     stats = []
     for f in files:
         try:
@@ -950,11 +954,12 @@ def scan_all(force=False):
         if p not in alive:
             _SCAN_FILES.pop(p, None)
 
-    if not force and _SCAN_LAST["sig"] == sig and _SCAN_LAST["out"] is not None:
+    # bridge 在外部源签名未变时复用同一列表。标题、工作区等变化也要刷新索引。
+    if not force and _SCAN_LAST["sig"] == sig and _SCAN_LAST.get("ext") is ext:
         return _SCAN_LAST["out"]
 
     out = SessionIndex(stats, meta, meta_ok)
-    _SCAN_LAST.update(sig=sig, out=out)
+    _SCAN_LAST.update(sig=sig, ext=ext, out=out)
     return out
 
 
