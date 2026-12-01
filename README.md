@@ -133,12 +133,13 @@ TRACE_PORT=9000 ./start.sh     # 换端口
 TRACE_NO_BROWSER=1 ./start.sh  # 只起服务、不开浏览器（无头 / 自动化）
 ```
 
-双击桌面图标效果相同。克隆到新机器时先跑一次 `./install-desktop.sh`：它把
+双击桌面图标或运行 `./start.sh` 时，运行源码没变会直接打开现有服务。更新服务、解析器或价格表后，
+再次点击会自动重启并加载新源码。文档修改不会触发重启。克隆到新机器时先跑一次 `./install-desktop.sh`，它把
 `token-trace.desktop` 模板里的 `@EXEC@` 替换成当前目录的 `start.sh` 绝对路径，
 再装到桌面与 `~/.local/share/applications/`。
 
-`start.sh` 用系统 `python3 -B`（`-B` 禁用字节码缓存），实测冷启动 2.0 s、未预热常驻 23.5 MB；
-停止走 `POST /shutdown`，不用 `pkill` 找 PID。
+`start.sh` 使用系统 `python3 -B`。桌面启动先监听本机端口，再构建首页索引。
+首页按最新索引生成分页列表。关停旧实例走 `POST /shutdown`。[启动性能实测与复现](token-trace-accelerate.md)
 
 ### Windows：一键启动
 

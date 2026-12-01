@@ -892,6 +892,52 @@ def session_cost(s):
     return cost
 
 
+def _scan_existing(path):
+    try:
+        return scan_file(path)
+    except FileNotFoundError:
+        return None  # 枚举后会话被清理，下次刷新会重新枚举。
+
+
+def _external_summaries(force):
+    try:
+        from sources import bridge
+        return bridge.scan_external(force=force)
+    except Exception as e:
+        print("token-trace: 外部源跳过（%s: %s）" % (type(e).__name__, e), file=sys.stderr)
+        return []
+
+
+def _scan_sources(changed, force):
+    """大库让 worker 处理 WorkBuddy，同时在主进程构建其他平台的内存索引。"""
+    def save(results):
+        for (path, signature), summary in zip(changed, results):
+            if summary is None:
+                _SCAN_FILES.pop(path, None)
+            else:
+                _SCAN_FILES[path] = signature, summary
+
+    paths = [path for path, _ in changed]
+    external = None
+    if (sys.platform.startswith("linux") and len(paths) >= 4
+            and sum(size for _, (_, size) in changed) >= 32 * 1024 * 1024):
+        try:
+            import multiprocessing
+            from concurrent.futures import ProcessPoolExecutor
+            workers = min(4, len(os.sched_getaffinity(0)))
+            if workers > 1 and not multiprocessing.current_process().daemon:
+                # 服务已有 HTTP 和预热线程。spawn 独立解释器，也无需在临时目录开监听套接字。
+                with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+                    summaries = pool.map(_scan_existing, paths)
+                    external = _external_summaries(force)
+                    save(summaries)
+                return external
+        except (ImportError, OSError, RuntimeError):
+            pass  # 部署环境禁止创建子进程时仍可生成完整索引。
+    save(map(_scan_existing, paths))
+    return external if external is not None else _external_summaries(force)
+
+
 def scan_all(force=False):
     """扫描所有会话，返回索引条目（db 补 cwd/标题，jsonl 补统计）。
 
@@ -917,37 +963,31 @@ def scan_all(force=False):
               % (db, type(e).__name__, e), file=sys.stderr)
 
     files = list(iter_jsonl())
-    # 外部平台（Codex / ZCode）：与 WorkBuddy 会话同构，直接拼进索引。
-    # 单个源不可用时只跳过该源，不影响主源与另一个平台。
-    ext = []
-    try:
-        from sources import bridge
-        ext = bridge.scan_external(force=force)
-    except Exception as e:
-        print("token-trace: 外部源跳过（%s: %s）" % (type(e).__name__, e), file=sys.stderr)
-
     # db 元数据也进签名：WAL 模式下标题变更不一定改主库 mtime，用内容签名兜底。
     meta_sig = tuple(sorted((k, v["cwd"], v["title"], v["model"])
                             for k, v in meta.items()))
-    sig = [(meta_ok, meta_sig)]
-    stats = []
+    file_stats = {}
+    changed = []
     for f in files:
         try:
             st = os.stat(f)
         except OSError:
             continue
         fsig = (st.st_mtime_ns, st.st_size)
-        sig.append((f, fsig))
+        file_stats[f] = st
         hit = _SCAN_FILES.get(f)
-        if hit is not None and hit[0] == fsig:
-            s = hit[1]
-        else:
-            s = scan_file(f)
-            _SCAN_FILES[f] = (fsig, s)
-        s["mtime"] = st.st_mtime
-        stats.append(s)
+        if hit is None or hit[0] != fsig:
+            changed.append((f, fsig))
+    ext = _scan_sources(changed, force)
+    stats = []
+    for f, st in file_stats.items():
+        if f in _SCAN_FILES:
+            s = _SCAN_FILES[f][1]
+            s["mtime"] = st.st_mtime
+            s["source_bytes"] = st.st_size
+            stats.append(s)
     stats.extend(ext)
-    sig = tuple(sig)
+    sig = meta_ok, meta_sig, tuple((f, st.st_mtime_ns, st.st_size) for f, st in file_stats.items())
 
     alive = set(files)
     for p in list(_SCAN_FILES):
@@ -999,6 +1039,7 @@ def summarize_sessions(stats, meta, meta_ok):
             "agent_calls": list(s["agent_calls"]),
             "agent_reqs": list(s["agent_reqs"]),
             "mtime": s["mtime"],
+            "source_bytes": s.get("source_bytes", 0),
             "days": dict(s["days"]),            # YYYY-MM-DD -> [输入 token, 调用数]
             "day_models": {d: dict(mm) for d, mm in (s.get("day_models") or {}).items()},
             "turns": s["turns"], "calls": s["calls"], "credit": s["credit"],

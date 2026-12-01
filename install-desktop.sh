@@ -27,4 +27,4 @@ if [ -d "$DESK" ]; then
     chmod +x "$DESK/Token 轨迹.desktop"
     echo "桌面图标: $DESK/Token 轨迹.desktop"
 fi
-echo "Exec = \"$DIR/start.sh\""
+echo "Exec = \"$DIR/start.sh\" desktop"

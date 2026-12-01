@@ -14,6 +14,8 @@ import json
 import os
 import re
 import secrets
+import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -283,6 +285,16 @@ def test_session_data():
         check(summary["skipped"] == meta["_skipped_lines"] == 4 and meta["aiTitle"] == "first"
               and len(ctx) == len(turns) == 1,
               "流式读取保留首条元数据，索引和详情一致跳过截断行与非对象 JSON")
+        from sources import codex
+        rollout = Path(tmp) / "rollout-stream.jsonl"
+        message = {"type": "response_item", "payload": {"type": "message", "role": "user", "content": "first\u2028second"}}
+        usage = {"type": "token_usage_record", "payload": {"usage": {"input_tokens": 17}}}
+        rollout.write_text("\n".join([json.dumps(message, ensure_ascii=False), "null", "[" * 2000 + "]" * 2000,
+                                     json.dumps(usage)]), encoding="utf-8")
+        brief, full = [codex.parse(str(rollout), keep_ctx=keep) for keep in (False, True)]
+        check(brief["bad"] == full["bad"] == 2 and brief["calls"] == full["calls"]
+              and brief["title"] == full["title"] == "first second" and brief["calls"][0]["ctxN"] == 1,
+              "Codex 摘要与详情保留 JSON 字符串内的分隔符，跳过单条过深或非对象的记录")
         entry = dict(id="sample", ws="fixture", path=str(path), mtime=0)
         store = T.Store()
         with patch.object(T.G, "scan_all", side_effect=[[entry], []]):
@@ -341,6 +353,87 @@ def test_stop_launcher():
                   "指定端口停止请求返回 %s 时，启动器反馈正确且不按进程名发送信号" % code)
 
 
+def test_desktop_launcher():
+    if not sys.platform.startswith("linux"):
+        return
+    from core import desktop
+    with patch.object(desktop, "request") as http, patch.object(socket, "create_connection",
+            side_effect=[socket.socket(), ConnectionResetError(), ConnectionRefusedError()]) as tcp:
+        desktop.stop_previous(1, "fixture")
+        check(http.call_count == 1 and http.call_args[0][2:] == ("POST", "/shutdown") and tcp.call_count == 3,
+              "旧实例收到关停回执后只等待 TCP 端口释放，退出中途断连也能完成重启")
+    with tempfile.TemporaryDirectory(prefix="tt-desktop-test-") as tmp:
+        app = Path(tmp) / "app"
+        src = Path(ROOT)
+        files = [src / name for name in ("start.sh", "trace_server.py", "gen_trace.py", "pricing.py", "scripts/VERSION")]
+        for folder in ("core", "sources"):
+            files.extend((src / folder).glob("*.py"))
+        for file in files:
+            dest = app / file.relative_to(src)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(str(file), str(dest))
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        token = secrets.token_hex(16)
+        env = dict(os.environ, TRACE_TOKEN=token, TRACE_PORT=str(port), TRACE_NO_BROWSER="1",
+                   TRACE_LOG=tmp + "/service.log", TRACE_NO_UPDATE_CHECK="1", TRACE_MONITOR_URL=" ",
+                   TRACE_PRIVACY_FILE=tmp + "/privacy.json", PYTHONUNBUFFERED="1")
+        for var in ("WORKBUDDY_HOME", "CODEX_HOME", "ZCODE_HOME", "DSH_HOME", "AG_HOME"):
+            env[var] = tmp + "/fixtures"
+        cmd = [str(app / "start.sh"), "desktop"]
+
+        def request(path, method="GET"):
+            conn = HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                conn.request(method, path, headers={"Authorization": "Bearer " + token})
+                res = conn.getresponse()
+                assert res.status == 200
+                return res.read(), res.getheader("X-Token-Trace-Source")
+            finally:
+                conn.close()
+
+        def pid():
+            return json.loads(request("/api/health")[0])["data"]["pid"]
+
+        try:
+            subprocess.run(cmd, env=env, check=True, stdout=subprocess.DEVNULL, timeout=20)
+            initial_pid = pid()
+            body, digest = request("/health")
+            check(body == b"ok" and digest and len(digest) == 64, "运行实例通过已认证的探活返回源码指纹")
+            source = app / "pricing.py"
+            source.touch()
+            (app / "README.md").write_text("docs", encoding="utf-8")
+            subprocess.run(cmd[:1], env=env, check=True, stdout=subprocess.DEVNULL, timeout=20)
+            check(pid() == initial_pid, "只改文档和源码 mtime 时桌面入口复用进程")
+            good = source.read_bytes()
+            source.write_bytes(good + b"\nif :\n")
+            broken = subprocess.run(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+            check(broken.returncode != 0 and pid() == initial_pid, "更新源码含语法错误时仍保留可用的旧实例")
+            source.write_bytes(good)
+            with source.open("a", encoding="utf-8") as f:
+                f.write("\n# desktop test\n")
+            check(request("/health")[1] == digest, "磁盘源码变化后，旧进程仍报告启动时的指纹")
+            denied = subprocess.run(cmd, env=dict(env, TRACE_TOKEN=""), stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, timeout=10)
+            check(denied.returncode != 0 and pid() == initial_pid, "令牌不匹配时旧进程继续运行")
+            bad_log = subprocess.run(cmd, env=dict(env, TRACE_LOG=tmp), stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, timeout=10)
+            check(bad_log.returncode != 0 and pid() == initial_pid, "无法打开指定启动日志时仍保留旧实例")
+            clicks = [subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL) for _ in range(3)]
+            exits = [p.wait(timeout=20) for p in clicks]
+            starts = Path(env["TRACE_LOG"]).read_text(encoding="utf-8").count("服务已启动:")
+            check(exits == [0, 0, 0] and pid() != initial_pid and starts == 2 and request("/health")[1] != digest,
+                  "源码更新后的三次并发点击只启动一个新实例")
+            check(b'class="boot"' not in request("/?_desktop=1")[0] and b'class="boot"' in request("/")[0],
+                  "从桌面打开首页直接显示会话列表")
+        finally:
+            try:
+                request("/shutdown", "POST")
+            except OSError:
+                pass
+
+
 def main():
     demo_dir = None
     # 是否需要合成数据：只看 WorkBuddy 主源有没有 jsonl。不要在这里调
@@ -381,6 +474,7 @@ def main():
     test_session_privacy()
     test_session_data()
     test_stop_launcher()
+    test_desktop_launcher()
 
     print("== 发行脚本：版本号校验 ==")
     bad = subprocess.run([sys.executable, "-B", "scripts/build_deb.py", "../evil"],

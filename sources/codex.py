@@ -21,6 +21,7 @@
 """
 import collections
 import glob
+import io
 import json
 import os
 import re
@@ -70,17 +71,20 @@ def session_files(home=None):
 
 
 def rows(path):
-    raw = open(path, "rb").read()
     if path.endswith(".zst"):
-        raw = _zdec(raw)
-    for line in raw.decode("utf-8", "replace").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            yield json.loads(line)
-        except Exception:
-            yield {"_bad": 1}
+        with open(path, "rb") as f:
+            stream = io.TextIOWrapper(io.BytesIO(_zdec(f.read())), encoding="utf-8", errors="replace")
+    else:
+        stream = open(path, encoding="utf-8", errors="replace")
+    with stream:
+        for line in stream:
+            if line.isspace():
+                continue
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                row = None
+            yield row if isinstance(row, dict) else {"_bad": 1}
 
 
 _BLOCK_KIND = {
@@ -123,13 +127,12 @@ def parse(path, keep_ctx=True):
         t = d.get("type")
         pl = d.get("payload") or {}
         pt = pl.get("type") if isinstance(pl, dict) else None
-        ts = _ms(d.get("timestamp"))
 
         if t == "session_meta":
             meta = {"sid": pl.get("session_id") or "", "cwd": pl.get("cwd") or "",
                     "cli": pl.get("cli_version") or "",
                     "provider": pl.get("model_provider") or "",
-                    "ts": ts}
+                    "ts": _ms(d.get("timestamp"))}
             continue
         if t == "turn_context":
             model = pl.get("model") or model
@@ -142,7 +145,7 @@ def parse(path, keep_ctx=True):
             calls.append({"pin": u.get("input_tokens") or 0,
                           "hit": u.get("cached_input_tokens") or 0,
                           "pout": u.get("output_tokens") or 0,
-                          "ts": ts, "model": model, "ctxN": nblocks,
+                          "ts": _ms(d.get("timestamp")), "model": model, "ctxN": nblocks,
                           "turn": pl.get("turn_id") or pl.get("root_turn_id") or "",
                           "tool": _tool_label(pending)})
             pending = []
@@ -155,8 +158,16 @@ def parse(path, keep_ctx=True):
                 k = {"user": "user", "assistant": "assistant"}.get(role, "injected")
                 # Codex 把 environment_context / recommended_plugins 也塞成
                 # role=user 的 message，块分类和标题都必须把它们排除掉
-                if k == "user" and _CODEX_TAG_RE.match(_text(pl).lstrip()):
-                    k = "injected"
+            if k:
+                nblocks += 1
+            if pt in ("function_call", "custom_tool_call"):
+                pending.append(pl.get("name") or "?")
+            if not keep_ctx:
+                if k == "user" and len(head) < 8:
+                    txt = _text(pl)
+                    if not _CODEX_TAG_RE.match(txt.lstrip()):
+                        head.append({"k": "user", "t": txt})
+                continue
             if k:
                 txt = _text(pl) if pt == "message" else (
                     pl.get("arguments") or pl.get("input") or "")
@@ -164,21 +175,16 @@ def parse(path, keep_ctx=True):
                     txt = pl.get("output") or ""
                 if not isinstance(txt, str):
                     txt = json.dumps(txt, ensure_ascii=False)
+                if k == "user" and _CODEX_TAG_RE.match(txt.lstrip()):
+                    k = "injected"
                 kind_label = {"user": ("用户输入", "user"),
                               "assistant": ("助手回复", "assistant"),
                               "tool_call": ("工具参数 · %s" % (pl.get("name") or ""), ""),
                               "tool_result": ("工具返回 · %s" % (pl.get("name") or ""), ""),
                               "injected": ("系统提示", "")}[k]
-                txt = str(txt)
-                if keep_ctx:
-                    ctx.append({"k": k, "l": kind_label[0], "n": len(txt), "t": txt,
-                                "c": str(pl.get("name") or "")[:120], "ts": ts,
-                                "e": _est(txt), "src": "codex"})
-                elif len(head) < 8 and k == "user":
-                    head.append({"k": "user", "t": txt})
-                nblocks += 1
-            if pt in ("function_call", "custom_tool_call"):
-                pending.append(pl.get("name") or "?")
+                ctx.append({"k": k, "l": kind_label[0], "n": len(txt), "t": txt,
+                            "c": str(pl.get("name") or "")[:120], "ts": _ms(d.get("timestamp")),
+                            "e": _est(txt), "src": "codex"})
             continue
 
         if t == "event_msg" and pt == "token_count":
@@ -186,7 +192,7 @@ def parse(path, keep_ctx=True):
             tot = info.get("total_token_usage") or {}
             last = info.get("last_token_usage") or {}
             if tot or last:      # 实测存在 info:null 的空事件
-                calls.append({"_legacy": (tot, last), "ts": ts, "model": model,
+                calls.append({"_legacy": (tot, last), "ts": _ms(d.get("timestamp")), "model": model,
                               "ctxN": nblocks, "turn": "", "tool": ""})
             continue
 

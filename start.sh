@@ -2,7 +2,7 @@
 # Token 轨迹 · 一键启动
 #   双击桌面的「Token 轨迹」图标，或直接运行本脚本：
 #     服务没在跑 → 后台启动 → 等就绪 → 打开浏览器
-#     服务已在跑 → 直接打开浏览器（不会多起一个进程）
+#     服务已在跑 → 源码相同则直接打开，更新后重新启动
 #   ./start.sh stop            停止服务
 #   ./start.sh privacy-password 在本机终端设置或更改隐私密码
 #   TRACE_NO_BROWSER=1 ./start.sh   只起服务、不开浏览器（无头 / 自动化用）
@@ -20,13 +20,11 @@ URL="http://127.0.0.1:${PORT}/"
 # 配了令牌就给每个请求带上；用函数包装，避免空数组在老 bash 下的 unbound 问题
 curl_auth() {
     if [ -n "$TOKEN" ]; then
-        curl -H "Authorization: Bearer $TOKEN" "$@"
+        curl --noproxy '*' -H "Authorization: Bearer $TOKEN" "$@"
     else
-        curl "$@"
+        curl --noproxy '*' "$@"
     fi
 }
-
-alive() { [ "$(curl_auth -fsS --max-time 1 "${URL}health" 2>/dev/null)" = "ok" ]; }
 
 if [ "${1:-}" = "privacy-password" ]; then
     exec "$PY" -B "$DIR/trace_server.py" --set-privacy-password
@@ -46,29 +44,5 @@ if [ "${1:-}" = "stop" ]; then
     exit 0
 fi
 
-if alive; then
-    echo "服务已在运行，直接打开：$URL"
-else
-    echo "正在启动 Token 轨迹服务…"
-    LOG="${TRACE_LOG:-/dev/null}"     # 默认仍零写盘；排障时设 TRACE_LOG 保留启动日志
-    ARGS=(--port "$PORT")
-    [ -n "$TOKEN" ] && ARGS+=(--token "$TOKEN")
-    setsid "$PY" -B "$DIR/trace_server.py" "${ARGS[@]}" </dev/null >"$LOG" 2>&1 &
-    for _ in $(seq 1 40); do
-        alive && break
-        sleep 0.25
-    done
-    if ! alive; then
-        echo "启动失败。手动跑一次看报错：" >&2
-        echo "  $PY -B $DIR/trace_server.py --port $PORT" >&2
-        echo "  或设置 TRACE_LOG=/tmp/token-trace.log 后重试以保留启动日志" >&2
-        exit 1
-    fi
-    echo "服务已就绪：$URL"
-fi
-
-if [ "${TRACE_NO_BROWSER:-0}" != "1" ]; then
-    OPEN_URL="$URL"
-    [ -n "$TOKEN" ] && OPEN_URL="${URL}?token=${TOKEN}"
-    ( xdg-open "$OPEN_URL" >/dev/null 2>&1 & ) || echo "浏览器打开失败，请手动访问 $OPEN_URL" >&2
-fi
+# 老版桌面快捷方式没有 desktop 参数，两种入口使用同一套判断。
+exec "$PY" -B "$DIR/core/desktop.py"

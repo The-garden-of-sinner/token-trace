@@ -37,6 +37,10 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 # 读取和渲染不写盘，在 import 之前就关掉字节码落盘（代价仅几毫秒重编译）。
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from core.desktop import SOURCE_HEADER, source_digest
+
+# Linux 桌面用启动时的源码快照识别旧进程。Windows 单文件版的模块在内存中。
+SOURCE_DIGEST = source_digest() if os.name == "posix" and os.path.isfile(__file__) else ""
 import gen_trace as G  # noqa: E402  复用 build / scan_all / brief / cmd_html
 import pricing  # noqa: E402  按刊例价估算成本，只用于排序与横向对比
 from core.privacy import (PasswordRequired, PasswordUnavailable, PrivacyRules, configure_password,
@@ -3933,12 +3937,7 @@ def v_index(q, can_manage=True):
     plat = plat_switch(ss_all, src, "/",
                        keep=(("sort", "" if sort == "mtime" else sort),
                              ("order", "asc" if asc else "")))
-    src_bytes = 0
-    for s in ss:
-        try:
-            src_bytes += os.path.getsize(s["path"])
-        except OSError:
-            pass            # 单个文件被清理/占用时只少算它，不让整页退回「体积未知」
+    src_bytes = sum(s.get("source_bytes", 0) for s in ss)
     body += ('<div class="toolbar"><nav class="tb-nav">'
              '<a href="/tools">工具与命令</a>'
              '<a href="/stats">全局统计</a>'
@@ -4054,8 +4053,7 @@ def v_index(q, can_manage=True):
                  '<div class="in">%s</div></details></div>' %
                  (control, esc(name), n_all, money_note, part, kid_note, "".join(cards)))
     if total_shown > PAGE_SESSIONS:
-        # _upd=1 只是「刚查完更新、别再播首屏 boot」的一次性标记，不进翻页链接
-        page_q = {k: v for k, v in q.items() if k != "_upd"}
+        page_q = {k: v for k, v in q.items() if k not in ("_upd", "_desktop")}
         body += pager("/", page_q, pg, PAGE_SESSIONS, total_shown, "个会话")
     # 元数据降级提示放在列表之后：它不影响会话列表本身，不该抢占首屏
     body += meta_warn
@@ -4064,7 +4062,7 @@ def v_index(q, can_manage=True):
                 need=("index",), topbar=plat,
                 boot_note="正在整理 %d 个会话 · %s 次模型调用" %
                           (len(ss), nfmt(total_calls)),
-                with_boot=not q.get("_upd"))
+                with_boot=not q.get("_upd") and qstr(q, "_desktop") != "1")
 
 
 def privacy_stats(sessions):
@@ -6149,12 +6147,14 @@ class Handler(BaseHTTPRequestHandler):
             self.rfile.read(min(n, 65536))
         self.close_connection = True
 
-    def _reply(self, status, ctype, payload):
+    def _reply(self, status, ctype, payload, headers=()):
         try:
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(payload)))
             self.send_header("Cache-Control", "no-store")
+            for key, value in headers:
+                self.send_header(key, value)
             if getattr(self, "_set_cookie", False):
                 self.send_header("Set-Cookie",
                                  "trace_token=%s; Path=/; HttpOnly; SameSite=Strict" % TOKEN)
@@ -6172,6 +6172,11 @@ class Handler(BaseHTTPRequestHandler):
         if not self._authorized():
             self._reply(401, "application/json; charset=utf-8",
                         b'{"ok":false,"error":"unauthorized"}')
+            return
+        if path == "/health":
+            # 进程探活无需取会话锁，冷索引尚在扫描时也能打开浏览器。
+            self._reply(200, "text/plain; charset=utf-8", b"ok",
+                        ((SOURCE_HEADER, SOURCE_DIGEST),) if SOURCE_DIGEST else ())
             return
         if getattr(self, "_set_cookie", False) and "token" in q and not path.startswith(("/api/", "/health")):
             clean_q = {k: v for k, v in q.items() if k != "token"}
@@ -6256,8 +6261,6 @@ class Handler(BaseHTTPRequestHandler):
                 status, ctype, payload = 200, (
                     "application/json; charset=utf-8" if path.startswith("/api/")
                     else "text/html; charset=utf-8"), b""
-            elif path == "/health":
-                status, ctype, payload = 200, "text/plain; charset=utf-8", b"ok"
             elif path.startswith("/api/"):
                 status, ctype, payload = api_route(path, q)
             else:
@@ -6310,6 +6313,10 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 status, ctype, payload = 409, "text/plain; charset=utf-8", "隐私设置已更新，请刷新页面。".encode("utf-8")
         self._reply(status, ctype, payload)
+        if path == "/" and status == 200 and self.command == "GET":
+            ready = getattr(self.server, "first_index_sent", None)
+            if ready is not None:
+                ready.set()
         if os.environ.get("TRACE_VERBOSE"):
             sys.stderr.write("  %3d %6.1f KB %5d ms  %s\n" %
                              (status, len(payload) / 1024.0,
@@ -6467,11 +6474,14 @@ def main():
     else:
         # 后台线程，daemon：查不到 5 秒后自己放弃，不拖慢启动、不阻塞任何请求
         threading.Thread(target=_update_boot, daemon=True).start()
-    ss = STORE.sessions()
-    print("索引 %d 个会话 / %d 个工作区" % (len(ss), len(set(s["ws"] for s in ss))))
+    def load_index():
+        sessions = STORE.sessions()
+        print("索引 %d 个会话 / %d 个工作区" % (len(sessions), len(set(s["ws"] for s in sessions))))
+        return sessions
+
     if a.warm:
         t0 = time.time()
-        for s in ss:
+        for s in load_index():
             if not STORE.privacy.enabled(s):
                 STORE.get(s["id"])
         print("预热完成 %.2fs" % (time.time() - t0))
@@ -6482,6 +6492,7 @@ def main():
     print("  纯 HTML 导航，无 JavaScript；每次请求只返回一屏。Ctrl+C 停止。")
     srv = ThreadingHTTPServer((a.host, a.port), Handler)
     srv.daemon_threads = True
+    srv.first_index_sent = threading.Event()
     if a.idle_timeout > 0:
         desc = ("%d 小时" % (a.idle_timeout // 3600)
                 if a.idle_timeout % 3600 == 0 else "%d 秒" % a.idle_timeout)
@@ -6505,7 +6516,10 @@ def main():
         def _warm_bg():
             t0 = time.time()
             try:
-                for s in STORE.sessions():
+                sessions = load_index()
+                # 桌面首屏优先，纯后台启动也会在短暂宽限后开始预热详情。
+                srv.first_index_sent.wait(timeout=1.0)
+                for s in sessions:
                     if not STORE.privacy.enabled(s):
                         STORE.get(s["id"])
                 print("后台预热完成 %.2fs" % (time.time() - t0), file=sys.stderr)
@@ -6514,7 +6528,7 @@ def main():
         threading.Thread(target=_warm_bg, daemon=True,
                          name="warm-sessions").start()
     try:
-        srv.serve_forever()
+        srv.serve_forever(poll_interval=0.1)
     except KeyboardInterrupt:
         pass
     finally:

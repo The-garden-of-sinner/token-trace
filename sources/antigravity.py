@@ -127,10 +127,13 @@ def _gen_record(blob):
             "text": _var(f4, 10)}
 
 
-def _ts_map(con):
+def _ts_map(con, calls_only=False):
     """idx -> Unix 秒（float）。实测 gen_metadata 全部 idx 都能取到时间。"""
     out = {}
-    for idx, meta in con.execute("select idx, metadata from steps"):
+    sql = "select idx, metadata from steps"
+    if calls_only:
+        sql += " where idx in (select idx from gen_metadata)"
+    for idx, meta in con.execute(sql):
         if not meta:
             continue
         p = _proto(bytes(meta))
@@ -219,12 +222,12 @@ def _transcript_calls(sid, home=None):
         return [], None
     out = []
     try:
-        with open(p, encoding="utf-8", errors="replace") as f:
+        with open(p, "rb") as f:
             for line in f:
-                if '"input_tokens"' not in line:
+                if b'"input_tokens"' not in line:
                     continue
                 try:
-                    d = json.loads(line)
+                    d = json.loads(line.decode("utf-8", "replace"))
                 except ValueError:
                     continue
                 if d.get("type") != "PLANNER_RESPONSE":
@@ -245,12 +248,34 @@ def _transcript_calls(sid, home=None):
     return out, sig
 
 
+def _step_context(con, ts_map):
+    ctx, block_idxs, user_idxs = [], [], []
+    for idx, st, payload in con.execute(
+            "select idx, step_type, step_payload from steps where step_type in (14,15,132) order by idx"):
+        pl = bytes(payload or b"")
+        ts = int(ts_map.get(idx, 0) * 1000)
+        if st == 14:
+            user_idxs.append(idx)
+            txt = _step_text(pl, 19, 2)
+            kind, label, name = "user", "用户输入", ""
+        elif st == 15:
+            txt = _step_text(pl, 20, 3)
+            kind, label, name = "assistant", "助手回复", ""
+        else:
+            name, args = _tool(pl)
+            txt = args or name
+            kind, label = "tool_call", "工具参数 · %s" % (name or "工具")
+        if txt:
+            ctx.append(_block(kind, label, txt, name[:120], ts))
+            block_idxs.append(idx)
+    return ctx, block_idxs, user_idxs
+
+
 def parse(path, keep_ctx=True, home=None):
     """解析单个会话库，返回 {sid, title, cwd, ctx, calls, bad, block_idxs, user_idxs}。"""
     sid = os.path.basename(path)[:-3] if path.endswith(".db") else os.path.basename(path)
     con = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=3)
     try:
-        ts_map = _ts_map(con)
         cwd = _workspace(con)
         gen = {}
         bad = 0
@@ -264,33 +289,15 @@ def parse(path, keep_ctx=True, home=None):
             else:
                 bad += 1
 
-        ctx, block_idxs, user_idxs = [], [], []
-        for idx, st, payload in con.execute(
-                "select idx, step_type, step_payload from steps order by idx"):
-            pl = bytes(payload or b"")
-            ts = int(ts_map.get(idx, 0) * 1000)
-            txt = ""
-            if st == 14:                       # 用户消息
-                txt = _step_text(pl, 19, 2)
-                user_idxs.append(idx)
-                if txt and keep_ctx:
-                    ctx.append(_block("user", "用户输入", txt, "", ts))
-            elif st == 15:                     # 模型回答
-                txt = _step_text(pl, 20, 3)
-                if txt and keep_ctx:
-                    ctx.append(_block("assistant", "助手回复", txt, "", ts))
-            elif st == 132:                    # 工具调用
-                name, args = _tool(pl)
-                txt = args or name
-                if txt and keep_ctx:
-                    ctx.append(_block("tool_call", "工具参数 · %s" % (name or "工具"),
-                                      txt, (name or "")[:120], ts))
-            if txt and keep_ctx:
-                block_idxs.append(idx)
-
         # 新版 transcript 覆盖全部调用时优先用它：gen_metadata.idx 是调用序号，
         # 不是 step 索引，拿它去 ts_map 查时间会把整段会话压到升级前的那天。
         tr, _ = _transcript_calls(sid, home)
+        if keep_ctx:
+            ts_map = _ts_map(con)
+            ctx, block_idxs, user_idxs = _step_context(con, ts_map)
+        else:
+            ctx, block_idxs = [], []
+            user_idxs = [i for (i,) in con.execute("select idx from steps where step_type=14 order by idx")]
         if len(tr) >= len(gen) and tr:
             # transcript 的 model 常为空（老会话由 gen 写入模型名），按调用
             # 序号从 gen 补齐；只在 transcript 自己有值时才用它的新模型名。
@@ -300,6 +307,8 @@ def parse(path, keep_ctx=True, home=None):
                     row["model"] = gmodels[i]
             rows = tr
         else:
+            if not keep_ctx:
+                ts_map = _ts_map(con, calls_only=True)
             rows = [{
                 "idx": idx, "pin": r["pin"], "hit": r["hit"],
                 "pout": r["pout"], "ts": int(ts_map.get(idx, 0) * 1000),
