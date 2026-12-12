@@ -21,6 +21,7 @@ import hmac
 import html
 import http.client
 import json
+import math
 import os
 import re
 import sys
@@ -38,6 +39,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from core.desktop import SOURCE_HEADER, source_digest
+from core import memory as mem
 
 # Linux 桌面用启动时的源码快照识别旧进程。Windows 单文件版的模块在内存中。
 SOURCE_DIGEST = source_digest() if os.name == "posix" and os.path.isfile(__file__) else ""
@@ -58,11 +60,16 @@ FIND_MAX_BLOCKS = 40   # 块检索结果每页块数（与 PAGE_BLOCKS 同量级
 FIND_MAX_HITS = 500    # 单块最多记录多少处命中位置
 FIND_MAX_PARTS = 60    # 单块导航最多列多少个命中分片
 FIND_CACHE_MAX = 8     # 缓存几个检索词的全库扫描结果，翻页不重扫全库原文
+SEARCH_CACHE_MAX = 8   # 全文搜索结果缓存条数（只缓存跨会话检索）
 FIND_CACHE_TTL = 60    # 与会话索引同 TTL；源文件新增会话后结果不会一直陈旧
 HL_MAX = 200           # 单片最多高亮多少处（守住单页体积）
-CACHE_SESSIONS = 0     # 0 = 自适应：按会话数定容，避免 cap < 会话数 导致缓存永久失效
+CACHE_SESSIONS = 0     # 0 = 自适应：按会话数与设备内存定容，避免 cap < 会话数 导致缓存永久失效
 CACHE_MIN = 32         # 自适应下限
-CACHE_MAX = 256        # 自适应上限：单会话约 1.5 MB，256 个约 380 MB；超出部分走 LRU
+CACHE_MAX = 0          # 0 = 不设会话数硬顶；容量由内存预算决定（见 SESSION_MB）
+CACHE_FALLBACK_MAX = 256  # 内存探测不可用时的保守上限（单会话约 1.5 MB，256 个约 380 MB）
+SESSION_MB = 1.8       # 单个已解析会话的保守占用（实测 1.53 MB，留 15% 余量）
+CACHE_MEM_SHARE = 0.5  # 可用内存里最多拿多少给会话缓存；另一半留给解析峰值与其它程序
+CACHE_KEEP_FREE_MB = 512  # 先给系统留出的余量，不计入缓存预算
 API_MAX_LIMIT = 500    # /api/ 单次返回条数上限
 MAX_CHARS = 10_000_000  # 块/输出全文的字符 offset 上限，与 limit 同一量级
 # 同机 WorkBuddy 用量监视（workbuddy-token-monitor --web）的地址。
@@ -518,9 +525,11 @@ class Store(object):
     可用 --cache 显式指定一个更大或更小的值。
     """
 
-    def __init__(self, cap=CACHE_SESSIONS, settings_path=None):
+    def __init__(self, cap=CACHE_SESSIONS, settings_path=None, cache_mb=0):
         self.auto = not cap or cap <= 0
         self.cap = CACHE_MIN if self.auto else cap
+        self.cache_mb = float(cache_mb or 0)
+        self.plan = {}              # 最近一次容量规划的诊断信息，/api/health 直接读
         self.lock = threading.RLock()
         self._index = None
         self._by_id = {}
@@ -554,6 +563,32 @@ class Store(object):
             if rules.enabled(self._cache[sid]["s"]):
                 del self._cache[sid]
 
+    def _replan_cap(self, force=False):
+        """按会话数与设备可用内存重算 LRU 容量。
+
+        预算只决定「能留几个」，真值上限仍是「会话数 + 8」——留超过这个数
+        没有任何收益。内存探测不可用时退回 CACHE_FALLBACK_MAX，保持旧行为。
+
+        收缩要滞回：可用内存本来就上下浮动，一次小幅回落就裁缓存，等于把
+        刚解析好的会话扔掉、下一轮全库遍历重新解析（这正是慢的根源）。
+        只有降到现有容量的 75% 以下才真正缩容；增长立即生效。
+        """
+        want = max(CACHE_MIN, len(self._index) + 8)
+        budget = mem.cache_budget_mb(share=CACHE_MEM_SHARE, keep_free_mb=CACHE_KEEP_FREE_MB,
+                                     cap_mb=self.cache_mb)
+        if budget is None:
+            cap = min(want, CACHE_FALLBACK_MAX)
+        else:
+            cap = max(CACHE_MIN, min(want, int(budget / SESSION_MB)))
+        if not force and cap < self.cap and cap > self.cap * 0.75:
+            return                      # 小幅回落不动，避免缓存洗牌
+        self.cap = cap
+        # 缩容后立刻淘汰，不等下一次 get 才发现超容
+        while len(self._cache) > self.cap:
+            self._cache.popitem(last=False)
+        self.plan = {"cap": self.cap, "want": want, "budget_mb": budget,
+                     "total_mb": mem.total_mb(), "avail_mb": mem.live_available_mb()}
+
     def sessions(self, refresh=False, *, all_sessions=False):
         with self.lock:
             if refresh or self._index is None or time.time() - self._index_at > 60:
@@ -574,7 +609,7 @@ class Store(object):
                     self._cache.clear()
             if self.auto:
                 # 索引刷新后同步容量：让「全部会话」能同时驻留，避免抖动。
-                self.cap = max(CACHE_MIN, min(len(self._index) + 8, CACHE_MAX))
+                self._replan_cap()
             scope = PUBLIC_VIEW.get()
             if not all_sessions and scope is not None:
                 rules = scope["rules"]
@@ -733,36 +768,8 @@ class Store(object):
 
 
 def rss_mb():
-    """进程常驻内存（MB）。Linux 读 /proc，Windows 用 ctypes，其他平台返回 None。"""
-    try:
-        if os.name == "nt":
-            import ctypes
-            from ctypes import wintypes
-
-            class PMC(ctypes.Structure):
-                _fields_ = [("cb", wintypes.DWORD),
-                            ("PageFaultCount", wintypes.DWORD),
-                            ("PeakWorkingSetSize", ctypes.c_size_t),
-                            ("WorkingSetSize", ctypes.c_size_t),
-                            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
-                            ("QuotaPagedPoolUsage", ctypes.c_size_t),
-                            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
-                            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-                            ("PagefileUsage", ctypes.c_size_t),
-                            ("PeakPagefileUsage", ctypes.c_size_t)]
-
-            m = PMC()
-            m.cb = ctypes.sizeof(m)
-            ctypes.windll.psapi.GetProcessMemoryInfo(
-                ctypes.windll.kernel32.GetCurrentProcess(), ctypes.byref(m), m.cb)
-            return round(m.WorkingSetSize / 1048576.0, 1)
-        with open("/proc/self/status", encoding="utf-8") as fh:
-            for line in fh:
-                if line.startswith("VmRSS:"):
-                    return round(int(line.split()[1]) / 1024.0, 1)
-    except (OSError, AttributeError, ValueError):
-        pass
-    return None
+    """进程常驻内存（MB）；平台差异统一由 core.memory 兜住（探测失败返回 None）。"""
+    return mem.rss_mb()
 
 
 STORE = Store()
@@ -990,18 +997,21 @@ _GS_CACHE = {}
 
 
 def global_stats(ss=None, tag=""):
-    """全库汇总。按「索引对象身份 + 平台 tag」缓存：索引没变就直接复用。
+    """全库汇总。按「索引数据 + 平台 tag」缓存：数据没变就直接复用。
 
-    一次全量要遍历 1.7 万次调用并逐次算价，≈280 ms；/stats 与 /api/stats
-    是同一次计算的两个出口，不缓存等于每次打开都重算一遍。STORE.sessions()
-    在数据未变时返回同一个列表对象（显式 refresh 才换新），所以身份比较就是
-    失效信号，与 rank_rows / rank_sorted 的缓存口径一致。
+    一次全量要遍历上万次调用并逐次算价；/stats 与 /api/stats 是同一次计算的
+    两个出口，不缓存等于每次打开都重算一遍。判据分两级：索引对象身份相同
+    直接命中；对象被 60 秒 TTL 换掉但每个会话的指纹没变，也照样命中——
+    否则「隔一分钟再打开」就要白算一遍全库（低内存机器上是 20 秒级）。
     """
     base = STORE.sessions()
     ss = base if ss is None else ss
     hit = _GS_CACHE.get(tag)
-    if hit is not None and hit[0] is base:
-        return hit[1]
+    if hit is not None:
+        if hit[0] is base:
+            return hit[2]
+        if hit[1] == _index_fingerprint(base):
+            return hit[2]
     out = {"sessions": len(ss), "workspaces": len(set(s["ws"] for s in ss)),
            "calls": 0, "turns": 0, "blocks": 0, "chars": 0,
            "visible_peak_sum": 0, "compactions": 0,
@@ -1096,12 +1106,498 @@ def global_stats(ss=None, tag=""):
     out["compose"] = dict(out["compose"])
     if len(_GS_CACHE) > 8:
         _GS_CACHE.clear()
-    _GS_CACHE[tag] = (base, out)
+    _GS_CACHE[tag] = (base, _index_fingerprint(base), out)
     return out
 
 
+def _lean_search():
+    """全库检索是否走「解析后即弃」。
+
+    内存预算装不下全部会话时走它：不再把会话全文塞进 LRU，避免检索把详情
+    缓存洗一遍、下一次详情又要重解析。代价是同一个词之外的查询每次都要重新
+    解析（没有 LRU 复用），换来的是峰值 RSS 从 330 MB 级降到 60 MB 级。
+    内存充足时仍走 STORE.get，让连续多词检索复用已解析的会话。
+    `TRACE_SEARCH_HEAVY=1` 强制走 STORE.get，`TRACE_SEARCH_LEAN=1` 强制走轻量。
+    """
+    if os.environ.get("TRACE_SEARCH_HEAVY"):
+        return False
+    if os.environ.get("TRACE_SEARCH_LEAN"):
+        return True
+    return STORE.cap < len(STORE.sessions())
+
+
+def _search_session(ctx, calls, turns, sid, ws, q, rx, scope, limit, hits):
+    """把一个会话的命中追加到 hits；返回是否已达上限。
+
+    单独抽出来是为了让主进程与并行 worker 用**同一份**扫描逻辑 —— 并行只改
+    分片与合并顺序，不改任何一处命中判定，结果才能与串行逐字段一致。
+    """
+    if scope in ("all", "blocks"):
+        for i, b in enumerate(ctx):
+            pos, _cap = _hit_positions(b["t"], q, 1)
+            if not pos:
+                continue
+            st = pos[0]
+            lo, hi = max(0, st - 60), min(len(b["t"]), st + len(q) + 90)
+            part = st // PART_CHARS
+            hits.append({"kind": "block", "sid": sid, "ws": ws,
+                         "idx": i, "label": b["l"], "btype": b["k"],
+                         "chars": b["n"], "pos": st, "part": part,
+                         "snippet": b["t"][lo:hi],
+                         "href": "/s/%s/b/%d?%s" %
+                                 (sid, i, urlencode({"part": part, "q": q}))})
+            if len(hits) >= limit:
+                return True
+    if scope in ("all", "outputs"):
+        for seq, c in enumerate(calls):
+            for k, o in enumerate(c["out"]):
+                pos, _cap = _hit_positions(o["text"], q, 1)
+                if not pos:
+                    continue
+                st = pos[0]
+                lo, hi = max(0, st - 60), min(len(o["text"]), st + len(q) + 90)
+                hits.append({"kind": "output", "sid": sid, "ws": ws,
+                             "seq": c["seq"], "label": o["label"] + " · #%d" % c["seq"],
+                             "chars": len(o["text"]), "pos": st,
+                             "snippet": o["text"][lo:hi],
+                             "href": "/s/%s/o/%d?seg=%d" % (sid, seq + 1, k)})
+                if len(hits) >= limit:
+                    return True
+    if scope in ("all", "turns"):
+        for t in turns:
+            if not _hit_positions(t["q"], q, 1)[0]:
+                continue
+            hits.append({"kind": "turn", "sid": sid, "ws": ws,
+                         "idx": t["i"], "label": "轮 %d" % t["i"],
+                         "chars": len(t["q"]), "pos": 0, "snippet": t["q"],
+                         "href": "/s/%s/t/%d" % (sid, t["i"])})
+            if len(hits) >= limit:
+                return True
+    return False
+
+
+def _search_worker(job):
+    """子进程：解析分片内的会话并收集命中，最多 limit 条（主进程按序合并）。
+
+    stop 是主进程的「已凑够」信号：每扫完一个会话看一眼，命中够数就立刻收手，
+    不必把整个分片算完 —— 并行才有资格在稀疏命中时也快。
+    """
+    targets, q, scope, limit, stop = job
+    rx = re.compile(re.escape(q), re.I)
+    hits = []
+    for i, (sid, ws, path) in enumerate(targets):
+        if i % 4 == 0 and stop.is_set():   # 每 4 个会话查一次：Manager 代理是 IPC，别每会话都问
+            break
+        try:
+            ctx, calls, meta, turns = G.build(path, full=True, tokens=False)
+        except (OSError, ValueError, KeyError):
+            continue
+        if _search_session(ctx, calls, turns, sid, ws, q, rx, scope, limit, hits):
+            break
+    return hits
+
+
+SEARCH_PARALLEL_MIN = 64     # 少于这么多会话不值得起进程池（启动成本 ~1.2 s）
+SEARCH_PARALLEL_CHUNK = 4    # 每个分片多少会话：越细负载越均衡（实测 4/1 差别很小）
+SEARCH_SERIAL_SWITCH_SEC = 4.0  # 串行扫这么久还没凑够，就切并行扫剩余
+
+_MGR = {"mgr": None}
+
+
+def _shared_event():
+    """常驻的 Manager 进程 + 一个新 Event。
+
+    spawn 出来的子进程不能直接 pickle `multiprocessing.Event`
+    （"Synchronized objects should only be shared through inheritance"），
+    代理对象可以；Manager 进程只起一次，后续 Event 复用同一进程。
+    """
+    import multiprocessing
+    if _MGR["mgr"] is None:
+        _MGR["mgr"] = multiprocessing.Manager()
+    return _MGR["mgr"].Event()
+
+
+def _search_parallel(targets, q, scope, limit):
+    """按会话分片并行解析，按原顺序合并。失败或环境不支持时返回 None 退回串行。"""
+    if os.name != "posix" or os.environ.get("TRACE_NO_PARALLEL"):
+        return None
+    if len(targets) < SEARCH_PARALLEL_MIN or limit <= 0:
+        return None
+    try:
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor
+        stop = _shared_event()
+        jobs = []
+        for i in range(0, len(targets), SEARCH_PARALLEL_CHUNK):
+            part = targets[i:i + SEARCH_PARALLEL_CHUNK]
+            jobs.append(([(s["id"], s["ws"], s.get("path") or "") for s in part],
+                         q, scope, limit, stop))
+        workers = min(8, len(jobs), len(os.sched_getaffinity(0)))
+        avail = mem.available_mb()
+        if avail is not None and avail < 1500:
+            workers = min(workers, 2)      # 内存紧张时少开几个，避免和缓存抢页
+        if workers < 2 or multiprocessing.current_process().daemon:
+            return None
+        merged = []
+        pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"))
+        pending = []
+        try:
+            pending = [pool.submit(_search_worker, job) for job in jobs]
+            for fut in pending:        # 按分片顺序收，保证与串行同序
+                merged.extend(fut.result())
+                if len(merged) >= limit:
+                    break
+        finally:
+            stop.set()                 # 让还在跑的分片尽快收手
+            for fut in pending:
+                fut.cancel()
+            pool.shutdown(wait=False, cancel_futures=True)
+        return merged[:limit], len(merged) >= limit
+    except (ImportError, OSError, RuntimeError):
+        return None
+
+
+PREFILTER_CHUNK = 4 << 20   # 大小写折叠时按块复制，峰值只多一块
+PREFILTER_MIN = 8           # 目标会话少于这么多时，预筛的固定开销不划算
+
+
+def _prefilter_needles(term):
+    """term 在 jsonl 原始字节里的全部落盘形态，返回 (needles, fold)。
+
+    WorkBuddy 的 jsonl 有两种形态：常规字符按 UTF-8 原样落盘；被内层
+    JSON.stringify 序列化过的字符串会把非 ASCII 写成 \\uXXXX，嵌套一层字符串
+    再多一个反斜杠。三种都要查，否则真命中的会话会被误跳过：
+
+        计划              UTF-8 原文
+        \\u8ba1\\u5212       转义一次
+        \\\\u8ba1\\\\u5212     转义两次（内层再套一层字符串）
+
+    两条硬约束，宁可放弃预筛也不能漏：
+      - 大小写折叠只对 ASCII 成立（bytes.lower 只认 A-Z），含非 ASCII 且有
+        大小写的词（西里尔、希腊）一定漏，直接不筛；
+      - `<` `>` `&` `/` 会被某些序列化器额外转成 \\u003c 之类，形态组合太多，
+        也一律不筛。
+    fold=True 表示需要把 haystack 一起转小写（见 _file_may_contain）。
+    返回 None 表示这个词不预筛（走原路径）。
+    """
+    if not term or any(ch in term for ch in "<>&/\\") or any(ord(ch) < 32 for ch in term):
+        return None
+    for ch in term:
+        if ord(ch) > 127 and (ch.lower() != ch or ch.upper() != ch):
+            return None
+    forms = [term.encode("utf-8")]
+    try:
+        esc = json.dumps(term, ensure_ascii=True)[1:-1].encode("ascii")
+    except (ValueError, UnicodeError):
+        return None
+    if esc != forms[0]:
+        forms.append(esc)
+        forms.append(esc.replace(b"\\", b"\\\\"))
+    # 只用字面 needle：实测 bytes.find 1.4 GB/s，而 re.I 的 bytes 正则是
+    # 38 MB/s（逐字节折叠、没有字面量快扫），整库要 14 s —— 比 JSON 解码还慢。
+    fold = any(ch.isascii() and ch.isalpha() for ch in term)
+    if fold:
+        forms = [f.lower() for f in forms]
+    return forms, fold
+
+
+def _file_may_contain(path, needles, fold):
+    """整个文件里是否出现过 needles 之一；读不出来/映射不了就当作「可能有」。
+
+    命中判定必须让内核在页缓存上直接扫：mmap + bytes.find 实测 1.4 GB/s
+    （535 MB 语料 0.38 s）。需要大小写折叠时才分块 lower（额外一次复制，
+    535 MB 约 +0.9 s）；一次只复制一块，峰值只多 4 MB。
+    """
+    try:
+        with open(path, "rb") as fh:
+            try:
+                import mmap
+                mm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+            except (OSError, ValueError):
+                mm = None
+            if mm is not None:
+                try:
+                    if not fold:
+                        return any(mm.find(n) >= 0 for n in needles)
+                    keep = max(len(n) for n in needles) - 1
+                    tail = b""
+                    for start in range(0, len(mm), PREFILTER_CHUNK):
+                        buf = tail + mm[start:start + PREFILTER_CHUNK].lower()
+                        if any(n in buf for n in needles):
+                            return True
+                        tail = buf[-keep:] if keep > 0 else b""
+                    return False
+                finally:
+                    mm.close()
+            tail = b""
+            keep = max(len(n) for n in needles) - 1
+            while True:
+                chunk = fh.read(PREFILTER_CHUNK)
+                if not chunk:
+                    return False
+                buf = (tail + (chunk.lower() if fold else chunk))
+                if any(n in buf for n in needles):
+                    return True
+                tail = buf[-keep:] if keep > 0 else b""
+    except OSError:
+        return True
+
+
+def _prefilter(targets, term):
+    """按字节预筛出「可能命中」的会话，保持原顺序；返回 (保留列表, 跳过数)。
+
+    只用来**跳过**：保留的照常走完整解析（块号、分片、片段全部不变），跳过的
+    必然不含该关键词（三种落盘形态都查过），因此结果与全扫逐字段一致，差的只是
+    耗时：全库 23 s 里 95% 是 json.loads，而字节扫一遍只要 0.4 s。
+    `TRACE_NO_PREFILTER=1` 可关掉，用于对照排查（不改变结果，只影响耗时）。
+    """
+    spec = None if os.environ.get("TRACE_NO_PREFILTER") else _prefilter_needles(term)
+    if spec is None or len(targets) < PREFILTER_MIN:
+        return targets, 0
+    needles, fold = spec
+    keep = []
+    for s in targets:
+        path = s.get("path") or ""
+        # 外部源（codex:// 等）没有原始 jsonl；路径为空也保留。
+        if not path or "://" in path or _file_may_contain(path, needles, fold):
+            keep.append(s)
+    return keep, len(targets) - len(keep)
+
+
+LINE_CACHE = OrderedDict()   # 路径 -> (mtime_ns, size, starts, cum)
+LINE_CACHE_MAX = 512         # 每项 (8+4) B/行 × 97k 行 ≈ 1.2 MB，512 个够覆盖整库
+
+
+def _line_scan(path, needles, fold):
+    """一趟扫文件：返回 (starts, 候选行下标)；扫不了返回 None。
+
+    starts[i] 是第 i+1 行的字节起点（空行也占号，与 _rows() 的行号一致）；
+    候选行下标是 0 起的行索引，不是行号。
+
+    命中定位只走字面 needle：bytes 上的 re.I 实测 62 MB/s（整库 8.6 s），比
+    JSON 解码还慢；需要大小写折叠时分块 lower，峰值只多一个 4 MB 块。
+    """
+    import mmap
+    from array import array
+    try:
+        with open(path, "rb") as fh:
+            size = os.fstat(fh.fileno()).st_size
+            if not size:
+                return None
+            mm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+            try:
+                hits = []
+                keep = max(len(n) for n in needles) - 1
+                if not fold:
+                    for n in needles:
+                        i = mm.find(n)
+                        while i >= 0:
+                            hits.append(i)
+                            i = mm.find(n, i + 1)
+                else:
+                    # 分块 lower：mmap 不能原地折叠，整份复制会多占一个文件的内存
+                    tail = b""
+                    for st in range(0, size, PREFILTER_CHUNK):
+                        buf = tail + mm[st:st + PREFILTER_CHUNK].lower()
+                        base = st - len(tail)
+                        for n in needles:
+                            i = buf.find(n)
+                            while i >= 0:
+                                hits.append(base + i)
+                                i = buf.find(n, i + 1)
+                        tail = buf[-keep:] if keep > 0 else b""
+                if not hits:
+                    return array("q"), []      # 没有候选行就不必算行边界（0.23 s）
+                starts = array("q")
+                pos = 0
+                while pos < size:
+                    starts.append(pos)
+                    q = mm.find(b"\n", pos)
+                    if q < 0:
+                        break
+                    pos = q + 1
+                lns = sorted({bisect.bisect_right(starts, h) - 1 for h in hits
+                              if 0 <= h < size})
+                return starts, [x for x in lns if x >= 0]
+            finally:
+                mm.close()
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _line_prefix_cached(path):
+    """取（并缓存）某文件的行前缀 (starts, cum)；判不准时返回 None。
+
+    这份前缀只依赖文件内容，与检索词无关，所以用完就留在进程里：本机整库
+    97k 行只要 1.2 MB，换来之后每个查询都不必再扫一遍块数。
+    """
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    ent = LINE_CACHE.get(path)
+    if ent is not None and ent[0] == st.st_mtime_ns and ent[1] == st.st_size:
+        LINE_CACHE.move_to_end(path)
+        return ent[2], ent[3]
+    pre = G.line_prefix(path)
+    if pre is None:
+        return None
+    try:
+        st2 = os.stat(path)
+    except OSError:
+        return None
+    if st2.st_mtime_ns != st.st_mtime_ns or st2.st_size != st.st_size:
+        # 扫描期间文件在追加（会话正在写）：这份前缀可能跨了两个版本，不缓存
+        return pre[0], pre[1]
+    ent = (st.st_mtime_ns, st.st_size, pre[0], pre[1])
+    LINE_CACHE[path] = ent
+    LINE_CACHE.move_to_end(path)
+    while len(LINE_CACHE) > LINE_CACHE_MAX:
+        LINE_CACHE.popitem(last=False)
+    return ent[2], ent[3]
+
+
+def _ext_files(path):
+    """外部源伪路径 → 可直接字节扫的原始文件；做不到就返回 None（不预筛）。
+
+    只接 **JSONL 原文可读** 的源（Codex / DSH）：它们的块正文就来自这些文件，
+    字面查找无假阴性。两类刻意不接：
+
+      - `.zst` 压缩流：不先解压就无法字节扫，解压比直接解析还贵；
+      - Antigravity / ZCode 的 sqlite 库：正文存在 protobuf blob 里，长文本会
+        落在溢出页上、被 4 KB 页头切成不连续的两段，字面查找会漏（term 跨页
+        边界的概率约 term 长度 / 4 KB）。宁可让它们整份解析，也不冒漏块的风险。
+    """
+    src, _, sid = path.partition("://")
+    try:
+        if src == "codex":
+            from sources import codex
+            cand = [p for p in codex.session_files() if sid[:8] in os.path.basename(p)]
+        elif src == "dsh":
+            from sources import dsh
+            cand = [p for p in dsh.session_files()
+                    if sid in os.path.basename(os.path.dirname(p))
+                    or sid in os.path.basename(p)]
+        else:
+            return None
+    except (ImportError, OSError):
+        return None
+    if not cand or any(str(p).endswith((".zst", ".zstd")) for p in cand):
+        return None
+    return cand
+
+
+def _block_rows_ext(s, term, needles, fold, rx):
+    """外部源会话：能字节扫就先扫，扫不出该词就确定空 → 省掉整份解析。
+
+    本机 Codex 是 16 个会话 / 178 MB，整份解析 3.3 s；字节扫 178 MB 只要
+    0.16 s。返回 [] 表示确定没有命中，None 表示不确定（照旧整份解析）。
+    """
+    files = _ext_files(s.get("path") or "")
+    if files is None or os.environ.get("TRACE_NO_EXTSCAN"):
+        return None
+    if any(_file_may_contain(f, needles, fold) for f in files):
+        return None
+    return []
+
+
+def _block_rows_line(s, term, needles, fold, rx):
+    """行级块检索：只解码含关键词的那几行，块号由行前缀和精确推出。
+
+    全库 23 s 里 95% 是 json.loads；命中所在的候选行通常只占 4% 字节，所以
+    「只解这几行」就是全部提速来源。块号仍精确（gen_trace.line_prefix 给出行 →
+    块的前缀和），因此 href、分片、列表语义与整份解析完全一致。
+
+    返回 None 表示这条路不适用（外部源伪路径、判不准、文件在扫描时变化），
+    调用方退回整份解析；返回 [] 表示确实没有命中。
+    """
+    path = s.get("path") or ""
+    if not path or "://" in path or not term:
+        return None
+    if not os.path.exists(path):
+        return None
+    got = _line_scan(path, needles, fold)
+    if got is None:
+        return None
+    starts, lns = got
+    if not lns:
+        return []
+    pre = _line_prefix_cached(path)
+    if pre is None:
+        return None
+    st2, cum = pre
+    if len(cum) <= lns[-1]:
+        return None                     # 两次扫描之间文件变了
+    if st2[lns[-1]] != starts[lns[-1]]:
+        return None                     # 行边界对不上：宁可退回整份解析
+    # 只解码候选行：按字节区间切片，不把整份文件读进内存
+    lines = []
+    try:
+        import mmap
+        with open(path, "rb") as fh:
+            size = os.fstat(fh.fileno()).st_size
+            mm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+            try:
+                for li in lns:
+                    a = starts[li]
+                    b = starts[li + 1] - 1 if li + 1 < len(starts) else size
+                    raw = mm[a:b].strip()
+                    if not raw:
+                        continue
+                    try:
+                        d = json.loads(raw)
+                    except (ValueError, UnicodeError):
+                        continue
+                    if isinstance(d, dict):
+                        lines.append((li + 1, d))
+            finally:
+                mm.close()
+    except (OSError, ValueError):
+        return None
+    if not lines:
+        return []
+    ctx = G.build(path, full=True, tokens=False, rows=lines)[0]
+    rows = []
+    seen = {}
+    qenc = urlencode({"q": term})       # 只编码一次：1.5 万行时逐行 urlencode 要 0.5 s
+    for blk in ctx:
+        ln = blk.get("ln") or 0
+        li = ln - 1
+        if li < 0 or li >= len(cum):
+            return None                 # 行号对不上：宁可退回整份解析
+        k = seen.get(ln, 0)
+        seen[ln] = k + 1
+        idx = cum[li] + k
+        pos, capped = _hit_positions(blk["t"], term, FIND_MAX_HITS)
+        if not pos:
+            continue
+        parts = sorted(set(p // PART_CHARS for p in pos))
+        lo, hi = max(0, pos[0] - 60), min(len(blk["t"]), pos[0] + len(term) + 90)
+        rows.append({
+            "kind": "block", "sid": s["id"], "ws": s["ws"], "idx": idx,
+            "label": blk["l"], "btype": blk["k"], "chars": blk["n"],
+            "count": len(pos), "capped": capped,
+            "positions": pos[:5], "parts": parts[:FIND_MAX_PARTS],
+            "parts_total": len(parts), "pos": pos[0],
+            "snippet": blk["t"][lo:hi],
+            "href": "/s/%s/b/%d?part=%d&%s" % (s["id"], idx, parts[0], qenc),
+        })
+    return rows
+
+
 def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None):
-    """跨会话全文搜索。用 re 直接在原文上扫，不复制一份小写副本。"""
+    """跨会话全文搜索。用 re 直接在原文上扫，不复制一份小写副本。
+
+    结果按 (关键词, 范围, 会话, 平台, 上限) 缓存：检索是只读的，同一个词没
+    理由每次重扫全库。缓存按索引对象身份 + TTL 失效，口径与 find_blocks 一致。
+    单会话检索不进这张表——它走 STORE 自身的 LRU，2 ms 就够，占缓存格子反而
+    会把常用的全库检索挤出去。
+
+    跨会话检索在内存紧张时（cap 装不下全部会话）不走 `STORE.get()`：检索只要
+    ctx / calls / turns，不需要 `_derive()` 的前缀和与冷启动判定，更不需要把
+    全文留在 LRU 里把详情缓存洗一遍。改用 `G.build()` 解析、扫完即弃，峰值
+    只多一个会话。内存充足时仍走 STORE.get，连续多词检索能复用已解析会话。
+    """
     q = (q or "").strip()
     if len(q) < 2:
         return [], "关键词至少 2 个字"
@@ -1109,63 +1605,102 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None):
         return [], "关键词过长"
     if scope not in ("all", "blocks", "outputs", "turns"):
         return [], "scope 只能是 all / blocks / outputs / turns"
+    key = (q, scope, sid or "", src or "", limit)
+    now = time.time()
+    base = STORE.sessions()
+    hit = SEARCH_CACHE.get(key)
+    if hit is not None and hit[0] is base and now - hit[1] < FIND_CACHE_TTL:
+        SEARCH_CACHE.move_to_end(key)
+        return hit[2]
     rx = re.compile(re.escape(q), re.I)
     hits = []
     truncated = False
-    targets = [STORE.by_id(sid)] if sid else _pick_src(src)
-    for s in targets:
-        d = STORE.get(s["id"])
-        if scope in ("all", "blocks"):
-            for i, b in enumerate(d["ctx"]):
-                m = rx.search(b["t"])
-                if not m:
-                    continue
-                lo, hi = max(0, m.start() - 60), min(len(b["t"]), m.end() + 90)
-                part = m.start() // PART_CHARS
-                hits.append({"kind": "block", "sid": s["id"], "ws": s["ws"],
-                             "idx": i, "label": b["l"], "btype": b["k"],
-                             "chars": b["n"], "pos": m.start(), "part": part,
-                             "snippet": b["t"][lo:hi],
-                             "href": "/s/%s/b/%d?%s" %
-                                     (s["id"], i, urlencode({"part": part, "q": q}))})
+    targets = [STORE.by_id(sid)] if sid else (
+        [s for s in base if (s.get("src") or "workbuddy") == src] if src else base)
+    lean = not sid and _lean_search()
+    # 外部源（Codex / DSH）同样先字节扫一遍：扫不出就是确定空，整份解析都省了。
+    ext_spec = None if (os.environ.get("TRACE_NO_EXTSCAN")
+                        or os.environ.get("TRACE_NO_PREFILTER")) \
+        else _prefilter_needles(q)
+
+    def scan(s):
+        if ext_spec is not None and "://" in (s.get("path") or ""):
+            if _block_rows_ext(s, q, ext_spec[0], ext_spec[1], rx) == []:
+                return False
+        if lean:
+            # 检索只读 ctx / calls / turns，不需要 est_tokens 的逐字遍历（实测占
+            # build 的 1/4），写 0 占位即可；块页与统计仍走完整解析。
+            ctx, calls, meta, turns = G.build(s.get("path") or "", full=True, tokens=False)
+        else:
+            d = STORE.get(s["id"])
+            ctx, calls, turns = d["ctx"], d["calls"], d["turns"]
+        return _search_session(ctx, calls, turns, s["id"], s["ws"], q, rx, scope, limit, hits)
+
+    if sid:
+        scan(targets[0])
+    elif (scope == "blocks" and not os.environ.get("TRACE_NO_LINESCAN")
+          and not os.environ.get("TRACE_NO_PREFILTER")
+          and _prefilter_needles(q) is not None):
+        # 只查块时可以直接走行级：与 /find 同一套候选行与前缀和，省掉整库解码。
+        # 外部源等返回 None 的会话照旧整份解析，结果逐字段一致。
+        needles, fold = _prefilter_needles(q)
+        for s in targets:
+            rows = _block_rows_line(s, q, needles, fold, rx)
+            if rows is None:
+                if scan(s):
+                    truncated = True
+                    break
+                continue
+            for r in rows:
+                hits.append({"kind": "block", "sid": r["sid"], "ws": r["ws"],
+                             "idx": r["idx"], "label": r["label"],
+                             "btype": r["btype"], "chars": r["chars"],
+                             "pos": r["pos"], "part": r["parts"][0],
+                             "snippet": r["snippet"], "href": r["href"]})
                 if len(hits) >= limit:
                     truncated = True
                     break
-        if truncated:
-            break
-        if scope in ("all", "outputs"):
-            for seq, c in enumerate(d["calls"]):
-                for k, o in enumerate(c["out"]):
-                    m = rx.search(o["text"])
-                    if not m:
-                        continue
-                    lo, hi = max(0, m.start() - 60), min(len(o["text"]), m.end() + 90)
-                    hits.append({"kind": "output", "sid": s["id"], "ws": s["ws"],
-                                 "seq": c["seq"], "label": o["label"] + " · #%d" % c["seq"],
-                                 "chars": len(o["text"]), "pos": m.start(),
-                                 "snippet": o["text"][lo:hi],
-                                 "href": "/s/%s/o/%d?seg=%d" % (s["id"], seq + 1, k)})
-                    if len(hits) >= limit:
-                        truncated = True
-                        break
-                if truncated:
-                    break
-        if truncated:
-            break
-        if scope in ("all", "turns"):
-            for t in d["turns"]:
-                if not rx.search(t["q"]):
-                    continue
-                hits.append({"kind": "turn", "sid": s["id"], "ws": s["ws"],
-                             "idx": t["i"], "label": "轮 %d" % t["i"],
-                             "chars": len(t["q"]), "pos": 0, "snippet": t["q"],
-                             "href": "/s/%s/t/%d" % (s["id"], t["i"])})
-                if len(hits) >= limit:
-                    truncated = True
-                    break
-        if truncated:
-            break
-    return hits, ("结果超过 %d 条，已截断；缩小范围或换更具体的词" % limit) if truncated else ""
+            if truncated:
+                break
+    else:
+        # 先纯串行扫一小段：命中密集的词（大多数）在这一段就凑够了，完全不必付
+        # 预筛的固定成本（mmap 扫 534 MB：热页缓存 0.2 s，冷盘 5~8 s）。
+        # 只有确实在扫全库时，才先花 0.2 s 做字节预筛、剔掉「不可能命中」的
+        # 会话，再对剩下的并行——全量 json.loads 是 20 s 级，剔掉才叫省。
+        t0 = time.time()
+        n = len(targets)
+        for idx, s in enumerate(targets):
+            if scan(s):
+                truncated = True
+                break
+            if (time.time() - t0 >= SEARCH_SERIAL_SWITCH_SEC
+                    and n - idx - 1 >= SEARCH_PARALLEL_MIN):
+                rest, _pruned = _prefilter(targets[idx + 1:], q)
+                if ext_spec is not None:
+                    # 外部源也要在进进程池前剔掉确定空的，否则 worker 会把它们
+                    # 整份解析一遍（零命中词时那是 3 s 级）
+                    rest = [s for s in rest
+                            if "://" not in (s.get("path") or "")
+                            or _block_rows_ext(s, q, ext_spec[0], ext_spec[1], rx) is None]
+                flat = _search_parallel(rest, q, scope, limit - len(hits)) if rest \
+                    else ([], False)
+                if flat is not None:
+                    hits.extend(flat[0])
+                    truncated = flat[1]
+                else:
+                    for s2 in rest:
+                        if scan(s2):
+                            truncated = True
+                            break
+                break
+    result = (hits, ("结果超过 %d 条，已截断；缩小范围或换更具体的词" % limit)
+              if truncated else "")
+    if not sid:
+        SEARCH_CACHE[key] = (base, now, result)
+        SEARCH_CACHE.move_to_end(key)
+        while len(SEARCH_CACHE) > SEARCH_CACHE_MAX:
+            SEARCH_CACHE.popitem(last=False)
+    return result
 
 
 def hl_text(text, term, max_hits=HL_MAX):
@@ -1203,14 +1738,153 @@ def block_hits(text, term):
     return pos, sorted(parts)
 
 
-FIND_CACHE = OrderedDict()   # (term, sid, src) -> (ts, index, result)
+FIND_CACHE = OrderedDict()   # (term, sid, src) -> 缓存条目，见 find_blocks
+SEARCH_CACHE = OrderedDict()  # (q, scope, sid, src, limit) -> (index, ts, (hits, warn))
+
+
+def _find_targets(base, sid, src):
+    if sid:
+        return [STORE.by_id(sid)]
+    if src:
+        return [s for s in base if (s.get("src") or "workbuddy") == src]
+    return base
+
+
+def _index_fingerprint(index):
+    """{sid: 指纹}，用于判断「哪些会话在这期间变了」。
+
+    WorkBuddy 会话用文件 (mtime_ns, size)——纳秒级签名能抓到同一秒内的追加；
+    外部源没有独立文件，退回摘要字段（mtime / 轮次 / 调用数 / token），
+    任一变化都说明这个会话被重扫过。
+    """
+    fs = getattr(index, "file_sig", None) or {}
+    out = {}
+    for s in index:
+        sid = s["id"]
+        fp = fs.get(sid)
+        if fp is None:
+            fp = ("ext", s.get("mtime") or 0, s.get("turns") or 0,
+                  s.get("calls") or 0, s.get("pin") or 0, s.get("pout") or 0)
+        out[sid] = fp
+    return out
+
+
+def _fold_needle(term):
+    """term 的大小写折叠 needle；不需要折叠时返回 None。
+
+    只有「有大小写的词」才需要折叠，纯中文/数字/symbol 直接字面匹配。
+    """
+    low = term.lower()
+    if low == term and term.upper() == term:
+        return None
+    return low
+
+
+def _hit_positions(text, term, cap=None):
+    """块文本里的命中起点（顺次不重叠，最多 cap 个）+ 是否被截断。
+
+    这里不用 `re.I`：实测块文本上 re.I 只有 30 MB/s（70 MB 要 2.4 s），而
+    `str.lower()` 折叠后 `find` 是 GB/s 量级，差 30 倍。折叠只在长度不变时
+    使用——Unicode 里少数小写映射会变长（İ → i̇），那种文本退回正则，结果与
+    re.I 逐字段一致。
+    """
+    nd = _fold_needle(term)
+    if nd is None:
+        hay, needle = text, term
+    else:
+        hay = text.lower()
+        if len(hay) != len(text):
+            rx = re.compile(re.escape(term), re.I)
+            pos = []
+            for m in rx.finditer(text):
+                pos.append(m.start())
+                if cap and len(pos) >= cap:
+                    return pos, True
+            return pos, False
+        needle = nd
+    pos = []
+    n = len(needle)
+    i = 0
+    while True:
+        i = hay.find(needle, i)
+        if i < 0:
+            return pos, False
+        pos.append(i)
+        if cap and len(pos) >= cap:
+            return pos, True
+        i += n
+
+
+def _block_rows_for(s, rx, term):
+    """扫一个会话的全部上下文块，命中块一行：位置、分片与首个片段。"""
+    d = STORE.get(s["id"])
+    rows = []
+    qenc = urlencode({"q": term})
+    for i, b in enumerate(d["ctx"]):
+        pos, capped = _hit_positions(b["t"], term, FIND_MAX_HITS)
+        if not pos:
+            continue
+        parts = sorted(set(p // PART_CHARS for p in pos))
+        lo, hi = max(0, pos[0] - 60), min(len(b["t"]), pos[0] + len(term) + 90)
+        rows.append({
+            "kind": "block", "sid": s["id"], "ws": s["ws"], "idx": i,
+            "label": b["l"], "btype": b["k"], "chars": b["n"],
+            "count": len(pos), "capped": capped,
+            "positions": pos[:5], "parts": parts[:FIND_MAX_PARTS],
+            "parts_total": len(parts), "pos": pos[0],
+            "snippet": b["t"][lo:hi],
+            "href": "/s/%s/b/%d?part=%d&%s" % (s["id"], i, parts[0], qenc),
+        })
+    return rows
+
+
+def _find_result(entry, targets, ms):
+    """按索引顺序把逐会话结果拼成一张表，并给出 capped 提示。"""
+    by_sid = entry["by_sid"]
+    rows = [r for s in targets for r in by_sid.get(s["id"], ())]
+    warn = ("部分块命中超过 %d 处，只记录前 %d 处位置" % (FIND_MAX_HITS, FIND_MAX_HITS)
+            if any(r["capped"] for r in rows) else "")
+    return rows, warn, len(targets), ms
+
+
+def _reuse_find(entry, base, term, targets):
+    """复用既有结果：只重扫指纹变了的会话；变化太多时返回 None 让调用方全扫。
+
+    这一步是低内存场景的关键——缓存装不下全部会话时，全库重扫要 20 秒，
+    而实际变动的通常只有 1~3 个正在写的会话，增量后是几百毫秒。
+    """
+    old = entry["fp"]
+    new = _index_fingerprint(base)
+    changed = [k for k, v in new.items() if old.get(k) != v]
+    removed = [k for k in old if k not in new]
+    if len(changed) + len(removed) > max(8, len(new) // 3):
+        return None                     # 大面积变动：增量不如整扫
+    if not changed and not removed:
+        return _find_result(entry, targets, 0)
+    by_sid = dict(entry["by_sid"])
+    for k in removed:
+        by_sid.pop(k, None)
+    smap = {s["id"]: s for s in targets}
+    rx = re.compile(re.escape(term), re.I)
+    t0 = time.time()
+    for k in changed:
+        by_sid.pop(k, None)
+        s = smap.get(k)
+        if s is None:                   # 不在本次范围（被 sid/src 过滤掉）
+            continue
+        rows = _block_rows_for(s, rx, term)
+        if rows:
+            by_sid[k] = rows
+    entry.update(by_sid=by_sid, fp=new, ts=time.time())
+    return _find_result(entry, targets, int((time.time() - t0) * 1000))
 
 
 def find_blocks(term, sid=None, refresh=False, src=None):
     """按块聚合的精确检索：一个块一行，记下全部命中位置与分片分布。
 
     不建倒排索引，仍是流式正则扫描；结果按 (关键词, 会话, 平台) 缓存在进程内，
-    翻页 / 回看 / 点进块页都不会重扫全库原文。
+    翻页 / 回看 / 点进块页都不会重扫全库原文。缓存按会话文件签名增量维护：
+    只有真的追加过内容的会话才重扫，索引对象因 60 秒 TTL 重建不再等于缓存作废。
     """
     term = (term or "").strip()
     if len(term) < 2:
@@ -1221,53 +1895,53 @@ def find_blocks(term, sid=None, refresh=False, src=None):
     now = time.time()
     with CALC_LOCK:
         base = STORE.sessions()
-        if not refresh and key in FIND_CACHE:
-            ts, index, cached = FIND_CACHE[key]
-            if index is base and now - ts < FIND_CACHE_TTL:
+        targets = _find_targets(base, sid, src)
+        entry = FIND_CACHE.get(key)
+        if entry is not None and not refresh and now - entry["ts"] < FIND_CACHE_TTL:
+            reused = _reuse_find(entry, base, term, targets)
+            if reused is not None:
                 FIND_CACHE.move_to_end(key)
-                return cached
-            del FIND_CACHE[key]
+                return reused
         t0 = time.time()
         rx = re.compile(re.escape(term), re.I)
-        rows = []
-        if sid:
-            targets = [STORE.by_id(sid)]
-        elif src:
-            targets = [s for s in base if (s.get("src") or "workbuddy") == src]
+        by_sid = {}
+        # 行级路径：只解码含有该关键词的那几行，块号由行前缀和精确推出
+        # （见 _block_rows_line）。外部源（codex:// 等）没有可直接字节扫的
+        # jsonl，或关键词含会被额外转义的字符时，退回整份解析 —— 宁可慢，
+        # 不能漏。
+        spec = None if (os.environ.get("TRACE_NO_LINESCAN")
+                        or os.environ.get("TRACE_NO_PREFILTER")) \
+            else _prefilter_needles(term)
+        if spec is None:
+            # 关键词含会被额外转义的字符（`<> & /` 等）：退回整份解析，宁可慢
+            scan_targets, _pruned = _prefilter(targets, term) if not sid else (targets, 0)
+            for s in scan_targets:
+                rows = _block_rows_for(s, rx, term)
+                if rows:
+                    by_sid[s["id"]] = rows
         else:
-            targets = base
-        for s in targets:
-            d = STORE.get(s["id"])
-            for i, b in enumerate(d["ctx"]):
-                pos = []
-                capped = False
-                for m in rx.finditer(b["t"]):
-                    pos.append(m.start())
-                    if len(pos) >= FIND_MAX_HITS:
-                        capped = True
-                        break
-                if not pos:
-                    continue
-                parts = sorted(set(p // PART_CHARS for p in pos))
-                lo, hi = max(0, pos[0] - 60), min(len(b["t"]), pos[0] + len(term) + 90)
-                rows.append({
-                    "kind": "block", "sid": s["id"], "ws": s["ws"], "idx": i,
-                    "label": b["l"], "btype": b["k"], "chars": b["n"],
-                    "count": len(pos), "capped": capped,
-                    "positions": pos[:5], "parts": parts[:FIND_MAX_PARTS],
-                    "parts_total": len(parts), "pos": pos[0],
-                    "snippet": b["t"][lo:hi],
-                    "href": "/s/%s/b/%d?%s" %
-                            (s["id"], i, urlencode({"part": parts[0], "q": term})),
-                })
-        warn = ("部分块命中超过 %d 处，只记录前 %d 处位置" % (FIND_MAX_HITS, FIND_MAX_HITS)
-                if any(r["capped"] for r in rows) else "")
-        result = (rows, warn, len(targets), int((time.time() - t0) * 1000))
-        FIND_CACHE[key] = (now, base, result)
+            needles, fold = spec
+            for s in targets:
+                if s["id"] in STORE._cache:
+                    # 全文已在 LRU 里：直接扫内存比重新解码便宜（实测 warm 时
+                    # token 这类「几乎每行都含」的词，重解码 9.8 s，扫内存 2 s）
+                    rows = _block_rows_for(s, rx, term)
+                else:
+                    rows = _block_rows_line(s, term, needles, fold, rx)
+                    if rows is None:
+                        # 外部源：先按原始 jsonl 字节扫一遍，扫不出就是确定空
+                        rows = _block_rows_ext(s, term, needles, fold, rx)
+                    if rows is None:
+                        # 伪路径 / 判不准：退回整份解析
+                        rows = _block_rows_for(s, rx, term)
+                if rows:
+                    by_sid[s["id"]] = rows
+        entry = {"ts": now, "fp": _index_fingerprint(base), "by_sid": by_sid}
+        FIND_CACHE[key] = entry
         FIND_CACHE.move_to_end(key)
         while len(FIND_CACHE) > FIND_CACHE_MAX:
             FIND_CACHE.popitem(last=False)
-        return result
+        return _find_result(entry, targets, int((time.time() - t0) * 1000))
 
 
 SHELL_TOOLS = ("Bash", "Shell", "execute_command")
@@ -1528,7 +2202,10 @@ color-scheme:light;
 --ease:cubic-bezier(.22,.68,.24,1);
 /* 入场缓动：交互曲线起步过猛（前 20% 就走完大半），用在 0.5s 的入场
    动画上会看成「啪一下就结束」。入场改用整段都有可见变化的标准曲线。 */
---ease-in:cubic-bezier(.4,0,.2,1)
+--ease-in:cubic-bezier(.4,0,.2,1);
+--page-motion-duration:.48s;
+--page-motion-exit:cubic-bezier(.32,.03,.16,1);
+--page-motion-ease:ease-in-out
 }
 *{box-sizing:border-box}
 body{margin:0;padding:0 0 84px;font:14px/1.65 system-ui,-apple-system,"Noto Sans CJK SC",sans-serif;color:var(--fg);background:var(--bg)}
@@ -1557,19 +2234,21 @@ h1{grid-column:1;grid-row:2;font-size:19px;font-weight:500;margin:0;line-height:
 .platbar .tb-lab{font-size:10.5px;letter-spacing:.06em;color:var(--faint)}
 .platbar .tb-seg{display:inline-flex;background:var(--track);border-radius:999px;padding:2px;
  flex-wrap:wrap;justify-content:flex-end}
-.platbar .tb-seg a,.platbar .tb-seg .off{padding:4px 10px;border-radius:999px;font-size:10.5px;
- color:var(--muted);white-space:nowrap}
-.platbar .tb-seg a{text-decoration:none;
+.platbar .tb-seg a,.platbar .tb-seg .off{padding:4px 10px 6px;border-radius:999px;font-size:10.5px;
+ font-weight:500;color:var(--muted);white-space:nowrap}
+.platbar .tb-seg a{position:relative;text-decoration:none;
  transition:background-color .28s var(--ease),color .28s var(--ease)}
 .platbar .tb-seg a:hover{color:var(--link-h)}
-.platbar .tb-seg a.on{background:var(--bg);color:var(--fg);font-weight:600;box-shadow:var(--shadow)}
+.platbar .tb-seg a:active{background:var(--accent-bg);color:var(--accent-d)}
+.platbar .tb-seg a.on{background:transparent;color:var(--accent-d);font-weight:500;box-shadow:none}
+.plat-mark{position:absolute;inset:auto 9px 3px;height:2px;border-radius:2px;background:var(--accent);pointer-events:none}
 /* 平台多、其中两个全称偏长：常规宽度一律显示全称，只有很窄的视口才换短名，
    免得把「大标题 + 平台」这一栏挤成两行；hover 的 title 始终给全称。 */
 .platbar .pshort{display:none}
 @media(max-width:900px){
  .platbar .pfull{display:none}
  .platbar .pshort{display:inline}
- .platbar .tb-seg a,.platbar .tb-seg .off{padding:4px 8px}
+ .platbar .tb-seg a,.platbar .tb-seg .off{padding:4px 8px 6px}
 }
 /* 本机没有该平台的会话：不可点，靠 title 说明原因（无 X 会话记录） */
 .platbar .tb-seg .off{color:var(--faint);opacity:.55;cursor:not-allowed;user-select:none}
@@ -1912,40 +2591,50 @@ code{font:11.5px ui-monospace,monospace;background:var(--track);padding:1px 4px;
  border:1px solid var(--upd-bd);border-radius:2px}
 .apirow{display:grid;grid-template-columns:minmax(260px,1fr) 2fr;gap:10px;padding:7px 10px;border-bottom:1px solid var(--line2);font-size:12px}
 .apirow code{background:none;padding:0;color:var(--link)}
-/* 跨文档视图过渡：同源跳转整页淡入淡出，纯 CSS 声明，不支持的浏览器直接忽略。
-   root 只动 opacity——整页快照纹理做位移要在集显上重采样两层全屏位图，
-   是「切页发涩」的主要开销；位移感留给少量页内元素表达。
-   入场一律换用 --ease-in：交互曲线起步过猛，0.5s 的过渡会看成 100ms 硬切。 */
-@view-transition{navigation:auto}
-::view-transition-old(root){animation:vt-out .2s var(--ease-in) both}
-::view-transition-new(root){animation:vt-in .46s var(--ease-in) both}
-@keyframes vt-out{to{opacity:0}}
-@keyframes vt-in{from{opacity:.35}}
-/* KPI 局部命名：跨页时数字区独立淡入，不与整页一起糊成一片。 */
-.kpi{view-transition-name:trace-kpi}
-::view-transition-group(trace-kpi){animation-duration:.46s}
-::view-transition-old(trace-kpi){animation:vt-fade .2s ease both}
-::view-transition-new(trace-kpi){animation:vt-kpi .46s var(--ease-in) both}
-@keyframes vt-fade{to{opacity:0}}
-@keyframes vt-kpi{from{opacity:.4}to{opacity:1}}
-/* 页内入场：错峰层次只留给数字带、导航卡、会话分组三处。
-   实测首页 34 个活动动画与首次布局争主线程，触发 250~320ms 长帧，
-   把动画前一半整段吃掉；削到约 12 个后帧率与可见动画时长都明显恢复。
-   用 backwards 而非 both：动画一结束就释放合成层，不长期占着显存。 */
+/* 平台标记、图表和读数共用一段过渡。月历和环图随三列图表一起移动。 */
+@media screen and (prefers-reduced-motion:no-preference){
+ @view-transition{navigation:auto}
+ :root{view-transition-name:none}
+ .kpi{view-transition-name:trace-kpi}
+ .plat-mark{view-transition-name:trace-platform}
+ .ovgrid{view-transition-name:trace-overview}
+ ::view-transition{pointer-events:none}
+ ::view-transition-group(trace-overview){animation:none}
+ ::view-transition-image-pair(trace-overview){overflow:clip}
+ ::view-transition-old(trace-overview){animation:tt-overview-out var(--page-motion-duration) var(--page-motion-exit) both}
+ ::view-transition-new(trace-overview){animation:tt-overview-in var(--page-motion-duration) var(--page-motion-ease) both}
+ ::view-transition-old(trace-overview):only-child{animation-duration:.24s}
+ ::view-transition-group(trace-kpi){animation-duration:.24s;animation-timing-function:var(--ease)}
+ :root:has(.hero)::view-transition-group(trace-kpi),::view-transition-group(trace-platform){
+  animation-duration:var(--page-motion-duration);animation-timing-function:var(--page-motion-ease)
+ }
+ ::view-transition-old(trace-platform){animation:none;opacity:0}
+ ::view-transition-old(trace-platform):only-child{animation:tt-overview-out .24s var(--ease) both}
+ ::view-transition-new(trace-platform){animation:none}
+ :root:active-view-transition .hero{transition:none}
+ @supports (view-transition-class:metric-value){
+  .hero .kpi{view-transition-name:none}
+  .kpi-value{view-transition-name:var(--metric-name);view-transition-class:metric-value}
+  ::view-transition-group(.metric-value){animation:none}
+  ::view-transition-image-pair(.metric-value){overflow:clip}
+  ::view-transition-old(.metric-value){animation:none;opacity:0}
+  ::view-transition-new(.metric-value){animation:none}
+  ::view-transition-old(.metric-value):only-child{animation:tt-value-out var(--page-motion-duration) var(--page-motion-exit) both}
+  ::view-transition-new(.metric-value):only-child{animation:tt-value-in var(--page-motion-duration) var(--page-motion-ease) both}
+ }
+}
+@keyframes tt-overview-out{from{opacity:1}to{opacity:0}}
+@keyframes tt-overview-in{from{opacity:0;transform:translateY(5px)}}
+@keyframes tt-value-out{from{opacity:1}to{opacity:0;transform:translateY(-45%)}}
+@keyframes tt-value-in{from{opacity:0;transform:translateY(45%)}}
+/* 导航卡和详情分组错峰入场，结束后释放合成层。 */
 @keyframes tt-in{from{opacity:.78;transform:translateY(8px)}to{opacity:1;transform:none}}
-/* 试过把整组动画用 --in-delay 平移 .42s 来「等布局稳定再进场」：实测稳态
-   fps 从 58.4 掉到 47.0 —— 最晚那批 details.grp（+.3s 错峰）结束在 1.24s，
-   溢出到稳态窗口并产生规律长帧。因此保持原有 0~.82s 错峰节奏不动，
-   首屏进场只靠 CSS_INDEX 那条 2px 进度线表达。 */
-.kpi>div,.navcard,details.grp{animation:tt-in .52s var(--ease-in) backwards}
+.navcard,details.grp{animation:tt-in .52s var(--ease-in) backwards}
 .navcard:nth-child(2){animation-delay:.05s}.navcard:nth-child(3){animation-delay:.1s}
 .navcard:nth-child(4){animation-delay:.15s}
 details.grp:nth-of-type(2){animation-delay:.05s}
 details.grp:nth-of-type(3){animation-delay:.1s}
 details.grp:nth-of-type(n+4){animation-delay:.14s}
-.kpi>div:nth-child(2){animation-delay:.05s}.kpi>div:nth-child(3){animation-delay:.1s}
-.kpi>div:nth-child(4){animation-delay:.15s}.kpi>div:nth-child(5){animation-delay:.2s}
-.kpi>div:nth-child(6){animation-delay:.25s}.kpi>div:nth-child(n+7){animation-delay:.3s}
 .row,.btn,button,.chip,footer a,.crumb a{transition-property:border-color,background-color,color,transform,opacity;
  transition-duration:.32s;transition-timing-function:var(--ease)}
 .btn:active,button:active{transform:translateY(1px)}
@@ -2016,14 +2705,21 @@ CSS_VIZ = """
 .hm i:nth-of-type(7n+1)::after{bottom:auto;top:calc(100% + 6px)}
 .donut-row{display:flex;align-items:center;gap:22px;flex-wrap:wrap}
 .donut-wrap{position:relative;width:112px;height:112px;flex:none}
-.donut{width:112px;height:112px;display:block;animation:tt-pop .62s var(--ease-in) backwards}
-.donut circle{fill:none;stroke-width:5.2}
+.donut{width:112px;height:112px;display:block}
+.donut circle,.donut path{fill:none;stroke-width:5.2}
 .donut .trk{stroke:var(--track)}
-/* 环的唤起：底盘先轻微放大浮起，各段按自己的起始角度错峰「长」出来，
-   读起来是一圈顺时针扫过，而不是整张图一起淡入。 */
-.donut circle:not(.trk){animation:tt-arc .72s var(--ease-in) backwards}
-@keyframes tt-pop{from{opacity:.55;transform:scale(.93)}to{opacity:1;transform:none}}
-@keyframes tt-arc{from{stroke-dasharray:0 100}}
+/* 顶边的首尾两段分别加速和减速。中间三段等速走过边界，裁剪始终沿固定弧段。 */
+.donut-arcs{animation:tt-ring-sweep .52s .16s linear backwards}
+@keyframes tt-ring-sweep{
+ 0%{clip-path:polygon(50% 50%,50% 0,50% 0,50% 0,50% 0,50% 0,50% 0) view-box;
+  animation-timing-function:cubic-bezier(.33,0,.67,.34)}
+ 20%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 0,100% 0,100% 0,100% 0) view-box}
+ 40%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 100%,100% 100%,100% 100%,100% 100%) view-box}
+ 60%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 100%,0 100%,0 100%,0 100%) view-box}
+ 80%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 100%,0 100%,0 0,0 0) view-box;
+  animation-timing-function:cubic-bezier(.33,.66,.67,1)}
+ 100%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 100%,0 100%,0 0,50% 0) view-box}
+}
 .donut-wrap .ctr{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none}
 .donut-wrap .ctr b{font-size:16px;font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums;white-space:nowrap}
 .donut-wrap .ctr span{font-size:10px;color:var(--faint)}
@@ -2186,6 +2882,13 @@ CSS_FOLD = """
 
 # 首页全库画像：只有索引页带这些规则。
 CSS_INDEX = """
+details.grp{animation:none}
+/* 面板和列表同帧入场。切平台时面板由三列图表的快照过渡接管。 */
+.hero,.session-list{
+ transition:opacity var(--page-motion-duration) var(--page-motion-ease),
+  transform var(--page-motion-duration) var(--page-motion-ease)
+}
+@starting-style{.hero,.session-list{opacity:.52;transform:translateY(5px)}}
 .session-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px;margin-bottom:4px}
 .session-row>.row{margin:0}
 .privacy-form{margin:0;align-self:center}
@@ -2200,66 +2903,9 @@ CSS_INDEX = """
 .workspace-group>form{position:absolute;z-index:1;top:4px;right:8px}
 .workspace-group>details.grp>summary{padding-right:126px;overflow-wrap:anywhere}
 @media(max-width:480px){.session-row{grid-template-columns:minmax(0,1fr);gap:3px}.session-row>form{justify-self:end}}
-/* 首屏启动层（纯 CSS、零 JS）。目标不是提高帧率，而是把首次布局 / 光栅化的
-   长帧藏在一个稳定画面后面：长帧期间浏览器本来就不提交新帧，CSS 动画按文档
-   时间线走到点后，第一次可见的绘制恰好是长帧结束后的那一帧 —— 「加载完成后
-   自动切到主页」由绘制节奏自然完成，不需要 load 事件，也不需要一行 JS。
-   所有动效只用 transform / opacity（合成线程驱动）：主线程被布局占住时 logo
-   仍在转，不会「顿一下」把卡顿暴露出来。刻意不用 width / 渐变位置 /
-   逐帧改虚线偏移的动画，那些会逐帧 repaint，反而加重长帧。
-   基础态是隐藏，动画只临时显示；reduced-motion / 打印再整层 display:none，
-   双保险，绝不会永久盖住内容。只在首页注入。 */
-.boot{position:fixed;inset:0;z-index:60;display:flex;flex-direction:column;
- align-items:center;justify-content:center;background:var(--bg);
- visibility:hidden;pointer-events:none;
- animation:boot-hold .85s var(--ease-in) both}
-/* 遮罩本身不做 opacity 动画：整屏 65 万像素的不透明度动画在这台集显机器上
-   实测把首页从 47 fps 拖到 33 fps（FCP 也从 460ms 推到 780ms）。遮罩底色与
-   页面底色同为 var(--bg)，到点直接 visibility:hidden 看不出跳变，淡出交给
-   中间那撮文字 / logo 自己（它们只占 44px，合成代价可忽略）。 */
-@keyframes boot-hold{
- 0%,76%{visibility:visible}
- 100%{visibility:hidden}}
-.boot-in{display:flex;flex-direction:column;align-items:center;
- animation:boot-out .85s var(--ease-in) both}
-@keyframes boot-out{
- 0%,76%{transform:none;opacity:1}
- 100%{transform:translateY(-7px) scale(.985);opacity:0}}
-/* 灰边 + 彩循环：灰环静态，彩环是 conic-gradient 经 mask 挖空的圆环，整体只
-   做 rotate。只提升这一个 44px 小层，不给全屏层 will-change（那会多一层
-   全屏纹理）。中心一枚小方块呼应月历格子。 */
-.boot-logo{position:relative;width:44px;height:44px;margin-bottom:26px}
-.boot-logo:before{content:"";position:absolute;inset:0;border-radius:50%;
- border:2px solid var(--line)}
-.boot-logo i{position:absolute;inset:0;border-radius:50%;
-/* 只让约半圈是彩色、其余透明：灰色轨道在留白段露出来，旋转时就是「一道
-   彩光沿灰边循环扫过」。整圈都铺满渐变会把灰环完全盖掉，读不出灰边。 */
- background:conic-gradient(from 0deg,
-  var(--p0) 0deg,var(--p1) 48deg,var(--p2) 96deg,var(--p3) 144deg,
-  var(--p4) 192deg,transparent 250deg,transparent 360deg);
- -webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 3px),#000 calc(100% - 2px));
- mask:radial-gradient(farthest-side,transparent calc(100% - 3px),#000 calc(100% - 2px));
- will-change:transform;animation:boot-spin .85s linear 1 both}
-@keyframes boot-spin{to{transform:rotate(360deg)}}
-.boot-logo:after{content:"";position:absolute;left:50%;top:50%;width:5px;height:5px;
- margin:-2.5px 0 0 -2.5px;border-radius:1px;background:var(--accent);opacity:.8}
-.boot-t{font-size:13px;letter-spacing:.26em;color:var(--fg);margin-bottom:9px}
-.boot-s{font-size:10.5px;letter-spacing:.05em;color:var(--faint)}
-.boot-dots{display:flex;gap:6px;margin-top:20px}
-/* 四个动效一律有限次数，且都在 .85s 内结束：遮罩撤掉后 DOM 里不留任何
-   活动动画（无限循环在 visibility:hidden 后仍会推进，实测把稳态 fps 从
-   ~56 拖到 ~39）。最晚的第三个点 .2s + .55s = .75s，早于遮罩收尾。 */
-.boot-dots i{width:3px;height:3px;border-radius:50%;background:var(--accent);
- opacity:.25;animation:boot-dot .55s ease-in-out 1}
-.boot-dots i:nth-child(2){animation-delay:.1s}
-.boot-dots i:nth-child(3){animation-delay:.2s}
-@keyframes boot-dot{0%,100%{opacity:.22}50%{opacity:.9}}
-@media(prefers-reduced-motion:reduce){.boot{display:none}}
-@media print{.boot{display:none}}
-/* 首页概览：数字条与三张图合成一块连续面板，消除「六个小方块 + 一张大白卡」的割裂。
-   只覆盖 .hero 内部，其他页面的 .kpi / .viz 保持原样。 */
+/* 首页概览：数字条与三列图表共用一块连续面板，圆角处裁切子元素。 */
 .hero{position:relative;background:linear-gradient(160deg,var(--panel2),var(--panel));
- border:1px solid var(--line);border-radius:14px;overflow:hidden;margin:0 0 18px;box-shadow:var(--shadow)}
+ border:1px solid var(--line);border-radius:14px;overflow:hidden;overflow:clip;margin:0 0 18px;box-shadow:var(--shadow)}
 .hero:before{content:"";position:absolute;left:0;right:0;top:0;height:2px;
  background:linear-gradient(90deg,var(--p0),var(--p1),var(--p2),var(--p3),var(--p4));opacity:.55}
 .hero .kpi{display:grid;grid-template-columns:var(--kcols,repeat(6,minmax(0,1fr)));gap:0;margin:0;
@@ -2269,6 +2915,7 @@ CSS_INDEX = """
  border-radius:0;min-width:0;padding:2px 18px;box-shadow:none}
 .hero .kpi>div:last-child{border-right:0}
 .hero .kpi b{font-size:21px;font-weight:550;letter-spacing:-.025em;line-height:1.3;color:var(--fg)}
+.hero .kpi .kpi-value{width:max-content;max-width:100%}
 .hero .kpi span{font-size:10.5px;letter-spacing:.05em;color:var(--faint)}
 .hero .viz{background:transparent;border:0;border-radius:0;box-shadow:none;margin:0;padding:16px 18px 18px}
 .hero .viz-hd{margin-bottom:14px}
@@ -2279,21 +2926,19 @@ CSS_INDEX = """
 .ovcell{min-width:0;padding:0 18px;border-right:1px solid var(--line2);display:flex;flex-direction:column}
 .ovcell:first-child{padding-left:0}
 .ovcell:last-child{border-right:0;padding-right:0}
-/* 三列的内容块高度天然不等（环 ~88 / 月历 ~118 / 递归树 ~64）。grid 的
-   stretch 只让列等高，内容还是各贴各的顶，矮的那列下面空一大截。
-   .ovbody 吃掉列内剩余高度并把内容垂直居中：最高的那列决定基准，另两列
-   跟着居中，数据多少、平台几个都不用写死高度；.ovaxis 留在 body 外贴底。 */
-.ovbody{flex:1;display:flex;flex-direction:column;justify-content:center;min-width:0;min-height:0}
+/* 从各列标题下方对齐。模型图例改变高度时，热力图和工作区树仍从同一位置开始。 */
+.ovbody{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0}
 .ovt{display:flex;align-items:center;gap:6px;font-size:10.5px;font-weight:600;
  letter-spacing:.06em;color:var(--faint);margin-bottom:12px}
 .ovt:before{content:"";width:5px;height:5px;border-radius:50%;background:var(--accent);opacity:.75;flex:none}
 .ovgrid .donut-row{gap:10px}
 .ovgrid .donut-wrap,.ovgrid .donut{width:84px;height:84px}
+.ovgrid .donut-arcs{animation-duration:var(--page-motion-duration);animation-delay:0s}
 .ovgrid .donut-wrap .ctr b{font-size:13px}
 .ovgrid .slice{min-width:0;flex:1}
 .ovgrid .sl{font-size:10.5px;padding:4px 0}
 .ovgrid .sl em{min-width:36px}
-/* 三列底部说明共用一条基线：列高不一致时由留白吸收，而不是在某一列下方留洞 */
+/* 说明紧跟月历，不随相邻图例增减而移动。 */
 .ovaxis{display:flex;justify-content:space-between;font-size:10px;color:var(--faint);margin-top:2px}
 .wsrow{display:grid;grid-template-columns:minmax(80px,1fr) 72px 28px;gap:7px;align-items:center;font-size:10.5px;padding:2px 0}
 .wsrow.top{font-weight:600;color:var(--fg);margin-top:3px}
@@ -2542,8 +3187,7 @@ def _squeeze_css(css):
     return res
 
 
-def page(title, crumbs, body, sub="", extra_head="", need=(), topbar="",
-         boot_note="", with_boot=True):
+def page(title, crumbs, body, sub="", extra_head="", need=(), topbar="", with_motion=True):
     """need 显式声明本页需要的图表样式片段（"viz"/"hm"/"map"/"chart"/
     "fold"/"nav"/"index"），与 body 探测取并集。
 
@@ -2552,8 +3196,7 @@ def page(title, crumbs, body, sub="", extra_head="", need=(), topbar="",
     整页就会裸样式。这类边界由调用方显式声明，探测继续兜住其余页面。
     """
     need = set(need or ())
-    # 首页（含空库）才带全库画像，也才需要首屏进场遮罩；其余页面已有跨文档
-    # view transition 负责过渡，不重复叠一层。
+    # 首页（含空库）使用索引页专属布局。
     is_index = "index" in need or 'class="ovgrid"' in body
     css = CSS
     if "viz" in need or 'class="viz' in body or 'class="cal"' in body:
@@ -2570,6 +3213,8 @@ def page(title, crumbs, body, sub="", extra_head="", need=(), topbar="",
         css += CSS_NAV
     if is_index:
         css += CSS_INDEX
+    if not with_motion:
+        css += "\n@view-transition{navigation:none}\n.hero,.session-list,.donut-arcs{animation:none;transition:none}"
     head = ('<!DOCTYPE html><html lang="zh-CN"><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<title>%s · Token 轨迹</title><style>%s</style>' % (esc(title), _squeeze_css(css)))
@@ -2580,21 +3225,7 @@ def page(title, crumbs, body, sub="", extra_head="", need=(), topbar="",
     top = '<div class="hd-top">%s%s</div>' % (crumb(crumbs), update_tools())
     hd = ('<div class="hdrow">%s%s</div>' % (h1, topbar) +
           ('<div class="sub sub-wide">%s</div>' % esc(sub) if sub else ''))
-    # 首屏启动层，只盖首页。副标题带当前视图的真实会话数 / 调用数，是「正在
-    # 解析这一屏」而不是一句空泛的 loading。零 JS：撤除时机交给 CSS 文档时间线
-    # 与浏览器绘制节奏（详见 CSS_INDEX 的 .boot 注释）——长帧期间不提交新帧，
-    # 动画到点后的第一次绘制恰是长帧结束后的那一帧，于是「加载完成再切主页」
-    # 自然成立。基础态隐藏 + reduced-motion / 打印整层 display:none 双保险。
-    boot = ''
-    if is_index and with_boot:
-        boot = ('<div class="boot" aria-hidden="true"><div class="boot-in">'
-                '<div class="boot-logo"><i></i></div>'
-                '<div class="boot-t">会话解析中</div>'
-                '<div class="boot-s">%s</div>'
-                '<div class="boot-dots"><i></i><i></i><i></i></div>'
-                '</div></div>' %
-                esc(boot_note or "正在归集本地会话轨迹 · 数据只读"))
-    doc = (head + boot + '<header><div class="wrap">' + top + hd +
+    doc = (head + '<header><div class="wrap">' + top + hd +
            '</div></header><div class="wrap">' + update_banner() + extra_head + body +
            '<footer><span>本页 HTML @@KB@@ KB</span>' +
            '<span>只读本地数据 · 服务端渲染</span>' +
@@ -2760,12 +3391,21 @@ def kpi_weights(items, cols, fs=18, pad=32):
     return " ".join("minmax(0,%.2ffr)" % min(r / lo, 2.6) for r in raw)
 
 
-def kpi(items, fs=18, pad=32):
+def kpi(items, fs=18, pad=32, animate_values=False):
     """KPI 数字带。fs/pad 由调用方按版面给：首页 hero 用 21px 字号、18px 内边距。"""
     cols = kpi_cols(len(items))
+    cells = []
+    for label, value in items:
+        attrs = ""
+        if animate_values:
+            # 按指标和值匹配快照。数值变化时，旧值和新值各自进出。
+            metric = "累计积分" if label == "积分·WorkBuddy" else label
+            key = hashlib.sha256(("%s\0%s" % (metric, value)).encode("utf-8")).hexdigest()[:12]
+            attrs = ' class="kpi-value" style="--metric-name:stat-%s"' % key
+        cells.append('<div><b%s>%s</b><span>%s</span></div>' %
+                     (attrs, esc(value), esc(label)))
     return ('<div class="kpi" style="--kcols:%s">' % kpi_weights(items, cols, fs, pad)
-            + "".join('<div><b>%s</b><span>%s</span></div>' % (esc(v), esc(k))
-                      for k, v in items) + '</div>')
+            + "".join(cells) + '</div>')
 
 
 # ---------------------------------------------------------------- 可视化原语
@@ -2828,8 +3468,11 @@ def plat_switch(ss_all, src, path, keep=()):
             continue
         qs = ([("src", k)] if k else []) + [(kk, vv) for kk, vv in keep if vv]
         href = path + ("?" + urlencode(qs) if qs else "")
-        items.append('<a class="%s" href="%s" title="%s">%s</a>'
-                     % ("on" if src == k else "", esc(href), esc(title), lab))
+        active = src == k
+        mark = '<span class="plat-mark" aria-hidden="true"></span>' if active else ""
+        items.append('<a class="%s" href="%s" title="%s"%s>%s%s</a>'
+                     % ("on" if active else "", esc(href), esc(title),
+                        ' aria-current="page"' if active else "", lab, mark))
     return ('<div class="platbar"><span class="tb-lab">平台</span>'
             '<span class="tb-seg">%s</span></div>' % "".join(items))
 
@@ -2846,28 +3489,46 @@ def kh(n):
     return str(n)
 
 
+def _donut_svg(segments, label):
+    """segments 为 (圆周百分比, 颜色)。每段用开放圆弧，避免闭合圆描边截断时出现弦。"""
+    center, radius = 21, 15.9155
+    paths = []
+    offset = 0.0
+    for frac, color in segments:
+        # 完整一圈也保留段间距。SVG 的 A 命令无法用重合端点表示整圆。
+        span = min(frac, 100.0)
+        span -= min(.6, span * .2)
+        if span <= 0:
+            continue
+        start = offset * math.tau / 100.0
+        end = (offset + span) * math.tau / 100.0
+        x0 = center + radius * math.sin(start)
+        y0 = center - radius * math.cos(start)
+        x1 = center + radius * math.sin(end)
+        y1 = center - radius * math.cos(end)
+        paths.append('<path d="M %.5f %.5f A %.4f %.4f 0 %d 1 %.5f %.5f" '
+                     'style="stroke:%s"/>' %
+                     (x0, y0, radius, radius, span > 50.0, x1, y1, color))
+        offset += frac
+    return ('<svg class="donut" viewBox="0 0 42 42" role="img" aria-label="%s">'
+            '<circle class="trk" cx="21" cy="21" r="%.4f"/><g class="donut-arcs">%s</g></svg>' %
+            (esc(label), radius, "".join(paths)))
+
+
 def compose_bar(comp):
-    """上下文构成：SVG 环 + 明细行。环用 stroke-dasharray 纯数学画，五段共 5 个 circle。"""
+    """上下文构成：SVG 环 + 明细行。"""
     total = sum(comp.values()) or 1
     parts = [(k, comp[k]) for k in ORDER if comp.get(k)]
     if not parts:
         return '<div class="empty">这个范围内没有可统计的上下文块</div>'
-    arcs, rows, acc = [], [], 0.0
+    segments, rows = [], []
     for k, v in parts:
         length = v / total * 100.0
-        gap = min(0.6, length * 0.2)
-        seg = max(0.0, length - gap)
-        # rotate 写进属性而非 CSS：每段独立定位，避免 CSS transform 覆盖 SVG transform
-        arcs.append('<circle cx="21" cy="21" r="15.9155" style="stroke:%s" '
-                    'stroke-dasharray="%.3f 200" transform="rotate(%.2f 21 21)"/>' %
-                    (PALETTE[k], seg, -90 + acc * 3.6))
+        segments.append((length, PALETTE[k]))
         rows.append('<div class="sl"><i style="background:%s"></i>'
                     '<span class="g">%s</span><b>≈ %s 字</b><em>%.1f%%</em></div>' %
-                    (PALETTE[k], esc(TYPES[k]), nfmt(v), v / total * 100))
-        acc += length
-    svg = ('<svg class="donut" viewBox="0 0 42 42" role="img" '
-           'aria-label="上下文文本构成环形图"><circle class="trk" cx="21" cy="21" r="15.9155"/>' +
-           "".join(arcs) + '</svg>')
+                    (PALETTE[k], esc(TYPES[k]), nfmt(v), length))
+    svg = _donut_svg(segments, "上下文文本构成环形图")
     return ('<div class="viz"><div class="viz-hd"><b>进入上下文的文本构成</b>'
             '<small>按字符数 · 非官方 tokenizer</small></div>'
             '<div class="donut-row"><div class="donut-wrap">%s'
@@ -3331,20 +3992,13 @@ def _platform_charts(ss, total, raw_total):
     vis = [max(f, 1.2) for f in fracs]
     vsum = sum(vis) or 1.0
     vis = [v * 100.0 / vsum for v in vis]
-    arcs, legend, acc = [], [], 0.0
+    segments, legend = [], []
     for (_key, name, color, val), frac, vfrac in zip(segs, fracs, vis):
-        seg = max(0.0, vfrac - min(.6, vfrac * .2))
-        arcs.append('<circle cx="21" cy="21" r="15.9155" style="stroke:%s;animation-delay:%.2fs" '
-                    'stroke-dasharray="%.3f 200" transform="rotate(%.2f 21 21)"/>' %
-                    (color, .03 + acc / 100.0 * .42, seg, -90 + acc * 3.6))
+        segments.append((vfrac, color))
         legend.append('<div class="sl"><i style="background:%s"></i>'
                       '<span class="g">%s</span><b>%s</b><em>%.1f%%</em></div>' %
                       (color, esc(name), kh(val), frac))
-        acc += vfrac
-    donut = ('<svg class="donut" viewBox="0 0 42 42" role="img" '
-             'aria-label="按平台的输入 token 构成">'
-             '<circle class="trk" cx="21" cy="21" r="15.9155"/>' +
-             "".join(arcs) + '</svg>')
+    donut = _donut_svg(segments, "按平台的输入 token 构成")
 
     # 2) 按时间：近 3 个自然月的月历方块，格子涂的是**全平台合计**，气泡里
     #    再按平台拆开。不做「一平台一行」——五行 15px 长条既难看又读不出星期，
@@ -3465,22 +4119,15 @@ def _model_charts(ss, total, raw_total, focus=""):
     usable = bool(by_model) and not (len(by_model) == 1 and "未知模型" in by_model)
     colors = ("var(--p0)", "var(--p1)", "var(--p2)", "var(--p3)",
               "var(--p4)", "var(--accent)")
-    arcs, legend, acc = [], [], 0.0
+    segments, legend = [], []
     for i, (name, val) in enumerate(models):
         frac = val / total * 100.0
-        seg = max(0.0, frac - min(.6, frac * .2))
         color = colors[i % len(colors)]
-        arcs.append('<circle cx="21" cy="21" r="15.9155" style="stroke:%s;animation-delay:%.2fs" '
-                    'stroke-dasharray="%.3f 200" transform="rotate(%.2f 21 21)"/>' %
-                    (color, .03 + acc / 100.0 * .42, seg, -90 + acc * 3.6))
+        segments.append((frac, color))
         legend.append('<div class="sl"><i style="background:%s"></i>'
                       '<span class="g">%s</span><b>%s</b><em>%.1f%%</em></div>' %
                       (color, esc(cut(name, 20)), kh(val), frac))
-        acc += frac
-    donut = ('<svg class="donut" viewBox="0 0 42 42" role="img" '
-             'aria-label="按模型的输入 token 构成">'
-             '<circle class="trk" cx="21" cy="21" r="15.9155"/>' +
-             "".join(arcs) + '</svg>')
+    donut = _donut_svg(segments, "按模型的输入 token 构成")
 
     # 按时间：与「全部」视图同一套月历（近 3 个自然月），格子用该平台的颜色，
     # 气泡按模型拆开列明细（无模型名时只显示合计）。窗口内无记录则右端挪到最后活跃月。
@@ -3522,7 +4169,7 @@ def _overview_shell(cell, ovt1, ovt2, line, axis, ws_cell, note):
             '<small>%s</small></div>'
             '<div class="ovgrid">'
             '<div class="ovcell"><div class="ovt">%s</div><div class="ovbody">%s</div></div>'
-            '<div class="ovcell"><div class="ovt">%s</div><div class="ovbody">%s</div>%s</div>'
+            '<div class="ovcell"><div class="ovt">%s</div><div class="ovbody">%s%s</div></div>'
             '<div class="ovcell"><div class="ovt">工作区 · 递归关系</div>'
             '<div class="ovbody">%s</div></div>'
             '</div></div>' % (note, ovt1, cell, ovt2, line, axis, ws_cell))
@@ -3880,7 +4527,7 @@ def v_index(q, can_manage=True):
              ("累计输出 token", nfmt(sum(s["pout"] for s in ss)))]
     # 「全部」用全量会话画平台拼接环 + 三色线；切到单个平台则回到该平台
     # 自己的按模型环 + 单条按天折线。KPI 与会话列表始终跟随筛选。
-    body = ('<div class="hero">' + kpi(kpis, fs=21, pad=42) +
+    body = ('<div class="hero">' + kpi(kpis, fs=21, pad=42, animate_values=True) +
             index_overview(ss_all if not src else ss, focus=src) + '</div>')
     # 子代理关系用全量 shown 算（父在第 1 页、子在第 2 页时也能标出归属）。
     # 同一页内的父子在会话列表里收编成「父行 → 缩进子树」，不再各贴一个孤立
@@ -4021,6 +4668,7 @@ def v_index(q, can_manage=True):
                 '<div class="in">%s</div></details>' %
                 (" open" if len(kids) <= 3 else "", more, rows))
 
+    group_html = []
     for name in sorted(groups, key=lambda w: -max(x["mtime"] for x in groups[w])):
         items = groups[name]
         cards = []
@@ -4048,21 +4696,21 @@ def v_index(q, can_manage=True):
         else:
             money_note = ""
         control = privacy_toggle(privacy_action, "workspace", name, name in rules.workspaces) if can_manage else ""
-        body += ('<div class="workspace-group">%s<details class="grp" open>'
-                 '<summary>%s<small>%d 个会话%s%s%s</small></summary>'
-                 '<div class="in">%s</div></details></div>' %
-                 (control, esc(name), n_all, money_note, part, kid_note, "".join(cards)))
+        group_html.append(
+            '<div class="workspace-group">%s<details class="grp" open>'
+            '<summary>%s<small>%d 个会话%s%s%s</small></summary>'
+            '<div class="in">%s</div></details></div>' %
+            (control, esc(name), n_all, money_note, part, kid_note, "".join(cards)))
+    if group_html:
+        body += '<div class="session-list">' + "".join(group_html) + '</div>'
     if total_shown > PAGE_SESSIONS:
-        page_q = {k: v for k, v in q.items() if k not in ("_upd", "_desktop")}
+        page_q = {k: v for k, v in q.items() if k not in ("_upd", "_desktop", "_privacy_changed")}
         body += pager("/", page_q, pg, PAGE_SESSIONS, total_shown, "个会话")
     # 元数据降级提示放在列表之后：它不影响会话列表本身，不该抢占首屏
     body += meta_warn
     return page("会话索引", [("索引", "")], body,
                 sub="%d 个会话 · 点击会话进入完整调用轨迹" % total_shown,
-                need=("index",), topbar=plat,
-                boot_note="正在整理 %d 个会话 · %s 次模型调用" %
-                          (len(ss), nfmt(total_calls)),
-                with_boot=not q.get("_upd") and qstr(q, "_desktop") != "1")
+                need=("index",), topbar=plat, with_motion=qstr(q, "_privacy_changed") != "1")
 
 
 def privacy_stats(sessions):
@@ -4996,8 +5644,9 @@ def rank_rows(what):
         hit = _RANK_CACHE.get(key)
         # 只把 id 存进 key 是不够的：旧索引列表一旦被回收，新列表可能分配到同一
         # 地址，刷新后就会误命中旧结果。缓存 value 持有 ss 本身可杜绝 id 复用，
-        # `is ss` 再挡一层，失效判定不依赖分配器的偶然行为。
-        if hit is not None and hit[0] is ss:
+        # `is ss` 再挡一层，失效判定不依赖分配器的偶然行为。指纹比对是第二道：
+        # 60 秒 TTL 换掉索引对象、但每个会话都没变时，行数据仍然有效。
+        if hit is not None and (hit[0] is ss or hit[2] == _index_fingerprint(ss)):
             return hit[1]
         rows = []
         if what == "block":
@@ -5022,7 +5671,7 @@ def rank_rows(what):
                                  G.canon_model(c.get("model")), src))
         if len(_RANK_CACHE) > 8:
             _RANK_CACHE.clear()
-        _RANK_CACHE[key] = (ss, rows)
+        _RANK_CACHE[key] = (ss, rows, _index_fingerprint(ss))
         return rows
 
 
@@ -5749,6 +6398,9 @@ def api_route(path, q):
             "rss_mb": rss_mb(),
             "sessions": len(sessions),
             "cached_sessions": sum(s["id"] in STORE._cache for s in sessions),
+            "cache_cap": STORE.cap,
+            "cache_auto": STORE.auto,
+            "cache_plan": dict(STORE.plan),
             "write_files": False,
             "write_files_basis": ("只读查询不写盘，隐私开关单独保存配置；sys.dont_write_bytecode=%s"
                                   % sys.dont_write_bytecode),
@@ -6223,8 +6875,6 @@ class Handler(BaseHTTPRequestHandler):
                     UPDATE.pop("download", None)      # 新一轮检查，旧下载结果作废
                     check_update(force=True)
                 back = self._safe_referer() or "/"
-                # _upd=1 让回到的首页跳过首屏 boot：那是「会话解析中」动画，
-                # 不是更新检查的加载态；检查已由 /check 自己完成，不该重播一遍。
                 back += ("&" if "?" in back else "?") + "_upd=1"
                 self.send_response(303)
                 self.send_header("Location", back + "#upd-result")
@@ -6377,7 +7027,8 @@ class Handler(BaseHTTPRequestHandler):
             self._reply(500, "text/plain; charset=utf-8", "无法保存隐私设置，请检查配置目录的写入权限。".encode("utf-8"))
             return
         self.send_response(303)
-        self.send_header("Location", "/" + ("?" + filters if filters else ""))
+        # 回跳直接展示新隐私状态，避免旧标题停留在跨页快照里。
+        self.send_header("Location", "/?" + (filters + "&" if filters else "") + "_privacy_changed=1")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -6433,10 +7084,14 @@ def main():
     ap.add_argument("--host", default="127.0.0.1", help="默认只监听本机")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--cache", type=int, default=CACHE_SESSIONS,
-                    help="内存中保留几个已解析会话；0（默认）按会话数自适应，"
-                         "上限 %d。设为小于会话数的值会让 /stats 每次重新解析"
-                         % CACHE_MAX)
-    ap.add_argument("--warm", action="store_true", help="启动时预解析全部会话（可选，约 3 秒）")
+                    help="内存中保留几个已解析会话；0（默认）按会话数与设备内存自适应。"
+                         "设为小于会话数的值会让 /stats 每次重新解析")
+    ap.add_argument("--cache-mb", type=float,
+                    default=float(os.environ.get("TRACE_CACHE_MB") or 0),
+                    help="会话全文缓存的内存预算上限（MB）；0（默认）按设备可用内存自动探测，"
+                         "也可用 TRACE_CACHE_MB 设置")
+    ap.add_argument("--warm", action="store_true",
+                    help="启动时预解析会话（可选；自动容量下只预热预算内的最近会话）")
     ap.add_argument("--token", default=os.environ.get("TRACE_TOKEN") or "",
                     help="访问令牌；绑定非本机地址时必填，也可由 TRACE_TOKEN 提供")
     ap.add_argument("--set-privacy-password", action="store_true",
@@ -6463,7 +7118,7 @@ def main():
                  "否则会话原文会暴露在网络上" % a.host)
     global STORE, TOKEN, UPDATE_OFF
     try:
-        STORE = Store(a.cache, settings_path=privacy_path())
+        STORE = Store(a.cache, settings_path=privacy_path(), cache_mb=a.cache_mb)
     except (OSError, ValueError) as exc:
         ap.error("无法加载隐私设置：%s" % exc)
     TOKEN = a.token
@@ -6479,12 +7134,50 @@ def main():
         print("索引 %d 个会话 / %d 个工作区" % (len(sessions), len(set(s["ws"] for s in sessions))))
         return sessions
 
+    def warm_targets(sessions):
+        """预热哪些会话。
+
+        自动容量下只预热预算内、最近改动的那些：全量预热在低内存机器上会
+        把 LRU 洗好几遍——刚解析的会话立刻被后来的挤掉，等于白烧 CPU 和
+        磁盘，还顺手驱逐用户马上要打开的会话。
+        """
+        if STORE.auto:
+            room = max(0, STORE.cap - 8)
+            if room < len(sessions):
+                return sorted(sessions, key=lambda s: -(s.get("mtime") or 0))[:room]
+        return sessions
+
+    def warm_label(sessions, targets):
+        if len(targets) < len(sessions):
+            return "预热 %d/%d 个会话（缓存预算 %d）" % (len(targets), len(sessions), STORE.cap)
+        return "预热 %d 个会话" % len(targets)
+
+    def warm_lines():
+        """预建「行 → 块号」前缀（检索的行级路径要用）。
+
+        这段前缀只与文件内容有关、与关键词无关，但要整份扫一遍（本机 536 MB
+        约 1.8 s）。算好缓存在进程里，第一次检索就只剩字节扫；低内存时它只有
+        1.2 MB，不和 LRU 抢空间。放在会话预热**之后**串行做：两者同时跑会在
+        GIL 上互相拖慢，把启动后的第一次检索从 3 s 拖成 13 s（实测过）。
+        """
+        try:
+            for s in STORE.sessions():
+                path = s.get("path") or ""
+                if not path or "://" in path or STORE.privacy.enabled(s):
+                    continue
+                _line_prefix_cached(path)
+        except Exception:
+            pass
+
     if a.warm:
         t0 = time.time()
-        for s in load_index():
+        sessions = load_index()
+        targets = warm_targets(sessions)
+        for s in targets:
             if not STORE.privacy.enabled(s):
                 STORE.get(s["id"])
-        print("预热完成 %.2fs" % (time.time() - t0))
+        print("%s完成 %.2fs" % (warm_label(sessions, targets), time.time() - t0))
+        warm_lines()
     url = "http://%s:%d/" % (a.host, a.port)
     print("服务已启动: %s" % url)
     if TOKEN:
@@ -6517,12 +7210,15 @@ def main():
             t0 = time.time()
             try:
                 sessions = load_index()
+                targets = warm_targets(sessions)
                 # 桌面首屏优先，纯后台启动也会在短暂宽限后开始预热详情。
                 srv.first_index_sent.wait(timeout=1.0)
-                for s in sessions:
+                for s in targets:
                     if not STORE.privacy.enabled(s):
                         STORE.get(s["id"])
-                print("后台预热完成 %.2fs" % (time.time() - t0), file=sys.stderr)
+                print("后台%s完成 %.2fs" % (warm_label(sessions, targets),
+                                         time.time() - t0), file=sys.stderr)
+                warm_lines()
             except Exception:
                 pass
         threading.Thread(target=_warm_bg, daemon=True,

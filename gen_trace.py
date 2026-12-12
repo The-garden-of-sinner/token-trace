@@ -92,15 +92,14 @@ def db_uri(db):
     return Path(db).resolve().as_uri() + "?mode=ro"
 
 
-def iter_rows(path, stats=None):
-    """逐行产出 jsonl 记录；坏行跳过并计入 stats["skipped"]。
+def _rows(path, stats=None):
+    """逐行产出 (物理行号, 记录)；坏行跳过并计入 stats["skipped"]。
 
-    WorkBuddy 以 append-only 方式写 jsonl，服务读取时末尾常是截断的半行。
-    build() 与 scan_all() 共用本函数，保证两处容错口径一致。
-    stats 由调用方传入，生成器结束后读取，避免为了计数把整个文件读进内存。
+    行号从 1 起、按文件里的物理行计数（空行也占号），与 `data.split(b"\\n")`
+    的下标严格对齐 —— 检索会把「行锚点」写进链接，点开时按同一口径反查块。
     """
     with open(path, encoding="utf-8", errors="replace") as fh:
-        for line in fh:
+        for ln, line in enumerate(fh, 1):
             line = line.strip()
             if not line:
                 continue
@@ -109,9 +108,20 @@ def iter_rows(path, stats=None):
             except (ValueError, UnicodeError):
                 row = None
             if isinstance(row, dict):
-                yield row
+                yield ln, row
             elif stats is not None:
                 stats["skipped"] += 1
+
+
+def iter_rows(path, stats=None):
+    """逐行产出 jsonl 记录；坏行跳过并计入 stats["skipped"]。
+
+    WorkBuddy 以 append-only 方式写 jsonl，服务读取时末尾常是截断的半行。
+    build() 与 scan_all() 共用本函数，保证两处容错口径一致。
+    stats 由调用方传入，生成器结束后读取，避免为了计数把整个文件读进内存。
+    """
+    for _ln, row in _rows(path, stats):
+        yield row
 
 
 def canon_model(s):
@@ -258,7 +268,7 @@ def brief(args):
     return ""
 
 
-def build(path, full=False):
+def build(path, full=False, tokens=True, rows=None):
     """返回 (ctx, calls, meta, turns)。
 
     path 支持伪路径 codex:// / zcode:// / dsh:// / antigravity://<sid>，交给 sources.bridge 解析；
@@ -296,6 +306,7 @@ def build(path, full=False):
     turns = []     # 一轮 = 一条用户消息触发的一串调用
     cur = None
     vf = 0         # 当前可见区间起点（最近一次压缩的摘要块号）
+    cur_ln = 0     # 当前行号：随块一起存，供「行锚点」链接反查
     compactions = []
 
     def keep(s):
@@ -306,8 +317,8 @@ def build(path, full=False):
         # e 是原文 token 估算。两者都只算一次，供块全文页、最贵块排名与按时间
         # 统计复用；调用处全在下面的逐行循环内，d 必定已绑定。
         ctx.append({"k": kind, "l": label, "n": len(text), "t": keep(text),
-                    "c": cmd, "ts": _ms(d.get("timestamp")),
-                    "e": est_tokens(text)})
+                    "c": cmd, "ts": _ms(d.get("timestamp")), "ln": cur_ln,
+                    "e": est_tokens(text) if tokens else 0})
 
     def usage_of(d):
         prov = d.get("providerData") or {}
@@ -326,7 +337,8 @@ def build(path, full=False):
                 return v
         return 0
 
-    for d in iter_rows(path, skipped):
+    for ln, d in (rows if rows is not None else _rows(path, skipped)):
+        cur_ln = ln
         t = d.get("type")
         if t == "session-meta" and not meta:
             meta = d
@@ -352,12 +364,20 @@ def build(path, full=False):
             out_buf = []
             args = d.get("arguments")
             if isinstance(args, str) and args.strip():
-                if d.get("callId"):
-                    call_cmd[d["callId"]] = brief(args)
+                # 只解码一次：原先 brief() 内部解一次、json.dumps(json.loads())
+                # 又解一次，等于把本机 130 MB 的 arguments 解码两三遍。
                 try:
-                    args = json.dumps(json.loads(args), ensure_ascii=False, indent=1)
+                    parsed = json.loads(args)
                 except Exception:
-                    pass
+                    parsed = None
+                if d.get("callId"):
+                    call_cmd[d["callId"]] = (brief(parsed) if parsed is not None
+                                             else args.strip().replace("\n", " ")[:120])
+                if parsed is not None:
+                    try:
+                        args = json.dumps(parsed, ensure_ascii=False, indent=1)
+                    except Exception:
+                        pass
                 push("tool_call", f"调用 {d.get('name','')} 的参数", args)
         elif t == "reasoning":
             out_buf.append({"kind": "reasoning", "label": "思考", "text": keep(text_of(d))})
@@ -418,6 +438,182 @@ def build(path, full=False):
     if compactions:
         meta["_compactions"] = compactions
     return ctx, calls, meta, turns
+
+
+def build_lines(path, line_nos, full=True, tokens=False):
+    """只解析指定行（候选行），返回这些行产出的块（块上带 ln）。
+
+    检索只需要「命中所在的那几行」，不需要整份文件：本机 535 MB 语料里候选行
+    通常只占 4%（`计划` 1710 行 / 21.4 MB），而 json.loads 是 42 MB/s —— 把
+    「整文件解码」换成「只解码候选行」就是行级提速的全部来源。
+
+    line_nos 是 1 起的物理行号，口径与 _rows() / data.split(b"\\n") 严格一致。
+    只解析给定行，因此 calls 的 out 缓冲、vf（压缩边界）、call_cmd（callId→命令）
+    这些**跨行状态**不完整：它只用来产出块（块的类型、标签、字数、行号都只依赖
+    本行），不能拿来算统计或渲染调用页。
+    """
+    want = sorted({int(x) for x in line_nos})
+    if not want:
+        return [], [], {}, []
+    with open(path, "rb") as fh:
+        plain = fh.read().split(b"\n")
+    rows = []
+    for ln in want:
+        if ln < 1 or ln > len(plain):
+            continue
+        raw = plain[ln - 1].strip()
+        if not raw:
+            continue
+        try:
+            row = json.loads(raw)
+        except (ValueError, UnicodeError):
+            continue
+        if isinstance(row, dict):
+            rows.append((ln, row))
+    return build(path, full=full, tokens=tokens, rows=rows)
+
+
+# 行级块数判定：只读行首几百字节，不碰 arguments 里的 130 MB 正文。
+# `"type"`/`"role"` 在每行开头几十字节内（实测 < 120 B），取不到就返回 None
+# 让调用方退回整份解码 —— 宁可慢，不能算错块号。
+_TY_RX = re.compile(br'"type"\s*:\s*"([a-zA-Z_-]+)"')
+_ROLE_RX = re.compile(br'"role"\s*:\s*"([a-zA-Z_-]+)"')
+_WS_B = (32, 9, 13, 10)
+
+
+def _args_blocks(raw):
+    """function_call 是否产出块：arguments 是非空字符串就 1，否则 0。
+
+    arguments 是本机语料里最大的一块内容（约 130 MB），为算块数去 json.loads
+    整行等于白扔一次全量解码。这里只看值的前 64 字节：能在 64 字节里找到闭合
+    引号就精确解码这一小段，找不到就说明字符串至少 64 字，绝不可能是纯空白。
+
+    raw 是该行的字节切片（平均 4.3 KB）：在切片上用 bytes.find 比在 mmap 上
+    反复 find 快一个量级（后者实测 114 MB/s，全库要 1.1 s）。
+    """
+    n = len(raw)
+    k = raw.find(b'"arguments"')
+    if k < 0:
+        return 0                       # build(): args 不是非空字符串 → 不出块
+    p = k + 11
+    while p < n and raw[p] in _WS_B:
+        p += 1
+    if p >= n or raw[p] != 58:         # ':'
+        return None
+    p += 1
+    while p < n and raw[p] in _WS_B:
+        p += 1
+    if p >= n:
+        return None
+    if raw[p] != 34:                    # 非字符串（null / 数字 / 对象）→ 0
+        return 0
+    q = p + 1
+    if q < n and raw[q] == 34:         # ""
+        return 0
+    seg = raw[q:q + 64]
+    close = -1
+    i = 0
+    while i < len(seg):
+        c = seg[i]
+        if c == 92:                    # 反斜杠：跳过被转义的下一个字节
+            i += 2
+            continue
+        if c == 34:
+            close = i
+            break
+        i += 1
+    if close < 0:
+        return 1                       # 至少 64 字，strip 后必定非空
+    try:
+        val = json.loads(b'"' + seg[:close] + b'"')
+    except (ValueError, UnicodeError):
+        return None
+    return 1 if val.strip() else 0
+
+
+def _line_blocks(mm, start, end):
+    """一行 jsonl 会产出几个上下文块；判不准时返回 None（上层整份解码）。
+
+    规则与 build() 逐条对应：
+      function_call        → arguments 是非空字符串 ? 1 : 0
+      function_call_result → 1
+      message/assistant    → 1
+      message/user         → (剔掉 system-reminder 后还有正文 ? 1 : 0) + 注入段数
+      其余（session-meta / reasoning / file-history-snapshot / ai-title …）→ 0
+
+    user 行必须真正解码：块数取决于「成对标签剔除后是否还有非空正文」，而正文
+    里可以引用标签名本身（本项目自己的对话就出现过），任何数标记的启发式都会
+    被这种自我指涉的语料击穿。好在 user 行只占 5.9% 字节，其余行只看行首。
+    """
+    head = mm[start:min(end, start + 512)]
+    m = _TY_RX.search(head)
+    if not m:
+        return None                    # 行首没有 type：可能不是常规记录，交给解码
+    t = m.group(1)
+    if t == b"function_call":
+        return _args_blocks(mm[start:end])
+    if t == b"function_call_result":
+        return 1
+    if t == b"message":
+        r = _ROLE_RX.search(head, m.end())
+        if not r:
+            return None
+        role = r.group(1)
+        if role == b"assistant":
+            return 1
+        if role != b"user":
+            return 0
+        try:
+            d = json.loads(mm[start:end].decode("utf-8", "replace").strip())
+        except (ValueError, UnicodeError):
+            return 0                   # 坏行：_rows() 也会跳过它
+        if not isinstance(d, dict):
+            return 0
+        plain, inj = seg_user(text_of(d))
+        return (1 if plain else 0) + len(inj)
+    return 0
+
+
+def line_prefix(path, upto=0):
+    """扫一遍文件，返回 (starts, cum)；判不准时返回 None。
+
+    starts[i] 是第 i+1 行的字节起点（空行也占号，与 _rows() 的行号一致），
+    cum[i] 是第 i+1 行**之前**累计产出的块数。于是第 ln 行（1 起）里的第 k 个块
+    （1 起）全局块号就是 cum[ln-1] + k - 1，与 build() 的 ctx 下标严格一致。
+    这样检索不必整份解码也能给出精确块号，URL 与列表语义都不用改。
+
+    upto>0 只算到第 upto 行：检索只关心最后一个候选行之前的块数，后面的行
+    产不产块与它无关，能省掉一部分扫描与 user 行解码。
+    """
+    import mmap as _mmap
+    from array import array
+    starts, cum = array("q"), array("i")
+    total = 0
+    try:
+        with open(path, "rb") as fh:
+            size = os.fstat(fh.fileno()).st_size
+            if not size:
+                return starts, cum
+            mm = _mmap.mmap(fh.fileno(), 0, access=_mmap.ACCESS_READ)
+            try:
+                pos = 0
+                while pos < size:
+                    q = mm.find(b"\n", pos)
+                    end = q if q >= 0 else size
+                    starts.append(pos)
+                    cum.append(total)
+                    n = _line_blocks(mm, pos, end)
+                    if n is None:
+                        return None
+                    total += n
+                    if upto and len(starts) >= upto:
+                        break
+                    pos = end + 1
+            finally:
+                mm.close()
+    except (OSError, ValueError):
+        return None
+    return starts, cum
 
 
 def cmd_html(b, n=0):
@@ -766,16 +962,20 @@ _SCAN_LAST = {"sig": None, "out": None}
 
 
 class SessionIndex(list):
-    def __init__(self, stats, meta, meta_ok):
+    def __init__(self, stats, meta, meta_ok, file_sig=None):
         super().__init__(summarize_sessions(stats, meta, meta_ok))
         self.stats = stats
         self.meta = meta
         self.meta_ok = meta_ok
+        # sid -> (mtime_ns, size)。检索缓存靠它判断「哪些会话在这期间变了」，
+        # 只重扫变化的那几个，不必因为别的会话追加一行就整库重扫。
+        # 外部源会话不在这里（没有独立文件），指纹退回摘要字段（见 trace_server）。
+        self.file_sig = file_sig or {}
 
     def without(self, ids):
         # 隐私会话也不能参与公开索引的模型名投票。
-        return summarize_sessions([s for s in self.stats if s["id"] not in ids],
-                                  self.meta, self.meta_ok)
+        return SessionIndex([s for s in self.stats if s["id"] not in ids],
+                            self.meta, self.meta_ok, self.file_sig)
 
 
 def scan_file(f):
@@ -994,11 +1194,16 @@ def scan_all(force=False):
         if p not in alive:
             _SCAN_FILES.pop(p, None)
 
+    # 文件签名随索引一起留在对象上：检索缓存按 sid 级比对，只有真的追加过
+    # 内容的会话才重扫（SortedDict / 索引重建不再等于缓存整库作废）。
+    file_sig = {os.path.basename(f)[:-6]: (st.st_mtime_ns, st.st_size)
+                for f, st in file_stats.items()}
+
     # bridge 在外部源签名未变时复用同一列表。标题、工作区等变化也要刷新索引。
     if not force and _SCAN_LAST["sig"] == sig and _SCAN_LAST.get("ext") is ext:
         return _SCAN_LAST["out"]
 
-    out = SessionIndex(stats, meta, meta_ok)
+    out = SessionIndex(stats, meta, meta_ok, file_sig)
     _SCAN_LAST.update(sig=sig, ext=ext, out=out)
     return out
 

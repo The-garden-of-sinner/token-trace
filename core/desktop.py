@@ -118,10 +118,8 @@ def main():
     ensure_service(port, token)
     base = "http://127.0.0.1:%d/" % port
     if os.environ.get("TRACE_NO_BROWSER") != "1":
-        params = {"_desktop": "1"}
-        if token:
-            params["token"] = token
-        subprocess.Popen(["xdg-open", base + "?" + urlencode(params)], stdin=subprocess.DEVNULL,
+        url = base + ("?" + urlencode({"token": token}) if token else "")
+        subprocess.Popen(["xdg-open", url], stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     print("Token 轨迹服务可连接 %s" % base)
 

@@ -161,8 +161,12 @@ def test_session_privacy():
             check(toggle("session", sid, True, Origin="https://other.example")[0] == 403
                   and toggle("session", sid, True, **{"X-Forwarded-For": "192.0.2.1"})[0] == 403,
                   "跨站和代理请求不能修改本机隐私设置")
-            check(toggle("session", sid, True)[:2] == (303, "/?src=workbuddy&sort=calls&p=1"),
+            status, location, _ = toggle("session", sid, True)
+            check((status, location) == (303, "/?src=workbuddy&sort=calls&p=1&_privacy_changed=1"),
                   "会话开关提交后保留首页筛选及分页")
+            status, private_page = get(location)
+            check(status == 200 and marker not in private_page and b"@view-transition{navigation:none}" in private_page,
+                  "隐私回跳立即显示新状态，禁用旧页面快照")
             check(get("/api/s/workspace-peer")[0] == 200 and get("/api/s/public-peer")[0] == 200,
                   "单个会话开关不影响其他会话")
             for route in ("/api/s/" + sid, "/api/s/" + sid + "/blocks/0?full=1",
@@ -244,7 +248,8 @@ def test_session_privacy():
             check(toggle("workspace", "shared", False, password)[0] == 403 and state.read_bytes() == before,
                   "校验文件损坏时保持隐私")
             verifier.write_bytes(stored)
-            check(toggle("session", "workspace-peer", False, password)[:2] == (303, "/?src=workbuddy&sort=calls&p=1")
+            check(toggle("session", "workspace-peer", False, password)[:2] == (
+                    303, "/?src=workbuddy&sort=calls&p=1&_privacy_changed=1")
                   and get("/api/s/workspace-peer")[0] == 200 and get("/api/s/future-peer")[0] == 404,
                   "正确密码只解除指定会话，保留同组其他会话的默认隐私")
             rules = json.loads(state.read_text(encoding="utf-8"))
@@ -425,8 +430,9 @@ def test_desktop_launcher():
             starts = Path(env["TRACE_LOG"]).read_text(encoding="utf-8").count("服务已启动:")
             check(exits == [0, 0, 0] and pid() != initial_pid and starts == 2 and request("/health")[1] != digest,
                   "源码更新后的三次并发点击只启动一个新实例")
-            check(b'class="boot"' not in request("/?_desktop=1")[0] and b'class="boot"' in request("/")[0],
-                  "从桌面打开首页直接显示会话列表")
+            home = request("/")[0]
+            check(b'class="boot"' not in home and home == request("/?_desktop=1")[0],
+                  "普通首页和旧版桌面链接都直接显示内容")
         finally:
             try:
                 request("/shutdown", "POST")
@@ -829,13 +835,15 @@ def main():
                 rows = h.count(b'class="row')
                 has_pager = b'class="pager"' in h
                 check(len(h) <= MAX_HTML and has_pager == (n > T.PAGE_SESSIONS)
-                      and rows <= T.PAGE_SESSIONS,
+                      and rows <= T.PAGE_SESSIONS and h.count(b'class="session-list"') == 1
+                      and b'<div class="session-list"><div class="workspace-group">' in h,
                       "放大索引 %3d 会话：首页 %5.1f KB / 本页 %d 行 / 分页=%s"
                       % (n, len(h) / 1024.0, rows, "有" if has_pager else "单页隐藏"))
 
             T.STORE = _FakeStore([])
             h = T.v_index({})
-            check(".hero{" in h and ".toolbar{display" in h and ".kpi{" in h,
+            check(".hero{" in h and ".toolbar{display" in h and ".kpi{" in h
+                  and 'class="session-list"' not in h,
                   "空库首页仍注入 CSS_INDEX（hero / toolbar / kpi 不裸样式）")
 
             # 缓存自适应：cap 必须覆盖全部会话（否则全库统计每轮都被 LRU 冲掉）
@@ -917,6 +925,17 @@ def main():
         check("按模型 · 输入 token" in ovm and "近 3 个月" in ovm
               and "按平台 · 输入 token" not in ovm and "ZCode 平台内" in ovm,
               "单平台视图回到按模型环 + 平台色月历，不再做平台拼接")
+        wb_models = {"DeepSeek-V4.1-Flash": 1621600, "Hy4 flash": 1076900,
+                     "Hy4": 686200, "Ling-3.2-flash": 91400, "Hy3": 45800,
+                     "model-a": 5100, "model-b": 4100, "model-c": 3300}
+        wb_session = _plat("wb-ring", "workbuddy", sum(wb_models.values()), today)
+        wb_session["models"] = wb_models
+        wb_overview = T.index_overview([wb_session], focus="workbuddy")
+        wb_svg = re.search(r'<svg class="donut".*?</svg>', wb_overview).group()
+        check(wb_svg.count("<circle ") == 1 and wb_svg.count("<path ") == 6
+              and "stroke-dasharray" not in wb_svg and "其他 3 个模型" in wb_overview
+              and "45.9%" in wb_overview and "0.4%" in wb_overview,
+              "WorkBuddy 的六段模型环使用开放圆弧，保留小比例尾段及真实图例")
 
         print("== 全库画像：月历热力图（连续色） ==")
         check("<polyline" not in ov and "<svg class=\"spark\"" not in ov,
@@ -945,45 +964,35 @@ def main():
         check(ov.count('<div class="ovbody">') == 3
               and 'class="wsdist"' in ov and 'class="wsband"' in ov
               and '.ovbody{flex:1' in T.CSS_INDEX,
-              "三列用 .ovbody 吃掉剩余高度并垂直居中，右列换成按 parent 目录的会话分布带")
+              "三列从标题下方对齐，右列按 parent 目录显示会话分布带")
         check('wspeek' not in ov and 'wspk' not in fold,
               "折叠态不再塞截断目录名的紧凑树预览")
         segs = re.findall(r'data-tip="[^"]*&#10;(\d+) 个会话"', fold)
         check(segs and all(int(n) > 0 for n in segs),
               "分布带每段都给绝对会话数（%d 段）" % len(segs))
-        boot = T.page("会话索引", [("索引", "")],
-                      '<div class="ovgrid"></div>', need=("index",),
-                      boot_note="正在整理 119 个会话 · 12,532 次模型调用")
-        plain = T.page("全局统计", [("索引", "/"), ("统计", "")], '<p>x</p>')
-        check('class="boot"' in boot and 'class="boot"' not in plain
-              and '会话解析中' in boot and '正在整理 119 个会话' in boot,
-              "启动层只在首页注入，文案带当前视图真实会话数 / 调用数")
-        back_boot = T.page("会话索引", [("索引", "")],
-                           '<div class="ovgrid"></div>', need=("index",),
-                           with_boot=False)
-        check('class="boot"' not in back_boot,
-              "检查更新回跳首页不重播「会话解析中」启动层")
-        check('<script' not in boot and '服务端渲染' in boot,
-              "启动层零 JS：撤除交给 CSS 文档时间线与绘制节奏，页脚口径不变")
-        check('.boot{position:fixed' in T.CSS_INDEX
-              and 'visibility:hidden;pointer-events:none' in T.CSS_INDEX
-              and 'animation:boot-hold .85s' in T.CSS_INDEX
-              and '@media(prefers-reduced-motion:reduce){.boot{display:none}}' in T.CSS_INDEX
-              and '@media print{.boot{display:none}}' in T.CSS_INDEX,
-              "启动层基础态隐藏 + reduced-motion / 打印整层撤掉，绝不会盖住内容")
-        check('conic-gradient' in T.CSS_INDEX
-              and '@keyframes boot-spin{to{transform:rotate(360deg)}}' in T.CSS_INDEX
-              and 'will-change:transform' in T.CSS_INDEX
-              and 'stroke-dashoffset' not in T.CSS_INDEX
-              and 'infinite' not in T.CSS_INDEX
-              and T.CSS_INDEX.count('@keyframes boot-') == 4,
-              "灰边彩循环只用 transform / opacity 合成层动画，且有限次数、"
-              "遮罩撤除后不留活动动画")
-        check('--in-delay' not in T.CSS_INDEX
-              and 'calc(var(--in-delay' not in T.CSS
-              and 'animation:tt-in .52s var(--ease-in) backwards' in T.CSS
-              and T.CSS.count('animation-delay:.') == 12,
-              "入场动画保持原 12 组错峰节奏，不整体延后（实测会拉低稳态 fps）")
+        index = T.page("会话索引", [("索引", "")], wb_overview, need=("index",))
+        check('class="boot"' not in index and '<script' not in index and '服务端渲染' in index,
+              "单平台首页直接展示内容，渲染保持零脚本")
+        check('<g class="donut-arcs">' in wb_svg and "animation-delay" not in wb_svg
+              and ".donut-arcs{animation:tt-ring-sweep" in T.CSS_VIZ,
+              "开放弧段共用一次扫圈动画，轨道独立显示")
+        check(":root{view-transition-name:none}" in T.CSS
+              and "::view-transition-old(trace-overview)" in T.CSS
+              and "::view-transition-new(trace-overview)" in T.CSS
+              and "@starting-style{.hero,.session-list{opacity:.52;" in T.CSS_INDEX
+              and "var(--page-motion-duration)" in T.CSS_INDEX
+              and "animation-trigger:" not in T.CSS_INDEX
+              and "::view-transition-new(root)" not in T.CSS,
+              "三列画像和列表共用页面动效时长，首开同步入场")
+        before_values = T.kpi([("会话", "200"), ("工作区", "28"), ("积分·WorkBuddy", "62.6")],
+                              animate_values=True)
+        next_values = T.kpi([("会话", "199"), ("工作区", "28"), ("累计积分", "62.6")],
+                            animate_values=True)
+        old_keys, new_keys = (re.findall(r'--metric-name:(stat-[0-9a-f]+)', h)
+                              for h in (before_values, next_values))
+        check(len(old_keys) == len(new_keys) == 3 and old_keys[0] != new_keys[0]
+              and old_keys[1:] == new_keys[1:] and ">199</b><span>会话</span>" in next_values,
+              "数值快照按标签和值匹配，变化的数值可独立切换，DOM 使用最终读数")
 
         print("== 版本与更新提示（L1） ==")
         ver_file = open("scripts/VERSION", encoding="utf-8").read().strip()
@@ -1528,11 +1537,164 @@ def main():
             first = n_build["n"]
             T.v_stats({})
             again = n_build["n"] - first
-            check(first == len(sessions) and again == 0,
+            # 测试进程直调 v_stats 时没有 PUBLIC_VIEW，遍历的是全量会话；
+            # /api/sessions 返回的是隐私过滤后的列表，两者在有工作区隐私规则
+            # 时必然不相等（本机 8 条规则就差了 71 个）。这里按全量口径比。
+            total = len(T.STORE.sessions(all_sessions=True))
+            check(first == total and again == 0,
                   "/stats 首次解析 %d/%d 个会话、连刷第二次 %d 次（不重复解析）"
-                  % (first, len(sessions), again))
+                  % (first, total, again))
         finally:
             T.G.build = orig_build
+
+        print("== 检索字节预筛：只跳过、不改结果 ==")
+        spec = T._prefilter_needles("计划")
+        check(spec is not None and len(spec[0]) >= 2 and spec[1] is False,
+              "中文词落盘形态齐全（原文 + 两种转义，无需折叠 haystack）")
+        spec = T._prefilter_needles("Token")
+        check(spec is not None and spec[1] is True,
+              "含 ASCII 字母的词要求折叠 haystack（避开 re.I 的 38 MB/s 慢路径）")
+        check(T._prefilter_needles("<user_query>") is None,
+              "含 <>&/ 的词不预筛（额外转义形态无法穷举）")
+        check(T._prefilter_needles("İstanbul") is None,
+              "含非 ASCII 且有大写的词不预筛（bytes.lower 折不了）")
+        subset = list(T.STORE.sessions())[:40]
+        keep, pruned = T._prefilter(subset, "计划")
+        kept = {s["id"] for s in keep}
+        miss = 0
+        for s in subset:
+            if s["id"] in kept or "://" in (s.get("path") or ""):
+                continue
+            d = T.STORE.get(s["id"])
+            if any("计划" in b["t"] for b in d["ctx"]):
+                miss += 1
+        check(miss == 0, "预筛跳过的会话里没有真命中（假阴性 %d，跳过 %d 个）" % (miss, pruned))
+
+        print("== 行级检索：只解命中行，块号由前缀和推出 ==")
+        _G = T.G
+        pool = [s for s in T.STORE.sessions() if "://" not in (s.get("path") or "")]
+        pool.sort(key=lambda s: -(s.get("mtime") or 0))
+        taken = pool[:6]
+        same_blocks = True
+        for s in taken:
+            pre = _G.line_prefix(s["path"])
+            if pre is None:
+                same_blocks = False
+                break
+            starts, cum = pre
+            ctx = _G.build(s["path"], full=True, tokens=False)[0]
+            seen = {}
+            for i, b in enumerate(ctx):
+                ln = b.get("ln") or 0
+                seen[ln] = seen.get(ln, 0) + 1
+                if ln < 1 or cum[ln - 1] + seen[ln] - 1 != i:
+                    same_blocks = False
+                    break
+            if not same_blocks:
+                break
+        check(same_blocks,
+              "行前缀和推出的块号与 build() 的 ctx 下标逐块一致（%d 个会话）" % len(taken))
+
+        # 折叠定位与 re.I 必须等价：大小写混排也要一致，否则检索会漏行
+        probes = ["Stdout", "stdout", "STDOUT", "sTdOut", "计划", "Token"]
+        drift = 0
+        for s in taken[:3]:
+            ctx = _G.build(s["path"], full=True, tokens=False)[0]
+            for term in probes:
+                _rx = re.compile(re.escape(term), re.I)
+                for b in ctx[:120]:
+                    m = _rx.search(b["t"])
+                    pos, _cap = T._hit_positions(b["t"], term, 1)
+                    if bool(m) != bool(pos) or (m and m.start() != pos[0]):
+                        drift += 1
+        check(drift == 0, "折叠定位与 re.I 等价（大小写混排，差异 %d）" % drift)
+
+        term = "tool"
+        needles, fold = T._prefilter_needles(term)
+        _rx = re.compile(re.escape(term), re.I)
+        diff = []
+        for s in taken:
+            fast = T._block_rows_line(s, term, needles, fold, _rx)
+            slow = T._block_rows_for(s, _rx, term)
+            if fast != slow:
+                diff.append(s["id"])
+        check(not diff, "行级检索与整份解析逐字段一致（idx/href/片段/命中数，%d 个会话）"
+              % len(taken))
+        check(T._block_rows_line({"id": "x", "ws": "w", "path": "codex://y"},
+                                 term, needles, fold, _rx) is None,
+              "外部源伪路径不走行级（返回 None 让调用方整份解析）")
+
+        print("== 外部源字节预筛：只跳过、不改结果 ==")
+        ext = [s for s in T.STORE.sessions()
+               if (s.get("path") or "").startswith("codex://")]
+        probed = bad = 0
+        for s in ext:
+            if probed >= 3:
+                break
+            if T._ext_files(s["path"]) is None:
+                continue
+            d = T.STORE.get(s["id"])
+            need = None
+            for b in d["ctx"]:
+                m = re.search(r"[A-Za-z][A-Za-z0-9_]{11,}", b["t"])
+                if m:
+                    need = m.group(0)
+                    break
+            if not need:
+                continue
+            spec = T._prefilter_needles(need)
+            if spec is None:
+                continue
+            probed += 1
+            if T._block_rows_ext(s, need, spec[0], spec[1], None) == []:
+                bad += 1
+        check(bad == 0,
+              "Codex 预筛不会误跳过真命中的会话（探测 %d 个，误跳过 %d）" % (probed, bad))
+        check(T._ext_files("zcode://x") is None and T._ext_files("antigravity://x") is None,
+              "sqlite 源不做字节预筛（protobuf 正文跨页会被切段，宁可整份解析）")
+
+        print("== 缓存容量按设备内存自适应 ==")
+        plan = T.STORE.plan
+        total_sessions = len(T.STORE.sessions(all_sessions=True))
+        check(T.STORE.auto, "默认走自适应容量（auto=True）")
+        check(plan.get("cap", 0) >= T.CACHE_MIN,
+              "自动容量不低于下限（cap=%s, CACHE_MIN=%d）" % (plan.get("cap"), T.CACHE_MIN))
+        check(plan.get("cap", 0) <= total_sessions + 8,
+              "自动容量不超过「会话数 + 8」（%s <= %d）" % (plan.get("cap"), total_sessions + 8))
+        check(T.STORE.cap == plan.get("cap"),
+              "运行期 cap 与规划一致（%d）" % T.STORE.cap)
+        budget = plan.get("budget_mb")
+        check(budget is None or budget > 0,
+              "内存预算可探测（%s MB，探测失败时为 None 退回固定上限）" % budget)
+        if budget:
+            expect = max(T.CACHE_MIN, min(total_sessions + 8, int(budget / T.SESSION_MB)))
+            check(T.STORE.cap == expect,
+                  "容量 = min(会话数+8, 预算/%.1fMB)（%d == %d）"
+                  % (T.SESSION_MB, T.STORE.cap, expect))
+
+        print("== 检索缓存：会话签名增量 ==")
+        term = "tool"
+        r1 = T.find_blocks(term)
+        entry = T.FIND_CACHE.get((term, "", ""))
+        check(entry is not None, "块检索结果进入进程内缓存")
+        check(len(entry["fp"]) == total_sessions,
+              "缓存指纹覆盖全部会话（%d/%d）" % (len(entry["fp"]), total_sessions))
+        sid0 = next(iter(entry["by_sid"]), None)
+        if sid0:
+            entry["fp"][sid0] = ("bogus", 0)
+            r2 = T.find_blocks(term)
+            check(len(r2[0]) == len(r1[0]),
+                  "单个会话变动只重扫它，结果行数不变（%d）" % len(r2[0]))
+        T.search(term)
+        check(("tool", "all", "", "", T.SEARCH_MAX) in T.SEARCH_CACHE,
+              "跨会话全文检索结果进入缓存")
+        # 数据没变、索引对象被 60 秒 TTL 换掉：不该重扫全库
+        T.STORE.sessions(refresh=True)
+        t0 = time.time()
+        r3 = T.find_blocks(term)
+        dt = time.time() - t0
+        check(len(r3[0]) == len(r1[0]) and dt < 1.0,
+              "索引重建但会话签名未变：检索直接命中（%.2fs）" % dt)
 
         print("== 同机工具互链（用量监视）==")
         st, body = get("/api/health")
@@ -1948,8 +2110,8 @@ def main():
         check(b"width:max-content" in stats_body,
               "气泡宽度用 max-content，不被小格子的包含块压成竖条")
         check(b"--ease-in:cubic-bezier(.4,0,.2,1)" in stats_body
-              and b"::view-transition-new(root){animation:vt-in .46s" in stats_body,
-              "入场用均衡缓动，跨页过渡只做透明度")
+              and b"::view-transition-group(trace-kpi){animation-duration:.24s" in stats_body,
+              "详情入场用均衡缓动，切页使用短 KPI 过渡")
         # 性能：索引增量复用 + 已排序缓存
         a1 = G.scan_all()
         sig1 = G._SCAN_LAST["sig"]
@@ -2167,7 +2329,7 @@ def main():
               "/download 同源校验后 303 回原页；--no-update-check 下不联网")
         st_back, b_back = get("/?_upd=1")
         check(st_back == 200 and b'class="boot"' not in b_back,
-              "带 _upd=1 回跳的首页跳过首屏加载动画，直接展示检查结果")
+              "带 _upd=1 回跳的首页直接展示检查结果")
         st_stop, b_stop = get("/shutdown", method="POST")
         check(st_stop == 200 and "已停止".encode("utf-8") in b_stop,
               "页面「停止服务」POST 返回停止回执并关停进程")

@@ -113,8 +113,12 @@ curl -s "http://127.0.0.1:8765/api/s/<sid>/compact"
 | `--token` | `TRACE_TOKEN` | 空 | 访问令牌；非空时所有请求都要带 `?token=` 或 `Authorization: Bearer` |
 | `--idle-timeout` | `TRACE_IDLE_TIMEOUT` | `36000`（10 小时） | 无页面访问多少秒后自动停止；`0` 表示不自动停止 |
 | `--no-update-check` | `TRACE_NO_UPDATE_CHECK=1` | 关 | 永久禁用更新检查；页眉开关只对本次进程生效 |
-| `--cache` | — | `0`（自适应） | LRU 保留几个已解析会话；0 = `max(32, 会话数 + 8)`，上限 256 |
-| `--warm` | — | 关 | 启动时预解析全部会话（约 3–7 s，换更快的首次搜索） |
+| `--cache` | — | `0`（自适应） | LRU 保留几个已解析会话；0 = 按会话数与设备内存自适应（见下行） |
+| `--cache-mb` | `TRACE_CACHE_MB` | `0`（自动探测） | 会话全文缓存的内存预算上限（MB）。低内存机器调小它更安全，代价是全库检索（`/stats`、`/find`）变慢；调大它能把全部会话驻留，全库请求稳定在亚秒级 |
+| `--warm` | — | 关 | 启动时预解析会话（换更快的首次搜索）。自动容量下只预热预算内、最近改动的那些，不会把 LRU 洗一遍 |
+| 行级检索开关 | `TRACE_NO_LINESCAN=1` | — | 关掉「只解码命中行」的路径，退回整份解析（结果不变，只影响耗时），用于对照排查 |
+| 字节预筛开关 | `TRACE_NO_PREFILTER=1` | — | 关掉外部源/回退路径上的文件级字节预筛，同上 |
+| 外部源预筛开关 | `TRACE_NO_EXTSCAN=1` | — | 只关掉 Codex / DSH 的原始 jsonl 字节预筛（保留 WorkBuddy 主源的行级路径），用于对照 |
 | 不开浏览器 | `TRACE_NO_BROWSER=1` | — | 无头 / 自动化场景 |
 | 数据目录 | `WORKBUDDY_HOME` | `~/.workbuddy` | Windows 启动器也支持 `-WorkBuddyHome` |
 | 用量监视地址 | `TRACE_MONITOR_URL` | `http://127.0.0.1:8791/` | 同机监视器的地址；置空则关闭互链探测（不再尝试连接） |
