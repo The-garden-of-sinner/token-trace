@@ -270,6 +270,116 @@ def brief(args):
     return ""
 
 
+# 首页只需要这几类行：调用（usage / agent / 子代理）、用户消息（轮次）、
+# 标题与元数据。function_call_result（占 55.6% 字节）、reasoning（10.5%）、
+# file-history-snapshot（3.1%）对首页零贡献，不必付 json.loads 的代价。
+_LIGHT_TYPES = (b"function_call", b"message", b"ai-title", b"session-meta",
+                b"credit-usage", b"model-usage", b"resend-fork-notice")
+# 行首的类型字段。落盘格式是紧凑的 `"type":"x"`，但固件 / 手写样本会带
+# 空格，所以用正则吃可选空白；只在头 400 字节里搜，不碰整行。
+_TYPE_RX = re.compile(rb'"type"\s*:\s*"([a-z_-]+)"')
+
+
+def _scan_acc(sc, d):
+    """索引摘要的逐行累加：build(scan=True) 与 scan_light 共用，保证同口径。
+
+    models 用 model_bucket 的稳定分组键（不是 model_of 的原始模型名）。
+    """
+    t = d.get("type")
+    pu = d.get("providerData") or {}
+    if not sc["first_ts"]:
+        sc["first_ts"] = _ms(d.get("timestamp"))
+    a = pu.get("agent")
+    if a:
+        sc["agent_votes"][a] = sc["agent_votes"].get(a, 0) + 1
+    if pu.get("isSubAgent"):
+        sc["is_sub"] = True
+    if not sc["root"] and pu.get("rootRequestId"):
+        sc["root"] = str(pu["rootRequestId"])
+    if t == "function_call" and d.get("name") == "Agent":
+        sc["agent_calls"].append(_ms(d.get("timestamp")))
+        if pu.get("conversationRequestId"):
+            sc["agent_reqs"].append(str(pu["conversationRequestId"]))
+    elif t == "message" and d.get("role") == "user":
+        sc["turns"] += 1
+    elif t == "ai-title" and not sc["ai"]:
+        sc["ai"] = d.get("aiTitle") or ""
+    if t == "function_call":
+        # 无 usage 的调用不计入（与 scan_file 的 continue 等价，但这里不能
+        # continue —— 下面还要建块）。
+        ru2 = pu.get("rawUsage") or {}
+        pt = ru2.get("prompt_tokens", 0)
+        if pt:
+            sc["calls"] += 1
+            sc["pin"] += pt
+            u2 = (d.get("message") or {}).get("usage") or {}
+            h = ru2.get("prompt_cache_hit_tokens")
+            if h is None:
+                h = u2.get("cache_read_input_tokens")
+            sc["hit"] += h or 0
+            sc["pout"] += ru2.get("completion_tokens", 0)
+            sc["credit"] += ru2.get("credit") or 0
+            dk = day_key(d.get("timestamp"))
+            key, label = model_bucket(pu)
+            if dk:
+                b2 = sc["days"].setdefault(dk, [0, 0])
+                b2[0] += pt
+                b2[1] += 1
+                if key:
+                    dm = sc["day_models"].setdefault(dk, {})
+                    dm[key] = dm.get(key, 0) + pt
+            if key:
+                sc["models"][key] = sc["models"].get(key, 0) + pt
+                if label:
+                    vs = sc["votes"].setdefault(key, {})
+                    vs[label] = vs.get(label, 0) + pt
+
+
+def _scan_new(path):
+    """索引摘要的初始结构（build 与 scan_light 共用）。"""
+    sc = {"turns": 0, "calls": 0, "credit": 0, "pin": 0, "pout": 0, "hit": 0,
+          "models": {}, "votes": {}, "days": {}, "day_models": {},
+          "agent_votes": {}, "is_sub": False, "root": "", "first_ts": 0,
+          "agent_calls": [], "agent_reqs": [], "ai": "",
+          "skipped": 0, "miss": 0, "rate": 0.0, "agent": "cli"}
+    sc["is_sub"] = os.path.basename(path)[:-6].startswith("agent-")
+    return sc
+
+
+def _scan_finish(sc, skipped_count):
+    """收尾：与 scan_file 的返回字段一一对应（agent 取票数最多的那个）。"""
+    sc["skipped"] = skipped_count
+    sc["miss"] = sc["pin"] - sc["hit"]
+    sc["rate"] = (sc["hit"] / sc["pin"]) if sc["pin"] else 0.0
+    votes = sc.pop("agent_votes", {})
+    sc["agent"] = max(votes, key=votes.get) if votes else "cli"
+    return sc
+
+
+def scan_light(path):
+    """首页够用的轻量索引摘要：只解「对首页有贡献」的行类型。
+
+    实测 293 个文件 / 522 MB：全量串行 20.8 s，轻量串行约 6.5 s（只解 31% 的
+    字节）。块、字符数、digest、rows 不在这里产出——那些是统计页 / 排行页
+    需要的，由后续全量扫描补。
+    """
+    sc = _scan_new(path)
+    bad = 0
+    with open(path, "rb") as fh:
+        for raw in fh:
+            m = _TYPE_RX.search(raw, 0, 400)
+            if m is None or m.group(1) not in _LIGHT_TYPES:
+                continue
+            try:
+                d = json.loads(raw)
+            except Exception:
+                bad += 1
+                continue
+            if isinstance(d, dict):
+                _scan_acc(sc, d)
+    return _scan_finish(sc, bad)
+
+
 def build(path, full=False, tokens=True, rows=None, lean=False, scan=False):
     """返回 (ctx, calls, meta, turns)。
 
@@ -320,14 +430,7 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False):
     meta = {}
     # scan=True 时顺带累加「索引摘要」（与 scan_file 同一口径）：
     # 索引扫描与统计派生共用这一遍，省掉第二遍全量 json.loads。
-    sc = None
-    if scan:
-        sc = {"turns": 0, "calls": 0, "credit": 0, "pin": 0, "pout": 0, "hit": 0,
-              "models": {}, "votes": {}, "days": {}, "day_models": {},
-              "agent_votes": {}, "is_sub": False, "root": "", "first_ts": 0,
-              "agent_calls": [], "agent_reqs": [], "ai": "",
-              "skipped": 0, "miss": 0, "rate": 0.0, "agent": "cli"}
-        sc["is_sub"] = os.path.basename(path)[:-6].startswith("agent-")
+    sc = _scan_new(path) if scan else None
     ctx, calls, out_buf = [], [], []
     call_cmd = {}  # callId -> 该次调用的命令摘要，供结果块回显
     turns = []     # 一轮 = 一条用户消息触发的一串调用
@@ -373,55 +476,7 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False):
         cur_ln = ln
         t = d.get("type")
         if sc is not None:
-            # 索引摘要：与 scan_file() 逐字段同口径（models 用 model_bucket 的稳定
-            # 分组键，不是 model_of 的原始模型名）。
-            pu = d.get("providerData") or {}
-            if not sc["first_ts"]:
-                sc["first_ts"] = _ms(d.get("timestamp"))
-            a = pu.get("agent")
-            if a:
-                sc["agent_votes"][a] = sc["agent_votes"].get(a, 0) + 1
-            if pu.get("isSubAgent"):
-                sc["is_sub"] = True
-            if not sc["root"] and pu.get("rootRequestId"):
-                sc["root"] = str(pu["rootRequestId"])
-            if t == "function_call" and d.get("name") == "Agent":
-                sc["agent_calls"].append(_ms(d.get("timestamp")))
-                if pu.get("conversationRequestId"):
-                    sc["agent_reqs"].append(str(pu["conversationRequestId"]))
-            elif t == "message" and d.get("role") == "user":
-                sc["turns"] += 1
-            elif t == "ai-title" and not sc["ai"]:
-                sc["ai"] = d.get("aiTitle") or ""
-            if t == "function_call":
-                # 无 usage 的调用不计入（与 scan_file 的 continue 等价，但这里不能
-                # continue —— 下面还要建块）。
-                ru2 = pu.get("rawUsage") or {}
-                pt = ru2.get("prompt_tokens", 0)
-                if pt:
-                    sc["calls"] += 1
-                    sc["pin"] += pt
-                    u2 = (d.get("message") or {}).get("usage") or {}
-                    h = ru2.get("prompt_cache_hit_tokens")
-                    if h is None:
-                        h = u2.get("cache_read_input_tokens")
-                    sc["hit"] += h or 0
-                    sc["pout"] += ru2.get("completion_tokens", 0)
-                    sc["credit"] += ru2.get("credit") or 0
-                    dk = day_key(d.get("timestamp"))
-                    key, label = model_bucket(pu)
-                    if dk:
-                        b2 = sc["days"].setdefault(dk, [0, 0])
-                        b2[0] += pt
-                        b2[1] += 1
-                        if key:
-                            dm = sc["day_models"].setdefault(dk, {})
-                            dm[key] = dm.get(key, 0) + pt
-                    if key:
-                        sc["models"][key] = sc["models"].get(key, 0) + pt
-                        if label:
-                            vs = sc["votes"].setdefault(key, {})
-                            vs[label] = vs.get(label, 0) + pt
+            _scan_acc(sc, d)
         if t == "session-meta" and not meta:
             meta = d
         elif t == "function_call":
@@ -526,12 +581,7 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False):
         meta["_compactions"] = compactions
     if sc is not None:
         # 收尾：与 scan_file 的返回字段一一对应（agent 取票数最多的那个）。
-        sc["skipped"] = skipped["skipped"]
-        sc["miss"] = sc["pin"] - sc["hit"]
-        sc["rate"] = (sc["hit"] / sc["pin"]) if sc["pin"] else 0.0
-        votes = sc.pop("agent_votes")
-        sc["agent"] = max(votes, key=votes.get) if votes else "cli"
-        meta["_scan"] = sc
+        meta["_scan"] = _scan_finish(sc, skipped["skipped"])
     return ctx, calls, meta, turns
 
 
@@ -1365,6 +1415,16 @@ def _scan_one_source(name):
         return []
 
 
+def _scan_ext_file(job):
+    """子进程：外部源的单文件解析（目前只有 codex 拆到文件级）。"""
+    name, path = job
+    try:
+        from sources import bridge
+        return bridge.scan_one_file(name, path)
+    except Exception:
+        return path, None
+
+
 _EXT_SOURCES = ("codex", "zcode", "dsh", "antigravity")
 
 
@@ -1396,7 +1456,25 @@ def _scan_chunk(paths):
     return [(p, _scan_existing(p)) for p in paths]
 
 
-def _scan_sources(changed, force):
+def _scan_light_file(path):
+    """轻量通道：只解首页需要的行类型（失败降级为 None，与 _scan_existing 一致）。
+
+    返回 (path, summary)：路径写在结果里，便于调用方回写。
+    """
+    try:
+        s = scan_light(path)
+    except FileNotFoundError:
+        return path, None
+    except Exception as e:
+        print("token-trace: 跳过无法解析的会话 %s（%s: %s）"
+              % (os.path.basename(path), type(e).__name__, e), file=sys.stderr)
+        return path, None
+    s["path"] = path
+    s["id"] = os.path.basename(path)[:-6]
+    return path, s
+
+
+def _scan_sources(changed, force, light=False):
     """大库让 worker 处理 WorkBuddy，外部源同时进同一个池 —— 三者真正并发。
 
     关键在“同时提交”：进程池只有 6 个 worker，若先 `map(本地)` 把它跑满、再
@@ -1404,7 +1482,7 @@ def _scan_sources(changed, force):
     一起排队，总时长只取决于“总工作量 / worker 数”。
     """
     if not changed and not force:
-        return _external_summaries(force)
+        return _external_summaries(force), None
     def save(flat, sigs):
         for path, summary in flat:
             if summary is None:
@@ -1417,6 +1495,7 @@ def _scan_sources(changed, force):
     paths = [path for path, _ in changed]
     sigs = dict(changed)
     external = None
+    local = None
     # force 时也要走池：否则 changed 为空（文件未变）会退回串行，外部源摘要
     # 就一个都不算（/?refresh=1 后 /stats 又变成 5 s 现算）。
     big = sum(size for _, (_, size) in changed) >= 32 * 1024 * 1024
@@ -1434,17 +1513,42 @@ def _scan_sources(changed, force):
                     # 外部源也拆到池子：原来整个 scan_external 是 1 个任务，
                     # 占着 1 个 worker 跑 5.3 s（codex 单个就 3.9 s），其余 7 个
                     # worker 只能看着。拆成 4 个平台任务后与本地扫描真正并行。
-                    f_exts = [pool.submit(_scan_one_source, n) for n in _EXT_SOURCES]
+                    f_exts = [pool.submit(_scan_one_source, n) for n in _EXT_SOURCES
+                              if n != "codex"]
+                    # codex 单独拆到文件级：73 个 rollout / 170 MB 串行 4.25 s，
+                    # 而它是外部源的关键路径——摘要任务要等它扫完才能开始排队。
+                    # 逐文件并行后 2.23 s（受最大那个 rollout 自己封顶）。
+                    try:
+                        from sources import bridge
+                        codex_files = bridge.files_of("codex") or []
+                    except Exception:
+                        bridge, codex_files = None, []
+                    f_codex = [pool.submit(_scan_ext_file, ("codex", p)) for p in codex_files]
                     order = sorted(paths, key=lambda p: -sigs[p][1])
-                    futs = [pool.submit(_scan_existing, p) for p in order]
+                    if light:
+                        futs = [pool.submit(_scan_light_file, p) for p in order]
+                    else:
+                        futs = [pool.submit(_scan_existing, p) for p in order]
                     # 流水线：哪个源先扫完就先提交它的摘要任务，不等四个源凑齐。
                     external, dig_futs = [], []
+                    if f_codex:
+                        items = [it for it in (f.result() for f in f_codex) if it[1]]
+                        part = bridge.merge_files("codex", items)
+                        external.extend(part)
+                        if not light:
+                            dig_futs.extend(pool.submit(_ext_digest_worker, s) for s in part)
                     for f in f_exts:
                         part = f.result()
                         external.extend(part)
-                        dig_futs.extend(pool.submit(_ext_digest_worker, s) for s in part)
-                    by_path = {p: f.result() for p, f in zip(order, futs)}
-                    save([(p, by_path.get(p)) for p in paths], sigs)
+                        if not light:
+                            dig_futs.extend(pool.submit(_ext_digest_worker, s) for s in part)
+                    if light:
+                        # 轻量通道不写 _SCAN_FILES：否则随后全量扫描会以为文件未变
+                        # 而跳过，digest / rows 永远补不上。
+                        local = [s for s in (f.result()[1] for f in futs) if s]
+                    else:
+                        by_path = {p: f.result() for p, f in zip(order, futs)}
+                        save([(p, by_path.get(p)) for p in paths], sigs)
                     if dig_futs:
                         got = {}
                         for f in dig_futs:
@@ -1457,14 +1561,17 @@ def _scan_sources(changed, force):
                                 s["digest"] = pair[0]
                                 if pair[1]:
                                     s["rows_b"], s["rows_c"], s["uses"] = pair[1]
-                return external
+                return external, local
         except (ImportError, OSError, RuntimeError):
             pass  # 部署环境禁止创建子进程时仍可生成完整索引。
+    if light:
+        local = [s for s in (_scan_light_file(p)[1] for p in paths) if s]
+        return _external_summaries(force), local
     save([(p, _scan_existing(p)) for p in paths], sigs)
-    return external if external is not None else _external_summaries(force)
+    return (external if external is not None else _external_summaries(force)), None
 
 
-def scan_all(force=False):
+def scan_all(force=False, light=False):
     """扫描所有会话，返回索引条目（db 补 cwd/标题，jsonl 补统计）。
 
     逐文件按 (mtime_ns, size) 增量缓存；全库签名（文件集合 + 各文件签名 +
@@ -1504,7 +1611,20 @@ def scan_all(force=False):
         hit = _SCAN_FILES.get(f)
         if hit is None or hit[0] != fsig:
             changed.append((f, fsig))
-    ext = _scan_sources(changed, force)
+    ext, local = _scan_sources(changed, force, light=light)
+    if light:
+        # 冷启动快速通道（首页）：只解首页需要的行类型，不写 _SCAN_FILES。
+        # digest / rows 不在这里产出，随后由全量扫描补。
+        for s in local or ():
+            st = file_stats.get(s["path"])
+            if st is not None:
+                s["mtime"] = st.st_mtime
+                s["source_bytes"] = st.st_size
+        stats = list(local or ())
+        stats.extend(ext)
+        file_sig = {os.path.basename(f)[:-6]: (st.st_mtime_ns, st.st_size)
+                    for f, st in file_stats.items()}
+        return SessionIndex(stats, meta, meta_ok, file_sig)
     stats = []
     for f, st in file_stats.items():
         if f in _SCAN_FILES:

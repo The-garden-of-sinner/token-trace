@@ -74,6 +74,10 @@ SESSION_MB = 1.8       # 单个已解析会话的保守占用（实测 1.53 MB�
 CACHE_MEM_SHARE = 0.5  # 可用内存里最多拿多少给会话缓存；另一半留给解析峰值与其它程序
 CACHE_KEEP_FREE_MB = 512  # 先给系统留出的余量，不计入缓存预算
 TRIM_OFF = bool(os.environ.get("TRACE_NO_TRIM"))  # 关掉堆裁剪（仅计时/对照用，不改变结果）
+# 冷启动两段式：先发轻索引（首页），后台补全量。LIGHT_OFF 关掉这个快路径
+# （退回「一次扫完全量再出首页」，调对比基线时用）。
+LIGHT_OFF = bool(os.environ.get("TRACE_NO_LIGHT_INDEX"))
+DEEP_WAIT_SEC = 300.0     # /stats 这类页面等全量索引的上限；超时就降级现算
 API_MAX_LIMIT = 500    # /api/ 单次返回条数上限
 MAX_CHARS = 10_000_000  # 块/输出全文的字符 offset 上限，与 limit 同一量级
 # 同机 WorkBuddy 用量监视（workbuddy-token-monitor --web）的地址。
@@ -590,6 +594,13 @@ class Store(object):
         # 不必为了聚合把每个会话的 ctx 全文塞进 LRU（那是 400 MB 的来源）。
         self._digests = {}
         self._loading = {}          # sid -> Event，防止并发首访重复解析
+        # 冷启动两段式：先用「轻索引」把首页顶出去（只解首页需要的行类型），
+        # 全量扫描（digest / rows、/stats /rank /tools 依赖）转后台线程。
+        # _deep 表示 _index 已经是全量索引；_deep_ev 供其他页面等待。
+        self._deep = False
+        self._deep_ev = threading.Event()
+        self._deep_ev.set()
+        self._deep_thread = None
         self.settings_path = settings_path
         self._privacy_stamp = None
         self.privacy = PrivacyRules()
@@ -767,21 +778,35 @@ class Store(object):
         idx = self._index
         return idx is not None and time.time() - self._index_at <= 60
 
-    def sessions(self, refresh=False, *, all_sessions=False):
+    def sessions(self, refresh=False, *, all_sessions=False, light_ok=False):
+        if not refresh and not light_ok and not self._deep:
+            # 只有轻索引：等后台全量补完（/stats、/rank、/tools 需要明细）。
+            # 首页传 light_ok=True 不等。**必须在锁外等**：全量在另一条线程里
+            # 结束时还要拿这把锁才能 swap，持锁等就是自己锁死自己。
+            self._deep_ev.wait(timeout=DEEP_WAIT_SEC)
         with self.lock:
             if refresh or self._index is None or time.time() - self._index_at > 60:
-                # refresh=True 强制重建列表对象（即使数据未变），让下游缓存确定性
-                # 失效；自动刷新走签名快速路径，数据没变时复用同一个列表对象，
-                # rank_rows / rank_sorted 等缓存继续命中，避免每 60 秒一次全量重算。
-                index = G.scan_all(force=refresh)
-                if index is not self._index:
+                if (self._index is None and not refresh and light_ok and not LIGHT_OFF):
+                    # 冷启动快路径：轻索引本机 8.2s → 3.6s，首页字段逐项一致。
+                    index = G.scan_all(light=True)
                     self._index = index
                     self._by_id = {s["id"]: s for s in index}
-                    for sid in self._cache.keys() - self._by_id.keys():
-                        del self._cache[sid]
-                    for sid in self._digests.keys() - self._by_id.keys():
-                        del self._digests[sid]
-                self._index_at = time.time()
+                    self._index_at = time.time()
+                    self._deep = False
+                    self._deep_ev.clear()
+                    self._start_deep()
+                else:
+                    index = G.scan_all(force=refresh)
+                    if index is not self._index:
+                        self._index = index
+                        self._by_id = {s["id"]: s for s in index}
+                        for sid in self._cache.keys() - self._by_id.keys():
+                            del self._cache[sid]
+                        for sid in self._digests.keys() - self._by_id.keys():
+                            del self._digests[sid]
+                    self._index_at = time.time()
+                    self._deep = True
+                    self._deep_ev.set()
                 if refresh:
                     # 显式刷新同时丢弃会话全文缓存：宽表 / 调用明细走 STORE.get()
                     # 首次解析的快照，源 jsonl 追加新行后不会自动更新。不清就会出现
@@ -803,6 +828,50 @@ class Store(object):
                     self._public_base, self._public_rules = self._index, rules
                 return self._public_index
             return self._index
+
+    def _start_deep(self):
+        """后台把轻索引升级成全量索引（补 digest / rows / 统计明细）。
+
+        首页在轻索引上就是完整内容（卡片与图表字段逐项一致，本机实测 0 差异），
+        全量扫描只是给 /stats、/rank、/tools 补明细。它不进请求线程，也不持锁
+        扫描；完成后 swap 一次并 trim。启动前若已有线程在跑，不重复启。
+        """
+        t = self._deep_thread
+        if t is not None and t.is_alive():
+            return
+
+        def run():
+            # 先等首屏发出去，不抢首页的核（设超时：无头起服务、直接访问 API 时
+            # 没有 HTML 请求，不能永远等）。
+            FIRST_HOME.wait(timeout=5.0)
+            try:
+                idx = G.scan_all(force=True)
+            except Exception:
+                # 全量失败不能把其他页面卡在 _deep_ev 上：置位后它们用轻索引
+                # 继续跑（缺 digest 的会话按旧路现算，只是慢）。
+                traceback.print_exc()
+                with self.lock:
+                    self._deep = True
+                    self._deep_ev.set()
+                return
+            with self.lock:
+                self._index = idx
+                self._by_id = {s["id"]: s for s in idx}
+                self._index_at = time.time()
+                self._deep = True
+                self._public_base = None      # 强制重算公开索引
+            self._deep_ev.set()
+            trim_heap()
+            if os.environ.get("TRACE_VERBOSE"):
+                sys.stderr.write("  全量索引就绪：%d 个会话，RSS %.1f MB\n"
+                                 % (len(idx), mem.rss_mb()))
+
+        self._deep_thread = threading.Thread(target=run, name="deep-index", daemon=True)
+        self._deep_thread.start()
+
+    def wait_deep(self, timeout=DEEP_WAIT_SEC):
+        """等全量索引就绪（预热线程用：避免在全量扫完前又重扫一遍）。"""
+        return self._deep_ev.wait(timeout)
 
     def set_privacy(self, target, key, enabled, password=""):
         if target not in ("session", "workspace") or type(enabled) is not bool:
@@ -3649,6 +3718,9 @@ def stream_tail(view, q, m, head_bytes=0):
 # 请求在各自浏览器里跑骨架，而不是四页一起慢四倍。预热线程不走这道闸，
 # 所以不会与等待中的请求互等成环。
 DETAIL_GATE = threading.Semaphore(1)
+# 首个 HTML 页面已经发给浏览器（首页或详情页都算）。
+# 全量索引等它才开工：冷启动时两边抢 8 个核，实测会把首页从 3.7s 拖到 5.1s。
+FIRST_HOME = threading.Event()
 
 
 def gated_tail(view, q, m, head_bytes=0):
@@ -4889,7 +4961,7 @@ def privacy_password_page(target, key, filters, message, prompt):
 
 
 def v_index(q, can_manage=True):
-    ss_all = STORE.sessions(refresh=qstr(q, "refresh") == "1")
+    ss_all = STORE.sessions(refresh=qstr(q, "refresh") == "1", light_ok=True)
     rules = STORE.privacy
     filter_query = index_query(q)
     privacy_action = "/session-privacy" + ("?" + filter_query if filter_query else "")
@@ -6828,7 +6900,10 @@ def json_bytes(obj, status=200):
 
 def api_route(path, q):
     if path == "/api/health":
-        sessions = STORE.sessions()
+        # 探活不能等全量索引：两段式冷启动时 deep 要等首屏（FIRST_HOME）才开工，
+        # 这里一堵就是 5 s+，启动器与监控会把健康检查读成超时。用轻索引回就行，
+        # digest_sessions 在前几秒偏小是实情，不是错误。
+        sessions = STORE.sessions(light_ok=True)
         return json_bytes(env({
             "status": "ok", "pid": os.getpid(),
             "uptime_s": int(time.time() - START_TS),
@@ -7492,6 +7567,8 @@ class Handler(BaseHTTPRequestHandler):
             ready = getattr(self.server, "first_index_sent", None)
             if ready is not None:
                 ready.set()
+        if (status == 200 and self.command == "GET" and not path.startswith("/api/")):
+            FIRST_HOME.set()
         if os.environ.get("TRACE_VERBOSE"):
             sys.stderr.write("  %3d %6s %5d ms  %s\n" %
                              (status,
@@ -7656,7 +7733,17 @@ def main():
     else:
         # 后台线程，daemon：查不到 5 秒后自己放弃，不拖慢启动、不阻塞任何请求
         threading.Thread(target=_update_boot, daemon=True).start()
-    def load_index():
+    def load_index(light_first=True):
+        """建索引并返回会话列表。
+
+        light_first=True（后台预热线程）：先发轻索引把首页顶出去，等 deep 线程
+        补完全量再取一次——不能直接 sessions()，那会在后台把全量索引先建完，
+        首页请求再进来就只是等锁，两段式白做（实测评比里就退回了 9.7 s）。
+        light_first=False（--warm）：它是「建完再服务」，直接一次扫全量。
+        """
+        if light_first:
+            STORE.sessions(light_ok=True)
+            STORE.wait_deep()
         sessions = STORE.sessions()
         print("索引 %d 个会话 / %d 个工作区" % (len(sessions), len(set(s["ws"] for s in sessions))))
         return sessions
@@ -7791,7 +7878,7 @@ def main():
 
     if a.warm:
         t0 = time.time()
-        sessions = load_index()
+        sessions = load_index(light_first=False)
         targets = warm_targets(sessions)
         try:
             failed = do_warm(sessions, targets)

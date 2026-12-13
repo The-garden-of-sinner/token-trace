@@ -358,6 +358,65 @@ def test_stop_launcher():
                   "指定端口停止请求返回 %s 时，启动器反馈正确且不按进程名发送信号" % code)
 
 
+def test_light_index():
+    """轻索引（首页两段式）与全量解析的索引字段必须逐项一致。
+
+    轻量通道跳过 function_call_result / reasoning / file-history-snapshot，
+    只解对首页有贡献的行；一旦两边口径漂移，首页的轮次 / 调用 / token / 图表
+    就会与统计页对不上，所以用一份包含全部行型的固件逐字段比。
+    """
+    print("== 轻索引与全量索引同口径 ==")
+    with tempfile.TemporaryDirectory(prefix="tt-light-") as tmp:
+        rows = [
+            {"type": "session-meta", "timestamp": 1780000000000},
+            {"type": "ai-title", "aiTitle": "轻索引固件"},
+            {"type": "message", "role": "user", "timestamp": 1780000001000,
+             "content": [{"text": "第一个问题"}],
+             "providerData": {"agent": "cli"}},
+            {"type": "function_call", "name": "Bash", "callId": "c1",
+             "arguments": '{"command":"ls -l | sort"}', "timestamp": 1780000002000,
+             "providerData": {"agent": "cli", "rawUsage": {
+                 "prompt_tokens": 1000, "completion_tokens": 50,
+                 "prompt_cache_hit_tokens": 800, "credit": 0.5},
+                 "requestModelName": "Claude Sonnet 4.5"}},
+            {"type": "function_call_result", "name": "Bash", "callId": "c1",
+             "timestamp": 1780000003000,
+             "content": [{"text": "很长的工具输出" * 400}]},
+            {"type": "reasoning", "timestamp": 1780000004000,
+             "content": [{"text": "思考" * 100}]},
+            {"type": "file-history-snapshot", "timestamp": 1780000005000},
+            {"type": "message", "role": "assistant", "timestamp": 1780000006000,
+             "content": [{"text": "回答"}],
+             "providerData": {"requestModelName": "Claude Sonnet 4.5"}},
+            {"type": "function_call", "name": "Agent", "callId": "c2",
+             "arguments": '{"x":1}', "timestamp": 1780000007000,
+             "providerData": {"agent": "cli", "isSubAgent": True,
+                              "rootRequestId": "root-1",
+                              "conversationRequestId": "conv-1",
+                              "rawUsage": {"prompt_tokens": 2000,
+                                            "completion_tokens": 80,
+                                            "prompt_cache_hit_tokens": 0,
+                                            "credit": 0.9}}},
+            {"type": "message", "role": "user", "timestamp": 1780000008000,
+             "content": [{"text": "第二个问题"}],
+             "providerData": {"agent": "cli"}},
+        ]
+        path = os.path.join(tmp, "abcd1234-0000-0000-0000-000000000000.jsonl")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(json.dumps(r, ensure_ascii=False) for r in rows))
+        light = T.G.scan_light(path)
+        full = T.G.build(path, full=True, lean=True, scan=True)[2]["_scan"]
+        diff = [k for k in sorted(set(light) | set(full))
+                if k != "agent_votes" and light.get(k) != full.get(k)]
+        check(not diff, "轻索引与全量扫描逐字段一致（%d 项%s）"
+              % (len(light), "" if not diff else "，差异：" + "/".join(diff)))
+        check(light["turns"] == 2 and light["calls"] == 2 and light["pin"] == 3000
+              and light["hit"] == 800 and light["is_sub"] is True
+              and light["root"] == "root-1",
+              "轻索引覆盖轮次 / 调用 / token / 子代理字段（turns=%d calls=%d pin=%d）"
+              % (light["turns"], light["calls"], light["pin"]))
+
+
 def test_desktop_launcher():
     if not sys.platform.startswith("linux"):
         return
@@ -478,6 +537,7 @@ def main():
     check(len({r["sample"] for r in T.ROUTE_SPEC}) == len(T.ROUTE_SPEC),
           "sample 无重复（%d 项）" % len(T.ROUTE_SPEC))
     test_session_privacy()
+    test_light_index()
     test_session_data()
     test_stop_launcher()
     test_desktop_launcher()
@@ -813,7 +873,7 @@ def main():
                 self.cap = 32
                 self.privacy = T.PrivacyRules()
 
-            def sessions(self, refresh=False):
+            def sessions(self, refresh=False, light_ok=False):
                 return self._ss
 
             def get(self, sid):

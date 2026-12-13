@@ -310,16 +310,35 @@ def scan(home=None):
     同一 sid 可能对应多个 rollout（codex 每次 resume 新开一个文件并重放
     历史），逐个出摘要会让同一次调用被重复计入、会话列表里也出现重复项，
     所以先按 sid 分组，合并成一条会话再汇总。
+
+    串行版：索引扫描池会改用 `parse_one` 逐文件并行 + `merge_parsed`，
+    本机 73 个 rollout 实测 4.25 s → 2.23 s（最大的 rollout 自己就要 2 s，
+    并行后受它封顶）。
     """
-    groups = collections.OrderedDict()
+    items = []
     for p in session_files(home):
         try:
             r = _parse_cached(p)
         except Exception as e:
             print("token-trace: 跳过 %s（%s: %s）" % (p, type(e).__name__, e))
             continue
-        if r is None:
-            continue
+        if r is not None:
+            items.append((p, r))
+    return merge_parsed(items)
+
+
+def parse_one(path):
+    """子进程任务：解析一个 rollout，只出摘要（不建块列表）。
+
+    返回值必须可 pickle，且不带 _PARSED 缓存（子进程生命周期短）。
+    """
+    return path, parse(path, keep_ctx=False)
+
+
+def merge_parsed(items):
+    """把 [(path, parse 结果)] 按 sid 汇总成会话摘要（scan 的纯后半段）。"""
+    groups = collections.OrderedDict()
+    for p, r in items:
         try:
             mt = os.path.getmtime(p)
         except OSError:

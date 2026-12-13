@@ -52,6 +52,32 @@ def _sig():
     return tuple(parts)
 
 
+def files_of(name):
+    """该源可拆到多个子进程的文件列表；不适合拆的返 None。
+
+    只有 codex 值得拆：73 个 rollout / 170 MB，串行 4.25 s，且它是外部源的
+    关键路径（摘要任务要等它扫完才能开始排队）。其余三源本来就是一次 sqlite
+    查询，拆了反而多一层 IPC。
+    """
+    if name == "codex":
+        return codex.session_files()
+    return None
+
+
+def scan_one_file(name, path):
+    """子进程：解析该源的单个文件，返回可 pickle 的解析结果。"""
+    if name == "codex":
+        return codex.parse_one(path)
+    raise ValueError("source %s has no per-file scan" % name)
+
+
+def merge_files(name, items):
+    """把逐文件结果合并成会话摘要列表（与 scan_source 同口径）。"""
+    if name == "codex":
+        return codex.merge_parsed(items)
+    return []
+
+
 def scan_source(name):
     """只扫一个平台，供索引扫描的进程池并行调用（返回摘要列表）。
 

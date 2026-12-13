@@ -120,6 +120,7 @@ curl -s "http://127.0.0.1:8765/api/s/<sid>/compact"
 | 堆裁剪开关 | `TRACE_NO_TRIM=1` | — | 关掉清空缓存后的 `malloc_trim`（仅 Linux 生效），用于对照 RSS |
 | 外部源预热 | `TRACE_WARM_LOCAL=1` | — | 只预热 WorkBuddy 主源，外部源按需解析：常驻 −75 MB，代价是外部会话首开 +40 ms。注意：外部源摘要现在随索引扫描完成，这个开关不再影响 `/stats` |
 | 索引行开关 | `TRACE_NO_ROWS=1` | — | 不在索引条目里存 `/rank` 的块行 / 调用行（每块 `k/l/c/n/e/ts`、每调用 `seq/pin/hit/pout/ts/model/tool/credit/turn`）。常驻降约 40 MB，代价是 `/rank`、`/tools`、`/api/analytics/calls` 退回全库现解析（本机 20 s 级） |
+| 两段式索引开关 | `TRACE_NO_LIGHT_INDEX=1` | — | 关掉「轻索引先出首页、全量转后台」的快路径，退回一次扫完全量再出首页（调对比基线时用）。开启时首页冷启动本机 9.6 s → 4.7 s，页面逐字节一致 |
 | 并行预热开关 | `TRACE_NO_WARM_PARALLEL=1` | — | 关掉外部源的进程池预热（退回串行，结果一致，仅影响耗时），用于排查 |
 | 后台预热开关 | `TRACE_NO_WARM_BG=1` | — | 关掉启动后的后台预热（默认开启）。调冷态性能、或在极低配机器上不想让预热抢 CPU 时用；关掉后详情页首次打开要现解析（大会话 0.2~1.5 s，期间显示骨架动画），`/stats` 首刷变慢 |
 | 预热回退档 | `TRACE_WARM_FULL=1` | — | 预热仍把整个派生对象塞进 LRU（旧行为，常驻 390 MB 级）。默认只产摘要（约 1 KB/会话，本机常驻 77 MB），详情页按需解析 |

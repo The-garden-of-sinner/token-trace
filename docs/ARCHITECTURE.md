@@ -34,6 +34,8 @@ token（按 `providerData.model` 分组，展示名取全库得票最多的写�
 `by_turn` 归属、冷启动断点与全量 KPI。**不建倒排索引、不落盘、不改源文件。**
 服务启动后另起后台线程预热会话（`warm_pick` + `do_warm`：本地主进程串行、外部源交 3 个 spawn worker，派生与摘要压缩都在 worker 里做，两边重叠）。**预热默认只产摘要**：`Store._digest()` 把派生结果压成约 1 KB 的 `/stats` 摘要，ctx / calls 当场丢弃，于是 `/stats` 不必把全库全文塞进 LRU（常驻 77 MB，旧行为 392 MB），详情页则按需解析并用 chunked 骨架兜住等待。`TRACE_WARM_FULL=1` 回退旧行为；`TRACE_WARM_LOCAL=1` 只预热主源；`TRACE_NO_WARM_BG=1` 完全关掉预热。
 
+**冷启动分两段**：请求驱动的首次访问先跑 `gen_trace.scan_light()` 建「轻索引」——只对首页需要的行类型（`function_call` / `message` / `ai-title` / `session-meta` / `credit-usage`）做 `json.loads`，跳过 `function_call_result`（55.6% 字节）/ `reasoning` / `file-history-snapshot`；首页立即用这份索引渲染。随后后台线程等首屏 HTML 发出（`FIRST_HOME`）再跑全量 `scan_all(force=True)`，补齐 `digest` / `rows_b` / `rows_c` 并 swap，`/stats`、`/rank`、`/tools` 等在 `_deep_ev` 上等全量。逐行累加只有一份实现（`_scan_acc`），所以两段口径不可能漂：357 个会话逐字段 0 差异，首页 HTML 逐字节相同。`TRACE_NO_LIGHT_INDEX=1` 关掉这条快路径。
+
 **计算层。**
 
 | 函数 | 做的事 | 复杂度 |

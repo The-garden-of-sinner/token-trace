@@ -632,3 +632,39 @@ Antigravity 与 ZCode **刻意不接**：正文是 sqlite 里的 protobuf blob�
   比对 0 项差异**；`/tools` 聚合的 31 个工具、322 个程序（runs / chars / hit / pin / pout /
   session_count / last_ts）也 **0 项差异**。
 - 自检 420 项 / 失败 1（只剩既有的首页 107.1 KB 超 96 KB 硬闸）。
+
+## 冷启动两段式：轻索引先出首页，全量转后台（2026-12）
+
+上一节把统计 / 排行都改成读索引后，首页冷启动仍要 9.6 s——它等的是「全量索引」，
+而全量索引里有三件事首页根本不用：块明细（`digest`）、块/调用行（`rows_b`/`rows_c`）、
+`compose/chars/visible_peak`。首页要的只是卡片与图表字段（轮次、调用数、pin/pout/credit、
+模型、按天分布、子代理关系）。
+
+所以冷启动改成两段：
+
+- **轻索引**（`gen_trace.scan_light`）：逐行读字节，只对「对首页有贡献」的行类型做
+  `json.loads`——`function_call`（usage / agent / 子代理）、`message`（轮次与标题）、
+  `session-title`/`meta`/`credit-usage`。跳过 `function_call_result`（占 55.6% 字节）、
+  `reasoning`（10.5%）、`file-history-snapshot`（3.1%）。逐行累加逻辑与全量扫描共用一个
+  `_scan_acc()`，口径不可能漂。
+- **全量索引**（后台线程）：轻索引发布后，等首屏 HTML 发出去（`FIRST_HOME`）再开工，
+  不抢首页的核；扫完 swap 并 trim 一次堆。
+
+实测（357 会话 / 522 MB，本机 8 核）：
+
+| 项 | 改前（一次全量） | 改后（两段式） |
+|---|---:|---:|
+| 首页冷启动（完成） | 9.56 s | **4.74 s** |
+| 首页首字节 | 50 ms | 20 ms |
+| 首页 HTML | 119,435 B | 119,435 B（逐字节一致） |
+| 轻索引耗时 | — | 3.6~4.3 s（本地轻量 2.65 s ∥ 外部源 2.00 s） |
+| 全量索引 | 8.2~8.7 s | 首屏之后 8 s 左右（后台） |
+| `/stats` 等到全量后 | — | 7.8 s（首开）；之后再刷是亚秒 |
+| `/rank` | 1.6 s | 1.6 s（全量就绪后） |
+
+- 单文件串行：全量 `build(lean+scan)` 20.8 s，轻量 `scan_light` 约 6.5 s（只解 31% 字节）。
+- 首页字段逐项校验：357 个会话的 `id/ws/title/model/models/days/day_models/turns/calls/
+  pin/pout/hit/credit/miss/rate/agent/is_sub/root/first_ts/agent_calls/agent_reqs/mtime/
+  source_bytes` **0 项差异**；两份首页 HTML 归一页脚 KB 后**逐字节相同**。
+- `TRACE_NO_LIGHT_INDEX=1` 回退到「一次扫完全量再出首页」，用于对比基线。
+- `--warm` 不走两段式（它本来就是「先建完再服务」）。
