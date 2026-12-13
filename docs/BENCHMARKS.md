@@ -595,7 +595,7 @@ Antigravity 与 ZCode **刻意不接**：正文是 sqlite 里的 protobuf blob�
 做法：
 
 - **外部源拆到池子里并行**：`bridge.scan_source(name)` 只扫一个平台，索引扫描时把
-  codex / zcode / dsh / antigravity 四个源当作独立任务提交（codex 单个就 3.9 s，以前一个人
+  Codex / ZCode / DSH / Antigravity 四个平台当作独立任务提交（codex 单个就 3.9 s，以前一个人
   占着一个 worker，其余 7 个看着）。哪个源先扫完就先提交它的摘要任务，不等四个凑齐。
 - **外部源摘要也算进索引**：`_ext_digest_worker` 回 `(sid, digest, rows)`，与本地同一批
   并行完成。预览阶段不再需要「外部源预热」这一段。
