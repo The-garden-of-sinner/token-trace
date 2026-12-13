@@ -387,15 +387,27 @@ def build(path):
     # 否则每次打开会话都要把上百个 rollout 全解一遍。
     cand = [p for p in files if sid[:8] in os.path.basename(p)]
     best = None
-    matched = []
     seen = set()
-    # 前缀只是加速：Codex resume 时新 rollout 的文件名 uuid 与内部 session_id
-    # 可能不同，只看前缀会漏（实测 01a2334a 命中 3 个无关文件，真正的 sid 在
-    # 01a2334b 文件里）。找不到就回退全量——但定位用 _parse_cached 的轻量结果
-    # （scan 首页已经解析过，走缓存），只对真正命中的分片做完整解析。否则一次
-    # 回退要把 1300 个 rollout、几百 MB 全部重解一遍，实测 49 秒。
-    for pool in (cand, files):
-        for p in pool:
+    # 先在候选里直接完整解析：命中就只解一遍。旧写法是「_parse_cached 定位 →
+    # parse 完整解析」，同一个文件被读两遍（冷进程里 _PARSED 空，代价翻倍，
+    # 实测外部源摘要预热 6.6 s 里一半是这重复）。候选通常 1–3 个文件，直接
+    # 完整解析反而更快。
+    for p in cand:
+        seen.add(p)
+        try:
+            r = parse(p)
+        except Exception:
+            continue
+        if r["sid"] == sid and (best is None or len(r["calls"]) > len(best["calls"])):
+            best = r
+    if best is None:
+        # 前缀只是加速：Codex resume 时新 rollout 的文件名 uuid 与内部 session_id
+        # 可能不同，只看前缀会漏（实测 01a2334a 命中 3 个无关文件，真正的 sid 在
+        # 01a2334b 文件里）。回退全量时用 _parse_cached 的轻量结果定位（scan 首页
+        # 已经解析过，走缓存），只对真正命中的分片做完整解析。否则一次回退要把
+        # 1300 个 rollout、几百 MB 全部重解一遍，实测 49 秒。
+        matched = []
+        for p in files:
             if p in seen:
                 continue
             seen.add(p)
@@ -405,15 +417,13 @@ def build(path):
                 continue
             if r is not None and r["sid"] == sid:
                 matched.append(p)
-        if matched:
-            break
-    for p in matched:
-        try:
-            r = parse(p)
-        except Exception:
-            continue
-        if r["sid"] == sid and (best is None or len(r["calls"]) > len(best["calls"])):
-            best = r
+        for p in matched:
+            try:
+                r = parse(p)
+            except Exception:
+                continue
+            if r["sid"] == sid and (best is None or len(r["calls"]) > len(best["calls"])):
+                best = r
     if best is not None:
         r = best
         cs = r["calls"]

@@ -595,9 +595,19 @@ class Store(object):
         self.privacy = PrivacyRules()
         self.current_privacy()
 
-    def current_privacy(self):
-        """每次请求检查规则版本，让使用同一配置的多个服务及时看到彼此的修改。"""
-        with self.lock:
+    def current_privacy(self, soft=False):
+        """每次请求检查规则版本，让使用同一配置的多个服务及时看到彼此的修改。
+
+        soft=True：拿不到锁就先用现有规则返回，不阻塞。首页在预热线程持锁建
+        索引（9~10 s）时要先发骨架，不能因为一道隐私检查就把首字节拖到索引
+        完成之后。真正的规则变更下一次请求就会生效，读旧一瞬不影响正确性
+        ——隐私过滤始终用返回的规则对象，而不是“稍后再补”。
+        """
+        if soft and not self.lock.acquire(blocking=False):
+            return self.privacy
+        try:
+            if not soft:
+                self.lock.acquire()
             if self.settings_path is not None:
                 stamp = file_stamp(self.settings_path)
                 if stamp != self._privacy_stamp:
@@ -605,6 +615,8 @@ class Store(object):
                         raise ValueError("原有隐私设置文件已缺失，请恢复配置。")
                     self._use_privacy(PrivacyRules.load(self.settings_path), stamp)
             return self.privacy
+        finally:
+            self.lock.release()
 
     def _use_privacy(self, rules, stamp):
         self.privacy = rules
@@ -741,6 +753,19 @@ class Store(object):
             trim_heap()
         self.plan = {"cap": self.cap, "want": want, "budget_mb": budget,
                      "total_mb": mem.total_mb(), "avail_mb": mem.live_available_mb()}
+
+    def is_index_ready(self):
+        """索引已经建好（无需冷扫）时返回 True。
+
+        首页用它决定要不要走流式：已就绪就整页同步返回（17 ms），否则先发骨架。
+
+        **不能拿 self.lock**：冷启动时预热线程正持锁建索引（9~10 s），这个探针
+        是首页在发响应之前调的，一拿锁就等同阻塞等待，骨架永远发不出去
+        （实测就是这么把流式变成 6.15 s 的）。这里只读两个属性引用，
+        CPython 下赋值是原子的，读到旧值最多影响一次决策，不影响正确性。
+        """
+        idx = self._index
+        return idx is not None and time.time() - self._index_at <= 60
 
     def sessions(self, refresh=False, *, all_sessions=False):
         with self.lock:
@@ -1322,17 +1347,23 @@ def _ext_warm_worker(job):
     path, s = job
     try:
         ctx, calls, meta, turns = G.build(path, full=True)
-        import trace_server as _T
-        d = _T.Store._derive(s, ctx, calls, meta, turns)
-        d["_mtime"] = s.get("mtime")
-        d["_calls"] = s.get("raw_calls", s.get("calls"))
         if os.environ.get("TRACE_WARM_FULL"):
             # 回退档：照旧把整个派生对象带回来，主进程塞进 LRU
+            import trace_server as _T
+            d = _T.Store._derive(s, ctx, calls, meta, turns)
+            d["_mtime"] = s.get("mtime")
+            d["_calls"] = s.get("raw_calls", s.get("calls"))
             return path, s.get("id"), d
-        dig = _T.Store._digest(d)
-        dig["_mtime"] = d["_mtime"]
-        dig["_calls"] = d["_calls"]
+        # 默认档：只用 gen_trace 的摘要函数。旧写法 `import trace_server as _T`
+        # 在这里把整个服务模块（含 HTTP 类、所有页面模板）拖进子进程，
+        # 6 个 worker 就是 6 份，实测多了 3 s 开销。
+        dig = G.session_summary(ctx, calls, meta, turns,
+                                s.get("id") or "", s.get("ws") or "")
+        dig["_mtime"] = s.get("mtime")
+        dig["_calls"] = s.get("raw_calls", s.get("calls"))
         return path, s.get("id"), dig
+    except Exception:
+        return path, None, None
     except Exception:
         return path, None, None
 
@@ -2113,28 +2144,13 @@ SHELL_DECOR = {"echo", "printf", ":"}
 
 
 def prog_of(cmd):
-    """从 shell 命令摘要里 best-effort 抽「实际程序名」。
+    """从 shell 命令摘要里 best-effort 抽「实际程序名」——唯一实现在 gen_trace。
 
-    跳过 cd/export/控制流前缀段（本机 1345 条命令以 `cd <dir> &&` 开头），
-    以及后面还有实质命令的装饰性 echo 段。非 shell 内容由调用方过滤。
+    保留这个名字是历史原因（很多调用点都写 prog_of）；实际逻辑搬到
+    gen_trace 是因为索引扫描时就要按**完整**命令算好存起来：截到 120 字后
+    管道尾部的程序（sort / awk / head）会被砍掉，progs 表会少算。
     """
-    if not cmd or "://" in cmd[:12]:
-        return ""
-    segs = [x.strip() for x in re.split(r";|&&|\|\||\||\n", cmd.strip()) if x.strip()]
-    for n, seg in enumerate(segs):
-        toks = seg.split()
-        while toks and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", toks[0])
-                        or toks[0] in SHELL_SKIP):
-            toks = toks[1:]
-        if not toks or toks[0] in SHELL_CTRL:
-            continue
-        p = os.path.basename(toks[0]).lstrip("(\\")
-        if not p or p[0] in "-'\"$#" or len(p) > 40:
-            continue
-        if p in SHELL_DECOR and n < len(segs) - 1:
-            continue
-        return p
-    return "(shell 控制流)"
+    return G.prog_of(cmd)
 
 
 def trend_rows(d, granularity="call"):
@@ -2244,27 +2260,61 @@ def compact_rows(d):
     return out
 
 
+def _tool_acc_row(tools, s, c):
+    """把一行调用累加进按工具名的聚合（与全 ctx 路径同口径）。"""
+    name = c.get("tool") or "最终回答"
+    t = tools.get(name)
+    if t is None:
+        t = tools[name] = {"tool": name, "calls": 0, "credit": 0.0, "cost": 0.0,
+                           "pin": 0, "hit": 0, "pout": 0,
+                           "sids": set(), "last_ts": 0}
+    t["calls"] += 1
+    t["credit"] += c.get("credit") or 0
+    t["cost"] += call_cost(c)
+    t["pin"] += c.get("pin") or 0
+    t["hit"] += c.get("hit") or 0
+    t["pout"] += c.get("pout") or 0
+    t["sids"].add(s["id"])
+    t["last_ts"] = max(t["last_ts"], _ms(c.get("ts")))
+    return t
+
+
 def tool_stats(sid=None, src=None):
-    """按工具名聚合 token / 积分，按 shell 程序名聚合执行次数。"""
+    """按工具名聚合 token / 积分，按 shell 程序名聚合执行次数。
+
+    优先读索引扫描时存下的行（rows_b / rows_c）：旧路径逐个 STORE.get 把全库
+    ctx 顶进 LRU（本机 22.6 s / 481 MB）。只有索引里没行的旧会话才现解。
+    """
     targets = [STORE.by_id(sid)] if sid else _pick_src(src)
     tools, progs = {}, {}
     total_calls, total_credit = 0, 0.0
     for s in targets:
+        rc = s.get("rows_c")
+        rb = s.get("rows_b")
+        if rc is not None and rb is not None:
+            for c in rc:
+                t = _tool_acc_row(tools, s, c)
+                total_calls += 1
+                total_credit += c.get("credit") or 0
+            for b in rb:
+                if b["k"] != "tool_result" or not b["c"]:
+                    continue
+                if not any(x in b["l"] for x in SHELL_TOOLS):
+                    continue
+                # 程序名在索引扫描时就按**完整**命令算好了（截到 120 字后管道
+                # 末尾的 sort/awk 会被砍掉，progs 会少算）。
+                p = b.get("p") or prog_of(b["c"])
+                if not p:
+                    continue
+                g = progs.get(p)
+                if g is None:
+                    g = progs[p] = {"prog": p, "runs": 0, "chars": 0}
+                g["runs"] += 1
+                g["chars"] += b["n"]
+            continue
         d = STORE.get(s["id"])
         for c in d["calls"]:
-            name = c["tool"] or "最终回答"
-            t = tools.setdefault(name, {"tool": name, "calls": 0, "credit": 0.0,
-                                        "cost": 0.0,
-                                        "pin": 0, "hit": 0, "pout": 0,
-                                        "sessions": set(), "last_ts": 0})
-            t["calls"] += 1
-            t["credit"] += c.get("credit") or 0
-            t["cost"] += call_cost(c)
-            t["pin"] += c["pin"]
-            t["hit"] += c["hit"]
-            t["pout"] += c["pout"]
-            t["sessions"].add(s["id"])
-            t["last_ts"] = max(t["last_ts"], _ms(c.get("ts")))
+            _tool_acc_row(tools, s, c)
             total_calls += 1
             total_credit += c.get("credit") or 0
         for b in d["ctx"]:
@@ -2275,12 +2325,14 @@ def tool_stats(sid=None, src=None):
             p = prog_of(b["c"])
             if not p:
                 continue
-            g = progs.setdefault(p, {"prog": p, "runs": 0, "chars": 0})
+            g = progs.get(p)
+            if g is None:
+                g = progs[p] = {"prog": p, "runs": 0, "chars": 0}
             g["runs"] += 1
             g["chars"] += b["n"]
     for t in tools.values():
-        t["session_count"] = len(t["sessions"])
-        del t["sessions"]
+        t["session_count"] = len(t["sids"])
+        del t["sids"]
         t["rate"] = t["hit"] / t["pin"] if t["pin"] else 0
         t["credit"] = round(t["credit"], 2)
         t["last"] = fmt_ts(t["last_ts"], "%m-%d %H:%M", "")
@@ -3463,6 +3515,45 @@ def page(title, crumbs, body, sub="", extra_head="", need=(), topbar="", with_mo
 _STREAM_NEED = ("viz", "hm", "map", "chart", "fold", "nav")
 
 
+def boot_page_head(title, crumbs, hint, need=None):
+    """首页的流式第一段：只有文档头 + 全屏骨架，**不含 header**。
+
+    首页比详情页多一道依赖：页眉里的平台切换条需要会话索引，而索引正是要等的
+    东西（冷启动 519 MB 全量扫描 9~10 s）。所以这里只能先发 <head> + 骨架，
+    正文段再从 <header> 起整块发。骨架 opacity 带 140 ms 延迟，索引已就绪的
+    快路径看不到它。
+    """
+    doc = page(title, crumbs, "", need=need or (("index",) + _STREAM_NEED))
+    head = doc.split("<header>", 1)[0]
+    return head.replace("</style>", BOOT_CSS + "</style>", 1) + boot_html(hint)
+
+
+def page_from_header(doc, head_bytes=0):
+    """首页流式第二段：从 <header> 起到底。
+
+    与 page_tail 的区别是分割点：详情页从 PAGE_SPLIT（页眉之后）切，首页从
+    <header> 切——首段根本没发页眉。页脚 KB 需要按「首段 + 本段」的真实字节
+    重算，否则会少报首段那一大截。
+    """
+    i = doc.find("<header>")
+    if i < 0:
+        return page_tail(doc, head_bytes)
+    rest = doc[i:]
+    if head_bytes:
+        total = head_bytes + len(rest.encode("utf-8"))
+        for _ in range(3):
+            kb = "%.1f" % (total / 1024.0)
+            new = re.sub(r"(本页 HTML )[\d.]+( KB)", r"\g<1>" + kb + r"\g<2>",
+                         rest, count=1)
+            if new == rest:
+                break
+            total += len(new.encode("utf-8")) - len(rest.encode("utf-8"))
+            rest = new
+    if "</html>" in rest:
+        return rest.replace("</html>", BOOT_OFF + "</html>", 1)
+    return rest + BOOT_OFF
+
+
 def page_head_block(title, crumbs, hint, sub="", topbar=""):
     """流式页面第一段：文档头 + 页眉 + 骨架，正文留到解析完再补。
 
@@ -3474,14 +3565,29 @@ def page_head_block(title, crumbs, hint, sub="", topbar=""):
     return head.replace("</style>", BOOT_CSS + "</style>", 1) + boot_html(hint)
 
 
-def page_tail(doc):
+def page_tail(doc, head_bytes=0):
     """流式页面第二段：正文起到底，末尾附骨架撤场样式。
 
     doc 不是本模板生成的（异常分支手拼）时原样返回，避免 split 把内容吃掉。
+
+    head_bytes>0 时重算页脚「本页 HTML N KB」：page() 算的是整页口径，但流式
+    第一段带着全量 CSS（正文还没出来，探测不了用到哪几个模块），实际总字节
+    会比 page() 估的多几 KB。不重算页脚就会偏（实测 64.1 KB 写成 71.4 KB）。
     """
     if PAGE_SPLIT not in doc:
         return BOOT_OFF + doc
     rest = doc.split(PAGE_SPLIT, 1)[1]
+    if head_bytes:
+        total = head_bytes + len(rest.encode("utf-8"))
+        # 数字长度会变（99.9 → 100.0 多一字节），迭代到稳定；两轮足够。
+        for _ in range(3):
+            kb = "%.1f" % (total / 1024.0)
+            new = re.sub(r"(本页 HTML )[\d.]+( KB)", r"\g<1>" + kb + r"\g<2>",
+                         rest, count=1)
+            if new == rest:
+                break
+            total += len(new.encode("utf-8")) - len(rest.encode("utf-8"))
+            rest = new
     if "</html>" in rest:
         return rest.replace("</html>", BOOT_OFF + "</html>", 1)
     return rest + BOOT_OFF
@@ -3518,7 +3624,7 @@ def stream_head(sid, path=""):
     return page_head_block(title, [("索引", "/"), (title[:30], "")], hint)
 
 
-def stream_tail(view, q, m):
+def stream_tail(view, q, m, head_bytes=0):
     """算出流式第二段：调用视图函数，把整页拆成「正文起到底」。
 
     这里已经发出 200，视图再报 404/500 也改不了状态码，只能把错误画进页面；
@@ -3535,7 +3641,7 @@ def stream_tail(view, q, m):
         traceback.print_exc()
         doc = page("500", [("索引", "/"), ("错误", "")],
                    '<div class="warn">服务端出错，详见终端日志。</div>')
-    return page_tail(doc)
+    return page_tail(doc, head_bytes)
 
 
 # 详情页解析串行化：GIL 下多线程解析只是互相拖慢（本机实测 4 个大会话并发，
@@ -3545,10 +3651,10 @@ def stream_tail(view, q, m):
 DETAIL_GATE = threading.Semaphore(1)
 
 
-def gated_tail(view, q, m):
+def gated_tail(view, q, m, head_bytes=0):
     """流式第二段入口：占住解析闸门后再算正文。"""
     with DETAIL_GATE:
-        return stream_tail(view, q, m)
+        return stream_tail(view, q, m, head_bytes)
 
 
 def clamp_p(q, total, size):
@@ -5960,21 +6066,35 @@ def rank_rows(what):
         rows = []
         if what == "block":
             for s in ss:
-                d = STORE.get(s["id"])
-                uses = block_use_counts(d)
                 title = s["title"] or s["id"]
                 src = s.get("src") or "workbuddy"
+                rb, uses = s.get("rows_b"), s.get("uses")
+                if rb is not None and uses is not None and len(uses) == len(rb):
+                    # 索引扫描时已经存好块行（k/l/c/n/e/ts）与携带次数，直接拼成
+                    # 排行行；以前这里逐个 STORE.get 全库重新解析（23.7 s / 437 MB）。
+                    day = G.day_key_of
+                    for i, b in enumerate(rb):
+                        rows.append((s["id"], title, i, b, b.get("e") or (b["n"] // 3),
+                                     uses[i], day(b.get("ts") or 0), src))
+                    continue
+                d = STORE.get(s["id"])
+                uses = block_use_counts(d)
                 for i, b in enumerate(d["ctx"]):
                     est = b.get("e") or (b["n"] // 3)
-                    # 日期 / 归一键随行预计算：筛选时只做字符串比较，不再逐行调
-                    # day_key（15k 次 localtime）或 canon_model（8k 次正则）。
                     rows.append((s["id"], title, i, b, est, uses[i],
                                  G.day_key(b.get("ts")), src))
         else:
             for s in ss:
-                d = STORE.get(s["id"])
                 title = s["title"] or s["id"]
                 src = s.get("src") or "workbuddy"
+                rc = s.get("rows_c")
+                if rc is not None:
+                    day, canon = G.day_key_of, G.canon_model
+                    for c in rc:
+                        rows.append((s["id"], title, c, day(c.get("ts")),
+                                     canon(c.get("model")), src))
+                    continue
+                d = STORE.get(s["id"])
                 for c in d["calls"]:
                     rows.append((s["id"], title, c, G.day_key(c.get("ts")),
                                  G.canon_model(c.get("model")), src))
@@ -6646,8 +6766,16 @@ def analytics_calls(q):
             ws = s.get("ws") or ""
             if wf and wf not in ws.lower():
                 continue
-            d = STORE.get(s["id"])
-            for c in d["calls"]:
+            d = None
+            rc = s.get("rows_c")
+            if rc is not None:
+                # 索引里已有调用行（seq/pin/pout/ts/model/tool/credit），不必
+                # 再把全库 ctx 解一遍：/api/analytics/calls 原来 21.9 s / 487 MB。
+                calls = rc
+            else:
+                d = STORE.get(s["id"])
+                calls = d["calls"]
+            for c in calls:
                 ts = c.get("ts") or 0
                 try:
                     tsf = float(ts)
@@ -7194,7 +7322,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        rules = self._current_privacy()
+        rules = self._current_privacy(soft=(path == "/"))
         if rules is None:
             return
         scoped_detail = path.startswith("/s/") and bool(rules.workspaces or rules.sessions)
@@ -7289,10 +7417,23 @@ class Handler(BaseHTTPRequestHandler):
                     first = stream_head(sid, path)
                     if first is None:
                         return fn(q, m), None
-                    return None, (first, lambda: gated_tail(fn, q, m))
+                    # head 是 str，中文一字三字节：必须取字节数才是真实首段长度
+                    return None, (first, lambda: gated_tail(fn, q, m,
+                                                            len(first.encode("utf-8"))))
 
                 if path == "/":
-                    out = v_index(q, can_manage=self._privacy_manager())
+                    # 首页：冷启动要等全量索引（519 MB / 9~10 s），先发文档头 + 全屏
+                    # 骨架，索引就绪后再从 <header> 起整块发。缓存命中时下一行直接整页。
+                    if (not getattr(self, "_head_only", False)
+                            and not STORE.is_index_ready()):
+                        first = boot_page_head(
+                            "会话索引", [("索引", "")],
+                            "正在建立会话索引<br>首次启动需要扫描全部 jsonl，完成后会进缓存")
+                        fb = first.encode("utf-8")
+                        out, stream = None, (fb, lambda: page_from_header(
+                            v_index(q, can_manage=self._privacy_manager()), len(fb)))
+                    else:
+                        out = v_index(q, can_manage=self._privacy_manager())
                 elif scoped_detail:
                     # 仅统计入口可看完整摘要，实际读取详情仍须通过公开索引。
                     summary = STORE.by_id(found[1].group(1), all_sessions=True)
@@ -7331,7 +7472,9 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             if scope is not None:
                 PUBLIC_VIEW.reset(scope)
-        current = self._current_privacy()
+        # 流式分支用 soft：预热线程可能正持锁建索引，而我们要做的是「马上发骨架」。
+        # 这一步只是「确认隐私设置没在请求过程中被改」，延后一拍不影响过滤结果。
+        current = self._current_privacy(soft=stream is not None)
         if current is None:
             return
         if rules is not current:
@@ -7356,9 +7499,9 @@ class Handler(BaseHTTPRequestHandler):
                               "%.1f KB" % (len(payload) / 1024.0),
                               (time.time() - t0) * 1000, path))
 
-    def _current_privacy(self):
+    def _current_privacy(self, soft=False):
         try:
-            return STORE.current_privacy()
+            return STORE.current_privacy(soft=soft)
         except (OSError, ValueError):
             self._reply(*json_bytes({"ok": False, "error": "无法读取隐私设置，请检查本机配置。"}, 503))
             return None
@@ -7524,10 +7667,10 @@ def main():
 
     def warm_label(sessions, targets):
         ext_all = sum(1 for s in sessions if is_ext_summary(s))
-        ext_in = sum(1 for s in targets if is_ext_summary(s))
+        ext_in = sum(1 for s in targets if is_ext_summary(s) and not s.get("digest"))
         pool = len(sessions) - ext_all
-        # 本地会话的摘要在索引扫描时就算好了（s["digest"]），不再预热；
-        # 只有缺摘要的（旧索引 / 外部源）才计入待跑数。
+        # 摘要随索引扫描一次做完（本地 scan_file + 外部源 worker），不再预热；
+        # 只有缺摘要的（旧索引 / 池子起不来）才计入待跑数。
         local_in = sum(1 for s in targets
                        if not is_ext_summary(s) and not s.get("digest"))
         if not local_in:
@@ -7539,7 +7682,7 @@ def main():
         if ext_in:
             label += "、%d 个外部源" % ext_in
         elif ext_all:
-            label += "，跳过 %d 个外部源" % ext_all
+            label += "，外部 %d 个同上" % ext_all
         return label
 
     def warm_lines():
@@ -7576,16 +7719,20 @@ def main():
         ext = [s for s in targets if is_ext_summary(s)]
         local = [s for s in targets if not is_ext_summary(s)]
         if not full:
-            # 本地会话的摘要已经在索引扫描（scan_file 里的 build+summary）算好了，
-            # 再解析一遍纯属重复劳动；只剩真正缺摘要的（外部源或旧索引）才要跑。
+            # 摘要已经随索引扫描算好（本地 scan_file、外部源 _ext_digest_worker），
+            # 再解析一遍纯属重复劳动；只剩真正缺摘要的（旧索引 / 池子起不来）才要跑。
             local = [s for s in local if not s.get("digest")]
+            ext = [s for s in ext if not s.get("digest")]
         pool = None
         pending = []
         if ext and os.name == "posix" and not os.environ.get("TRACE_NO_WARM_PARALLEL"):
             try:
                 import multiprocessing
                 from concurrent.futures import ProcessPoolExecutor
-                workers = min(3, len(ext), len(os.sched_getaffinity(0)))
+                # 外部源都是单独的 json / sqlite 作业，不抢本地 GIL。实测 64 个
+                # 会话：3 worker 5.15s、6 worker 4.49s（串行 6.5s）。取 6 与索引
+                # 扫描同档；chunksize 不设就退成 1，64 次 pickle 往返要 3 s。
+                workers = min(6, len(ext), len(os.sched_getaffinity(0)))
                 if workers >= 2 and not multiprocessing.current_process().daemon:
                     pool = ProcessPoolExecutor(
                         workers, mp_context=multiprocessing.get_context("spawn"))

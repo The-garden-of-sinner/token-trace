@@ -585,3 +585,50 @@ Antigravity 与 ZCode **刻意不接**：正文是 sqlite 里的 protobuf blob�
   逐字段比对（标量 / `compose` / `tools` / 四类 top 列表），**0 项差异**。
 - 外部源 64 个会话的后台预热 13.4 s（含摘要计算，比原来的 6.9 s 慢一倍）：不阻塞首屏，
   但在它跑完前访问 `/stats` 会现算这 64 个摘要（本机首刷 5.4 s）；跑完后 50 ms。
+
+## 外部源摘要进索引 + 排行页改读索引：全站亚秒（2026-12）
+
+上一节留下的两个尾巴：外部源 64 个会话的摘要不在索引里（`/stats` 首刷 5.4 s 竞态），
+以及 `/rank` / `/tools` / `/api/analytics/calls` 仍要全库 `STORE.get()`（23.7 s / 22.6 s /
+21.9 s，RSS 437 MB）。这一节两件一起收。
+
+做法：
+
+- **外部源拆到池子里并行**：`bridge.scan_source(name)` 只扫一个平台，索引扫描时把
+  codex / zcode / dsh / antigravity 四个源当作独立任务提交（codex 单个就 3.9 s，以前一个人
+  占着一个 worker，其余 7 个看着）。哪个源先扫完就先提交它的摘要任务，不等四个凑齐。
+- **外部源摘要也算进索引**：`_ext_digest_worker` 回 `(sid, digest, rows)`，与本地同一批
+  并行完成。预览阶段不再需要「外部源预热」这一段。
+- **新增 `gen_trace.session_rows(ctx, calls)`**：把一次解析压成块行 `(k,l,c,n,e,ts)`、
+  调用行 `(seq,pin,hit,pout,ts,model,tool,credit,turn)`、每块被携带次数。
+  三者随索引条目一起返回（`rows_b` / `rows_c` / `uses`）。
+- **`/rank` / `/tools` / `/api/analytics/calls` 优先读索引行**，只有索引里没行的旧会话
+  才退回 `STORE.get()`。
+- **`prog_of` 上提到 `gen_trace`**（唯一实现，`trace_server.prog_of` 转发）：程序名必须在
+  扫描时按**完整**命令算——`c` 截到 120 字后，`… | sort` 尾部的程序就丢了（实测 progs 的
+  `sort` 从 7 次变成 2 次）。`call_cmd` 因此也存完整命令，截断只发生在写块时。
+- **worker 数 6 → 8**（吃满本机 8 核；实测 293 个本地文件 6 worker 5.68 s、8 worker 4.96 s）。
+- **首页也走流式骨架**：冷启动要等全量索引（9~10 s），先发 `<head>` + 全屏进度，索引就绪
+  后从 `<header>` 起整块补（`boot_page_head` / `page_from_header`）。
+
+实测（357 会话 / 519 MB，冷启动）：
+
+| 项 | 改前 | 改后 |
+|---|---:|---:|
+| 首页首字节 | 9.7 s（整页） | **50 ms**（骨架） |
+| 首页完成 | 9.7 s | 9.75 s |
+| `/stats` 首刷 | 5.19 s（预热竞态） | **0.042 s** |
+| `/rank`（块） | 23.7 s | **1.4 s** |
+| `/rank`（调用） | — | **1.2 s** |
+| `/tools` | 22.6 s | **0.48 s** |
+| `/api/analytics/calls?limit=200` | 21.9 s | **0.10 s** |
+| `/s/<46MB>` 首字节 | 56 ms | 56 ms（完成 2.0 s） |
+| 常驻 RSS | 56~66 MB | 174 MB |
+
+- 首次搜索/排行还会建各自的行索引（`/rank` 首次 1.4 s、连点后续 0.36 s）。
+- RSS 从 66 MB 涨到 174 MB：95,403 个块行 + 49,587 个调用行的常驻代价；换来三页从
+  20 s 级到亚秒。不想要这份内存可以 `TRACE_WARM_LOCAL=1`（但它只管预热，索引行还在）。
+- 口径校验：`rows_b` / `rows_c` / `uses` 与全 ctx 路径对 **75,746 个块、39,798 次调用逐字段
+  比对 0 项差异**；`/tools` 聚合的 31 个工具、322 个程序（runs / chars / hit / pin / pout /
+  session_count / last_ts）也 **0 项差异**。
+- 自检 420 项 / 失败 1（只剩既有的首页 107.1 KB 超 96 KB 硬闸）。

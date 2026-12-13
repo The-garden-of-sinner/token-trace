@@ -310,7 +310,10 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False):
         if lean:
             for b in ctx:
                 b["t"] = ""
-                b["c"] = ""
+                # 命令摘要留前 120 字：/rank 的块行要回显 $ 命令，全删就没得显示，
+                # 全留则 9.5 万块的索引常驻又要多十几 MB。120 字足够辨认。
+                if b.get("c"):
+                    b["c"] = b["c"][:120]
         return ctx, calls, meta, turns
 
     skipped = {"skipped": 0}
@@ -340,10 +343,12 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False):
         # ts / e 随块一起存：ts 是这条消息写入上下文的时间（当前行的 timestamp），
         # e 是原文 token 估算。两者都只算一次，供块全文页、最贵块排名与按时间
         # 统计复用；调用处全在下面的逐行循环内，d 必定已绑定。
-        # lean 时正文与命令摘要留空：统计派生只用 n/k/e，背正文纯属浪费。
+        # lean 时正文留空：统计派生只用 n/k/e，背正文纯属浪费。命令摘要留前
+        # 120 字——/rank 的块行要回显 `$ 命令`，全删就只剩空列。
         ctx.append({"k": kind, "l": label, "n": len(text),
                     "t": "" if lean else keep(text),
-                    "c": "" if lean else cmd,
+                    "c": (cmd[:120] if lean else cmd) if cmd else "",
+                    "p": prog_of(cmd) if (lean and cmd) else "",
                     "ts": _ms(d.get("timestamp")), "ln": cur_ln,
                     "e": est_tokens(text) if tokens else 0})
 
@@ -447,9 +452,12 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False):
                     parsed = json.loads(args)
                 except Exception:
                     parsed = None
-                if not lean and d.get("callId"):
+                if d.get("callId"):
+                    # 存**完整**命令摘要：/tools 的程序归因要在管道尾部取程序名
+                    # （`... | sort` 被截到 120 字就丢掉后面），截断只发生在
+                    # push() 写块时（lean 下 c 存前 120 字）。
                     call_cmd[d["callId"]] = (brief(parsed) if parsed is not None
-                                             else args.strip().replace("\n", " ")[:120])
+                                             else args.strip().replace("\n", " "))
                 if parsed is not None:
                     try:
                         args = json.dumps(parsed, ensure_ascii=False, indent=1)
@@ -829,6 +837,60 @@ def line_prefix(path, upto=0):
     return starts, cum
 
 
+SHELL_TOOLS = ("Bash", "Shell", "execute_command")
+SHELL_SKIP = {"sudo", "env", "time", "nohup", "command", "exec", "eval", "builtin"}
+SHELL_CTRL = {"cd", "export", "set", "source", ".", "for", "if", "while",
+              "case", "do", "done", "then", "else", "fi", "esac", "[", "{"}
+SHELL_DECOR = {"echo", "printf", ":"}
+
+
+def day_key_of(ts):
+    """毫秒时间戳 → 本地日期字符串（内部带缓存）。
+
+    /rank 一次性要算 9.5 万个块行 + 5 万个调用行的日期，而同一个会话的块时间
+    大量重复（一次调用的多块共用同一毫秒）。本机实测加一层 dict 缓存后
+    1.5s → 1.1s；缓存按 4 万条封顶，避免长跑堆积。
+    """
+    v = _DAY_CACHE.get(ts)
+    if v is None:
+        v = day_key(ts)
+        if len(_DAY_CACHE) > 40000:
+            _DAY_CACHE.clear()
+        _DAY_CACHE[ts] = v
+    return v
+
+
+_DAY_CACHE = {}
+
+
+def prog_of(cmd):
+    """从 shell 命令摘要里 best-effort 抽「实际程序名」。
+
+    跳过 cd/export/控制流前缀段（本机 1345 条命令以 `cd <dir> &&` 开头），
+    以及后面还有实质命令的装饰性 echo 段。非 shell 内容由调用方过滤。
+
+    必须吃**未截断**的完整命令：截到 120 字后管道末尾的程序会被砍掉
+    （实测 progs 的 sort 从 7 次变成 2 次）。所以索引扫描时就算好存起来。
+    """
+    if not cmd or "://" in cmd[:12]:
+        return ""
+    segs = [x.strip() for x in re.split(r";|&&|\|\||\||\n", cmd.strip()) if x.strip()]
+    for n, seg in enumerate(segs):
+        toks = seg.split()
+        while toks and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", toks[0])
+                        or toks[0] in SHELL_SKIP):
+            toks = toks[1:]
+        if not toks or toks[0] in SHELL_CTRL:
+            continue
+        p = os.path.basename(toks[0]).lstrip("(\\")
+        if not p or p[0] in "-'\"$#" or len(p) > 40:
+            continue
+        if p in SHELL_DECOR and n < len(segs) - 1:
+            continue
+        return p
+    return "(shell 控制流)"
+
+
 def cmd_html(b, n=0):
     """回显这次工具调用实际执行的指令 —— 折叠状态下也可见。n=0 表示不截断"""
     c = (b.get("c") or "").strip()
@@ -1191,6 +1253,43 @@ class SessionIndex(list):
                             self.meta, self.meta_ok, self.file_sig)
 
 
+def session_rows(ctx, calls):
+    """把一次解析压成 /rank 用的行数据（不背正文，只留展示字段）。
+
+    /rank 原先对每个会话 `STORE.get()` 再解一遍全库（本机 23.7 s，且把全 ctx
+    顶进 LRU → RSS 437 MB）。这些字段在索引扫描时已经全部在手：块只要
+    (k, l, c, n, e, ts)，调用只要 (seq, pin, pout, ts, model)，另加每块被携带
+    次数。一起存进索引后 /rank 变成纯内存遍历。
+
+    uses 用差分求前缀和（等价 `block_use_counts`），O(块数 + 调用数)。
+    """
+    nb = len(ctx)
+    diff = [0] * (nb + 1)
+    for c in calls:
+        hi = min(c["ctxN"], nb)
+        lo = min(c.get("vf", 0), hi)
+        if lo < hi:
+            diff[lo] += 1
+            diff[hi] -= 1
+    uses = [0] * nb
+    run = 0
+    for i in range(nb):
+        run += diff[i]
+        uses[i] = run
+    return (tuple({"k": b["k"], "l": b["l"], "c": b.get("c") or "",
+                   "p": b.get("p") or (prog_of(b["c"]) if b.get("c") else ""),
+                   "n": b["n"], "e": b.get("e") or 0,
+                   "ts": b.get("ts") or 0} for b in ctx),
+            tuple({"seq": c["seq"], "pin": c["pin"], "hit": c["hit"],
+                   "pout": c["pout"],
+                   "ts": c.get("ts") or 0, "model": c.get("model") or "",
+                   "tool": c.get("tool") or "",
+                   "credit": c.get("credit") or 0,
+                   "turn": c.get("turn") or 0}
+                  for c in calls),
+            tuple(uses))
+
+
 def scan_file(f):
     """读一个会话 jsonl，返回索引摘要 + 全库统计摘要。
 
@@ -1205,6 +1304,10 @@ def scan_file(f):
     s["id"] = os.path.basename(f)[:-6]
     # ws / 标题由调用方从 db 补齐，这里先留空（见 scan_all）
     s["digest"] = session_summary(ctx, calls, meta, turns, s["id"], "")
+    if not os.environ.get("TRACE_NO_ROWS"):
+        # /rank 的块行 / 调用行。关掉可省约 40 MB 常驻，代价是那三个页面
+        # 退回全库现解析（本机 20 s 级）。只在扫描 worker 里算，不必回主进程重算。
+        s["rows_b"], s["rows_c"], s["uses"] = session_rows(ctx, calls)
     return s
 
 
@@ -1251,35 +1354,113 @@ def _external_summaries(force):
         return []
 
 
+def _scan_one_source(name):
+    """子进程：只扫一个外部平台，失败退回空列表（外层仍能出完整索引）。"""
+    try:
+        from sources import bridge
+        return bridge.scan_source(name)
+    except Exception as e:
+        print("token-trace: %s 源跳过（%s: %s）" % (name, type(e).__name__, e),
+              file=sys.stderr)
+        return []
+
+
+_EXT_SOURCES = ("codex", "zcode", "dsh", "antigravity")
+
+
+def _ext_digest_worker(s):
+    """子进程：给一个外部源会话算 /stats 摘要 + /rank 行，返回 (sid, digest, rows)。
+
+    外部源（Codex / AGY / ZCode）没有「索引扫描」这一步，摘要只能靠完整解析。
+    放在索引扫描的同一个进程池里跑，启动时一次做完，后台就不必再有一个
+    「外部源预热」跟在后面（实测那一段 13.4 s，且期间打开 /stats 要等它）。
+    失败返回 (sid, None, None)：单个坏会话只让它自己缺摘要，不影响整轮索引。
+    """
+    sid = s.get("id") or ""
+    try:
+        ctx, calls, meta, turns = build(s.get("path") or "", full=True)
+        rows = None if os.environ.get("TRACE_NO_ROWS") else session_rows(ctx, calls)
+        return (sid,
+                session_summary(ctx, calls, meta, turns, sid, s.get("ws") or ""),
+                rows)
+    except Exception:
+        return sid, None, None
+
+
+def _scan_chunk(paths):
+    """子进程：一段本地会话，逐文件扫描（失败降级到 None，已在内部处理）。
+
+    返回 [(path, summary|None)] 而不是裸 summary：轮转切分后顺序与 changed 对不上，
+    带 path 回来才能准确写回 _SCAN_FILES（否则会按位置错位）。
+    """
+    return [(p, _scan_existing(p)) for p in paths]
+
+
 def _scan_sources(changed, force):
-    """大库让 worker 处理 WorkBuddy，同时在主进程构建其他平台的内存索引。"""
-    def save(results):
-        for (path, signature), summary in zip(changed, results):
+    """大库让 worker 处理 WorkBuddy，外部源同时进同一个池 —— 三者真正并发。
+
+    关键在“同时提交”：进程池只有 6 个 worker，若先 `map(本地)` 把它跑满、再
+    `map(外部摘要)`，两段就串成 5.5 + 4.5 秒；把外部扫描与摘要都当作池里的任务
+    一起排队，总时长只取决于“总工作量 / worker 数”。
+    """
+    if not changed and not force:
+        return _external_summaries(force)
+    def save(flat, sigs):
+        for path, summary in flat:
             if summary is None:
                 _SCAN_FILES.pop(path, None)
             else:
-                _SCAN_FILES[path] = signature, summary
+                sig = sigs.get(path)
+                if sig is not None:
+                    _SCAN_FILES[path] = sig, summary
 
     paths = [path for path, _ in changed]
+    sigs = dict(changed)
     external = None
-    if (sys.platform.startswith("linux") and len(paths) >= 4
-            and sum(size for _, (_, size) in changed) >= 32 * 1024 * 1024):
+    # force 时也要走池：否则 changed 为空（文件未变）会退回串行，外部源摘要
+    # 就一个都不算（/?refresh=1 后 /stats 又变成 5 s 现算）。
+    big = sum(size for _, (_, size) in changed) >= 32 * 1024 * 1024
+    if sys.platform.startswith("linux") and (force or (len(paths) >= 4 and big)):
         try:
             import multiprocessing
             from concurrent.futures import ProcessPoolExecutor
-            # 摘要扫描是纯 CPU：本机 8 核实测 4→6 worker 从 2.78x 提到 3.34x，
-            # 再往上收益变小且会抢 WorkBuddy 的核。
-            workers = min(6, len(os.sched_getaffinity(0)))
+            # 摘要扫描是纯 CPU。本机 8 核实测：6 worker 293 文件 5.68s、8 worker
+            # 4.96s（串行 18.7s）。索引扫描是一分多秒级的阻塞路径，优先吃满；
+            # 跑完就退，不会长期占 WorkBuddy 的核。
+            workers = len(os.sched_getaffinity(0))
             if workers > 1 and not multiprocessing.current_process().daemon:
                 # 服务已有 HTTP 和预热线程。spawn 独立解释器，也无需在临时目录开监听套接字。
                 with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) as pool:
-                    summaries = pool.map(_scan_existing, paths)
-                    external = _external_summaries(force)
-                    save(summaries)
+                    # 外部源也拆到池子：原来整个 scan_external 是 1 个任务，
+                    # 占着 1 个 worker 跑 5.3 s（codex 单个就 3.9 s），其余 7 个
+                    # worker 只能看着。拆成 4 个平台任务后与本地扫描真正并行。
+                    f_exts = [pool.submit(_scan_one_source, n) for n in _EXT_SOURCES]
+                    order = sorted(paths, key=lambda p: -sigs[p][1])
+                    futs = [pool.submit(_scan_existing, p) for p in order]
+                    # 流水线：哪个源先扫完就先提交它的摘要任务，不等四个源凑齐。
+                    external, dig_futs = [], []
+                    for f in f_exts:
+                        part = f.result()
+                        external.extend(part)
+                        dig_futs.extend(pool.submit(_ext_digest_worker, s) for s in part)
+                    by_path = {p: f.result() for p, f in zip(order, futs)}
+                    save([(p, by_path.get(p)) for p in paths], sigs)
+                    if dig_futs:
+                        got = {}
+                        for f in dig_futs:
+                            sid, d, rows = f.result()
+                            if d:
+                                got[sid] = (d, rows)
+                        for s in external:
+                            pair = got.get(s.get("id"))
+                            if pair:
+                                s["digest"] = pair[0]
+                                if pair[1]:
+                                    s["rows_b"], s["rows_c"], s["uses"] = pair[1]
                 return external
         except (ImportError, OSError, RuntimeError):
             pass  # 部署环境禁止创建子进程时仍可生成完整索引。
-    save(map(_scan_existing, paths))
+    save([(p, _scan_existing(p)) for p in paths], sigs)
     return external if external is not None else _external_summaries(force)
 
 
@@ -1398,8 +1579,13 @@ def summarize_sessions(stats, meta, meta_ok):
             "skipped": s["skipped"],
             "meta_ok": meta_ok,
             # 全库统计摘要（/stats 只读这个，不再为此把每个会话的 ctx 拉进内存）。
-            # 外部源解析器还没有摘要，这里就是 None，/stats 会退回现算。
+            # 外部源解析器还没算摘要时就是 None，/stats 会退回现算。
             "digest": s.get("digest"),
+            # /rank 用的块 / 调用行（不背正文）。以前 /rank 逐个 STORE.get
+            # 全库重解（23.7 s / 437 MB），现在回退到「索引里没行」的旧会话才现解。
+            "rows_b": s.get("rows_b"),
+            "rows_c": s.get("rows_c"),
+            "uses": s.get("uses"),
         }
         if sid in idx_by_sid:
             out[idx_by_sid[sid]] = entry
