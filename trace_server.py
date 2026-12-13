@@ -7518,12 +7518,26 @@ def main():
             except (ImportError, OSError, RuntimeError):
                 pool = None
                 pending = []
+        def warm_one(s):
+            """单个会话预热失败不能拖垮整个服务：--warm 是可选加速，
+            一个坏会话（文件被删、格式漂移）只该让它自己没预热，别的照常。"""
+            if STORE.privacy.enabled(s):
+                return
+            try:
+                STORE.get(s["id"])
+            except Exception as e:
+                if os.environ.get("TRACE_VERBOSE"):
+                    sys.stderr.write("  warm skip %s: %s: %s\n"
+                                     % (str(s.get("id"))[:12], type(e).__name__, e))
+
         try:
             for s in local:
-                if not STORE.privacy.enabled(s):
-                    STORE.get(s["id"])
+                warm_one(s)
             for fut in pending:
-                path, sid, d = fut.result()
+                try:
+                    path, sid, d = fut.result()
+                except Exception:
+                    continue
                 if d is not None and sid:
                     STORE.put_derived(sid, d)
         finally:
@@ -7531,8 +7545,7 @@ def main():
                 pool.shutdown(wait=True)
         if pool is None:
             for s in ext:
-                if not STORE.privacy.enabled(s):
-                    STORE.get(s["id"])
+                warm_one(s)
 
     if a.warm:
         t0 = time.time()
