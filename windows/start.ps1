@@ -137,9 +137,9 @@ function Start-Service {
         $argList = @('-B', ('"{0}"' -f $Server), '--port', $Port)
         if ($Token) { $argList += @('--token', ('"{0}"' -f $Token)) }
         Start-Process -FilePath $Py -ArgumentList $argList -WindowStyle Hidden | Out-Null
-        for ($i = 0; $i -lt 40; $i++) {
+        for ($i = 0; $i -lt 200; $i++) {
             if (Test-Service) { break }
-            Start-Sleep -Milliseconds 250
+            Start-Sleep -Milliseconds 50
         }
         if (-not (Test-Service)) {
             Write-Error "启动失败。请手动执行一次查看报错：`n  `"$Py`" -B `"$Server`" --port $Port"

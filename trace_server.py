@@ -1499,7 +1499,7 @@ def _shared_event():
 
 def _search_parallel(targets, q, scope, limit):
     """按会话分片并行解析，按原顺序合并。失败或环境不支持时返回 None 退回串行。"""
-    if os.name != "posix" or os.environ.get("TRACE_NO_PARALLEL"):
+    if not G._can_spawn_pool():
         return None
     if len(targets) < SEARCH_PARALLEL_MIN or limit <= 0:
         return None
@@ -1512,7 +1512,7 @@ def _search_parallel(targets, q, scope, limit):
             part = targets[i:i + SEARCH_PARALLEL_CHUNK]
             jobs.append(([(s["id"], s["ws"], s.get("path") or "") for s in part],
                          q, scope, limit, stop))
-        workers = min(8, len(jobs), len(os.sched_getaffinity(0)))
+        workers = min(8, len(jobs), G._cpu_workers())
         avail = mem.available_mb()
         if avail is not None and avail < 1500:
             workers = min(workers, 2)      # 内存紧张时少开几个，避免和缓存抢页
@@ -1531,7 +1531,10 @@ def _search_parallel(targets, q, scope, limit):
             stop.set()                 # 让还在跑的分片尽快收手
             for fut in pending:
                 fut.cancel()
-            pool.shutdown(wait=False, cancel_futures=True)
+            try:
+                pool.shutdown(wait=False, cancel_futures=True)
+            except TypeError:
+                pool.shutdown(wait=False)
         return merged[:limit], len(merged) >= limit
     except (ImportError, OSError, RuntimeError):
         return None
@@ -7967,14 +7970,11 @@ def main():
             ext = [s for s in ext if not s.get("digest")]
         pool = None
         pending = []
-        if ext and os.name == "posix" and not os.environ.get("TRACE_NO_WARM_PARALLEL"):
+        if ext and G._can_spawn_pool() and not os.environ.get("TRACE_NO_WARM_PARALLEL"):
             try:
                 import multiprocessing
                 from concurrent.futures import ProcessPoolExecutor
-                # 外部源都是单独的 json / sqlite 作业，不抢本地 GIL。实测 64 个
-                # 会话：3 worker 5.15s、6 worker 4.49s（串行 6.5s）。取 6 与索引
-                # 扫描同档；chunksize 不设就退成 1，64 次 pickle 往返要 3 s。
-                workers = min(6, len(ext), len(os.sched_getaffinity(0)))
+                workers = min(6, len(ext), G._cpu_workers())
                 if workers >= 2 and not multiprocessing.current_process().daemon:
                     pool = ProcessPoolExecutor(
                         workers, mp_context=multiprocessing.get_context("spawn"))

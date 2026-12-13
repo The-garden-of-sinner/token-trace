@@ -62,6 +62,10 @@ CODEX_HOME = os.environ.get("CODEX_HOME", os.path.expanduser("~/.codex"))
 _FAST_TYPE_RX = re.compile(rb'"type"\s*:\s*"([a-zA-Z0-9_-]+)"')
 _FAST_ROLE_RX = re.compile(rb'"role"\s*:\s*"([a-zA-Z0-9_-]+)"')
 _FAST_NAME_RX = re.compile(rb'"name"\s*:\s*"([^"\\]+)"')
+_RESPONSE_BLOCK_TYPES = frozenset((
+    b"message", b"function_call", b"custom_tool_call",
+    b"function_call_output", b"custom_tool_call_output",
+))
 
 
 def _day(ms):
@@ -140,47 +144,94 @@ def parse(path, keep_ctx=True):
     pending = []          # 当前这次调用之后出现的工具名，等下次 usage 落账
     bad = 0
 
+    def _try_skip_head(hb):
+        p = hb.find(b'"payload"')
+        if p <= 0:
+            return False
+        tm = _FAST_TYPE_RX.search(hb, 0, p)
+        if tm is None:
+            return False
+        top_t = tm.group(1)
+        if top_t == b"event_msg":
+            pm = _FAST_TYPE_RX.search(hb, p)
+            # 无论 keep_ctx 真假，event_msg 都只消费 token_count；其余 exec_command_end /
+            # agent_reasoning / agent_message 等在全量与轻量路径均直接零拷贝跳过。
+            if (pm is not None and pm.group(1) != b"token_count"
+                    and hb.count(b"{", p, pm.start()) == 1):
+                return True
+            return False
+        if top_t == b"response_item":
+            pm = _FAST_TYPE_RX.search(hb, p)
+            if pm is not None and hb.count(b"{", p, pm.start()) == 1:
+                pt = pm.group(1)
+                if pt not in _RESPONSE_BLOCK_TYPES:
+                    return True
+                if keep_ctx:
+                    return False
+                if pt in (b"function_call_output", b"custom_tool_call_output"):
+                    nonlocal nblocks
+                    nblocks += 1
+                    return True
+                if pt == b"message":
+                    if len(head) >= 8:
+                        nblocks += 1
+                        return True
+                    rm = _FAST_ROLE_RX.search(hb, pm.end())
+                    if rm and rm.group(1) != b"user":
+                        nblocks += 1
+                        return True
+                elif pt in (b"function_call", b"custom_tool_call"):
+                    nm = _FAST_NAME_RX.search(hb, pm.end())
+                    if nm:
+                        arg_pos = hb.find(b'"arguments"', pm.end())
+                        inp_pos = hb.find(b'"input"', pm.end())
+                        lim = min(x for x in (arg_pos, inp_pos, len(hb)) if x >= 0)
+                        if nm.start() < lim:
+                            nblocks += 1
+                            pending.append(nm.group(1).decode("utf-8"))
+                            return True
+        return False
+
     def _iter_records():
-        nonlocal nblocks
-        if keep_ctx:
-            for row in rows(path):
-                yield row
-            return
+        if not path.endswith(".zst"):
+            import mmap as _mmap
+            with open(path, "rb") as fh:
+                size = os.fstat(fh.fileno()).st_size
+                if not size:
+                    return
+                try:
+                    mm = _mmap.mmap(fh.fileno(), 0, access=_mmap.ACCESS_READ)
+                except (OSError, ValueError):
+                    mm = None
+                if mm is not None:
+                    try:
+                        pos = 0
+                        while pos < size:
+                            nl = mm.find(b"\n", pos)
+                            end = nl if nl >= 0 else size
+                            if end == pos or (mm[pos] in (13, 32, 9) and not mm[pos:end].strip()):
+                                pos = end + 1
+                                continue
+                            e = end
+                            while e > pos and mm[e - 1] in (13, 32, 9):
+                                e -= 1
+                            if e > pos and mm[e - 1] == 125:
+                                if _try_skip_head(mm[pos:pos + 512 if end - pos > 512 else end]):
+                                    pos = end + 1
+                                    continue
+                            try:
+                                row = json.loads(mm[pos:end].decode("utf-8", "replace"))
+                            except (ValueError, RecursionError):
+                                row = None
+                            yield row if isinstance(row, dict) else {"_bad": 1}
+                            pos = end + 1
+                    finally:
+                        mm.close()
+                    return
         for raw in _raw_lines(path):
-            # O(1) 零拷贝检查行尾闭合大括号；截断残行交给 json.loads 记 bad
             if raw.endswith((b"}\n", b"}\r\n", b"}")):
-                hb = raw[:512]
-                if b'"response_item"' in hb:
-                    p = hb.find(b'"payload"')
-                    if p > 0:
-                        tm = _FAST_TYPE_RX.search(hb, 0, p)
-                        if tm and tm.group(1) == b"response_item":
-                            pm = _FAST_TYPE_RX.search(hb, p)
-                            if pm:
-                                pt = pm.group(1)
-                                if pt == b"reasoning":
-                                    continue
-                                if pt in (b"function_call_output", b"custom_tool_call_output"):
-                                    nblocks += 1
-                                    continue
-                                if pt == b"message":
-                                    if len(head) >= 8:
-                                        nblocks += 1
-                                        continue
-                                    rm = _FAST_ROLE_RX.search(hb, pm.end())
-                                    if rm and rm.group(1) != b"user":
-                                        nblocks += 1
-                                        continue
-                                elif pt in (b"function_call", b"custom_tool_call"):
-                                    nm = _FAST_NAME_RX.search(hb, pm.end())
-                                    if nm:
-                                        arg_pos = hb.find(b'"arguments"', pm.end())
-                                        inp_pos = hb.find(b'"input"', pm.end())
-                                        lim = min(x for x in (arg_pos, inp_pos, len(hb)) if x >= 0)
-                                        if nm.start() < lim:
-                                            nblocks += 1
-                                            pending.append(nm.group(1).decode("utf-8"))
-                                            continue
+                if _try_skip_head(raw[:512]):
+                    continue
             try:
                 row = json.loads(raw.decode("utf-8", "replace"))
             except (ValueError, RecursionError):

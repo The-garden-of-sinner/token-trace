@@ -292,19 +292,13 @@ def brief(args):
 # file-history-snapshot（3.1%）对首页零贡献，不必付 json.loads 的代价。
 _LIGHT_TYPES = frozenset((b"function_call", b"message", b"ai-title", b"session-meta",
                             b"credit-usage", b"model-usage", b"resend-fork-notice"))
-# 行首的类型字段。落盘格式是紧凑的 `"type":"x"`，但固件 / 手写样本会带
-# 空格，所以用正则吃可选空白；只在头 400 字节里搜，不碰整行。
+# 行首的类型字段。真实 WorkBuddy 行首是 {"id":"...","parentId":"...","timestamp":...,"type":"...","providerData":{...}}
+# （type 在 ~120 B 处），固件 / 手写样本可能把 type 放行首且带空格，因此统一用正则在头 400 B 定位。
 _TYPE_RX = re.compile(rb'"type"\s*:\s*"([a-z_-]+)"')
 _RAW_DECODER = json.JSONDecoder()
-_SKIP_PREFIXES = (
-    b'{"type":"function_call_result"',
-    b'{"type":"reasoning"',
-    b'{"type":"file-history-snapshot"',
-    b'{"type": "function_call_result"',
-    b'{"type": "reasoning"',
-    b'{"type": "file-history-snapshot"',
-)
 _LINE_END_BRACE = (b"}\n", b"}\r\n", b"}")
+_HEAVY_RX = re.compile(rb',\s*"(?:arguments|content|rawContent|output|snapshot)"\s*:')
+_LEAN_SKIP_TYPES = frozenset((b"reasoning", b"file-history-snapshot"))
 
 
 def _scan_acc(sc, d):
@@ -383,127 +377,177 @@ def _scan_finish(sc, skipped_count):
     return sc
 
 
-def _fast_light_row(raw, is_call):
-    """大行（>1 KB）的轻量字段提取：跳过庞大的 arguments / content，只解首尾元数据。
+def _buf_ends_brace(buf, pos, end):
+    """O(1) 零拷贝检查 buf[pos:end] 去掉尾部空白/换行后是否以 `}` 结尾。"""
+    e = end
+    while e > pos and buf[e - 1] in (10, 13, 32, 9):
+        e -= 1
+    return e > pos and buf[e - 1] == 125
 
-    数学保证：JSON 字符串内部双引号必须转义为 `\"`，因此未转义的 `,"providerData":`
-    绝不可能出现在字符串值内部；再用 raw_decode 解析 providerData 后验证剩余尾巴
-    仅剩闭合 `}`，即可 100% 确定它是顶层字段。任何非常规形态一律返回 None，
-    由调用方回退到完整 json.loads(raw)，保证与全量扫描零漂移。
+
+def _fast_cut_head(buf, pos, end, typ, type_end):
+    """单次 C json.loads 截断解析大行前部元数据，跳过 arguments/content/snapshot 正文。
+
+    真实 WorkBuddy 行布局为 {"id":...,"parentId":...,"timestamp":...,"type":...,
+    "providerData":{...},"name"|"role":...,"arguments"|"content":<几十KB>}：
+    在 type_end..pos+4096 找大字段分隔符，拼 `}` 调一次 json.loads。
+    若截断点误落入嵌套对象/字符串内部，json.loads 必定因括号未闭合失败，自动尝试
+    下一个命中（最多 2 次）或返回 None 回退完整 json.loads —— 数学上不可能误解。
     """
-    lim = 512 if is_call else 256
-    if is_call:
-        k = raw.find(b',"arguments":', 0, lim)
-        if k <= 0:
-            k = raw.find(b', "arguments":', 0, lim)
-    else:
-        k = raw.find(b',"content":', 0, lim)
-        if k <= 0:
-            k = raw.find(b', "content":', 0, lim)
-    if k <= 0:
+    if not _buf_ends_brace(buf, pos, end):
         return None
-    p = raw.rfind(b',"providerData":')
-    plen = 16
-    if p <= k:
-        p = raw.rfind(b', "providerData":')
-        plen = 17
-    if p > k:
+    lim4k = pos + 4096 if end - pos > 4096 else end
+    typ_s = typ.decode("ascii")
+    dec = _RAW_DECODER.raw_decode
+    d = None
+    tries = 0
+    for hm in _HEAVY_RX.finditer(buf, type_end, lim4k):
+        tries += 1
         try:
-            d = json.loads(raw[:k] + b"}")
-            tail = raw[p + plen:].decode("utf-8").lstrip()
-            pu, end = _RAW_DECODER.raw_decode(tail)
+            cand, _ = dec((buf[pos:hm.start()] + b"}").decode("utf-8"))
         except Exception:
+            if tries >= 2:
+                break
+            continue
+        if isinstance(cand, dict) and cand.get("type") == typ_s:
+            d = cand
+            break
+        if tries >= 2:
+            break
+    if d is None:
+        return None
+    if "providerData" not in d and buf.find(b'"providerData"', pos, end) >= 0:
+        return None
+    if "timestamp" not in d and buf.find(b'"timestamp"', pos, end) >= 0:
+        return None
+    if typ == b"function_call":
+        if "name" not in d and buf.find(b'"Agent"', pos, end) >= 0:
             return None
-        if tail[end:].strip() != "}" or not isinstance(d, dict):
-            return None
-        if is_call and isinstance(pu, dict):
+        pu = d.get("providerData")
+        if isinstance(pu, dict):
             ru = pu.get("rawUsage")
             if (isinstance(ru, dict) and ru.get("prompt_tokens")
                     and ru.get("prompt_cache_hit_tokens") is None
-                    and b'"cache_read_input_tokens"' in raw):
+                    and buf.find(b'"cache_read_input_tokens"', pos, end) >= 0):
                 return None
-        d["providerData"] = pu
-        return d
-    if not is_call and b'"providerData"' not in raw and raw.endswith(_LINE_END_BRACE):
-        try:
-            d = json.loads(raw[:k] + b"}")
-        except Exception:
+    elif typ == b"message":
+        if "role" not in d and (buf.find(b'"role":"user"', pos, end) >= 0
+                                or buf.find(b'"role": "user"', pos, end) >= 0):
             return None
-        if isinstance(d, dict):
-            return d
-    return None
+    return d
 
 
 def scan_light(path):
-    """首页够用的轻量索引摘要：只解「对首页有贡献」的行类型与元数据段。
+    """首页够用的轻量索引摘要：零拷贝 mmap + 前部元数据快解。
 
-    跳过 function_call_result / reasoning / file-history-snapshot；对超长
-    function_call（含大段 arguments）与 message（含大段 content）只解码
-    行首与尾部 providerData（不碰正文），非常规行自动回退 json.loads。
+    用 _TYPE_RX 在头 400 B 定位行类型（适配真实 WorkBuddy 与任意字段顺序）：
+    - function_call_result / reasoning / file-history-snapshot 等在 mmap 上零拷贝跳过
+      （不把 ~69% 字节拷贝到 Python 堆）；
+    - 超长 function_call / message（>1 KB）走 _fast_cut_head 跳过 arguments / content
+      正文，非常规行自动回退 json.loads，保证与全量扫描 0 差异。
     """
+    import mmap as _mmap
     sc = _scan_new(path)
     bad = 0
+    _rx = _TYPE_RX
+    _lt = _LIGHT_TYPES
+    _acc = _scan_acc
     with open(path, "rb") as fh:
+        size = os.fstat(fh.fileno()).st_size
+        if not size:
+            return _scan_finish(sc, 0)
+        try:
+            mm = _mmap.mmap(fh.fileno(), 0, access=_mmap.ACCESS_READ)
+        except (OSError, ValueError):
+            mm = None
+        if mm is not None:
+            try:
+                pos = 0
+                while pos < size:
+                    nl = mm.find(b"\n", pos)
+                    end = nl if nl >= 0 else size
+                    if end == pos or (mm[pos] in (13, 32, 9) and not mm[pos:end].strip()):
+                        pos = end + 1
+                        continue
+                    lim400 = pos + 400 if end - pos > 400 else end
+                    m = _rx.search(mm, pos, lim400)
+                    if m is not None:
+                        typ = m.group(1)
+                        if typ not in _lt:
+                            if sc["first_ts"] and _buf_ends_brace(mm, pos, end):
+                                pos = end + 1
+                                continue
+                        elif end - pos > 1024 and typ in (b"function_call", b"message"):
+                            d = _fast_cut_head(mm, pos, end, typ, m.end())
+                            if d is not None:
+                                _acc(sc, d)
+                                pos = end + 1
+                                continue
+                    try:
+                        d = json.loads(mm[pos:end])
+                    except Exception:
+                        bad += 1
+                        pos = end + 1
+                        continue
+                    if isinstance(d, dict):
+                        _acc(sc, d)
+                    else:
+                        bad += 1
+                    pos = end + 1
+            finally:
+                mm.close()
+            return _scan_finish(sc, bad)
         for raw in fh:
             if not raw or raw.isspace():
                 continue
-            # 首条 timestamp 尚未拿到前不跳过任何行，避免首行是 snapshot/reasoning 时漂移
-            if sc["first_ts"]:
-                if raw.startswith(_SKIP_PREFIXES) and raw.endswith(_LINE_END_BRACE):
-                    if (sc["is_sub"] and sc["root"]) or b'"providerData"' not in raw:
+            m = _rx.search(raw, 0, 400)
+            if m is not None:
+                typ = m.group(1)
+                if typ not in _lt:
+                    if sc["first_ts"] and raw.endswith(_LINE_END_BRACE):
                         continue
-                    if ((sc["is_sub"] or b'"isSubAgent":true' not in raw)
-                            and (sc["root"] or b'"rootRequestId"' not in raw)):
+                elif len(raw) > 1024 and typ in (b"function_call", b"message"):
+                    d = _fast_cut_head(raw, 0, len(raw), typ, m.end())
+                    if d is not None:
+                        _acc(sc, d)
                         continue
-                elif len(raw) > 1024:
-                    if raw.startswith((b'{"type":"function_call",', b'{"type": "function_call",')):
-                        d = _fast_light_row(raw, True)
-                        if d is not None:
-                            _scan_acc(sc, d)
-                            continue
-                    elif raw.startswith((b'{"type":"message",', b'{"type": "message",')):
-                        d = _fast_light_row(raw, False)
-                        if d is not None:
-                            _scan_acc(sc, d)
-                            continue
-                m = _TYPE_RX.search(raw, 0, 400)
-                if m is not None and m.group(1) not in _LIGHT_TYPES:
-                    if raw.endswith(_LINE_END_BRACE):
-                        if (sc["is_sub"] and sc["root"]) or b'"providerData"' not in raw:
-                            continue
-                        if ((sc["is_sub"] or b'"isSubAgent":true' not in raw)
-                                and (sc["root"] or b'"rootRequestId"' not in raw)):
-                            continue
             try:
                 d = json.loads(raw)
             except Exception:
                 bad += 1
                 continue
             if isinstance(d, dict):
-                _scan_acc(sc, d)
+                _acc(sc, d)
             else:
                 bad += 1
     return _scan_finish(sc, bad)
 
 
 def _rows_lean(path, stats=None):
-    """lean 模式的行迭代器：跳过无 providerData 的 reasoning / file-history-snapshot。
+    """lean 模式的行迭代器：跳过或轻量提取 reasoning / file-history-snapshot。
 
-    lean=True 时 build() 不收集 reasoning 输出也不消费 file-history-snapshot；
-    在首行之后且不含 providerData 且行尾合法闭合 `}` 的这类行直接跳过，
-    免去 ~14% 字节的 UTF-8 解码与 json.loads（口径逐字段一致）。
+    lean=True 时 build() 不收集 reasoning 正文也不消费 file-history-snapshot，
+    仅 _scan_acc 可能读它们的 timestamp / providerData：
+    - 无 providerData（且非首行）直接整行跳过；
+    - 有 providerData 且 >1 KB 时走 _fast_cut_head 只解前部元数据，跳过大正文。
+    免去 ~14% 字节的 UTF-8 解码与 json.loads，且与完整扫描逐字段 0 差异。
     """
-    _lean_skip = (
-        b'{"type":"reasoning"', b'{"type":"file-history-snapshot"',
-        b'{"type": "reasoning"', b'{"type": "file-history-snapshot"',
-    )
     with open(path, "rb") as fh:
         for ln, raw in enumerate(fh, 1):
             if not raw or raw.isspace():
                 continue
-            if (ln > 1 and raw.startswith(_lean_skip) and raw.endswith(_LINE_END_BRACE)
-                    and b'"providerData"' not in raw):
-                continue
+            if ln > 1 and raw.endswith(_LINE_END_BRACE):
+                m = _TYPE_RX.search(raw, 0, 400)
+                if m is not None:
+                    typ = m.group(1)
+                    if typ in _LEAN_SKIP_TYPES:
+                        if b'"providerData"' not in raw:
+                            continue
+                        if len(raw) > 1024:
+                            d = _fast_cut_head(raw, 0, len(raw), typ, m.end())
+                            if d is not None:
+                                yield ln, d
+                                continue
             try:
                 row = json.loads(raw.decode("utf-8", "replace"))
             except (ValueError, UnicodeError):
@@ -556,7 +600,11 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
                 b["t"] = ""
                 # 命令摘要留前 120 字：/rank 的块行要回显 $ 命令，全删就没得显示，
                 # 全留则 9.5 万块的索引常驻又要多十几 MB。120 字足够辨认。
+                # 截断前先按完整命令算好 shell 程序名 p，避免管道尾部程序丢失。
                 if b.get("c"):
+                    if (not b.get("p") and b["k"] == "tool_result"
+                            and any(x in b["l"] for x in SHELL_TOOLS)):
+                        b["p"] = prog_of(b["c"])
                     b["c"] = b["c"][:120]
         return ctx, calls, meta, turns
 
@@ -955,14 +1003,6 @@ def _line_blocks(mm, start, end):
     被这种自我指涉的语料击穿。好在 user 行只占 5.9% 字节，其余行只看行首。
     """
     head = mm[start:min(end, start + 512)]
-    if head.startswith(b'{"type":"function_call_result"'):
-        return 1
-    if head.startswith((b'{"type":"reasoning"', b'{"type":"file-history-snapshot"')):
-        return 0
-    if head.startswith(b'{"type":"message","role":"assistant"'):
-        return 1
-    if head.startswith(b'{"type":"function_call",'):
-        return _args_blocks(mm[start:end])
     m = _TY_RX.search(head)
     if not m:
         return None                    # 行首没有 type：可能不是常规记录，交给解码
@@ -1560,6 +1600,44 @@ def _scan_ext_file(job):
 _EXT_SOURCES = ("codex", "zcode", "dsh", "antigravity")
 
 
+def _cpu_workers():
+    """跨平台可用 CPU 核数（Linux 读亲和性集合，Windows / macOS 用 cpu_count）。"""
+    if hasattr(os, "sched_getaffinity"):
+        try:
+            n = len(os.sched_getaffinity(0))
+            if n > 0:
+                return n
+        except OSError:
+            pass
+    return os.cpu_count() or 1
+
+
+def _can_spawn_pool():
+    """当前运行环境是否可安全启用 spawn 进程池（兼容 Linux / macOS / Windows 及单文件 bat）。"""
+    if os.environ.get("TRACE_NO_PARALLEL"):
+        return False
+    # 兼容老版 TokenTrace.bat：旧版 launcher.py 装了 _MemFinder 但缺少 __main__ 保护，
+    # 若直接 spawn 会递归拉起服务；新版 launcher.py 会设 sys._tt_bundle_mp_safe = True。
+    if any(type(f).__name__ == "_MemFinder" for f in sys.meta_path):
+        if not getattr(sys, "_tt_bundle_mp_safe", False):
+            return False
+    main_mod = sys.modules.get("__main__")
+    main_file = getattr(main_mod, "__file__", None)
+    if main_file and not os.path.isfile(main_file):
+        return False
+    return True
+
+
+def _scan_ext_chunk(jobs):
+    """子进程：批量解析多个小外部源文件，减少 Windows 管道 IPC 往返。"""
+    return [_scan_ext_file(job) for job in jobs]
+
+
+def _scan_light_chunk(paths):
+    """子进程：批量轻量扫描多个小本地文件，减少 IPC 往返。"""
+    return [_scan_light_file(p) for p in paths]
+
+
 def _ext_digest_worker(s):
     """子进程：给一个外部源会话算 /stats 摘要 + /rank 行，返回 (sid, digest, rows)。
 
@@ -1571,7 +1649,7 @@ def _ext_digest_worker(s):
     sid = s.get("id") or ""
     try:
         ctx, calls, meta, turns = build(
-            s.get("path") or "", full=True, file_hint=s.get("file"))
+            s.get("path") or "", full=True, lean=True, file_hint=s.get("file"))
         uses = _block_uses(calls, len(ctx))
         rows = None if os.environ.get("TRACE_NO_ROWS") else session_rows(ctx, calls, uses=uses)
         return (sid,
@@ -1676,50 +1754,108 @@ def _scan_sources(changed, force, light=False):
     external = ext_cached
     local = None
     codex_files = []
+    codex_sizes = {}
     if need_ext and bridge is not None:
         try:
             codex_files = bridge.files_of("codex") or []
         except Exception:
             codex_files = []
-    big = sum(size for _, (_, size) in changed) >= 32 * 1024 * 1024
-    # 只在确实有足够并行任务时才启进程池，避免空库/小库白花 0.4s spawn 8 个解释器
-    use_pool = ((len(paths) >= 4 and big)
-                or (need_ext and (len(codex_files) >= 2 or (ext_sig and len(ext_sig) >= 4))))
-    if sys.platform.startswith("linux") and use_pool:
+        for cf in codex_files:
+            try:
+                codex_sizes[cf] = os.path.getsize(cf)
+            except OSError:
+                codex_sizes[cf] = 0
+    total_local_bytes = sum(size for _, (_, size) in changed)
+    total_codex_bytes = sum(codex_sizes.values())
+    total_bytes = total_local_bytes + total_codex_bytes
+    # 轻量路径单核已达 ~200 MB/s，小库启进程池反而多出 spawn 开销；
+    # 仅在总语料足够大时启用并行（Windows 上 spawn 较重，阈值稍高一档）。
+    min_mb = (96 if os.name == "nt" else 64) if light else (32 if os.name == "nt" else 24)
+    big_enough = total_bytes >= min_mb * 1024 * 1024
+    has_multi_tasks = (len(paths) + len(codex_files) + (3 if need_ext and ext_sig else 0)) >= 4
+    use_pool = (big_enough and has_multi_tasks) or (
+        not light and need_ext and ext_sig and len(ext_sig) >= 4
+        and (total_codex_bytes >= 16 * 1024 * 1024 or total_local_bytes >= 16 * 1024 * 1024))
+    if _can_spawn_pool() and use_pool:
         try:
             import multiprocessing
             from concurrent.futures import ProcessPoolExecutor
             est_tasks = len(paths) + (len(codex_files) + 3 if need_ext else 0)
-            workers = min(len(os.sched_getaffinity(0)), max(2, est_tasks))
+            cpu = _cpu_workers()
+            # Windows 上 spawn 单个进程约 150~250ms，16~24 核桌面机封顶 8 worker；
+            # 同时按数据量缩放 worker 数，避免中等语料白启 8 个进程。
+            cap = 8 if os.name == "nt" else cpu
+            by_size = max(2, int(total_bytes // (16 * 1024 * 1024)))
+            workers = min(cap, cpu, max(2, est_tasks), by_size)
             if workers > 1 and not multiprocessing.current_process().daemon:
                 with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) as pool:
                     f_exts = ([pool.submit(_scan_one_source, n) for n in _EXT_SOURCES if n != "codex"]
                               if need_ext else [])
-                    f_codex = ([pool.submit(_scan_ext_file, ("codex", p)) for p in codex_files]
-                               if need_ext and codex_files else [])
+                    # LPT 调度：大文件排最前单独派发，避免尾部慢任务；<512 KB 小文件按 8 个打包减少 IPC 往返
+                    f_codex_single, f_codex_batch = [], []
+                    if need_ext and codex_files:
+                        cx_order = sorted(codex_files, key=lambda p: -codex_sizes.get(p, 0))
+                        cx_big = [p for p in cx_order if codex_sizes.get(p, 0) >= 512 * 1024]
+                        cx_small = [p for p in cx_order if codex_sizes.get(p, 0) < 512 * 1024]
+                        f_codex_single = [pool.submit(_scan_ext_file, ("codex", p)) for p in cx_big]
+                        for i in range(0, len(cx_small), 8):
+                            chunk = [("codex", p) for p in cx_small[i:i + 8]]
+                            f_codex_batch.append(pool.submit(_scan_ext_chunk, chunk))
                     order = sorted(paths, key=lambda p: -sigs[p][1])
+                    wb_big = [p for p in order if sigs[p][1] >= 512 * 1024]
+                    wb_small = [p for p in order if sigs[p][1] < 512 * 1024]
                     if light:
-                        futs = [pool.submit(_scan_light_file, p) for p in order]
+                        futs_single = [pool.submit(_scan_light_file, p) for p in wb_big]
+                        futs_batch = [pool.submit(_scan_light_chunk, wb_small[i:i + 8])
+                                      for i in range(0, len(wb_small), 8)]
                     else:
-                        futs = [pool.submit(_scan_existing, p) for p in order]
+                        futs_single = [(p, pool.submit(_scan_existing, p)) for p in wb_big]
+                        futs_batch = [pool.submit(_scan_chunk, wb_small[i:i + 8])
+                                      for i in range(0, len(wb_small), 8)]
                     dig_futs = []
                     if need_ext:
                         external = []
-                        if f_codex and bridge is not None:
-                            items = [it for it in (f.result() for f in f_codex) if it[1]]
+                        if (f_codex_single or f_codex_batch) and bridge is not None:
+                            items = []
+                            for f in f_codex_single:
+                                it = f.result()
+                                if it[1]:
+                                    items.append(it)
+                            for f in f_codex_batch:
+                                for it in f.result():
+                                    if it[1]:
+                                        items.append(it)
                             part = bridge.merge_files("codex", items)
                             external.extend(part)
                             if not light:
-                                dig_futs.extend(pool.submit(_ext_digest_worker, s) for s in part)
+                                # 大会话先派发摘要任务，消除长尾等待
+                                part_order = sorted(
+                                    part,
+                                    key=lambda s: -(codex_sizes.get(s.get("file"), 0) or s.get("calls") or 0))
+                                dig_futs.extend(pool.submit(_ext_digest_worker, s) for s in part_order)
                         for f in f_exts:
                             part = f.result()
                             external.extend(part)
                             if not light:
-                                dig_futs.extend(pool.submit(_ext_digest_worker, s) for s in part)
+                                part_order = sorted(part, key=lambda s: -(s.get("calls") or 0))
+                                dig_futs.extend(pool.submit(_ext_digest_worker, s) for s in part_order)
                     if light:
-                        local = [s for s in (f.result()[1] for f in futs) if s]
+                        local = []
+                        for f in futs_single:
+                            s = f.result()[1]
+                            if s:
+                                local.append(s)
+                        for f in futs_batch:
+                            for _p, s in f.result():
+                                if s:
+                                    local.append(s)
                     else:
-                        by_path = {p: f.result() for p, f in zip(order, futs)}
+                        by_path = {}
+                        for p, f in futs_single:
+                            by_path[p] = f.result()
+                        for f in futs_batch:
+                            for p, s in f.result():
+                                by_path[p] = s
                         save([(p, by_path.get(p)) for p in paths], sigs)
                     if dig_futs:
                         got = {}

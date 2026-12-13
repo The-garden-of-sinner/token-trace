@@ -10,7 +10,7 @@
 
 ![Python](https://img.shields.io/badge/python-3.8%2B-blue) ![Harness](https://img.shields.io/badge/harness-5%20platforms-6f42c1) ![Frontend](https://img.shields.io/badge/frontend-0%20script-brightgreen) ![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![License](https://img.shields.io/badge/license-MIT-green)
 
-当前版本 **v2.1.6**（未发布；最新 Release 仍是 v2.1.5）。
+当前版本 **v2.1.6**。
 
 ## 1 概览
 

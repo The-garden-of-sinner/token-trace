@@ -103,14 +103,9 @@ if errorlevel 1 exit /b 1
 
 if defined TRACE_TOKEN (set "TOKEN_ARG=--token %TRACE_TOKEN%") else (set "TOKEN_ARG=")
 start "Token Trace" /MIN %PYEXE% %PYARGS% "%APPDIR%\launcher.py" --port %PORT% %TOKEN_ARG%
-set /a TRIES=0
-:wait
-%PYEXE% %PYARGS% -c "import urllib.request,os,sys;tk=os.environ.get('TRACE_TOKEN','');req=urllib.request.Request('http://127.0.0.1:%PORT%/health');tk and req.add_header('Authorization','Bearer '+tk);sys.exit(0 if urllib.request.urlopen(req,timeout=1).read().strip()==b'ok' else 1)" >nul 2>&1
-if not errorlevel 1 goto open
-set /a TRIES+=1
-if %TRIES% GEQ 20 goto failwait
-ping -n 2 127.0.0.1 >nul
-goto wait
+%PYEXE% %PYARGS% "%APPDIR%\launcher.py" --wait-ready %PORT% >nul 2>&1
+if errorlevel 1 goto failwait
+goto open
 
 :failwait
 echo Service did not become ready on port %PORT%. Try "status" or check the minimized window.
@@ -197,9 +192,26 @@ _S = \"\"\"
 """
 
 LOADER_TAIL = """\"\"\"
+sys.dont_write_bytecode = True
+if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--wait-ready":
+    import time, urllib.request
+    _u = "http://127.0.0.1:%s/health" % sys.argv[2]
+    _tk = os.environ.get("TRACE_TOKEN", "")
+    _d = time.time() + 15.0
+    while time.time() < _d:
+        try:
+            _r = urllib.request.Request(_u)
+            if _tk:
+                _r.add_header("Authorization", "Bearer " + _tk)
+            if urllib.request.urlopen(_r, timeout=1).read().strip() == b"ok":
+                raise SystemExit(0)
+        except Exception:
+            pass
+        time.sleep(0.05)
+    raise SystemExit(1)
 _D = os.path.dirname(os.path.abspath(__file__))
 _M = json.loads(zlib.decompress(base64.b64decode(_S)).decode("utf-8"))
-if len(sys.argv) > 1 and sys.argv[1] == "--write-icon":
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--write-icon":
     with open(os.path.join(_D, "TokenTrace.ico"), "wb") as _f:
         _f.write(base64.b64decode(_M["icon.ico"]))
     raise SystemExit(0)
@@ -228,9 +240,10 @@ class _MemFinder(importlib.abc.MetaPathFinder):
         return None
 
 sys.meta_path.insert(0, _MemFinder())
-_D2 = {"__name__": "__main__", "__file__": os.path.join(_D, "trace_server.py"),
-       "__builtins__": __builtins__, "__package__": None, "__doc__": None}
-exec(compile(_PY["trace_server.py"], _D2["__file__"], "exec"), _D2)
+sys._tt_bundle_mp_safe = True
+if __name__ == "__main__":
+    import trace_server
+    trace_server.main()
 """
 
 
