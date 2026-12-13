@@ -79,6 +79,7 @@ token（按 `providerData.model` 分组，展示名取全库得票最多的写�
 | 统一检索 | `search_box()` 用 `radio + label` 分段开关（无 `id`、无脚本、同页可复用），固定 form action，`v_search()` 按 `mode` 分流到 `v_find()` | 零 JS、零新增路由；分页仍直连 `/find` |
 | 按需 CSS（续） | `CSS_FOLD` / `CSS_NAV` / `CSS_INDEX` 分别按 `hitfold` / `navgrid` / `ovgrid` 注入 | 只有用到的页面才带对应图表样式 |
 | 降级 | 渐变色标不被老浏览器识别时回落纯色轨道（柱高与链接不变）；`prefers-reduced-motion` 关动效；数据不足显示统一空态 | 信息不丢，静态预览仍可读 |
+| 详情页流式 | 详情页是唯一会现解析的页面：`page()` 在页眉与正文之间留 `<!--ttbody-->`，Handler 用 HTTP/1.1 chunked 先发 head + 页眉 + 骨架并 flush，解析完再补正文；骨架 `opacity:0` + `animation-delay:140ms`，60 ms 内的会话看不到它 | 46 MB 会话首字节 8.7 s → 2~25 ms；2 MB 以下与缓存命中仍走整页；解析加进程级串行闸门，避免多页并发各自慢 3.7 倍 |
 
 静态模式（`gen_trace.py`）保留自己那套内联样式，继续作为浅色离线兜底，
 与完整模式的视觉增强互不影响。

@@ -612,6 +612,16 @@ class Store(object):
             # 刚把隐私会话的全文抖掉，顺手把空闲堆还回去。
             trim_heap()
 
+    def is_cached(self, sid):
+        """只查内存里有没有现成的派生对象，绝不触发解析。
+
+        流式响应靠它决定「先发骨架」还是「直接给整页」：命中缓存的会话本来就是
+        毫秒级，套一层分块只会白多一次 flush。这里不复核文件指纹——真过期了
+        get() 自己会重解析，最坏结果是多发一次骨架。
+        """
+        with self.lock:
+            return sid in self._cache
+
     def put_derived(self, sid, d):
         """把子进程派生好的会话放进缓存（预热用，主线程只剩这一步）。
 
@@ -3282,6 +3292,52 @@ def _squeeze_css(css):
     return res
 
 
+# 流式响应的分段标记：page() 在页眉与正文之间留一个注释，Handler 才能把
+# 「先画页眉 + 骨架，再补正文」拆成两段发。放在模板里而不是在 Handler 里找
+# 字符串，是为了以后调模板时拆分点不会悄悄漂走。
+PAGE_SPLIT = "<!--ttbody-->"
+
+# 骨架样式：只在真的要等的时候出现。
+# ① opacity 从 0 起、延迟 140ms 才淡入 —— 20~100ms 的会话根本看不到它，
+#    不会出现「闪一下白屏」；
+# ② 唯一动的东西是进度条的 transform:scaleX()，走合成层，不触发布局与重绘
+#    （不用 width / background-position，也不给 will-change，避免常驻显存）；
+# ③ contain:strict 把骨架与正文的重排范围隔开，正文流式到达不带动骨架；
+# ④ 撤场用 0.14s 的 opacity→0 + visibility:hidden，动画结束即释放合成层，
+#    比 display:none 少一次硬切。
+BOOT_CSS = (
+    "#ttboot{position:fixed;inset:0;z-index:99;display:grid;place-items:center;"
+    "background:var(--bg);contain:strict;opacity:0;"
+    "animation:ttboot-in .18s var(--ease) .14s both}"
+    "#ttboot .bx{display:flex;flex-direction:column;gap:14px;align-items:center;"
+    "width:min(72vw,340px)}"
+    "#ttboot .bar{position:relative;width:100%;height:2px;border-radius:2px;"
+    "background:var(--track);overflow:hidden}"
+    "#ttboot .bar i{position:absolute;inset:0;background:var(--accent);"
+    "transform-origin:0 50%;animation:ttboot-run 1.1s var(--ease-in) infinite}"
+    "#ttboot .tx{font-size:12px;line-height:1.6;color:var(--muted);text-align:center}"
+    "#ttboot .k{font-family:ui-monospace,monospace;color:var(--fg)}"
+    "@keyframes ttboot-in{from{opacity:0}to{opacity:1}}"
+    "@keyframes ttboot-run{0%{transform:scaleX(.04)}60%{transform:scaleX(.7)}"
+    "100%{transform:scaleX(1);opacity:.3}}"
+    "@keyframes ttboot-out{to{opacity:0;visibility:hidden}}"
+    "@media(prefers-reduced-motion:reduce){#ttboot{animation:ttboot-in .12s both}"
+    "#ttboot .bar i{animation:none;transform:scaleX(.45)}}")
+
+# 撤场样式跟在正文末尾：正文已经解析并排好版，这一帧才撤骨架，看不见空白。
+BOOT_OFF = ('<style>#ttboot{animation:ttboot-out .14s var(--ease) forwards;'
+            'pointer-events:none}#ttboot .bar i{animation:none}</style>')
+
+
+def boot_html(hint):
+    """等待期盖在正文位置上的骨架：一条不确定进度条 + 一行说明。
+
+    aria-live=polite 让读屏在骨架出现时播报一次，不再是「没有反应的页面」。
+    """
+    return ('<div id="ttboot" role="status" aria-live="polite"><div class="bx">'
+            '<div class="bar"><i></i></div><div class="tx">%s</div></div></div>' % hint)
+
+
 def page(title, crumbs, body, sub="", extra_head="", need=(), topbar="", with_motion=True):
     """need 显式声明本页需要的图表样式片段（"viz"/"hm"/"map"/"chart"/
     "fold"/"nav"/"index"），与 body 探测取并集。
@@ -3321,7 +3377,8 @@ def page(title, crumbs, body, sub="", extra_head="", need=(), topbar="", with_mo
     hd = ('<div class="hdrow">%s%s</div>' % (h1, topbar) +
           ('<div class="sub sub-wide">%s</div>' % esc(sub) if sub else ''))
     doc = (head + '<header><div class="wrap">' + top + hd +
-           '</div></header><div class="wrap">' + update_banner() + extra_head + body +
+           '</div></header>' + PAGE_SPLIT + '<div class="wrap">' +
+           update_banner() + extra_head + body +
            '<footer><span>本页 HTML @@KB@@ KB</span>' +
            '<span>只读本地数据 · 服务端渲染</span>' +
            back_link(crumbs, footer=True) +
@@ -3342,6 +3399,100 @@ def page(title, crumbs, body, sub="", extra_head="", need=(), topbar="", with_mo
             break
         kb = nxt
     return out
+
+
+# 流式第一段要带全量图形样式：正文还没算出来，page() 的样式探测无从下手。
+# 多出的几 KB CSS 相对详情页正文（几十到几百 KB）可忽略，而第二段不再带 CSS，
+# 整页总字节只比原来多这一小截。
+_STREAM_NEED = ("viz", "hm", "map", "chart", "fold", "nav")
+
+
+def page_head_block(title, crumbs, hint, sub="", topbar=""):
+    """流式页面第一段：文档头 + 页眉 + 骨架，正文留到解析完再补。
+
+    骨架样式并进 <head> 而不是放在 body 里：body 内 <style> 浏览器都认，但不是
+    规范位置，放进 head 不会给以后接校验工具留坑。
+    """
+    doc = page(title, crumbs, "", sub=sub, topbar=topbar, need=_STREAM_NEED)
+    head = doc.split(PAGE_SPLIT, 1)[0]
+    return head.replace("</style>", BOOT_CSS + "</style>", 1) + boot_html(hint)
+
+
+def page_tail(doc):
+    """流式页面第二段：正文起到底，末尾附骨架撤场样式。
+
+    doc 不是本模板生成的（异常分支手拼）时原样返回，避免 split 把内容吃掉。
+    """
+    if PAGE_SPLIT not in doc:
+        return BOOT_OFF + doc
+    rest = doc.split(PAGE_SPLIT, 1)[1]
+    if "</html>" in rest:
+        return rest.replace("</html>", BOOT_OFF + "</html>", 1)
+    return rest + BOOT_OFF
+
+
+def stream_head(sid, path=""):
+    """判断这次要不要先发骨架；不需要时返回 None 走原来的整页响应。
+
+    阈值按源文件体积估解析耗时（本机实测约 32 ms/MB：4 MB→233 ms、16 MB→792 ms）。
+    2 MB 以下直接同步返回：几十毫秒的事，多一次分块反而多一层可能出错的环节。
+    缓存命中的会话也不再流式，直接给整页。
+    """
+    s = STORE.by_id(sid)
+    if not s:
+        return None
+    size = s.get("source_bytes") or 0
+    src = s.get("path") or ""
+    if not size and src and "://" not in src:
+        try:
+            size = os.path.getsize(src)
+        except OSError:
+            size = 0
+    if size < 2 * 1024 * 1024 or STORE.is_cached(sid):
+        if os.environ.get("TRACE_VERBOSE"):
+            sys.stderr.write("  stream? %s %.1fMB cached=%s -> off\n"
+                             % (sid[:8], size / 1048576.0, STORE.is_cached(sid)))
+        return None
+    if os.environ.get("TRACE_VERBOSE"):
+        sys.stderr.write("  stream? %s %.1fMB -> on\n" % (sid[:8], size / 1048576.0))
+    title = s.get("ai") or s.get("title") or sid
+    what = "定位目标块" if "/b/" in path or "/c/" in path or "/o/" in path else "解析会话全文"
+    hint = ('正在%s <b class="k">%s</b><br>首次打开需要重建索引（%.1f MB），完成后会进缓存'
+            % (what, esc(title[:26]), size / 1048576.0))
+    return page_head_block(title, [("索引", "/"), (title[:30], "")], hint)
+
+
+def stream_tail(view, q, m):
+    """算出流式第二段：调用视图函数，把整页拆成「正文起到底」。
+
+    这里已经发出 200，视图再报 404/500 也改不了状态码，只能把错误画进页面；
+    对不存在的 sid，stream_head 阶段就返回 None 走了正常状态码路径，所以
+    真正会走到这里的只有「解析中途出错」这一类。
+    """
+    try:
+        out = view(q, m)
+        doc = out[2] if isinstance(out, tuple) else out
+    except KeyError as e:
+        doc = page("404", [("索引", "/"), ("未找到", "")],
+                   '<div class="warn">%s</div><a class="btn" href="/">回索引</a>' % esc(str(e)))
+    except Exception:
+        traceback.print_exc()
+        doc = page("500", [("索引", "/"), ("错误", "")],
+                   '<div class="warn">服务端出错，详见终端日志。</div>')
+    return page_tail(doc)
+
+
+# 详情页解析串行化：GIL 下多线程解析只是互相拖慢（本机实测 4 个大会话并发，
+# 单页 p50 从 0.97s 涨到 3.6s，总墙钟几乎不变）。串行后先点的先出结果，其余
+# 请求在各自浏览器里跑骨架，而不是四页一起慢四倍。预热线程不走这道闸，
+# 所以不会与等待中的请求互等成环。
+DETAIL_GATE = threading.Semaphore(1)
+
+
+def gated_tail(view, q, m):
+    """流式第二段入口：占住解析闸门后再算正文。"""
+    with DETAIL_GATE:
+        return stream_tail(view, q, m)
 
 
 def clamp_p(q, total, size):
@@ -6911,6 +7062,46 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def _chunk(self, part):
+        """写一个 HTTP/1.1 chunk 并立即 flush；空段会写成终止符，所以跳过。"""
+        if not part:
+            return
+        if isinstance(part, str):
+            part = part.encode("utf-8")
+        self.wfile.write(("%x\r\n" % len(part)).encode("ascii") + part + b"\r\n")
+        self.wfile.flush()
+
+    def _reply_stream(self, status, ctype, first, follow):
+        """先发头 + 页眉 + 骨架并 flush，正文算完再补第二段。
+
+        用 chunked 而不是「算完一次写」：浏览器收到首段就能开始解析、把骨架动画
+        跑起来，等待期里不是「点了链接旧页面停着、不知道在不在加载」。HTTP/1.1
+        下不必先算总长度；本地单用户场景多几个 chunk 头的开销可以忽略。
+        follow 必须惰性调用——若写成 (first, follow()) 元组会在发第一段之前就把
+        正文算完，等于没流式。
+        """
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Cache-Control", "no-store")
+            if getattr(self, "_set_cookie", False):
+                self.send_header("Set-Cookie",
+                                 "trace_token=%s; Path=/; HttpOnly; SameSite=Strict" % TOKEN)
+            self.end_headers()
+            self._chunk(first)
+            try:
+                second = follow()
+            except Exception:
+                traceback.print_exc()
+                second = ('<div class="wrap"><div class="warn">服务端出错，详见终端日志。'
+                          '</div></div>' + BOOT_OFF + '</html>')
+            self._chunk(second)
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
     def do_GET(self):
         touch_activity()
         u = urlsplit(self.path)
@@ -6943,6 +7134,7 @@ class Handler(BaseHTTPRequestHandler):
         public_view = (scoped_detail or path.startswith("/api/")
                        or path in ("/search", "/find", "/tools", "/rank", "/stats"))
         scope = PUBLIC_VIEW.set({"rules": rules, "display": {}}) if public_view else None
+        stream = None
         try:
             if path == "/update-toggle":
                 # 标题栏开关：只切进程内 auto 标志，开启时顺手查一次。
@@ -7017,6 +7209,21 @@ class Handler(BaseHTTPRequestHandler):
                         break
                 if not found:
                     raise KeyError("no route: " + path)
+                def _detail(fn, m):
+                    """详情页能流式就流式：先发页眉 + 骨架，解析完再补正文。
+
+                    返回 (整页结果, None) 或 (None, (第一段, 取第二段的函数))。
+                    隐私预览页（v_private_summary）不解析文件、也不走这里。
+                    """
+                    sid = m.group(1) if m.groups() else ""
+                    if not (sid and not getattr(self, "_head_only", False)
+                            and path.startswith("/s/")):
+                        return fn(q, m), None
+                    first = stream_head(sid, path)
+                    if first is None:
+                        return fn(q, m), None
+                    return None, (first, lambda: gated_tail(fn, q, m))
+
                 if path == "/":
                     out = v_index(q, can_manage=self._privacy_manager())
                 elif scoped_detail:
@@ -7027,14 +7234,21 @@ class Handler(BaseHTTPRequestHandler):
                         if path != "/s/" + summary["id"]:
                             out = 404, "text/html; charset=utf-8", out.encode("utf-8")
                     else:
-                        out = found[0](q, found[1])
+                        out, stream = _detail(found[0], found[1])
                 else:
-                    out = found[0](q, found[1])
-                if isinstance(out, tuple):
+                    # 会话详情是唯一会现解析的页面（首页只读索引，检索走行级），
+                    # 大会话冷态要 0.2~1.5s，先发页眉和骨架再补正文。
+                    out, stream = _detail(found[0], found[1])
+                if stream is not None:
+                    # 正文稍后由 _reply_stream 补发，这里只定状态码与类型。
+                    status, ctype, payload = 200, "text/html; charset=utf-8", b""
+                elif isinstance(out, tuple):
                     status, ctype, payload = out
                 else:
-                    status, ctype, payload = 200, "text/html; charset=utf-8", out.encode("utf-8")
+                    status, ctype, payload = (200, "text/html; charset=utf-8",
+                                              out.encode("utf-8"))
         except KeyError as e:
+            stream = None
             status = 404
             ctype = "text/html; charset=utf-8"
             payload = page("404", [("索引", "/"), ("未找到", "")],
@@ -7042,6 +7256,7 @@ class Handler(BaseHTTPRequestHandler):
                            esc(str(e))).encode("utf-8")
         except Exception:
             traceback.print_exc()
+            stream = None
             status = 500
             ctype = "text/html; charset=utf-8"
             payload = page("500", [("索引", "/"), ("错误", "")],
@@ -7053,18 +7268,25 @@ class Handler(BaseHTTPRequestHandler):
         if current is None:
             return
         if rules is not current:
+            # 隐私设置在请求过程中变了：流式已经发出页眉，改不了状态码，退回整页 409。
+            stream = None
             if path.startswith("/api/"):
                 status, ctype, payload = json_bytes({"ok": False, "error": "privacy settings changed, retry"}, 409)
             else:
                 status, ctype, payload = 409, "text/plain; charset=utf-8", "隐私设置已更新，请刷新页面。".encode("utf-8")
-        self._reply(status, ctype, payload)
+        if stream is not None:
+            self._reply_stream(status, ctype, stream[0], stream[1])
+        else:
+            self._reply(status, ctype, payload)
         if path == "/" and status == 200 and self.command == "GET":
             ready = getattr(self.server, "first_index_sent", None)
             if ready is not None:
                 ready.set()
         if os.environ.get("TRACE_VERBOSE"):
-            sys.stderr.write("  %3d %6.1f KB %5d ms  %s\n" %
-                             (status, len(payload) / 1024.0,
+            sys.stderr.write("  %3d %6s %5d ms  %s\n" %
+                             (status,
+                              "stream" if stream is not None else
+                              "%.1f KB" % (len(payload) / 1024.0),
                               (time.time() - t0) * 1000, path))
 
     def _current_privacy(self):
@@ -7344,10 +7566,12 @@ def main():
                     return
 
         threading.Thread(target=_idle_watch, daemon=True, name="idle-watch").start()
-    if not a.warm:
+    if not a.warm and not os.environ.get("TRACE_NO_WARM_BG"):
         # 后台预热全部会话：不阻塞监听，首页先走；/stats、/rank 这类全量页
         # 几秒后即热。与请求并发解析同一会话时由 Store._loading 事件去重，
         # 不会重复解析，也不会预解析隐私会话。
+        # TRACE_NO_WARM_BG=1 可完全关掉它（调流式/冷态性能时用，否则后台预热
+        # 会把 GIL 占满，单页解析能被拖慢 3~4 倍）。
         def _warm_bg():
             t0 = time.time()
             try:

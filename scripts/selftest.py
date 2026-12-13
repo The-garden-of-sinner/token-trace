@@ -2370,6 +2370,39 @@ def main():
         st_back, b_back = get("/?_upd=1")
         check(st_back == 200 and b'class="boot"' not in b_back,
               "带 _upd=1 回跳的首页直接展示检查结果")
+        print("== 详情页流式渲染 ==")
+        demo = T.page("T", [("索引", "/")], '<div class="kpi">x</div>')
+        check(demo.count(T.PAGE_SPLIT) == 1
+              and demo.index(T.PAGE_SPLIT) > demo.index("</header>"),
+              "page() 在页眉之后、正文之前留一个流式分段标记")
+        head = T.page_head_block("T", [("索引", "/")], "HINT-骨架")
+        check(head.count("<header>") == 1 and "</html>" not in head
+              and head.count("</style>") >= 1 and 'id="ttboot"' in head
+              and "HINT-骨架" in head,
+              "第一段 = head（含全量 CSS）+ 页眉 + 骨架，且不闭合文档")
+        check('<div class="kpi"' not in head,
+              "第一段不含正文（骨架盖住的确实是「还没解析」）")
+        tail = T.page_tail(demo)
+        check(tail.startswith('<div class="wrap">') and tail.count("</html>") == 1
+              and T.BOOT_OFF in tail and tail.rstrip().endswith("</html>"),
+              "第二段从正文起到底，骨架撤场样式在 </html> 之前")
+        joined = head.replace(T.boot_html("HINT-骨架"), "", 1) + tail
+        check(joined.count("<html") == 1 and joined.count("</html>") == 1
+              and joined.count("<header>") == 1 and joined.count("<footer>") == 1
+              and joined.count(T.PAGE_SPLIT) == 0,
+              "两段拼接后仍是单个完整文档（页眉页脚各一次）")
+        bar = T.BOOT_CSS[T.BOOT_CSS.index("#ttboot .bar i{"):]
+        bar = bar[:bar.index("}")]
+        check("transform" in bar and "animation" in bar
+              and "width:" not in bar and "background-position" not in bar
+              and "filter" not in bar,
+              "骨架进度条只动 transform（合成层动画），不碰 width / filter / 背景位移")
+        check(".14s" in T.BOOT_CSS and "@keyframes ttboot-out" in T.BOOT_CSS
+              and "visibility:hidden" in T.BOOT_CSS,
+              "骨架延迟 140ms 淡入（快请求看不到），撤场后 visibility:hidden 释放合成层")
+        check("prefers-reduced-motion" in T.BOOT_CSS
+              and "#ttboot .bar i{animation:none" in T.BOOT_CSS.replace("\n", ""),
+              "reduce 动效偏好下骨架不动画")
         st_stop, b_stop = get("/shutdown", method="POST")
         check(st_stop == 200 and "已停止".encode("utf-8") in b_stop,
               "页面「停止服务」POST 返回停止回执并关停进程")
