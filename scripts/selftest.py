@@ -1675,14 +1675,17 @@ def main():
                 {"id": "loc-b", "mtime": 30, "path": "/p/b.jsonl"},
                 {"id": "ext-c", "mtime": 99, "path": "codex://c"},
                 {"id": "ext-d", "mtime": 98, "path": "antigravity://d"}]
-        picked = [s["id"] for s in T.warm_pick(fake, 100, True)]
+        picked = [s["id"] for s in T.warm_pick(fake, 100, True, include_ext=False)]
         check(picked == ["loc-a", "loc-b"],
-              "预热跳过外部源会话（选 %s）" % picked)
-        tight = [s["id"] for s in T.warm_pick(fake, 9, True)]
+              "TRACE_WARM_LOCAL 省内存模式只选本地会话（选 %s）" % picked)
+        check(len(T.warm_pick(fake, 100, True)) == 4,
+              "默认预热包含外部源（旧行为）")
+        tight = [s["id"] for s in T.warm_pick(fake, 9, True, include_ext=False)]
         check(tight == ["loc-b"],
-              "自动容量下按预算收敛且优先最近改动（cap=9 只选 %s）" % tight)
-        check(len(T.warm_pick(fake, 100, True, include_ext=True)) == 4,
-              "TRACE_WARM_EXT 可退回「外部源也预热」的旧行为")
+              "省内存模式下按预算收敛且优先最近改动（cap=9 只选 %s）" % tight)
+        tight_all = [s["id"] for s in T.warm_pick(fake, 9, True)]
+        check(tight_all == ["ext-c"],
+              "含外部源时同样按 mtime 收敛（cap=9 只选 %s）" % tight_all)
         saved_off = T.TRIM_OFF
         try:
             T.TRIM_OFF = True

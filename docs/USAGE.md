@@ -118,7 +118,8 @@ curl -s "http://127.0.0.1:8765/api/s/<sid>/compact"
 | `--warm` | — | 关 | 启动时预解析会话（换更快的首次搜索）。只预解析 WorkBuddy 主源、且在缓存预算内的那些（按 `mtime` 取最近的），不会把 LRU 洗一遍 |
 | 行级检索开关 | `TRACE_NO_LINESCAN=1` | — | 关掉「只解码命中行」的路径，退回整份解析（结果不变，只影响耗时），用于对照排查 |
 | 堆裁剪开关 | `TRACE_NO_TRIM=1` | — | 关掉清空缓存后的 `malloc_trim`（仅 Linux 生效），用于对照 RSS |
-| 外部源预热 | `TRACE_WARM_EXT=1` | — | 让预热也覆盖 Codex / ZCode / DSH / Antigravity（旧行为）：常驻多约 75 MB，换统计页首刷快约 7 s |
+| 外部源预热 | `TRACE_WARM_LOCAL=1` | — | 只预热 WorkBuddy 主源，外部源按需解析：常驻 −75 MB，代价是外部会话首开 +40 ms、统计页首刷 0.6 → 7.9 s |
+| 并行预热开关 | `TRACE_NO_WARM_PARALLEL=1` | — | 关掉外部源的进程池预热（退回串行，结果一致，仅影响耗时），用于排查 |
 | 字节预筛开关 | `TRACE_NO_PREFILTER=1` | — | 关掉外部源/回退路径上的文件级字节预筛，同上 |
 | 外部源预筛开关 | `TRACE_NO_EXTSCAN=1` | — | 只关掉 Codex / DSH 的原始 jsonl 字节预筛（保留 WorkBuddy 主源的行级路径），用于对照 |
 | 不开浏览器 | `TRACE_NO_BROWSER=1` | — | 无头 / 自动化场景 |

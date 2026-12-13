@@ -32,7 +32,7 @@ token（按 `providerData.model` 分组，展示名取全库得票最多的写�
 `Store.get(sid)` 第一次访问某会话时调 `build(path, full=True)`，最大会话解析 0.69 s；
 `_derive()` 一次算好 `pref[]` 累积字数前缀和、`ctxns[]` 每次调用前的块数、
 `by_turn` 归属、冷启动断点与全量 KPI。**不建倒排索引、不落盘、不改源文件。**
-服务启动后另起后台线程预热会话（`warm_pick`：只 WorkBuddy 主源、只预算内最近的），外部源按需解析；`/stats`、`/rank` 这类全量页首访仍会遍历全部会话，只是外部源那部分重新解析（本机约 6.8 s）。
+服务启动后另起后台线程预热会话（`warm_pick` + `do_warm`：本地主进程串行、外部源交 3 个 spawn worker，派生也在 worker 里做，两边重叠），`/stats`、`/rank` 这类全量页首访不必再等冷启动。`TRACE_WARM_LOCAL=1` 可只预热主源（省 75 MB 常驻，代价是统计页首刷 7.9 s）。
 
 **计算层。**
 
@@ -65,7 +65,7 @@ token（按 `providerData.model` 分组，展示名取全库得票最多的写�
 | 按需 CSS | `page(need=...)` 显式声明 + body 里 `class="viz"` / `hm` / `map` / `chart` 探测，二者取并集；首页固定声明 `need=("index",)` | 检索 / 全文页不带图表 CSS；空库首页也不会丢 `.hero` / `.toolbar` |
 | 首页分页 | `v_index()` 先排序再按 `PAGE_SESSIONS=32` 切片，`clamp_p` + `pager` 保留 `sort` / `ws` 参数 | 单页体积与会话总数无关（400 会话仍 46.8 KB） |
 | 缓存容量 | `Store(0)` 自适应 `cap = max(32, min(会话数 + 8, 内存预算 / 1.8 MB))`，预算 = min(可用内存 − 512 MB 后的一半, 物理内存 25%)，收缩留 25% 滞回 | 避免 cap < 会话数 导致的全库重解析，同时不让低内存机器被缓存压垮 |
-| 内存归还与预热 | 清空会话缓存（显式刷新 / 缩容淘汰 / 隐私变更）后 `trim_heap()` 调 glibc `malloc_trim(0)`（仅 Linux；其它平台首行平台判断直接返回 False，不加载任何东西）；预热只覆盖 WorkBuddy 主源（`warm_pick`），外部源按需解析 | 刷新后 RSS 316 → 124 MB（trim 30~33 ms）；跳过 64 个外部源后预热 29.9 → 22.9 s、常驻 391 → 316 MB，代价是外部会话首开 +40 ms、统计页首刷 +7 s |
+| 内存归还与预热 | 清空会话缓存（显式刷新 / 缩容淘汰 / 隐私变更）后 `trim_heap()` 调 glibc `malloc_trim(0)`（仅 Linux；其它平台首行平台判断直接返回 False，不加载任何东西）；预热默认覆盖全部会话：本地在主进程串行、外部源交 3 个 spawn worker，`_derive()` 也在 worker 里做，两边重叠 | 刷新后 RSS 316 → 124 MB（trim 30~33 ms）；外部源边际从 +6.95 s 降到 +1.22 s（5.7×），总预热 29.9 → 23.8 s，同时 /stats 保持 0.6 s |
 | 行级检索 | `/find`、`/api/find`、`search?scope=blocks` 不再整份解码：`_line_scan()` 用 `mmap + bytes.find` 定位含关键词的行（有 ASCII 字母时分块 `lower`，绝不用 62 MB/s 的 `re.I`），`gen_trace.line_prefix()` 给出「行 → 块号」前缀和，`build(rows=...)` 只解这几行 | 结果与整份解析逐字段一致（`idx` / `href` / 分片 / 命中数 / 片段），`Stdout` 20.3 s → 4.1 s、`计划` 13.8 s → 1.5 s，峰值 RSS 348 → 105 MB；前缀只占 1.2 MB 且按 `(mtime_ns, size)` 增量维护 |
 | 过渡 | `@view-transition{navigation:auto}` 跨文档淡入（root 只做 opacity，整页快照不做位移）、`.kpi` 单独 `view-transition-name` 做数字区 morph、`@keyframes` 入场覆盖数字带 / 工具条 / 检索区 / 分段控件 / 入口卡 / 会话分组 / 图表卡，按 40–140 ms 错峰、`::details-content` 展开高度渐变；构成环各段按起始角度错峰生长、折线用 `clip-path` 从左往右揭开（不用 dash，`non-scaling-stroke` 下 dash 会按屏幕像素切段）、渐变色带柱 `scaleY` 拉起；交互过渡用 `--ease: cubic-bezier(.22,.68,.24,1)`，入场用 `--ease-in: cubic-bezier(.4,0,.2,1)`（整段可见，前倾曲线会把 0.5s 看成 100ms 硬切），淡出 200ms / 淡入 460ms / 入场 520ms / 展开 480ms；动画用 `backwards` 填充，结束即释放合成层 | 纯 CSS，服务端零开销；比旧版少 20+ 个同时活动的动画，兆芯集显实测首页 28 → 42 fps、p50 33.3 → 16.7 ms；`prefers-reduced-motion` 与打印一并关闭 |
 | 返回上一层 | `back_link()` 从面包屑倒数第二项**往前找第一个带链接的层级**（不带 `ref` 的块全文页中间一级无链接，会回退到会话概览），输出固定胶囊 + 页脚文字链接 | 一处推导覆盖全部视图，每页多一个 `<a>` |

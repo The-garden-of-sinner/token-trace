@@ -508,14 +508,14 @@ def is_ext_summary(s):
     return "://" in (s.get("path") or "")
 
 
-def warm_pick(sessions, cap, auto, include_ext=False):
-    """挑预热目标：默认只 WorkBuddy 主源，并在自动容量下按预算收敛。
+def warm_pick(sessions, cap, auto, include_ext=True):
+    """挑预热目标：默认全部会话，并在自动容量下按预算收敛。
 
-    外部源**不进预热**：它们解析一次要读 sqlite 或解 zst，单会话 60~200 ms，
-    却占 64 个会话 / 69 MB 常驻——等于用 17% 的内存换「打开外部会话快 0.1 秒」。
-    按需解析就够了，检索也不依赖它们是否在缓存里（行级/预筛自己读原始文件）。
-    本机实测：跳过外部源后预热 29.9 s → 22.9 s、常驻 391 MB → 316 MB，代价是
-    外部会话首开 +40 ms、统计页首刷 +7 s（`TRACE_WARM_EXT=1` 可退回旧行为）。
+    外部源（Codex / ZCode / Antigravity）解析一次要读 sqlite 或解 zst，64 个会话
+    共 69 MB 常驻、约 6.8 s——换来「打开外部会话快 40 ms」与「统计页首刷快 7 s」。
+    默认保留这一步（统计/排行是常用入口）；想要低常驻时用 `TRACE_WARM_LOCAL=1`
+    只预热 WorkBuddy 主源：本机实测预热 29.9 → 22.9 s、常驻 391 → 316 MB，代价是
+    外部会话首开 +40 ms、统计页首刷 0.6 → 7.9 s。
 
     自动容量下还要按预算收敛：全量预热在低内存机器上会把 LRU 洗好几遍——刚
     解析的会话立刻被后来的挤掉，等于白烧 CPU 和磁盘，还顺手驱逐用户马上要
@@ -611,6 +611,23 @@ class Store(object):
         if dropped:
             # 刚把隐私会话的全文抖掉，顺手把空闲堆还回去。
             trim_heap()
+
+    def put_derived(self, sid, d):
+        """把子进程派生好的会话放进缓存（预热用，主线程只剩这一步）。
+
+        与 get() 走同一道门：索引里没有这个会话、或被隐私规则屏蔽就丢弃，避免
+        预热线程和刷新线程抢同一个 sid 时把旧结果写回缓存。d["s"] 换成当前索引
+        里的对象，免得缓存里多持一份旧 dict。
+        """
+        with self.lock:
+            s = self._by_id.get(sid)
+            if s is None or self.privacy.enabled(s):
+                return False
+            d["s"] = s
+            self._cache[sid] = d
+            while len(self._cache) > self.cap:
+                self._cache.popitem(last=False)
+            return True
 
     def _replan_cap(self, force=False):
         """按会话数与设备可用内存重算 LRU 容量。
@@ -1230,6 +1247,28 @@ def _search_session(ctx, calls, turns, sid, ws, q, rx, scope, limit, hits):
             if len(hits) >= limit:
                 return True
     return False
+
+
+def _ext_warm_worker(job):
+    """子进程：解析 + 派生一个外部源会话，返回 (path, sid, 已派生好的 d)。
+
+    外部源（Codex / AGY / ZCode）的解析是纯 CPU 的 json / sqlite 作业，与主进程
+    预热本地会话完全独立，放到进程池里就能重叠掉。**派生（前缀和 / by_turn /
+    冷启动判定）也在这里做**：`Store._derive` 是纯静态函数，主进程只剩「塞缓存」
+    这一步，64 个会话的串行派生开销（约 0.45 s）一并省掉。
+    失败返回 None，主进程会退回串行。
+    """
+    path, s = job
+    try:
+        ctx, calls, meta, turns = G.build(path, full=True)
+        import trace_server as _T
+        d = _T.Store._derive(s, ctx, calls, meta, turns)
+        d["_mtime"] = s.get("mtime")
+        d["_calls"] = s.get("raw_calls", s.get("calls"))
+        d["parse_ms"] = 0
+        return path, s.get("id"), d
+    except Exception:
+        return path, None, None
 
 
 def _search_worker(job):
@@ -7192,7 +7231,7 @@ def main():
 
     def warm_targets(sessions):
         return warm_pick(sessions, STORE.cap, STORE.auto,
-                         include_ext=bool(os.environ.get("TRACE_WARM_EXT")))
+                         include_ext=not os.environ.get("TRACE_WARM_LOCAL"))
 
     def warm_label(sessions, targets):
         ext_all = sum(1 for s in sessions if is_ext_summary(s))
@@ -7226,13 +7265,58 @@ def main():
         except Exception:
             pass
 
+    def do_warm(sessions, targets):
+        """预热：本地在主进程串行，外部源交进程池，两者重叠跑。
+
+        外部源 64 个会话串行要 6.9 s，放到 4 个 spawn worker 后 3.2 s，且被主进程
+        的本地预热（本机 22.9 s）完全盖住——实测“本地 293 + 外部 64”共 20.3 s，比
+        只预热本地还短。并行结果直接是派生好的会话对象（解析 + 前缀和都在
+        worker 里做完），主进程只剩 put_derived 的同一道守卫（隐私、索引已变
+        都丢弃）。
+
+        Windows 单文件 bat 从内存注册模块，spawn 子进程 import 不到主模块，所以
+        只在 posix 且非 daemon 进程时走并行；起不来就退回串行，结果一致。
+        """
+        ext = [s for s in targets if is_ext_summary(s)]
+        local = [s for s in targets if not is_ext_summary(s)]
+        pool = None
+        pending = []
+        if ext and os.name == "posix" and not os.environ.get("TRACE_NO_WARM_PARALLEL"):
+            try:
+                import multiprocessing
+                from concurrent.futures import ProcessPoolExecutor
+                workers = min(3, len(ext), len(os.sched_getaffinity(0)))
+                if workers >= 2 and not multiprocessing.current_process().daemon:
+                    pool = ProcessPoolExecutor(
+                        workers, mp_context=multiprocessing.get_context("spawn"))
+                    # 大的先发：外部源里单个 rollout 最大几十 MB，排在最后会拖尾巴
+                    order = sorted(ext, key=lambda x: -(x.get("source_bytes") or 0))
+                    pending = [pool.submit(_ext_warm_worker, (s.get("path") or "", s))
+                               for s in order]
+            except (ImportError, OSError, RuntimeError):
+                pool = None
+                pending = []
+        try:
+            for s in local:
+                if not STORE.privacy.enabled(s):
+                    STORE.get(s["id"])
+            for fut in pending:
+                path, sid, d = fut.result()
+                if d is not None and sid:
+                    STORE.put_derived(sid, d)
+        finally:
+            if pool is not None:
+                pool.shutdown(wait=True)
+        if pool is None:
+            for s in ext:
+                if not STORE.privacy.enabled(s):
+                    STORE.get(s["id"])
+
     if a.warm:
         t0 = time.time()
         sessions = load_index()
         targets = warm_targets(sessions)
-        for s in targets:
-            if not STORE.privacy.enabled(s):
-                STORE.get(s["id"])
+        do_warm(sessions, targets)
         print("%s完成 %.2fs" % (warm_label(sessions, targets), time.time() - t0))
         trim_heap()
         warm_lines()
@@ -7271,9 +7355,7 @@ def main():
                 targets = warm_targets(sessions)
                 # 桌面首屏优先，纯后台启动也会在短暂宽限后开始预热详情。
                 srv.first_index_sent.wait(timeout=1.0)
-                for s in targets:
-                    if not STORE.privacy.enabled(s):
-                        STORE.get(s["id"])
+                do_warm(sessions, targets)
                 print("后台%s完成 %.2fs" % (warm_label(sessions, targets),
                                          time.time() - t0), file=sys.stderr)
                 trim_heap()
