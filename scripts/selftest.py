@@ -2329,7 +2329,10 @@ def main():
                 con.execute("create table gen_metadata(idx integer primary key, data blob)")
                 con.execute("create table steps(idx integer, step_type integer, metadata blob, step_payload blob)")
             con.close()
-            with patch.object(_ag, "AG_HOME", _aghome):
+            with patch.object(_ag, "AG_HOME", _aghome), \
+                    patch.dict(os.environ, {"AG_HOME": _aghome}):
+                # 子进程池用 spawn 重新 import 模块，只能从环境变量拿到临时根；
+                # 只 patch 模块属性会让池里的外部源扫描退回默认目录、拿不到本会话。
                 def ag_summary():
                     return next(s for s in G.scan_all() if s["id"] == "antigravity-" + _sid)
 
@@ -2340,6 +2343,9 @@ def main():
                 updated = ag_summary()
                 check(previous["calls"] == 2 and updated["calls"] == 3 and updated["pin"] - previous["pin"] == 123,
                       "仅追加 transcript 时，普通扫描能穿过两层缓存更新调用数与 token")
+                # 主进程预热一次：G.scan_all 的外部源扫描在进程池子进程内完成，
+                # 子进程的解析缓存不会回填主进程，这里手动填上才能验证缓存命中路径。
+                _ag.scan(home=_aghome)
                 with patch.object(_ag, "_transcript_calls", side_effect=AssertionError("缓存命中不应读全文")):
                     check(_ag.scan(home=_aghome)[0]["calls"] == 3, "会话缓存命中时只读文件签名")
         finally:

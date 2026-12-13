@@ -120,6 +120,8 @@ def day_key(v):
     t = type(v)
     if t is int:
         if 100_000_000_000 < v < 100_000_000_000_000:
+            if v >= 32_503_680_000_000:      # 与原口径一致：>3000 年视为无效
+                return ""
             bucket = v // 900_000
             cached = _DAY_BUCKETS.get(bucket)
             if cached is not None:

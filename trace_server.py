@@ -3664,6 +3664,11 @@ def page_from_header(doc, head_bytes=0):
     if i < 0:
         return page_tail(doc, head_bytes)
     rest = doc[i:]
+    # 先插撤场样式再报口径：BOOT_OFF 也占真实字节，先算后插会少报 0.15~0.2 KB。
+    if "</html>" in rest:
+        rest = rest.replace("</html>", BOOT_OFF + "</html>", 1)
+    else:
+        rest = rest + BOOT_OFF
     if head_bytes:
         total = head_bytes + len(rest.encode("utf-8"))
         for _ in range(3):
@@ -3674,9 +3679,7 @@ def page_from_header(doc, head_bytes=0):
                 break
             total += len(new.encode("utf-8")) - len(rest.encode("utf-8"))
             rest = new
-    if "</html>" in rest:
-        return rest.replace("</html>", BOOT_OFF + "</html>", 1)
-    return rest + BOOT_OFF
+    return rest
 
 
 def page_head_block(title, crumbs, hint, sub="", topbar=""):
@@ -3702,6 +3705,11 @@ def page_tail(doc, head_bytes=0):
     if PAGE_SPLIT not in doc:
         return BOOT_OFF + doc
     rest = doc.split(PAGE_SPLIT, 1)[1]
+    # 先插撤场样式再报口径：BOOT_OFF 也占真实字节，先算后插会少报 0.15~0.2 KB。
+    if "</html>" in rest:
+        rest = rest.replace("</html>", BOOT_OFF + "</html>", 1)
+    else:
+        rest = rest + BOOT_OFF
     if head_bytes:
         total = head_bytes + len(rest.encode("utf-8"))
         # 数字长度会变（99.9 → 100.0 多一字节），迭代到稳定；两轮足够。
@@ -3713,9 +3721,7 @@ def page_tail(doc, head_bytes=0):
                 break
             total += len(new.encode("utf-8")) - len(rest.encode("utf-8"))
             rest = new
-    if "</html>" in rest:
-        return rest.replace("</html>", BOOT_OFF + "</html>", 1)
-    return rest + BOOT_OFF
+    return rest
 
 
 def stream_head(sid, path=""):
