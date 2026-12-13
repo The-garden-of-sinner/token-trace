@@ -385,9 +385,29 @@ def build(path):
     files = session_files()
     # 文件名里带 sid 的前 8 位（uuid 足够唯一），先缩小到 1–3 个文件再解析，
     # 否则每次打开会话都要把上百个 rollout 全解一遍。
-    cand = [p for p in files if sid[:8] in os.path.basename(p)] or files
+    cand = [p for p in files if sid[:8] in os.path.basename(p)]
     best = None
-    for p in cand:
+    matched = []
+    seen = set()
+    # 前缀只是加速：Codex resume 时新 rollout 的文件名 uuid 与内部 session_id
+    # 可能不同，只看前缀会漏（实测 01a2334a 命中 3 个无关文件，真正的 sid 在
+    # 01a2334b 文件里）。找不到就回退全量——但定位用 _parse_cached 的轻量结果
+    # （scan 首页已经解析过，走缓存），只对真正命中的分片做完整解析。否则一次
+    # 回退要把 1300 个 rollout、几百 MB 全部重解一遍，实测 49 秒。
+    for pool in (cand, files):
+        for p in pool:
+            if p in seen:
+                continue
+            seen.add(p)
+            try:
+                r = _parse_cached(p)
+            except Exception:
+                continue
+            if r is not None and r["sid"] == sid:
+                matched.append(p)
+        if matched:
+            break
+    for p in matched:
         try:
             r = parse(p)
         except Exception:

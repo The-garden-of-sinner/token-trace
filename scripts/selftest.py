@@ -1530,8 +1530,11 @@ def main():
         try:
             # 清空会话缓存与汇总缓存：第一次渲染必须把全部会话各解析一遍（且只一遍），
             # 第二次应当全部命中缓存 —— 只断言 cap 大小不足以证明这一点。
+            # 摘要也一起清：否则 /stats 直接读摘要，一次解析都不会发生（那是正常的
+            # 快路径，下面单独断言）。
             with T.STORE.lock:
                 T.STORE._cache.clear()
+                T.STORE._digests.clear()
             T._GS_CACHE.clear()
             T.v_stats({})
             first = n_build["n"]
@@ -1544,6 +1547,12 @@ def main():
             check(first == total and again == 0,
                   "/stats 首次解析 %d/%d 个会话、连刷第二次 %d 次（不重复解析）"
                   % (first, total, again))
+            # 摘要常驻（上面刚算好）后，/stats 只累加摘要，不该再解析任何会话
+            T._GS_CACHE.clear()
+            before = n_build["n"]
+            T.v_stats({})
+            check(n_build["n"] == before,
+                  "/stats 读摘要时零解析（%d 次）" % (n_build["n"] - before))
         finally:
             T.G.build = orig_build
 

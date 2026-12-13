@@ -37,6 +37,9 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 # 主脚本 import gen_trace 时 Python 默认会写 __pycache__/*.pyc。
 # 读取和渲染不写盘，在 import 之前就关掉字节码落盘（代价仅几毫秒重编译）。
 sys.dont_write_bytecode = True
+# spawn 出来的子进程不继承 -B，但会继承环境变量；不设这一条，预热用进程池时
+# 会在项目目录里冒出 __pycache__（自检「运行期零写盘」实测抓到过）。
+os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from core.desktop import SOURCE_HEADER, source_digest
 from core import memory as mem
@@ -7641,15 +7644,37 @@ def main():
             except (ImportError, OSError, RuntimeError):
                 pool = None
                 pending = []
+        failed = []
+
+        def warm_one(s):
+            """单个会话预热失败不能拖垮整个服务：--warm 是可选加速，
+            一个坏会话（文件被删、格式漂移）只该让它自己没预热，别的照常。
+            MemoryError 不吞：内存真不够时继续跑只会让后面的会话逐个失败。"""
+            if STORE.privacy.enabled(s):
+                return
+            try:
+                if full:
+                    STORE.get(s["id"])
+                else:
+                    # 摘要模式：解析完压成约 1 KB 摘要就丢掉 ctx，不进 LRU
+                    STORE.digest_of(s["id"])
+            except MemoryError:
+                raise
+            except Exception as e:
+                failed.append((s.get("id") or "", type(e).__name__, str(e)[:80]))
+                if os.environ.get("TRACE_VERBOSE"):
+                    sys.stderr.write("  warm skip %s: %s: %s\n"
+                                     % (str(s.get("id"))[:12], type(e).__name__, e))
+
         try:
             for s in local:
-                if not STORE.privacy.enabled(s):
-                    if full:
-                        STORE.get(s["id"])
-                    else:
-                        STORE.digest_of(s["id"])
+                warm_one(s)
             for fut in pending:
-                path, sid, payload = fut.result()
+                try:
+                    path, sid, payload = fut.result()
+                except Exception as e:
+                    failed.append(("worker", type(e).__name__, str(e)[:80]))
+                    continue
                 if payload is None or not sid:
                     continue
                 if full:
@@ -7662,20 +7687,28 @@ def main():
                 pool.shutdown(wait=True)
         if pool is None:
             for s in ext:
-                if not STORE.privacy.enabled(s):
-                    if full:
-                        STORE.get(s["id"])
-                    else:
-                        STORE.digest_of(s["id"])
+                warm_one(s)
+        return failed
 
     if a.warm:
         t0 = time.time()
         sessions = load_index()
         targets = warm_targets(sessions)
-        do_warm(sessions, targets)
-        print("%s完成 %.2fs" % (warm_label(sessions, targets), time.time() - t0))
-        trim_heap()
-        warm_lines()
+        try:
+            failed = do_warm(sessions, targets)
+        except MemoryError:
+            # 预热是可选加速：内存不够时宁可少热几个，也别让服务起不来。
+            # warm_lines 同样会扫全库，一并跳过；页面按需解析仍可正常用。
+            print("预热因内存不足提前停止，服务按需解析继续启动")
+            failed = None
+        if failed is not None:
+            msg = "%s完成 %.2fs" % (warm_label(sessions, targets), time.time() - t0)
+            if failed:
+                who, kind, why = failed[0]
+                msg += "，跳过 %d 个（首个 %s: %s: %s）" % (len(failed), who[:12], kind, why)
+            print(msg)
+            trim_heap()
+            warm_lines()
     url = "http://%s:%d/" % (a.host, a.port)
     print("服务已启动: %s" % url)
     if TOKEN:
