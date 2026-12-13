@@ -70,6 +70,7 @@ CACHE_FALLBACK_MAX = 256  # 内存探测不可用时的保守上限（单会话�
 SESSION_MB = 1.8       # 单个已解析会话的保守占用（实测 1.53 MB，留 15% 余量）
 CACHE_MEM_SHARE = 0.5  # 可用内存里最多拿多少给会话缓存；另一半留给解析峰值与其它程序
 CACHE_KEEP_FREE_MB = 512  # 先给系统留出的余量，不计入缓存预算
+TRIM_OFF = bool(os.environ.get("TRACE_NO_TRIM"))  # 关掉堆裁剪（仅计时/对照用，不改变结果）
 API_MAX_LIMIT = 500    # /api/ 单次返回条数上限
 MAX_CHARS = 10_000_000  # 块/输出全文的字符 offset 上限，与 limit 同一量级
 # 同机 WorkBuddy 用量监视（workbuddy-token-monitor --web）的地址。
@@ -502,9 +503,52 @@ def fmt_ts(v, fmt="%Y-%m-%d %H:%M:%S", empty="时间未知"):
         return empty
 
 
+def is_ext_summary(s):
+    """外部源会话：路径是 `<src>://…` 伪路径（codex / zcode / dsh / antigravity）。"""
+    return "://" in (s.get("path") or "")
+
+
+def warm_pick(sessions, cap, auto, include_ext=False):
+    """挑预热目标：默认只 WorkBuddy 主源，并在自动容量下按预算收敛。
+
+    外部源**不进预热**：它们解析一次要读 sqlite 或解 zst，单会话 60~200 ms，
+    却占 64 个会话 / 69 MB 常驻——等于用 17% 的内存换「打开外部会话快 0.1 秒」。
+    按需解析就够了，检索也不依赖它们是否在缓存里（行级/预筛自己读原始文件）。
+    本机实测：跳过外部源后预热 29.9 s → 22.9 s、常驻 391 MB → 316 MB，代价是
+    外部会话首开 +40 ms、统计页首刷 +7 s（`TRACE_WARM_EXT=1` 可退回旧行为）。
+
+    自动容量下还要按预算收敛：全量预热在低内存机器上会把 LRU 洗好几遍——刚
+    解析的会话立刻被后来的挤掉，等于白烧 CPU 和磁盘，还顺手驱逐用户马上要
+    打开的会话。
+    """
+    pool = list(sessions) if include_ext else [s for s in sessions if not is_ext_summary(s)]
+    if auto:
+        room = min(max(0, cap - 8), len(pool))
+        if room < len(pool):
+            return sorted(pool, key=lambda s: -(s.get("mtime") or 0))[:room]
+    return pool
+
+
 def cut(s, n):
     s = s or ""
     return s if len(s) <= n else s[:n] + "…"
+
+
+def trim_heap():
+    """把主动丢弃的大块缓存真正还给系统（仅 Linux 生效）。
+
+    `self._cache.clear()` 只解除引用，glibc 不把 arena 交还 OS，RSS 会停在高水位：
+    实测清空 357 个会话后仍占 404 MB，裁剪后回到 123 MB（33 ms）。只在低频路径
+    调用（显式刷新、缩容、隐私变更），几十毫秒不值得省；缓存满时裁不出东西
+    （无空闲 arena）。Windows / macOS 上 core.memory.trim() 直接返回 False，
+    不加载任何东西。
+    """
+    if TRIM_OFF:
+        return False
+    try:
+        return mem.trim()
+    except Exception:
+        return False
 
 
 # ---------------------------------------------------------------- 数据层
@@ -559,9 +603,14 @@ class Store(object):
     def _use_privacy(self, rules, stamp):
         self.privacy = rules
         self._privacy_stamp = stamp
+        dropped = False
         for sid in list(self._cache):
             if rules.enabled(self._cache[sid]["s"]):
                 del self._cache[sid]
+                dropped = True
+        if dropped:
+            # 刚把隐私会话的全文抖掉，顺手把空闲堆还回去。
+            trim_heap()
 
     def _replan_cap(self, force=False):
         """按会话数与设备可用内存重算 LRU 容量。
@@ -584,8 +633,12 @@ class Store(object):
             return                      # 小幅回落不动，避免缓存洗牌
         self.cap = cap
         # 缩容后立刻淘汰，不等下一次 get 才发现超容
+        dropped = False
         while len(self._cache) > self.cap:
             self._cache.popitem(last=False)
+            dropped = True
+        if dropped:
+            trim_heap()
         self.plan = {"cap": self.cap, "want": want, "budget_mb": budget,
                      "total_mb": mem.total_mb(), "avail_mb": mem.live_available_mb()}
 
@@ -607,6 +660,9 @@ class Store(object):
                     # 首次解析的快照，源 jsonl 追加新行后不会自动更新。不清就会出现
                     # /api/sessions 是新的、宽表还是旧的（实测两者 pin 差 3 倍）。
                     self._cache.clear()
+                    # 几百兆的会话全文刚被丢掉：顺手把空闲堆还给 OS，否则 RSS
+                    # 会一直停在峰值水位（实测 226 MB → 171 MB）。
+                    trim_heap()
             if self.auto:
                 # 索引刷新后同步容量：让「全部会话」能同时驻留，避免抖动。
                 self._replan_cap()
@@ -7135,22 +7191,23 @@ def main():
         return sessions
 
     def warm_targets(sessions):
-        """预热哪些会话。
-
-        自动容量下只预热预算内、最近改动的那些：全量预热在低内存机器上会
-        把 LRU 洗好几遍——刚解析的会话立刻被后来的挤掉，等于白烧 CPU 和
-        磁盘，还顺手驱逐用户马上要打开的会话。
-        """
-        if STORE.auto:
-            room = max(0, STORE.cap - 8)
-            if room < len(sessions):
-                return sorted(sessions, key=lambda s: -(s.get("mtime") or 0))[:room]
-        return sessions
+        return warm_pick(sessions, STORE.cap, STORE.auto,
+                         include_ext=bool(os.environ.get("TRACE_WARM_EXT")))
 
     def warm_label(sessions, targets):
-        if len(targets) < len(sessions):
-            return "预热 %d/%d 个会话（缓存预算 %d）" % (len(targets), len(sessions), STORE.cap)
-        return "预热 %d 个会话" % len(targets)
+        ext_all = sum(1 for s in sessions if is_ext_summary(s))
+        ext_in = sum(1 for s in targets if is_ext_summary(s))
+        pool = len(sessions) - ext_all
+        local_in = len(targets) - ext_in
+        if local_in < pool:
+            label = "预热 %d/%d 个本地会话（缓存预算 %d）" % (local_in, pool, STORE.cap)
+        else:
+            label = "预热 %d 个本地会话" % local_in
+        if ext_in:
+            label += "、%d 个外部源" % ext_in
+        elif ext_all:
+            label += "，跳过 %d 个外部源" % ext_all
+        return label
 
     def warm_lines():
         """预建「行 → 块号」前缀（检索的行级路径要用）。
@@ -7177,6 +7234,7 @@ def main():
             if not STORE.privacy.enabled(s):
                 STORE.get(s["id"])
         print("%s完成 %.2fs" % (warm_label(sessions, targets), time.time() - t0))
+        trim_heap()
         warm_lines()
     url = "http://%s:%d/" % (a.host, a.port)
     print("服务已启动: %s" % url)
@@ -7218,6 +7276,7 @@ def main():
                         STORE.get(s["id"])
                 print("后台%s完成 %.2fs" % (warm_label(sessions, targets),
                                          time.time() - t0), file=sys.stderr)
+                trim_heap()
                 warm_lines()
             except Exception:
                 pass

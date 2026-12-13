@@ -115,8 +115,10 @@ curl -s "http://127.0.0.1:8765/api/s/<sid>/compact"
 | `--no-update-check` | `TRACE_NO_UPDATE_CHECK=1` | 关 | 永久禁用更新检查；页眉开关只对本次进程生效 |
 | `--cache` | — | `0`（自适应） | LRU 保留几个已解析会话；0 = 按会话数与设备内存自适应（见下行） |
 | `--cache-mb` | `TRACE_CACHE_MB` | `0`（自动探测） | 会话全文缓存的内存预算上限（MB）。低内存机器调小它更安全，代价是全库检索（`/stats`、`/find`）变慢；调大它能把全部会话驻留，全库请求稳定在亚秒级 |
-| `--warm` | — | 关 | 启动时预解析会话（换更快的首次搜索）。自动容量下只预热预算内、最近改动的那些，不会把 LRU 洗一遍 |
+| `--warm` | — | 关 | 启动时预解析会话（换更快的首次搜索）。只预解析 WorkBuddy 主源、且在缓存预算内的那些（按 `mtime` 取最近的），不会把 LRU 洗一遍 |
 | 行级检索开关 | `TRACE_NO_LINESCAN=1` | — | 关掉「只解码命中行」的路径，退回整份解析（结果不变，只影响耗时），用于对照排查 |
+| 堆裁剪开关 | `TRACE_NO_TRIM=1` | — | 关掉清空缓存后的 `malloc_trim`（仅 Linux 生效），用于对照 RSS |
+| 外部源预热 | `TRACE_WARM_EXT=1` | — | 让预热也覆盖 Codex / ZCode / DSH / Antigravity（旧行为）：常驻多约 75 MB，换统计页首刷快约 7 s |
 | 字节预筛开关 | `TRACE_NO_PREFILTER=1` | — | 关掉外部源/回退路径上的文件级字节预筛，同上 |
 | 外部源预筛开关 | `TRACE_NO_EXTSCAN=1` | — | 只关掉 Codex / DSH 的原始 jsonl 字节预筛（保留 WorkBuddy 主源的行级路径），用于对照 |
 | 不开浏览器 | `TRACE_NO_BROWSER=1` | — | 无头 / 自动化场景 |

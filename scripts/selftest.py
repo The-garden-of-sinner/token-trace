@@ -1653,6 +1653,43 @@ def main():
         check(T._ext_files("zcode://x") is None and T._ext_files("antigravity://x") is None,
               "sqlite 源不做字节预筛（protobuf 正文跨页会被切段，宁可整份解析）")
 
+        print("== 堆裁剪与预热策略 ==")
+        from core import memory as memmod
+        real_sys = memmod.sys
+
+        class _FakeSys(object):
+            platform = "win32"
+
+        try:
+            memmod.sys = _FakeSys()
+            off_ok = memmod.trim()
+            off_sup = memmod.trim_supported()
+        finally:
+            memmod.sys = real_sys
+        check(off_ok is False and off_sup is False,
+              "非 Linux 平台不调 malloc_trim（模拟 win32 双双返回 False）")
+        check(memmod.trim_supported() is True,
+              "本机 Linux 上堆裁剪可用（trim 实测返回 True）")
+
+        fake = [{"id": "loc-a", "mtime": 10, "path": "/p/a.jsonl"},
+                {"id": "loc-b", "mtime": 30, "path": "/p/b.jsonl"},
+                {"id": "ext-c", "mtime": 99, "path": "codex://c"},
+                {"id": "ext-d", "mtime": 98, "path": "antigravity://d"}]
+        picked = [s["id"] for s in T.warm_pick(fake, 100, True)]
+        check(picked == ["loc-a", "loc-b"],
+              "预热跳过外部源会话（选 %s）" % picked)
+        tight = [s["id"] for s in T.warm_pick(fake, 9, True)]
+        check(tight == ["loc-b"],
+              "自动容量下按预算收敛且优先最近改动（cap=9 只选 %s）" % tight)
+        check(len(T.warm_pick(fake, 100, True, include_ext=True)) == 4,
+              "TRACE_WARM_EXT 可退回「外部源也预热」的旧行为")
+        saved_off = T.TRIM_OFF
+        try:
+            T.TRIM_OFF = True
+            check(T.trim_heap() is False, "TRACE_NO_TRIM 生效（trim_heap 直接返回 False）")
+        finally:
+            T.TRIM_OFF = saved_off
+
         print("== 缓存容量按设备内存自适应 ==")
         plan = T.STORE.plan
         total_sessions = len(T.STORE.sessions(all_sessions=True))

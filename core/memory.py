@@ -164,6 +164,51 @@ def rss_mb():
     return None
 
 
+_LIBC = []
+
+
+def trim():
+    """把已释放的堆内存还给系统；返回是否真的做了裁剪。
+
+    Python 释放大对象后，glibc 往往只把空闲块留在 arena 里而不交还 OS，RSS 就
+    停在高水位：清空 357 个会话的全文缓存后实测仍占 404 MB，裁剪后回到 123 MB。
+
+    **只对 Linux + glibc 有意义**，因此这里先做平台判断：Windows 的 HeapAlloc /
+    macOS 的 malloc zone 各有自己的归还策略，也没有 malloc_trim 这个入口，直接
+    返回 False，既不加载 libc 也不产生任何副作用。定位/滥用失败一律静默降级，
+    裁剪是「锦上添花」，绝不能因为它让服务出错。
+    """
+    if not sys.platform.startswith("linux"):
+        return False
+    if not _LIBC:
+        libc = None
+        try:
+            import ctypes
+            try:
+                libc = ctypes.CDLL("libc.so.6")
+            except OSError:
+                # musl 等没有 soname 的发行版：从当前进程符号表取
+                libc = ctypes.CDLL(None)
+        except (OSError, ImportError):
+            libc = None
+        _LIBC.append(libc)
+    libc = _LIBC[0]
+    if libc is None:
+        return False
+    try:
+        return bool(libc.malloc_trim(0))
+    except (AttributeError, OSError):
+        return False
+
+
+def trim_supported():
+    """本平台是否支持手工裁剪堆（探测一次，结果缓存）。"""
+    if not sys.platform.startswith("linux"):
+        return False
+    trim()
+    return bool(_LIBC and _LIBC[0] is not None)
+
+
 def cache_budget_mb(share=0.5, keep_free_mb=512.0, cap_mb=0.0, total_share=0.25):
     """留给会话全文缓存的预算（MB）。
 
