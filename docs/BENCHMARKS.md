@@ -550,3 +550,38 @@ Antigravity 与 ZCode **刻意不接**：正文是 sqlite 里的 protobuf blob�
   2.46 s）。改成读摘要后回到 90 ms。
 - `/api/health` 新增 `digest_sessions`：`cached_sessions` 现在会长期是 0，看这个才知道
   全库统计是否已经热好。
+
+## 摘要并进索引扫描：启动 32.8 s → 4.6 s（2026-12）
+
+上一节只解决了内存，时间原地踏步：索引扫描（`scan_file`，11.0 s）和预热（`build`，
+21.8 s）各跑一遍全量 `json.loads`。这一节把它们合成一次遍历。
+
+做法：
+
+- `build(..., lean=True, scan=True)`：`lean` 不留正文与命令摘要（统计只用长度与类型），
+  `scan` 顺带累加原 `scan_file` 的索引字段（塞进 `meta["_scan"]`）。
+- 新增 `gen_trace.session_summary(ctx, calls, meta, turns)`：把一次解析压成 `/stats` 摘要。
+  它不依赖任何服务状态，所以在索引 worker 进程里就地算完，不必把 ctx 传回主进程。
+- `scan_file` 缩成薄壳：`build(lean+scan)` → `s["digest"] = session_summary(...)`。
+- `scan_all` 的进程池 worker 数 4 → 6。
+- `Store._digest` 改为转发 `session_summary`（唯一实现），`global_stats` 优先读 `s["digest"]`。
+- 预热只剩外部源（本地摘要已随索引完成），后台跑。
+
+实测（357 会话 / 515 MB）：
+
+| 口径 | 启动到首页可用 | 常驻 RSS | `/stats` 首刷 |
+|---|---:|---:|---:|
+| 改前（索引 + 全 ctx 预热） | 32.8 s | 392 MB | ~0.9 s |
+| 上一节（预热只产摘要） | 32.8 s | 77 MB | 90 ms |
+| **本节（摘要进索引 + 6 worker）** | **4.6 s** | **66 MB** | **50 ms** |
+
+- 串行分解：`build(lean+scan)` 18.30 s；2 worker 10.33 s（1.77×）、4 worker 6.59 s
+  （2.78×）、6 worker 5.47 s（3.34×）、8 worker 5.09 s（3.60×）。取 6 是为了留核给
+  WorkBuddy——4.6 s 是实际启动值（含索引对象构建与外部源扫描）。
+- 顺带修了 `est_tokens`：`sum(1 for _ in finditer(s))` 每命中一个字符就构造一个 Match，
+  占 build 的 28%（5.8 s / 20.9 s）。改成 `str.isascii()` 短路 + `findall` 后同一份语料
+  18.55 s，**75,222 个块逐块比对结果 0 差异**。
+- 口径校验：`session_summary` 与旧的 `Store._digest(Store._derive(...))` 对 357 个会话
+  逐字段比对（标量 / `compose` / `tools` / 四类 top 列表），**0 项差异**。
+- 外部源 64 个会话的后台预热 13.4 s（含摘要计算，比原来的 6.9 s 慢一倍）：不阻塞首屏，
+  但在它跑完前访问 `/stats` 会现算这 64 个摘要（本机首刷 5.4 s）；跑完后 50 ms。

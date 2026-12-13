@@ -15,6 +15,8 @@ import sys
 import time
 from pathlib import Path
 
+from collections import Counter
+
 import pricing      # 刊例价估算：会话级成本按各模型输入占比分摊 hit/pout
 
 try:
@@ -268,7 +270,7 @@ def brief(args):
     return ""
 
 
-def build(path, full=False, tokens=True, rows=None):
+def build(path, full=False, tokens=True, rows=None, lean=False, scan=False):
     """返回 (ctx, calls, meta, turns)。
 
     path 支持伪路径 codex:// / zcode:// / dsh:// / antigravity://<sid>，交给 sources.bridge 解析；
@@ -285,6 +287,14 @@ def build(path, full=False, tokens=True, rows=None):
     full=True：保留全文，供后端服务按需分片读取，内容零丢失。
     两种模式下 n 都是原文的真实字数，统计口径一致。
 
+    lean=True：块只留 k/l/n/ts/e，正文与命令摘要留空。统计派生只用长度与类型，
+    所以摘要扫描可以不背正文（46 MB 会话的 ctx 从几十 MB 降到几十 KB）。此时
+    calls 的 out 也不再收集 —— 拿它去渲染页面会得到空正文，只能用于统计。
+
+    scan=True：顺带算索引摘要（原来 scan_file() 的那套字段），塞进
+    meta["_scan"]。索引与统计共用同一次遍历，省掉第二遍全量解析
+    （实测全库 12.6 s 的重复劳动）。
+
     压缩感知：WorkBuddy 的自动压缩会把历史替换成一条 <cb_summary> 的 user 消息。
     jsonl 里旧消息仍然保留（append-only），但压缩后模型只看得到摘要 + 之后的对话。
     因此不删任何块（块索引 / 分片 / URL 全部不变），只给每次调用记 vf（visible_from，
@@ -297,10 +307,24 @@ def build(path, full=False, tokens=True, rows=None):
         if not full:
             for b in ctx:
                 b["t"] = clip(b["t"])
+        if lean:
+            for b in ctx:
+                b["t"] = ""
+                b["c"] = ""
         return ctx, calls, meta, turns
 
     skipped = {"skipped": 0}
     meta = {}
+    # scan=True 时顺带累加「索引摘要」（与 scan_file 同一口径）：
+    # 索引扫描与统计派生共用这一遍，省掉第二遍全量 json.loads。
+    sc = None
+    if scan:
+        sc = {"turns": 0, "calls": 0, "credit": 0, "pin": 0, "pout": 0, "hit": 0,
+              "models": {}, "votes": {}, "days": {}, "day_models": {},
+              "agent_votes": {}, "is_sub": False, "root": "", "first_ts": 0,
+              "agent_calls": [], "agent_reqs": [], "ai": "",
+              "skipped": 0, "miss": 0, "rate": 0.0, "agent": "cli"}
+        sc["is_sub"] = os.path.basename(path)[:-6].startswith("agent-")
     ctx, calls, out_buf = [], [], []
     call_cmd = {}  # callId -> 该次调用的命令摘要，供结果块回显
     turns = []     # 一轮 = 一条用户消息触发的一串调用
@@ -316,8 +340,11 @@ def build(path, full=False, tokens=True, rows=None):
         # ts / e 随块一起存：ts 是这条消息写入上下文的时间（当前行的 timestamp），
         # e 是原文 token 估算。两者都只算一次，供块全文页、最贵块排名与按时间
         # 统计复用；调用处全在下面的逐行循环内，d 必定已绑定。
-        ctx.append({"k": kind, "l": label, "n": len(text), "t": keep(text),
-                    "c": cmd, "ts": _ms(d.get("timestamp")), "ln": cur_ln,
+        # lean 时正文与命令摘要留空：统计派生只用 n/k/e，背正文纯属浪费。
+        ctx.append({"k": kind, "l": label, "n": len(text),
+                    "t": "" if lean else keep(text),
+                    "c": "" if lean else cmd,
+                    "ts": _ms(d.get("timestamp")), "ln": cur_ln,
                     "e": est_tokens(text) if tokens else 0})
 
     def usage_of(d):
@@ -340,6 +367,56 @@ def build(path, full=False, tokens=True, rows=None):
     for ln, d in (rows if rows is not None else _rows(path, skipped)):
         cur_ln = ln
         t = d.get("type")
+        if sc is not None:
+            # 索引摘要：与 scan_file() 逐字段同口径（models 用 model_bucket 的稳定
+            # 分组键，不是 model_of 的原始模型名）。
+            pu = d.get("providerData") or {}
+            if not sc["first_ts"]:
+                sc["first_ts"] = _ms(d.get("timestamp"))
+            a = pu.get("agent")
+            if a:
+                sc["agent_votes"][a] = sc["agent_votes"].get(a, 0) + 1
+            if pu.get("isSubAgent"):
+                sc["is_sub"] = True
+            if not sc["root"] and pu.get("rootRequestId"):
+                sc["root"] = str(pu["rootRequestId"])
+            if t == "function_call" and d.get("name") == "Agent":
+                sc["agent_calls"].append(_ms(d.get("timestamp")))
+                if pu.get("conversationRequestId"):
+                    sc["agent_reqs"].append(str(pu["conversationRequestId"]))
+            elif t == "message" and d.get("role") == "user":
+                sc["turns"] += 1
+            elif t == "ai-title" and not sc["ai"]:
+                sc["ai"] = d.get("aiTitle") or ""
+            if t == "function_call":
+                # 无 usage 的调用不计入（与 scan_file 的 continue 等价，但这里不能
+                # continue —— 下面还要建块）。
+                ru2 = pu.get("rawUsage") or {}
+                pt = ru2.get("prompt_tokens", 0)
+                if pt:
+                    sc["calls"] += 1
+                    sc["pin"] += pt
+                    u2 = (d.get("message") or {}).get("usage") or {}
+                    h = ru2.get("prompt_cache_hit_tokens")
+                    if h is None:
+                        h = u2.get("cache_read_input_tokens")
+                    sc["hit"] += h or 0
+                    sc["pout"] += ru2.get("completion_tokens", 0)
+                    sc["credit"] += ru2.get("credit") or 0
+                    dk = day_key(d.get("timestamp"))
+                    key, label = model_bucket(pu)
+                    if dk:
+                        b2 = sc["days"].setdefault(dk, [0, 0])
+                        b2[0] += pt
+                        b2[1] += 1
+                        if key:
+                            dm = sc["day_models"].setdefault(dk, {})
+                            dm[key] = dm.get(key, 0) + pt
+                    if key:
+                        sc["models"][key] = sc["models"].get(key, 0) + pt
+                        if label:
+                            vs = sc["votes"].setdefault(key, {})
+                            vs[label] = vs.get(label, 0) + pt
         if t == "session-meta" and not meta:
             meta = d
         elif t == "function_call":
@@ -354,7 +431,7 @@ def build(path, full=False, tokens=True, rows=None):
                 "hit": val((ru, "prompt_cache_hit_tokens"), (u, "cache_read_input_tokens")),
                 "ctxN": len(ctx),
                 "vf": vf,
-                "out": out_buf[:],
+                "out": [] if lean else out_buf[:],
                 "credit": val((ru, "credit")),
                 "turn": cur["i"] if cur else 0,
             }
@@ -370,7 +447,7 @@ def build(path, full=False, tokens=True, rows=None):
                     parsed = json.loads(args)
                 except Exception:
                     parsed = None
-                if d.get("callId"):
+                if not lean and d.get("callId"):
                     call_cmd[d["callId"]] = (brief(parsed) if parsed is not None
                                              else args.strip().replace("\n", " ")[:120])
                 if parsed is not None:
@@ -380,7 +457,8 @@ def build(path, full=False, tokens=True, rows=None):
                         pass
                 push("tool_call", f"调用 {d.get('name','')} 的参数", args)
         elif t == "reasoning":
-            out_buf.append({"kind": "reasoning", "label": "思考", "text": keep(text_of(d))})
+            if not lean:
+                out_buf.append({"kind": "reasoning", "label": "思考", "text": keep(text_of(d))})
         elif t == "function_call_result":
             cmd = call_cmd.get(d.get("callId") or "", "")
             push("tool_result", f"工具结果 · {d.get('name') or ''}".strip(), text_of(d), cmd)
@@ -424,7 +502,8 @@ def build(path, full=False, tokens=True, rows=None):
                 "hit": val((ru, "prompt_cache_hit_tokens"), (u, "cache_read_input_tokens")),
                 "ctxN": len(ctx),
                 "vf": vf,
-                "out": out_buf + [{"kind": "assistant", "label": "回答", "text": keep(txt)}],
+                "out": [] if lean else out_buf + [{"kind": "assistant", "label": "回答",
+                                                   "text": keep(txt)}],
                 "credit": val((ru, "credit")),
                 "turn": cur["i"] if cur else 0,
             })
@@ -437,7 +516,141 @@ def build(path, full=False, tokens=True, rows=None):
         meta["_skipped_lines"] = skipped["skipped"]
     if compactions:
         meta["_compactions"] = compactions
+    if sc is not None:
+        # 收尾：与 scan_file 的返回字段一一对应（agent 取票数最多的那个）。
+        sc["skipped"] = skipped["skipped"]
+        sc["miss"] = sc["pin"] - sc["hit"]
+        sc["rate"] = (sc["hit"] / sc["pin"]) if sc["pin"] else 0.0
+        votes = sc.pop("agent_votes")
+        sc["agent"] = max(votes, key=votes.get) if votes else "cli"
+        meta["_scan"] = sc
     return ctx, calls, meta, turns
+
+
+COMPOSE_ORDER = ("tool_result", "injected", "user", "tool_call", "assistant")
+
+
+def _block_uses(calls, n):
+    """每个块被多少次调用携带：区间 [vf, ctxN) 做差分再求前缀和，O(块+调用)。"""
+    diff = [0] * (n + 1)
+    for c in calls:
+        hi = min(c["ctxN"], n)
+        lo = min(c.get("vf", 0), hi)
+        if lo < hi:
+            diff[lo] += 1
+            diff[hi] -= 1
+    out = [0] * n
+    run = 0
+    for i in range(n):
+        run += diff[i]
+        out[i] = run
+    return out
+
+
+def _tool_bucket(name):
+    """工具名归一到主工具（`Bash×2` → `Bash`，空串等同「最终回答」）。"""
+    t = (name or "").strip()
+    if not t:
+        return "最终回答"
+    i = t.find("×")
+    return t[:i] if i > 0 else t
+
+
+def session_summary(ctx, calls, meta, turns, sid="", ws=""):
+    """把一次完整解析压成「全库统计需要的那一小块」（本机约 1 KB/会话）。
+
+    与 trace_server 里 `Store._derive` + `_digest` 同口径，但它不依赖任何服务
+    状态：索引扫描（scan_file）在自己的进程里就能算完，不必把 ctx 传回主进程，
+    也让「索引扫描」与「统计派生」共用同一遍 json 解析。
+    """
+    n = len(ctx)
+    pref = [0]
+    for b in ctx:
+        pref.append(pref[-1] + b["n"])
+    vfs = [c.get("vf", 0) for c in calls]
+
+    cold = []
+    prev = prev_vf = None
+    for i, c in enumerate(calls):
+        if not c["pin"]:
+            continue
+        r = c["hit"] / c["pin"]
+        is_compact = prev_vf is not None and c["vf"] != prev_vf
+        if prev is not None and prev > 0.8 and r < 0.5 and not is_compact:
+            cold.append(i)
+        prev, prev_vf = r, c["vf"]
+
+    vis = [pref[c["ctxN"]] - pref[c.get("vf", 0)] for c in calls]
+    sz = Counter()
+    for b in ctx:
+        sz[b["k"]] += b["n"]
+    billed = [c for c in calls if c["pin"]]
+    tin = sum(c["pin"] for c in billed)
+    thit = sum(c["hit"] for c in billed)
+
+    dig = {
+        "sid": sid, "ws": ws,
+        "calls": len(billed), "turns": len(turns), "blocks": n,
+        "chars": pref[-1], "pin": tin, "hit": thit, "miss": tin - thit,
+        "pout": sum(c["pout"] for c in calls),
+        "credit": sum(c.get("credit") or 0 for c in calls),
+        "visible_peak": max(vis, default=0),
+        "compactions": len(meta.get("_compactions", [])),
+        "compose": {k: sz[k] for k in COMPOSE_ORDER},
+        "cost": 0.0, "unpriced": 0,
+        "cost_fresh": 0.0, "cost_cache": 0.0, "cost_out": 0.0,
+        "tools": {},
+        "cold": [], "top_calls": [], "top_blocks": [], "costly_blocks": [],
+    }
+    for i in cold:
+        c = calls[i]
+        dig["cold"].append({
+            "sid": sid, "ws": ws, "seq": c["seq"], "ts": c["ts"],
+            "pin": c["pin"], "hit": c["hit"],
+            "rate": (c["hit"] / c["pin"]) if c["pin"] else 0,
+            "credit": c.get("credit") or 0,
+            "cost": pricing.cost_cny(c["model"], c["pin"], c["hit"], c["pout"]) or 0.0})
+    ranked = []
+    for c in calls:
+        parts = pricing.cost_split(c["model"], c["pin"], c["hit"], c["pout"])
+        cost = None if parts is None else parts[0] + parts[1] + parts[2]
+        dig["cost"] += cost or 0.0
+        dig["unpriced"] += 1 if cost is None else 0
+        if parts:
+            dig["cost_fresh"] += parts[0]
+            dig["cost_cache"] += parts[1]
+            dig["cost_out"] += parts[2]
+        name = _tool_bucket(c["tool"])
+        tb = dig["tools"].get(name)
+        if tb is None:
+            tb = dig["tools"][name] = {"calls": 0, "pin": 0, "hit": 0, "pout": 0,
+                                       "fresh": 0, "cost": 0.0}
+        tb["calls"] += 1
+        tb["pin"] += c["pin"]
+        tb["hit"] += c["hit"]
+        tb["pout"] += c["pout"]
+        tb["fresh"] += max(0, c["pin"] - c["hit"])
+        tb["cost"] += cost or 0.0
+        ranked.append((cost or 0.0, c))
+    for cost, c in sorted(ranked, key=lambda x: -x[0])[:5]:
+        dig["top_calls"].append({"sid": sid, "ws": ws, "seq": c["seq"],
+                                 "credit": c.get("credit") or 0, "cost": cost,
+                                 "pin": c["pin"],
+                                 "rate": (c["hit"] / c["pin"]) if c["pin"] else 0,
+                                 "tool": c["tool"]})
+    for i, b in sorted(enumerate(ctx), key=lambda x: -x[1]["n"])[:3]:
+        dig["top_blocks"].append({"sid": sid, "idx": i, "chars": b["n"],
+                                  "kind": b["k"], "label": b["l"]})
+    uses = _block_uses(calls, n)
+    costs = []
+    for i, b in enumerate(ctx):
+        est = b.get("e") or (b["n"] // 3)
+        costs.append((est * uses[i], i, est, uses[i], b))
+    for cost, i, est, u, b in sorted(costs, reverse=True)[:3]:
+        dig["costly_blocks"].append({"sid": sid, "idx": i, "kind": b["k"],
+                                     "label": b["l"], "est": est, "users": u,
+                                     "cost": cost, "carry_tokens": cost})
+    return dig
 
 
 def build_lines(path, line_nos, full=True, tokens=False):
@@ -979,99 +1192,20 @@ class SessionIndex(list):
 
 
 def scan_file(f):
-    """读一个会话 jsonl，返回文件自身的统计（不含 db 标题 / 工作区）。
+    """读一个会话 jsonl，返回索引摘要 + 全库统计摘要。
 
-    与 scan_all() 拆开是为了按 (mtime_ns, size) 缓存：未变动的会话直接复用，
-    只重读正在追加的那个文件，避免每 60 秒把全库重扫一遍（实测 35 个会话
-    全量约 2.9 s，增量后只剩一个文件）。
+    走 build(lean=True, scan=True)：一次遍历同时产出「索引要的字段」与「统计要的
+    块 / 调用信息」，正文留空（lean），所以峰值内存只有几十 KB/会话。
+    原先这里是独立的一遍轻量扫描（只解 rawUsage 那几行），和预热里的 build 各跑
+    一遍全量 json.loads —— 本机 11.0 s + 21.8 s，合并后只跑一遍。
     """
-    sid = os.path.basename(f)[:-6]
-    turns = calls = 0
-    credit = pin = pout = hit = 0
-    ai = ""
-    model_tokens = {}   # 本会话：稳定分组键 -> 输入 token
-    # 按「本次调用实际发生的日期」分桶，供首页时间折线与活动日历使用。
-    day_bins = {}
-    day_models = {}     # 日期 -> {稳定分组键: 输入 token}，供单平台月历按模型拆分
-    agent_votes = {}
-    votes = {}          # 本会话：分组键 -> {展示名: 输入 token}，供全库投票汇总
-    # 子代理是独立的 agent-* 会话文件，行内另有 providerData.isSubAgent 标记。
-    # first_ts / rootRequestId / 主会话的 Agent 调用时间用于首页做关系推断。
-    # 时间戳一律归一成毫秒数值：外部 jsonl 里 timestamp 可能是字符串或 None，
-    # 原样留着会在下游做减法时 TypeError（首页 500）。
-    is_sub = sid.startswith("agent-")
-    root = ""
-    first_ts = 0
-    agent_calls = []
-    agent_reqs = []
-    skipped = {"skipped": 0}
-    for d in iter_rows(f, skipped):
-        pd = d.get("providerData") or {}
-        t = d.get("type")
-        if not first_ts:
-            first_ts = _ms(d.get("timestamp"))
-        a = pd.get("agent")
-        if a:
-            agent_votes[a] = agent_votes.get(a, 0) + 1
-        if pd.get("isSubAgent"):
-            is_sub = True
-        if not root and pd.get("rootRequestId"):
-            root = str(pd["rootRequestId"])
-        if t == "function_call" and d.get("name") == "Agent":
-            # 时间戳给时间窗兜底用；请求 id 是子会话 rootRequestId 的精确对照键。
-            agent_calls.append(_ms(d.get("timestamp")))
-            if pd.get("conversationRequestId"):
-                agent_reqs.append(str(pd["conversationRequestId"]))
-        if t == "message" and d.get("role") == "user":
-            turns += 1
-        elif t == "function_call":
-            ru = pd.get("rawUsage") or {}
-            pt = ru.get("prompt_tokens", 0)
-            if not pt:
-                continue
-            calls += 1
-            pin += pt
-            # 命中 token 的字段来源与 parse() 完全一致：先 rawUsage，再
-            # message.usage（Ling 等模型只在后者给 cache_read_input_tokens）。
-            u = (d.get("message") or {}).get("usage") or {}
-            h = ru.get("prompt_cache_hit_tokens")
-            if h is None:
-                h = u.get("cache_read_input_tokens")
-            hit += h or 0
-            pout += ru.get("completion_tokens", 0)
-            credit += ru.get("credit") or 0
-            # 按调用真实发生日落桶：跨天会话的 token 与调用分散到各自那天，
-            # 不再整段压到文件 mtime（最后修改日）。与 calls / pin 同一批记录，
-            # 保证 sum(day_bins[pin]) == pin、sum(day_bins[calls]) == calls。
-            dk = day_key(d.get("timestamp"))
-            # 模型构成直接从会话记录取：db 只负责补标题/工作区，db 不可读或
-            # 会话中途换过模型时，仍能得到按输入 token 加权的真实构成。
-            key, label = model_bucket(pd)
-            if dk:
-                b = day_bins.setdefault(dk, [0, 0])
-                b[0] += pt
-                b[1] += 1
-                if key:
-                    dm = day_models.setdefault(dk, {})
-                    dm[key] = dm.get(key, 0) + pt
-            if key:
-                model_tokens[key] = model_tokens.get(key, 0) + pt
-                if label:
-                    vs = votes.setdefault(key, {})
-                    vs[label] = vs.get(label, 0) + pt
-        elif t == "ai-title" and not ai:
-            ai = d.get("aiTitle") or ""
-    return {
-        "path": f, "id": sid, "ai": ai,
-        "turns": turns, "calls": calls, "credit": credit, "pin": pin, "pout": pout,
-        "hit": hit, "miss": pin - hit, "rate": (hit / pin) if pin else 0,
-        "models": model_tokens, "votes": votes, "days": day_bins,
-        "day_models": day_models,
-        "agent": max(agent_votes, key=agent_votes.get) if agent_votes else "cli",
-        "is_sub": is_sub, "root": root, "first_ts": first_ts,
-        "agent_calls": agent_calls, "agent_reqs": agent_reqs,
-        "skipped": skipped["skipped"],
-    }
+    ctx, calls, meta, turns = build(f, full=True, lean=True, scan=True)
+    s = meta["_scan"]
+    s["path"] = f
+    s["id"] = os.path.basename(f)[:-6]
+    # ws / 标题由调用方从 db 补齐，这里先留空（见 scan_all）
+    s["digest"] = session_summary(ctx, calls, meta, turns, s["id"], "")
+    return s
 
 
 def session_cost(s):
@@ -1093,10 +1227,19 @@ def session_cost(s):
 
 
 def _scan_existing(path):
+    """扫一个会话；单个坏文件不该让整轮索引扫描失败（下次刷新会重试它）。
+
+    原先只捕 FileNotFoundError。现在 scan_file 还要建块元数据，坏行 / 编码问题
+    导致的异常概率更高，所以统一降级为「这个会话先不进索引」。
+    """
     try:
         return scan_file(path)
     except FileNotFoundError:
         return None  # 枚举后会话被清理，下次刷新会重新枚举。
+    except Exception as e:
+        print("token-trace: 跳过无法解析的会话 %s（%s: %s）"
+              % (os.path.basename(path), type(e).__name__, e), file=sys.stderr)
+        return None
 
 
 def _external_summaries(force):
@@ -1124,7 +1267,9 @@ def _scan_sources(changed, force):
         try:
             import multiprocessing
             from concurrent.futures import ProcessPoolExecutor
-            workers = min(4, len(os.sched_getaffinity(0)))
+            # 摘要扫描是纯 CPU：本机 8 核实测 4→6 worker 从 2.78x 提到 3.34x，
+            # 再往上收益变小且会抢 WorkBuddy 的核。
+            workers = min(6, len(os.sched_getaffinity(0)))
             if workers > 1 and not multiprocessing.current_process().daemon:
                 # 服务已有 HTTP 和预热线程。spawn 独立解释器，也无需在临时目录开监听套接字。
                 with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) as pool:
@@ -1252,6 +1397,9 @@ def summarize_sessions(stats, meta, meta_ok):
             "hit": s["hit"], "miss": s["miss"], "rate": s["rate"],
             "skipped": s["skipped"],
             "meta_ok": meta_ok,
+            # 全库统计摘要（/stats 只读这个，不再为此把每个会话的 ctx 拉进内存）。
+            # 外部源解析器还没有摘要，这里就是 None，/stats 会退回现算。
+            "digest": s.get("digest"),
         }
         if sid in idx_by_sid:
             out[idx_by_sid[sid]] = entry
@@ -1262,6 +1410,10 @@ def summarize_sessions(stats, meta, meta_ok):
     # 出现一次，且统一用得票最多的官方写法。不同分组键若展示名相同（老数据
     # 缺 model 时按显示名分组），在这里自然合并。
     for s in out:
+        if s.get("digest"):
+            # 工作区直到这一步才由 db / 路径推出来，摘要里的 ws 在这里补上
+            # （它是同一份对象，回填即生效）
+            s["digest"]["ws"] = s["ws"]
         named = {}
         for key, token in s["models"].items():
             name = best.get(key, key)

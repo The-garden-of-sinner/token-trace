@@ -926,74 +926,16 @@ class Store(object):
 
     @staticmethod
     def _digest(d):
-        """把派生好的会话压成「全库统计需要的最小集」（本机约 1 KB/会话）。
+        """会话摘要：直接转发 gen_trace.session_summary（唯一实现）。
 
-        `/stats` 只用到标量聚合和每会话前几名：冷启动调用、最贵调用、最大块、
-        最贵块、工具归因。这些算完就不再需要 ctx / calls——于是预热可以只留摘要
-        （357 个会话不到 1 MB），把详情页的全文 LRU 彻底腾出来。
-        口径与原来 global_stats 里那段每会话循环逐字段一致（`rate` 留给聚合端算）。
+        实现放在 gen_trace 是因为索引扫描要自己算它：scan_file 在子进程里解析完
+        就地压成摘要，不必把 ctx 传回主进程。这里保留同名入口，服务端各处
+        （/stats、预热、API）调用点不变。
         """
-        s, st = d["s"], d["stats"]
-        dig = {
-            "sid": s["id"], "ws": s["ws"],
-            "calls": st["calls"], "turns": st["turns"], "blocks": st["blocks"],
-            "chars": st["chars"], "pin": st["pin"], "hit": st["hit"],
-            "miss": st["miss"], "pout": st["pout"], "credit": st["credit"],
-            "visible_peak": st["visible_peak"], "compactions": st["compactions"],
-            "compose": st["compose"],
-            "cost": 0.0, "unpriced": 0,
-            "cost_fresh": 0.0, "cost_cache": 0.0, "cost_out": 0.0,
-            "tools": {},
-            "cold": [], "top_calls": [], "top_blocks": [], "costly_blocks": [],
-        }
-        for i in d["cold"]:
-            c = d["calls"][i]
-            dig["cold"].append({"sid": s["id"], "ws": s["ws"], "seq": c["seq"],
-                                "ts": c["ts"], "pin": c["pin"], "hit": c["hit"],
-                                "rate": (c["hit"] / c["pin"]) if c["pin"] else 0,
-                                "credit": c["credit"], "cost": call_cost(c)})
-        ranked = []
-        for c in d["calls"]:
-            parts = pricing.cost_split(c["model"], c["pin"], c["hit"], c["pout"])
-            cost = None if parts is None else parts[0] + parts[1] + parts[2]
-            dig["cost"] += cost or 0.0
-            dig["unpriced"] += 1 if cost is None else 0
-            if parts:
-                dig["cost_fresh"] += parts[0]
-                dig["cost_cache"] += parts[1]
-                dig["cost_out"] += parts[2]
-            tb = dig["tools"].get(tool_bucket(c["tool"]))
-            if tb is None:
-                tb = dig["tools"][tool_bucket(c["tool"])] = {
-                    "calls": 0, "pin": 0, "hit": 0, "pout": 0,
-                    "fresh": 0, "cost": 0.0}
-            tb["calls"] += 1
-            tb["pin"] += c["pin"]
-            tb["hit"] += c["hit"]
-            tb["pout"] += c["pout"]
-            tb["fresh"] += max(0, c["pin"] - c["hit"])
-            tb["cost"] += cost or 0.0
-            ranked.append((cost or 0.0, c))
-        for cost, c in sorted(ranked, key=lambda x: -x[0])[:5]:
-            dig["top_calls"].append({"sid": s["id"], "ws": s["ws"], "seq": c["seq"],
-                                     "credit": c["credit"], "cost": cost,
-                                     "pin": c["pin"],
-                                     "rate": (c["hit"] / c["pin"]) if c["pin"] else 0,
-                                     "tool": c["tool"]})
-        for i, b in sorted(enumerate(d["ctx"]), key=lambda x: -x[1]["n"])[:3]:
-            dig["top_blocks"].append({"sid": s["id"], "idx": i, "chars": b["n"],
-                                      "kind": b["k"], "label": b["l"]})
-        # 「最贵的块」按「估算 token × 被携带次数」排，与最大块口径不同。
-        uses = block_use_counts(d)
-        costs = []
-        for i, b in enumerate(d["ctx"]):
-            est = b.get("e") or (b["n"] // 3)
-            costs.append((est * uses[i], i, est, uses[i], b))
-        for cost, i, est, u, b in sorted(costs, reverse=True)[:3]:
-            dig["costly_blocks"].append({"sid": s["id"], "idx": i, "kind": b["k"],
-                                        "label": b["l"], "est": est, "users": u,
-                                        "cost": cost, "carry_tokens": cost})
-        return dig
+        return G.session_summary(d["ctx"], d["calls"], d["meta"], d["turns"],
+                                 d["s"]["id"], d["s"].get("ws") or "")
+
+
 
 
 def rss_mb():
@@ -1251,9 +1193,9 @@ def global_stats(ss=None, tag=""):
            "tools": {},
            "cold": [], "top_calls": [], "top_blocks": [], "costly_blocks": []}
     for s in ss:
-        dig = STORE.digest(s["id"])
+        # 索引扫描时已经算好摘要（本地会话），外部源还没有 → 退回预热缓存或现算。
+        dig = s.get("digest") or STORE.digest(s["id"])
         if dig is None:
-            # 预热还没跑到这个会话：现算一份摘要（只留摘要，不占 LRU）
             dig = STORE.digest_of(s["id"])
         for k in ("calls", "turns", "blocks", "chars", "pin", "hit", "pout", "credit"):
             out[k] += dig[k]
@@ -6765,9 +6707,10 @@ def api_route(path, q):
             "rss_mb": rss_mb(),
             "sessions": len(sessions),
             "cached_sessions": sum(s["id"] in STORE._cache for s in sessions),
-            # 预热默认只产摘要：cached_sessions 会长期是 0，看这个才知道全库统计
-            # 是否已经热好（详见 docs/BENCHMARKS.md「详情页流式渲染」后的摘要一节）
-            "digest_sessions": sum(s["id"] in STORE._digests for s in sessions),
+            # 摘要覆盖：本地会话的摘要在索引扫描时就随条目带上了（s["digest"]），
+            # 外部源由后台预热补进 STORE._digests，两边都算「已热」。
+            "digest_sessions": sum(1 for s in sessions
+                                   if s.get("digest") or s["id"] in STORE._digests),
             "cache_cap": STORE.cap,
             "cache_auto": STORE.auto,
             "cache_plan": dict(STORE.plan),
@@ -7583,8 +7526,13 @@ def main():
         ext_all = sum(1 for s in sessions if is_ext_summary(s))
         ext_in = sum(1 for s in targets if is_ext_summary(s))
         pool = len(sessions) - ext_all
-        local_in = len(targets) - ext_in
-        if local_in < pool:
+        # 本地会话的摘要在索引扫描时就算好了（s["digest"]），不再预热；
+        # 只有缺摘要的（旧索引 / 外部源）才计入待跑数。
+        local_in = sum(1 for s in targets
+                       if not is_ext_summary(s) and not s.get("digest"))
+        if not local_in:
+            label = "本地 %d 个会话的摘要已随索引完成" % pool
+        elif local_in < pool:
             label = "预热 %d/%d 个本地会话（缓存预算 %d）" % (local_in, pool, STORE.cap)
         else:
             label = "预热 %d 个本地会话" % local_in
@@ -7627,6 +7575,10 @@ def main():
         full = bool(os.environ.get("TRACE_WARM_FULL"))
         ext = [s for s in targets if is_ext_summary(s)]
         local = [s for s in targets if not is_ext_summary(s)]
+        if not full:
+            # 本地会话的摘要已经在索引扫描（scan_file 里的 build+summary）算好了，
+            # 再解析一遍纯属重复劳动；只剩真正缺摘要的（外部源或旧索引）才要跑。
+            local = [s for s in local if not s.get("digest")]
         pool = None
         pending = []
         if ext and os.name == "posix" and not os.environ.get("TRACE_NO_WARM_PARALLEL"):

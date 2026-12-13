@@ -1535,6 +1535,10 @@ def main():
             with T.STORE.lock:
                 T.STORE._cache.clear()
                 T.STORE._digests.clear()
+            # 索引条目上随扫描带下来的摘要也要清：否则 /stats 直接读它，
+            # 一次解析都不会发生（那是正常快路径，另用一条断言验证）。
+            for _s in T.STORE.sessions():
+                _s.pop("digest", None)
             T._GS_CACHE.clear()
             T.v_stats({})
             first = n_build["n"]
