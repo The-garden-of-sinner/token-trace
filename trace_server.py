@@ -601,6 +601,7 @@ class Store(object):
         self._deep_ev = threading.Event()
         self._deep_ev.set()
         self._deep_thread = None
+        self._gen = 0               # 索引代际：防止过期后台全量覆盖较新的显式刷新
         self.settings_path = settings_path
         self._privacy_stamp = None
         self.privacy = PrivacyRules()
@@ -778,23 +779,31 @@ class Store(object):
         idx = self._index
         return idx is not None and time.time() - self._index_at <= 60
 
+    def is_deep_ready(self):
+        """全量索引（含 digest / rows）已经就绪且未过 TTL 时返回 True（无锁快探针）。"""
+        idx = self._index
+        return idx is not None and self._deep and time.time() - self._index_at <= 60
+
     def sessions(self, refresh=False, *, all_sessions=False, light_ok=False):
         if not refresh and not light_ok and not self._deep:
             # 只有轻索引：等后台全量补完（/stats、/rank、/tools 需要明细）。
-            # 首页传 light_ok=True 不等。**必须在锁外等**：全量在另一条线程里
-            # 结束时还要拿这把锁才能 swap，持锁等就是自己锁死自己。
+            # 立即唤醒 deep 线程（避免直接访问 /stats 时干等 5s FIRST_HOME 超时）。
+            # **必须在锁外等**：全量在另一条线程里结束时还要拿这把锁才能 swap，
+            # 持锁等就是自己锁死自己（by_id / get 等已持有 self.lock 的路径一律走 light_ok=True）。
+            FIRST_HOME.set()
             self._deep_ev.wait(timeout=DEEP_WAIT_SEC)
         with self.lock:
             if refresh or self._index is None or time.time() - self._index_at > 60:
                 if (self._index is None and not refresh and light_ok and not LIGHT_OFF):
-                    # 冷启动快路径：轻索引本机 8.2s → 3.6s，首页字段逐项一致。
+                    # 冷启动快路径：轻索引先把首页顶出去，全量转后台线程补明细。
                     index = G.scan_all(light=True)
                     self._index = index
                     self._by_id = {s["id"]: s for s in index}
                     self._index_at = time.time()
                     self._deep = False
                     self._deep_ev.clear()
-                    self._start_deep()
+                    self._gen += 1
+                    self._start_deep(self._gen)
                 else:
                     index = G.scan_all(force=refresh)
                     if index is not self._index:
@@ -804,8 +813,10 @@ class Store(object):
                             del self._cache[sid]
                         for sid in self._digests.keys() - self._by_id.keys():
                             del self._digests[sid]
+                        self._public_base = None
                     self._index_at = time.time()
                     self._deep = True
+                    self._gen += 1
                     self._deep_ev.set()
                 if refresh:
                     # 显式刷新同时丢弃会话全文缓存：宽表 / 调用明细走 STORE.get()
@@ -829,20 +840,20 @@ class Store(object):
                 return self._public_index
             return self._index
 
-    def _start_deep(self):
+    def _start_deep(self, gen=None):
         """后台把轻索引升级成全量索引（补 digest / rows / 统计明细）。
 
         首页在轻索引上就是完整内容（卡片与图表字段逐项一致，本机实测 0 差异），
         全量扫描只是给 /stats、/rank、/tools 补明细。它不进请求线程，也不持锁
-        扫描；完成后 swap 一次并 trim。启动前若已有线程在跑，不重复启。
+        扫描；完成后校验代际再 swap 并 trim。启动前若已有线程在跑，不重复启。
         """
         t = self._deep_thread
         if t is not None and t.is_alive():
             return
+        expected_gen = self._gen if gen is None else gen
 
         def run():
-            # 先等首屏发出去，不抢首页的核（设超时：无头起服务、直接访问 API 时
-            # 没有 HTML 请求，不能永远等）。
+            # 先等首屏发出去或有深页需求立即唤醒，不抢首页的核。
             FIRST_HOME.wait(timeout=5.0)
             try:
                 idx = G.scan_all(force=True)
@@ -851,15 +862,22 @@ class Store(object):
                 # 继续跑（缺 digest 的会话按旧路现算，只是慢）。
                 traceback.print_exc()
                 with self.lock:
-                    self._deep = True
-                    self._deep_ev.set()
+                    if self._gen == expected_gen:
+                        self._deep = True
+                        self._deep_ev.set()
                 return
             with self.lock:
-                self._index = idx
-                self._by_id = {s["id"]: s for s in idx}
-                self._index_at = time.time()
-                self._deep = True
-                self._public_base = None      # 强制重算公开索引
+                # 若扫描期间已有显式刷新完成了全量更新，不再用旧快照覆盖
+                if self._gen == expected_gen:
+                    self._index = idx
+                    self._by_id = {s["id"]: s for s in idx}
+                    for sid in self._cache.keys() - self._by_id.keys():
+                        del self._cache[sid]
+                    for sid in self._digests.keys() - self._by_id.keys():
+                        del self._digests[sid]
+                    self._index_at = time.time()
+                    self._deep = True
+                    self._public_base = None      # 强制重算公开索引
             self._deep_ev.set()
             trim_heap()
             if os.environ.get("TRACE_VERBOSE"):
@@ -896,7 +914,7 @@ class Store(object):
                 else:
                     sessions[key] = enabled
             else:
-                if not any(s["ws"] == key for s in self.sessions()):
+                if not any(s["ws"] == key for s in self.sessions(light_ok=True)):
                     raise KeyError(key)
                 if enabled:
                     workspaces.add(key)
@@ -912,7 +930,8 @@ class Store(object):
         if not SID_RE.fullmatch(sid or ""):
             raise KeyError("bad session id")
         with self.lock:
-            self.sessions(all_sessions=all_sessions)
+            # 详情页、隐私开关等按 sid 查元数据只需轻索引，且已持 self.lock 绝不能在锁内等 _deep_ev（会死锁 300s）
+            self.sessions(all_sessions=all_sessions, light_ok=True)
             index = self._by_id if all_sessions or PUBLIC_VIEW.get() is None else self._public_by_id
             return index[sid]
 
@@ -1147,9 +1166,9 @@ def model_display_map():
     scope = PUBLIC_VIEW.get()
     if scope is not None:
         if "models" not in scope:
-            scope["models"] = session_model_map(STORE.sessions())
+            scope["models"] = session_model_map(STORE.sessions(light_ok=True))
         return scope["models"]
-    ss = STORE.sessions()
+    ss = STORE.sessions(light_ok=True)
     key = (id(ss), len(ss))
     if _MODEL_MAP["key"] != key:
         _MODEL_MAP["key"] = key
@@ -1351,7 +1370,7 @@ def _lean_search():
         return False
     if os.environ.get("TRACE_SEARCH_LEAN"):
         return True
-    return STORE.cap < len(STORE.sessions())
+    return STORE.cap < len(STORE.sessions(light_ok=True))
 
 
 def _search_session(ctx, calls, turns, sid, ws, q, rx, scope, limit, hits):
@@ -1868,7 +1887,7 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None):
         return [], "scope 只能是 all / blocks / outputs / turns"
     key = (q, scope, sid or "", src or "", limit)
     now = time.time()
-    base = STORE.sessions()
+    base = STORE.sessions(light_ok=True)
     hit = SEARCH_CACHE.get(key)
     if hit is not None and hit[0] is base and now - hit[1] < FIND_CACHE_TTL:
         SEARCH_CACHE.move_to_end(key)
@@ -2155,7 +2174,7 @@ def find_blocks(term, sid=None, refresh=False, src=None):
     key = (term, sid or "", src or "")
     now = time.time()
     with CALC_LOCK:
-        base = STORE.sessions()
+        base = STORE.sessions(light_ok=True)
         targets = _find_targets(base, sid, src)
         entry = FIND_CACHE.get(key)
         if entry is not None and not refresh and now - entry["ts"] < FIND_CACHE_TTL:
@@ -2344,7 +2363,11 @@ def _tool_acc_row(tools, s, c):
     t["hit"] += c.get("hit") or 0
     t["pout"] += c.get("pout") or 0
     t["sids"].add(s["id"])
-    t["last_ts"] = max(t["last_ts"], _ms(c.get("ts")))
+    ts = c.get("ts") or 0
+    if type(ts) not in (int, float):
+        ts = _ms(ts)
+    if ts > t["last_ts"]:
+        t["last_ts"] = ts
     return t
 
 
@@ -2357,23 +2380,40 @@ def tool_stats(sid=None, src=None):
     targets = [STORE.by_id(sid)] if sid else _pick_src(src)
     tools, progs = {}, {}
     total_calls, total_credit = 0, 0.0
+    cost_fn = pricing.cost_cny
     for s in targets:
         rc = s.get("rows_c")
         rb = s.get("rows_b")
         if rc is not None and rb is not None:
+            s_id = s["id"]
             for c in rc:
-                t = _tool_acc_row(tools, s, c)
+                name = c["tool"] or "最终回答"
+                t = tools.get(name)
+                if t is None:
+                    t = tools[name] = {"tool": name, "calls": 0, "credit": 0.0, "cost": 0.0,
+                                       "pin": 0, "hit": 0, "pout": 0,
+                                       "sids": set(), "last_ts": 0}
+                pin = c["pin"]
+                hit = c["hit"]
+                pout = c["pout"]
+                cr = c["credit"]
+                t["calls"] += 1
+                t["credit"] += cr
+                t["cost"] += cost_fn(c["model"], pin, hit, pout) or 0.0
+                t["pin"] += pin
+                t["hit"] += hit
+                t["pout"] += pout
+                t["sids"].add(s_id)
+                ts = c["ts"]
+                if ts > t["last_ts"]:
+                    t["last_ts"] = ts
                 total_calls += 1
-                total_credit += c.get("credit") or 0
+                total_credit += cr
             for b in rb:
-                if b["k"] != "tool_result" or not b["c"]:
-                    continue
-                if not any(x in b["l"] for x in SHELL_TOOLS):
-                    continue
-                # 程序名在索引扫描时就按**完整**命令算好了（截到 120 字后管道
-                # 末尾的 sort/awk 会被砍掉，progs 会少算）。
-                p = b.get("p") or prog_of(b["c"])
+                p = b.get("p")
                 if not p:
+                    continue
+                if b["k"] != "tool_result" or not b["c"]:
                     continue
                 g = progs.get(p)
                 if g is None:
@@ -2441,15 +2481,17 @@ def tool_calls(sid, tool, offset=0, limit=40, src=None, by_cost=False):
 
     每行同时带 credit 与 cost，渲染层按行决定显示「X.XX 分」还是「≈¥X.XX」——
     混合视图里两种会话可能出现在同一个工具下，不能按视图一刀切。
+    优先读索引行 rows_c，避免点进工具明细时把全库会话现解析一遍（23s -> 毫秒级）。
     """
     rows = []
     for s in ([STORE.by_id(sid)] if sid else _pick_src(src)):
-        d = STORE.get(s["id"])
-        for i, c in enumerate(d["calls"]):
-            if (c["tool"] or "最终回答") != tool:
+        rc = s.get("rows_c")
+        calls = rc if rc is not None else STORE.get(s["id"])["calls"]
+        for i, c in enumerate(calls):
+            if (c.get("tool") or "最终回答") != tool:
                 continue
             rows.append({"sid": s["id"], "ws": s["ws"], "seq": c["seq"],
-                         "turn": c["turn"], "credit": c.get("credit") or 0,
+                         "turn": c.get("turn") or 0, "credit": c.get("credit") or 0,
                          "pin": c["pin"], "hit": c["hit"], "ts": c.get("ts") or 0,
                          "cost": pricing.cost_cny(c.get("model"), c["pin"],
                                                   c["hit"], c.get("pout")) or 0.0,
@@ -3486,33 +3528,49 @@ BOOT_CSS = (
     "#ttboot{position:fixed;inset:0;z-index:99;display:grid;place-items:center;"
     "background:var(--bg);contain:strict;opacity:0;"
     "animation:ttboot-in .18s var(--ease) .14s both}"
+    "#ttboot.now{opacity:1;animation:none}"
     "#ttboot .bx{display:flex;flex-direction:column;gap:14px;align-items:center;"
-    "width:min(72vw,340px)}"
-    "#ttboot .bar{position:relative;width:100%;height:2px;border-radius:2px;"
+    "width:min(76vw,360px);padding:26px 28px;border-radius:12px;"
+    "background:var(--panel);border:1px solid var(--line);box-shadow:var(--shadow)}"
+    "#ttboot .bd{display:flex;align-items:center;gap:8px;font-size:15px;"
+    "font-weight:600;letter-spacing:.01em;color:var(--fg)}"
+    "#ttboot .dot{width:8px;height:8px;border-radius:50%;background:var(--accent);"
+    "animation:ttboot-dot 1.2s var(--ease-in) infinite}"
+    "#ttboot .bar{position:relative;width:100%;height:3px;border-radius:3px;"
     "background:var(--track);overflow:hidden}"
     "#ttboot .bar i{position:absolute;inset:0;background:var(--accent);"
     "transform-origin:0 50%;animation:ttboot-run 1.1s var(--ease-in) infinite}"
-    "#ttboot .tx{font-size:12px;line-height:1.6;color:var(--muted);text-align:center}"
+    "#ttboot .tx{font-size:12px;line-height:1.65;color:var(--muted);text-align:center}"
     "#ttboot .k{font-family:ui-monospace,monospace;color:var(--fg)}"
     "@keyframes ttboot-in{from{opacity:0}to{opacity:1}}"
-    "@keyframes ttboot-run{0%{transform:scaleX(.04)}60%{transform:scaleX(.7)}"
-    "100%{transform:scaleX(1);opacity:.3}}"
+    "@keyframes ttboot-dot{0%,100%{opacity:.35;transform:scale(.85)}"
+    "50%{opacity:1;transform:scale(1.15)}}"
+    "@keyframes ttboot-run{0%{transform:translateX(-30%) scaleX(.18)}"
+    "55%{transform:translateX(35%) scaleX(.55)}"
+    "100%{transform:translateX(105%) scaleX(.25);opacity:.4}}"
     "@keyframes ttboot-out{to{opacity:0;visibility:hidden}}"
     "@media(prefers-reduced-motion:reduce){#ttboot{animation:ttboot-in .12s both}"
-    "#ttboot .bar i{animation:none;transform:scaleX(.45)}}")
+    "#ttboot.now{animation:none;opacity:1}"
+    "#ttboot .bar i{animation:none;transform:scaleX(.45)}"
+    "#ttboot .dot{animation:none;opacity:1}}")
 
 # 撤场样式跟在正文末尾：正文已经解析并排好版，这一帧才撤骨架，看不见空白。
-BOOT_OFF = ('<style>#ttboot{animation:ttboot-out .14s var(--ease) forwards;'
-            'pointer-events:none}#ttboot .bar i{animation:none}</style>')
+BOOT_OFF = ('<style>#ttboot,#ttboot.now{animation:ttboot-out .14s var(--ease) forwards;'
+            'pointer-events:none}#ttboot .bar i,#ttboot .dot{animation:none}</style>')
 
 
-def boot_html(hint):
-    """等待期盖在正文位置上的骨架：一条不确定进度条 + 一行说明。
+def boot_html(hint, immediate=False):
+    """等待期盖在正文位置上的骨架：合成层进度条 + 一行说明。
 
+    immediate=True 供冷启动 / 刷新等全屏等待页使用：0ms 立即显形，不再白屏卡顿；
+    默认 immediate=False 保留 140ms 淡入延迟，确保快请求完全不闪。
     aria-live=polite 让读屏在骨架出现时播报一次，不再是「没有反应的页面」。
     """
-    return ('<div id="ttboot" role="status" aria-live="polite"><div class="bx">'
-            '<div class="bar"><i></i></div><div class="tx">%s</div></div></div>' % hint)
+    cls = ' class="now"' if immediate else ''
+    head = '<div class="bd"><span class="dot" aria-hidden="true"></span>Token 轨迹</div>' if immediate else ''
+    return ('<div id="ttboot"%s role="status" aria-live="polite"><div class="bx">%s'
+            '<div class="bar"><i></i></div><div class="tx">%s</div></div></div>'
+            % (cls, head, hint))
 
 
 def page(title, crumbs, body, sub="", extra_head="", need=(), topbar="", with_motion=True):
@@ -3584,17 +3642,15 @@ def page(title, crumbs, body, sub="", extra_head="", need=(), topbar="", with_mo
 _STREAM_NEED = ("viz", "hm", "map", "chart", "fold", "nav")
 
 
-def boot_page_head(title, crumbs, hint, need=None):
-    """首页的流式第一段：只有文档头 + 全屏骨架，**不含 header**。
+def boot_page_head(title, crumbs, hint, need=None, immediate=True):
+    """冷启动 / 刷新页面的流式第一段：文档头 + 全屏加载动画，**不含 header**。
 
-    首页比详情页多一道依赖：页眉里的平台切换条需要会话索引，而索引正是要等的
-    东西（冷启动 519 MB 全量扫描 9~10 s）。所以这里只能先发 <head> + 骨架，
-    正文段再从 <header> 起整块发。骨架 opacity 带 140 ms 延迟，索引已就绪的
-    快路径看不到它。
+    页眉里的平台切换条需要会话索引，而索引或全量明细正是要等的东西；
+    所以先发 <head> + 加载层立即落屏（0ms 延迟），正文段就绪后再从 <header> 起整块补。
     """
     doc = page(title, crumbs, "", need=need or (("index",) + _STREAM_NEED))
     head = doc.split("<header>", 1)[0]
-    return head.replace("</style>", BOOT_CSS + "</style>", 1) + boot_html(hint)
+    return head.replace("</style>", BOOT_CSS + "</style>", 1) + boot_html(hint, immediate=immediate)
 
 
 def page_from_header(doc, head_bytes=0):
@@ -5617,7 +5673,7 @@ def v_search(q, sid=None):
             scan_label = "平台 %s 的 %d 个会话" % (
                 esc(PLAT_NAME.get(src, src)), len(_pick_src(src)))
         else:
-            scan_label = "全部 %d 个会话" % len(STORE.sessions())
+            scan_label = "全部 %d 个会话" % len(STORE.sessions(light_ok=True))
         body += '<h2>命中 %d 条 <small>扫描 %s · %d ms</small></h2>' % (
             len(hits), scan_label, ms)
         rx = re.compile(re.escape(term), re.I)
@@ -5640,7 +5696,7 @@ def v_search(q, sid=None):
         body += '<div class="note">输入关键词检索；点击结果项可查看对应原文明细。</div>'
     return page("全文搜索", crumbs, body,
                 sub="全库原文实时逐行检索",
-                topbar="" if sid else plat_switch(STORE.sessions(), src, "/search"))
+                topbar="" if sid else plat_switch(STORE.sessions(light_ok=True), src, "/search"))
 
 
 def v_find(q, sid=None):
@@ -5705,7 +5761,7 @@ def v_find(q, sid=None):
     else:
         body += '<div class="note">输入至少 2 个字开始检索。</div>'
     return page("块检索", crumbs, body, sub="按块聚合 · 命中分片快速跳转",
-                topbar="" if sid else plat_switch(STORE.sessions(), src, "/find", keep=[("q", term)] if term else []))
+                topbar="" if sid else plat_switch(STORE.sessions(light_ok=True), src, "/find", keep=[("q", term)] if term else []))
 
 
 def v_tools(q, sid=None):
@@ -6027,7 +6083,7 @@ def v_stats(q):
         # 逐个现解析（实测 /stats 首刷因此从 30 ms 涨到 2.46 s）。
         compact_sid = ""
         for s in ss:
-            dg = STORE.digest(s["id"])
+            dg = s.get("digest") or STORE.digest(s["id"])
             if dg and dg["compactions"]:
                 compact_sid = s["id"]
                 break
@@ -6137,39 +6193,43 @@ def rank_rows(what):
             return hit[1]
         rows = []
         if what == "block":
+            day = G.day_key_of
+            append = rows.append
             for s in ss:
-                title = s["title"] or s["id"]
+                s_id = s["id"]
+                title = s["title"] or s_id
                 src = s.get("src") or "workbuddy"
                 rb, uses = s.get("rows_b"), s.get("uses")
                 if rb is not None and uses is not None and len(uses) == len(rb):
                     # 索引扫描时已经存好块行（k/l/c/n/e/ts）与携带次数，直接拼成
                     # 排行行；以前这里逐个 STORE.get 全库重新解析（23.7 s / 437 MB）。
-                    day = G.day_key_of
                     for i, b in enumerate(rb):
-                        rows.append((s["id"], title, i, b, b.get("e") or (b["n"] // 3),
-                                     uses[i], day(b.get("ts") or 0), src))
+                        append((s_id, title, i, b, b["e"] or (b["n"] // 3),
+                                uses[i], day(b["ts"]), src))
                     continue
-                d = STORE.get(s["id"])
+                d = STORE.get(s_id)
                 uses = block_use_counts(d)
                 for i, b in enumerate(d["ctx"]):
                     est = b.get("e") or (b["n"] // 3)
-                    rows.append((s["id"], title, i, b, est, uses[i],
-                                 G.day_key(b.get("ts")), src))
+                    append((s_id, title, i, b, est, uses[i],
+                            day(b.get("ts")), src))
         else:
+            day, canon = G.day_key_of, G.canon_model
+            append = rows.append
             for s in ss:
-                title = s["title"] or s["id"]
+                s_id = s["id"]
+                title = s["title"] or s_id
                 src = s.get("src") or "workbuddy"
                 rc = s.get("rows_c")
                 if rc is not None:
-                    day, canon = G.day_key_of, G.canon_model
                     for c in rc:
-                        rows.append((s["id"], title, c, day(c.get("ts")),
-                                     canon(c.get("model")), src))
+                        append((s_id, title, c, day(c["ts"]),
+                                canon(c["model"]), src))
                     continue
-                d = STORE.get(s["id"])
+                d = STORE.get(s_id)
                 for c in d["calls"]:
-                    rows.append((s["id"], title, c, G.day_key(c.get("ts")),
-                                 G.canon_model(c.get("model")), src))
+                    append((s_id, title, c, day(c.get("ts")),
+                            canon(c.get("model")), src))
         if len(_RANK_CACHE) > 8:
             _RANK_CACHE.clear()
         _RANK_CACHE[key] = (ss, rows, _index_fingerprint(ss))
@@ -6273,14 +6333,64 @@ def rank_view(what, sort, order, kind, dfrom, dto, exclude_compact, src):
             (pos if rank_metric(what, sort, r) > 0 else zero).append(r)
         rows, zero_rows = pos + zero, len(zero)
     if what == "block":
-        agg = {"a": sum(r[4] for r in rows),
-               "b": sum(r[4] * r[5] for r in rows),
-               "c": sum(r[5] for r in rows)}
+        a = b = c = mx = 0
+        if sort == "count":
+            for r in rows:
+                e, u = r[4], r[5]
+                a += e
+                b += e * u
+                c += u
+                if u > mx:
+                    mx = u
+        elif sort == "product":
+            for r in rows:
+                e, u = r[4], r[5]
+                p = e * u
+                a += e
+                b += p
+                c += u
+                if p > mx:
+                    mx = p
+        else:
+            for r in rows:
+                e, u = r[4], r[5]
+                a += e
+                b += e * u
+                c += u
+                if e > mx:
+                    mx = e
+        agg = {"a": a, "b": b, "c": c, "mx": mx or 1}
     else:
-        agg = {"a": sum(r[2]["pin"] + r[2]["pout"] for r in rows),
-               "b": sum(r[2]["pin"] for r in rows),
-               "c": sum(r[2]["pout"] for r in rows)}
-    agg["mx"] = max((rank_metric(what, sort, r) for r in rows), default=0) or 1
+        a = b = c = mx = 0
+        if sort == "in":
+            for r in rows:
+                rc = r[2]
+                pin, pout = rc["pin"], rc["pout"]
+                a += pin + pout
+                b += pin
+                c += pout
+                if pin > mx:
+                    mx = pin
+        elif sort == "out":
+            for r in rows:
+                rc = r[2]
+                pin, pout = rc["pin"], rc["pout"]
+                a += pin + pout
+                b += pin
+                c += pout
+                if pout > mx:
+                    mx = pout
+        else:
+            for r in rows:
+                rc = r[2]
+                pin, pout = rc["pin"], rc["pout"]
+                tot = pin + pout
+                a += tot
+                b += pin
+                c += pout
+                if tot > mx:
+                    mx = tot
+        agg = {"a": a, "b": b, "c": c, "mx": mx or 1}
     if len(_RANK_FILT) > 24:
         _RANK_FILT.clear()
     _RANK_FILT[key] = (base, (rows, zero_rows, agg))
@@ -6293,21 +6403,21 @@ _RANK_SORTED = {}
 def rank_sorted(what, sort, order="desc"):
     """按 (对象, 排序键, 方向) 缓存已排序的行，筛选只是在有序列表上过滤、不必重排。
 
-    15 879 块按乘积排序一次约 98 ms；缓存后筛选请求只剩一次 O(n) 过滤。
-    与 rank_rows() 一样用索引对象身份做失效判定。
+    缓存锚定在 rank_rows(what) 的返回列表对象上：rank_rows 本身已经按索引对象
+    身份 + 内容指纹双层复用，60 秒 TTL 刷新但数据未变时不再白排 9.5 万行。
     """
     with CALC_LOCK:
-        ss = STORE.sessions()
+        src_rows = rank_rows(what)
         key = (what, sort, order)
         hit = _RANK_SORTED.get(key)
-        if hit is not None and hit[0] is ss:
+        if hit is not None and hit[0] is src_rows:
             return hit[1]
-        rows = sorted(rank_rows(what), key=rank_sort_key(what, sort, order))
+        rows = sorted(src_rows, key=rank_sort_key(what, sort, order))
         # 2 个对象 × 3 个排序键 × 2 个方向 = 12 种组合，上限放到 12 才不会
         # 每加一个方向就整表清空、退化成每次重新排序（一次约 98 ms）。
         if len(_RANK_SORTED) > 12:
             _RANK_SORTED.clear()
-        _RANK_SORTED[key] = (ss, rows)
+        _RANK_SORTED[key] = (src_rows, rows)
         return rows
 
 
@@ -6929,8 +7039,13 @@ def api_route(path, q):
             "monitor_url": MONITOR_URL,
         }))
     if path == "/api/sessions":
-        sessions = STORE.sessions()
-        return json_bytes(env([dict(s) for s in sessions], total=len(sessions)))
+        sessions = STORE.sessions(light_ok=True)
+        # 剔除索引内挂的内部缓存字段（digest / rows_b / rows_c / uses），避免把几十 MB
+        # 块/调用明细吐进 /api/sessions 响应里（保持几百 KB / 毫秒级契约）。
+        _skip = ("digest", "rows_b", "rows_c", "uses")
+        return json_bytes(env(
+            [{k: v for k, v in s.items() if k not in _skip} for s in sessions],
+            total=len(sessions)))
     if path == "/api/stats":
         with CALC_LOCK:
             return json_bytes(env(global_stats()))
@@ -7397,7 +7512,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        rules = self._current_privacy(soft=(path == "/"))
+        rules = self._current_privacy(soft=(path in ("/", "/stats", "/rank", "/tools", "/search", "/find")
+                                            or path.startswith("/s/")))
         if rules is None:
             return
         scoped_detail = path.startswith("/s/") and bool(rules.workspaces or rules.sessions)
@@ -7406,163 +7522,196 @@ class Handler(BaseHTTPRequestHandler):
         scope = PUBLIC_VIEW.set({"rules": rules, "display": {}}) if public_view else None
         stream = None
         try:
-            if path == "/update-toggle":
-                # 标题栏开关：只切进程内 auto 标志，开启时顺手查一次。
-                # 回跳只认本机同源 Referer；启动参数关掉时这里也不重新打开。
-                on = (q.get("on") or [""])[0] == "1"
-                if not UPDATE_OFF:
-                    with UPDATE_LOCK:
-                        UPDATE["auto"] = on
-                        if not on:
-                            UPDATE.update(state="off", latest="", url="",
-                                          at=0.0, error="")
-                    if on:
-                        threading.Thread(target=check_update, daemon=True).start()
-                    print("自动检查更新已%s" % ("开启" if on else "关闭"))
-                self.send_response(303)
-                self.send_header("Location", self._safe_referer() or "/")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-            if path == "/check":
-                # 手动检查更新：查完不渲染独立结果页，303 回来源页带 #upd-result，
-                # 由页面里的结果浮窗按 UPDATE 状态显示四种结果。Referer 只接受
-                # 本机同源，外站一律回首页，不给开放跳转留口子。
-                if not UPDATE_OFF:
-                    UPDATE.pop("download", None)      # 新一轮检查，旧下载结果作废
-                    check_update(force=True)
-                back = self._safe_referer() or "/"
-                back += ("&" if "?" in back else "?") + "_upd=1"
-                self.send_response(303)
-                self.send_header("Location", back + "#upd-result")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-            if path == "/download":
-                # 可选 L2：下载最新版资产并校验 SHA256，只写下载目录，不安装。
-                # 同源校验与 /shutdown 共用，避免任意网页触发联网写盘。
-                if not self._same_origin_ok():
-                    self._reply(403, "application/json; charset=utf-8",
-                                b'{"ok":false,"error":"forbidden"}')
+            try:
+                if path == "/update-toggle":
+                    # 标题栏开关：只切进程内 auto 标志，开启时顺手查一次。
+                    # 回跳只认本机同源 Referer；启动参数关掉时这里也不重新打开。
+                    on = (q.get("on") or [""])[0] == "1"
+                    if not UPDATE_OFF:
+                        with UPDATE_LOCK:
+                            UPDATE["auto"] = on
+                            if not on:
+                                UPDATE.update(state="off", latest="", url="",
+                                              at=0.0, error="")
+                        if on:
+                            threading.Thread(target=check_update, daemon=True).start()
+                        print("自动检查更新已%s" % ("开启" if on else "关闭"))
+                    self.send_response(303)
+                    self.send_header("Location", self._safe_referer() or "/")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
                     return
-                UPDATE.pop("download", None)
-                ok, info = download_update()
-                UPDATE["download"] = {"ok": ok, "path": info if ok else "",
-                                      "info": info, "at": time.time()}
-                back = self._safe_referer() or "/"
-                back += ("&" if "?" in back else "?") + "_upd=1"
-                self.send_response(303)
-                self.send_header("Location", back + "#upd-result")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-            if path == "/favicon.ico":
-                self.send_response(204)
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
-            if getattr(self, "_head_only", False) and not qstr(q, "sid") and path in (
-                    "/stats", "/api/stats", "/search", "/api/search",
-                    "/find", "/api/find", "/tools", "/api/tools"):
-                # HEAD 用于探活/链路检查，不触发全库遍历；其余路径仍走真实 GET 保持状态码语义
-                status, ctype, payload = 200, (
-                    "application/json; charset=utf-8" if path.startswith("/api/")
-                    else "text/html; charset=utf-8"), b""
-            elif path.startswith("/api/"):
-                status, ctype, payload = api_route(path, q)
-            else:
-                found = None
-                for pat, fn in HTML_ROUTES:
-                    m = re.match(pat, path)
-                    if m:
-                        found = (fn, m)
-                        break
-                if not found:
-                    raise KeyError("no route: " + path)
-                def _detail(fn, m):
-                    """详情页能流式就流式：先发页眉 + 骨架，解析完再补正文。
+                if path == "/check":
+                    # 手动检查更新：查完不渲染独立结果页，303 回来源页带 #upd-result，
+                    # 由页面里的结果浮窗按 UPDATE 状态显示四种结果。Referer 只接受
+                    # 本机同源，外站一律回首页，不给开放跳转留口子。
+                    if not UPDATE_OFF:
+                        UPDATE.pop("download", None)      # 新一轮检查，旧下载结果作废
+                        check_update(force=True)
+                    back = self._safe_referer() or "/"
+                    back += ("&" if "?" in back else "?") + "_upd=1"
+                    self.send_response(303)
+                    self.send_header("Location", back + "#upd-result")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if path == "/download":
+                    # 可选 L2：下载最新版资产并校验 SHA256，只写下载目录，不安装。
+                    # 同源校验与 /shutdown 共用，避免任意网页触发联网写盘。
+                    if not self._same_origin_ok():
+                        self._reply(403, "application/json; charset=utf-8",
+                                    b'{"ok":false,"error":"forbidden"}')
+                        return
+                    UPDATE.pop("download", None)
+                    ok, info = download_update()
+                    UPDATE["download"] = {"ok": ok, "path": info if ok else "",
+                                          "info": info, "at": time.time()}
+                    back = self._safe_referer() or "/"
+                    back += ("&" if "?" in back else "?") + "_upd=1"
+                    self.send_response(303)
+                    self.send_header("Location", back + "#upd-result")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if path == "/favicon.ico":
+                    self.send_response(204)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if getattr(self, "_head_only", False) and not qstr(q, "sid") and path in (
+                        "/stats", "/api/stats", "/search", "/api/search",
+                        "/find", "/api/find", "/tools", "/api/tools"):
+                    # HEAD 用于探活/链路检查，不触发全库遍历；其余路径仍走真实 GET 保持状态码语义
+                    status, ctype, payload = 200, (
+                        "application/json; charset=utf-8" if path.startswith("/api/")
+                        else "text/html; charset=utf-8"), b""
+                elif path.startswith("/api/"):
+                    status, ctype, payload = api_route(path, q)
+                else:
+                    found = None
+                    for pat, fn in HTML_ROUTES:
+                        m = re.match(pat, path)
+                        if m:
+                            found = (fn, m)
+                            break
+                    if not found:
+                        raise KeyError("no route: " + path)
 
-                    返回 (整页结果, None) 或 (None, (第一段, 取第二段的函数))。
-                    隐私预览页（v_private_summary）不解析文件、也不走这里。
-                    """
-                    sid = m.group(1) if m.groups() else ""
-                    if not (sid and not getattr(self, "_head_only", False)
-                            and path.startswith("/s/")):
-                        return fn(q, m), None
-                    first = stream_head(sid, path)
-                    if first is None:
-                        return fn(q, m), None
-                    # head 是 str，中文一字三字节：必须取字节数才是真实首段长度
-                    return None, (first, lambda: gated_tail(fn, q, m,
-                                                            len(first.encode("utf-8"))))
-
-                if path == "/":
-                    # 首页：冷启动要等全量索引（519 MB / 9~10 s），先发文档头 + 全屏
-                    # 骨架，索引就绪后再从 <header> 起整块发。缓存命中时下一行直接整页。
-                    if (not getattr(self, "_head_only", False)
-                            and not STORE.is_index_ready()):
-                        first = boot_page_head(
-                            "会话索引", [("索引", "")],
-                            "正在建立会话索引<br>首次启动需要扫描全部 jsonl，完成后会进缓存")
+                    def _boot_stream(title, crumbs, hint, render_fn, need=None):
+                        first = boot_page_head(title, crumbs, hint, need=need, immediate=True)
                         fb = first.encode("utf-8")
-                        out, stream = None, (fb, lambda: page_from_header(
-                            v_index(q, can_manage=self._privacy_manager()), len(fb)))
+
+                        def _follow():
+                            out_doc = render_fn()
+                            if isinstance(out_doc, tuple):
+                                out_doc = out_doc[2].decode("utf-8", "replace")
+                            return page_from_header(out_doc, len(fb))
+
+                        return None, (fb, _follow)
+
+                    def _detail(fn, m):
+                        """详情页能流式就流式：先发页眉 + 骨架，解析完再补正文。
+
+                        返回 (整页结果, None) 或 (None, (第一段, 取第二段的函数))。
+                        隐私预览页（v_private_summary）不解析文件、也不走这里。
+                        """
+                        sid = m.group(1) if m.groups() else ""
+                        if not (sid and not getattr(self, "_head_only", False)
+                                and path.startswith("/s/")):
+                            return fn(q, m), None
+                        first = stream_head(sid, path)
+                        if first is None:
+                            return fn(q, m), None
+                        # head 是 str，中文一字三字节：必须取字节数才是真实首段长度
+                        return None, (first, lambda: gated_tail(fn, q, m,
+                                                                len(first.encode("utf-8"))))
+
+                    head_only = getattr(self, "_head_only", False)
+                    want_refresh = qstr(q, "refresh") == "1"
+                    if path == "/":
+                        # 首页：冷启动或显式刷新时先发加载动画，索引就绪后再从 <header> 补全。
+                        if not head_only and (not STORE.is_index_ready() or want_refresh):
+                            out, stream = _boot_stream(
+                                "会话索引", [("索引", "")],
+                                "正在建立会话索引<br>首次启动或刷新需扫描本地记录，完成后自动呈现",
+                                lambda: v_index(q, can_manage=self._privacy_manager()))
+                        else:
+                            out = v_index(q, can_manage=self._privacy_manager())
+                    elif not head_only and path in ("/stats", "/rank", "/tools") and (
+                            not STORE.is_deep_ready() or want_refresh):
+                        # 统计 / 排行 / 工具页依赖全量索引：冷启动期间立即唤醒 deep 线程，
+                        # 先推加载动画（<10ms 首字节），绝不白屏干等。
+                        FIRST_HOME.set()
+                        _titles = {"/stats": "全局统计", "/rank": "筛选与排序", "/tools": "工具与命令"}
+                        _t = _titles[path]
+                        out, stream = _boot_stream(
+                            _t, [("索引", "/"), (_t, "")],
+                            "正在准备全库统计与明细索引<br>首次启动后台建库中，完成后自动呈现",
+                            lambda fn=found[0], m=found[1]: fn(q, m),
+                            need=_STREAM_NEED)
+                    elif not head_only and path in ("/search", "/find") and not STORE.is_index_ready():
+                        _t = "全文搜索" if path == "/search" else "块检索"
+                        out, stream = _boot_stream(
+                            _t, [("索引", "/"), (_t, "")],
+                            "正在建立会话索引，完成后自动开始检索",
+                            lambda fn=found[0], m=found[1]: fn(q, m),
+                            need=_STREAM_NEED)
+                    elif scoped_detail:
+                        # 仅统计入口可看完整摘要，实际读取详情仍须通过公开索引。
+                        summary = STORE.by_id(found[1].group(1), all_sessions=True)
+                        if rules.enabled(summary):
+                            out = v_private_summary(summary)
+                            if path != "/s/" + summary["id"]:
+                                out = 404, "text/html; charset=utf-8", out.encode("utf-8")
+                        else:
+                            out, stream = _detail(found[0], found[1])
                     else:
-                        out = v_index(q, can_manage=self._privacy_manager())
-                elif scoped_detail:
-                    # 仅统计入口可看完整摘要，实际读取详情仍须通过公开索引。
-                    summary = STORE.by_id(found[1].group(1), all_sessions=True)
-                    if rules.enabled(summary):
-                        out = v_private_summary(summary)
-                        if path != "/s/" + summary["id"]:
-                            out = 404, "text/html; charset=utf-8", out.encode("utf-8")
-                    else:
+                        # 会话详情是唯一会现解析的页面（首页只读索引，检索走行级），
+                        # 大会话冷态要 0.2~1.5s，先发页眉和骨架再补正文。
                         out, stream = _detail(found[0], found[1])
+                    if stream is not None:
+                        # 正文稍后由 _reply_stream 补发，这里只定状态码与类型。
+                        status, ctype, payload = 200, "text/html; charset=utf-8", b""
+                    elif isinstance(out, tuple):
+                        status, ctype, payload = out
+                    else:
+                        status, ctype, payload = (200, "text/html; charset=utf-8",
+                                                  out.encode("utf-8"))
+            except KeyError as e:
+                stream = None
+                status = 404
+                ctype = "text/html; charset=utf-8"
+                payload = page("404", [("索引", "/"), ("未找到", "")],
+                               '<div class="warn">%s</div><a class="btn" href="/">回索引</a>' %
+                               esc(str(e))).encode("utf-8")
+            except Exception:
+                traceback.print_exc()
+                stream = None
+                status = 500
+                ctype = "text/html; charset=utf-8"
+                payload = page("500", [("索引", "/"), ("错误", "")],
+                               '<div class="warn">服务端出错，详见终端日志。</div>').encode("utf-8")
+            # 流式分支用 soft：预热线程可能正持锁建索引，而我们要做的是「马上发骨架」。
+            # 这一步只是「确认隐私设置没在请求过程中被改」，延后一拍不影响过滤结果。
+            current = self._current_privacy(soft=stream is not None)
+            if current is None:
+                return
+            if rules is not current:
+                # 隐私设置在请求过程中变了：流式已经发出页眉，改不了状态码，退回整页 409。
+                stream = None
+                if path.startswith("/api/"):
+                    status, ctype, payload = json_bytes({"ok": False, "error": "privacy settings changed, retry"}, 409)
                 else:
-                    # 会话详情是唯一会现解析的页面（首页只读索引，检索走行级），
-                    # 大会话冷态要 0.2~1.5s，先发页眉和骨架再补正文。
-                    out, stream = _detail(found[0], found[1])
-                if stream is not None:
-                    # 正文稍后由 _reply_stream 补发，这里只定状态码与类型。
-                    status, ctype, payload = 200, "text/html; charset=utf-8", b""
-                elif isinstance(out, tuple):
-                    status, ctype, payload = out
-                else:
-                    status, ctype, payload = (200, "text/html; charset=utf-8",
-                                              out.encode("utf-8"))
-        except KeyError as e:
-            stream = None
-            status = 404
-            ctype = "text/html; charset=utf-8"
-            payload = page("404", [("索引", "/"), ("未找到", "")],
-                           '<div class="warn">%s</div><a class="btn" href="/">回索引</a>' %
-                           esc(str(e))).encode("utf-8")
-        except Exception:
-            traceback.print_exc()
-            stream = None
-            status = 500
-            ctype = "text/html; charset=utf-8"
-            payload = page("500", [("索引", "/"), ("错误", "")],
-                           '<div class="warn">服务端出错，详见终端日志。</div>').encode("utf-8")
+                    status, ctype, payload = 409, "text/plain; charset=utf-8", "隐私设置已更新，请刷新页面。".encode("utf-8")
+            # 必须在 PUBLIC_VIEW 作用域内执行 _reply_stream：follow() 惰性渲染视图时会读 PUBLIC_VIEW，
+            # 先前在 finally 里提前 reset 会让流式页面绕过隐私过滤。
+            if stream is not None:
+                self._reply_stream(status, ctype, stream[0], stream[1])
+            else:
+                self._reply(status, ctype, payload)
         finally:
             if scope is not None:
                 PUBLIC_VIEW.reset(scope)
-        # 流式分支用 soft：预热线程可能正持锁建索引，而我们要做的是「马上发骨架」。
-        # 这一步只是「确认隐私设置没在请求过程中被改」，延后一拍不影响过滤结果。
-        current = self._current_privacy(soft=stream is not None)
-        if current is None:
-            return
-        if rules is not current:
-            # 隐私设置在请求过程中变了：流式已经发出页眉，改不了状态码，退回整页 409。
-            stream = None
-            if path.startswith("/api/"):
-                status, ctype, payload = json_bytes({"ok": False, "error": "privacy settings changed, retry"}, 409)
-            else:
-                status, ctype, payload = 409, "text/plain; charset=utf-8", "隐私设置已更新，请刷新页面。".encode("utf-8")
-        if stream is not None:
-            self._reply_stream(status, ctype, stream[0], stream[1])
-        else:
-            self._reply(status, ctype, payload)
         if path == "/" and status == 200 and self.command == "GET":
             ready = getattr(self.server, "first_index_sent", None)
             if ready is not None:

@@ -132,6 +132,8 @@ def canon(name):
 _KEYS_BY_LEN = sorted(RATES, key=len, reverse=True)
 _RATE_CACHE = {}       # 归一后的模型名 -> 档位元组，条目数等于模型种类数
 _CANON_CACHE = {}
+_RAW_RATE_CACHE = {}   # 原始模型名 -> 档位元组或 None（单次 dict 命中，热路径免二次查表）
+_MISS = object()
 
 
 def _canon_cached(name):
@@ -145,21 +147,27 @@ def _canon_cached(name):
 
 def rates_for(model):
     """返回 (输入, 缓存命中, 输出, 来源)；未收录返回 FALLBACK。"""
+    raw_hit = _RAW_RATE_CACHE.get(model, _MISS)
+    if raw_hit is not _MISS:
+        return raw_hit
     k = _canon_cached(model)
     if not k:
+        if len(_RAW_RATE_CACHE) < 512:
+            _RAW_RATE_CACHE[model] = None
         return None
-    hit = _RATE_CACHE.get(k)
-    if hit is not None:
-        return hit
-    r = RATES.get(k)
-    if not r:
-        r = FALLBACK
-        for key in _KEYS_BY_LEN:
-            if k.startswith(key):
-                r = RATES[key]
-                break
-    if len(_RATE_CACHE) < 512:
-        _RATE_CACHE[k] = r
+    r = _RATE_CACHE.get(k)
+    if r is None:
+        r = RATES.get(k)
+        if not r:
+            r = FALLBACK
+            for key in _KEYS_BY_LEN:
+                if k.startswith(key):
+                    r = RATES[key]
+                    break
+        if len(_RATE_CACHE) < 512:
+            _RATE_CACHE[k] = r
+    if len(_RAW_RATE_CACHE) < 512:
+        _RAW_RATE_CACHE[model] = r
     return r
 
 
@@ -169,19 +177,42 @@ def cost_split(model, pin, hit, pout):
     分开算是为了回答「钱花在哪儿」：缓存读便宜但量极大时照样是主要成本，
     只给一个总数会让人误以为「命中率 96%，没什么可优化的」。
     """
-    r = rates_for(model)
+    r = _RAW_RATE_CACHE.get(model, _MISS)
+    if r is _MISS:
+        r = rates_for(model)
     if not r:
         return None
-    pin, hit, pout = int(pin or 0), int(hit or 0), int(pout or 0)
-    hit = max(0, min(hit, pin))
-    fresh = pin - hit
-    return (fresh * r[0] / 1e6, hit * r[1] / 1e6, pout * r[2] / 1e6)
+    if type(pin) is not int:
+        pin = int(pin or 0)
+    if type(hit) is not int:
+        hit = int(hit or 0)
+    if type(pout) is not int:
+        pout = int(pout or 0)
+    if hit < 0:
+        hit = 0
+    elif hit > pin:
+        hit = pin
+    return ((pin - hit) * r[0] * 1e-6, hit * r[1] * 1e-6, pout * r[2] * 1e-6)
 
 
 def cost_cny(model, pin, hit, pout):
     """一次调用的估算成本（元）。model 为空返回 None，其余一律给数（含 fallback）。"""
-    parts = cost_split(model, pin, hit, pout)
-    return None if parts is None else parts[0] + parts[1] + parts[2]
+    r = _RAW_RATE_CACHE.get(model, _MISS)
+    if r is _MISS:
+        r = rates_for(model)
+    if not r:
+        return None
+    if type(pin) is not int:
+        pin = int(pin or 0)
+    if type(hit) is not int:
+        hit = int(hit or 0)
+    if type(pout) is not int:
+        pout = int(pout or 0)
+    if hit < 0:
+        hit = 0
+    elif hit > pin:
+        hit = pin
+    return ((pin - hit) * r[0] + hit * r[1] + pout * r[2]) * 1e-6
 
 
 def price_src(model):

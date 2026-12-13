@@ -33,14 +33,14 @@ except ImportError:                   # 直接运行本文件自测
     from _zstd import decompress as _zdec
 
 try:
-    from core.text import est_tokens as _est, _ms
+    from core.text import est_tokens as _est, _ms, day_key as _day_key
 except ImportError:
     try:
-        from ..core.text import est_tokens as _est, _ms
+        from ..core.text import est_tokens as _est, _ms, day_key as _day_key
     except ImportError:
         import sys
         sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        from core.text import est_tokens as _est, _ms
+        from core.text import est_tokens as _est, _ms, day_key as _day_key
 
 _CODEX_SYS_TAGS = (
     "environment_context",
@@ -59,10 +59,28 @@ _CODEX_TAG_RE = re.compile(
 CODEX_HOME = os.environ.get("CODEX_HOME", os.path.expanduser("~/.codex"))
 
 
+_FAST_TYPE_RX = re.compile(rb'"type"\s*:\s*"([a-zA-Z0-9_-]+)"')
+_FAST_ROLE_RX = re.compile(rb'"role"\s*:\s*"([a-zA-Z0-9_-]+)"')
+_FAST_NAME_RX = re.compile(rb'"name"\s*:\s*"([^"\\]+)"')
+
+
 def _day(ms):
     if not (0 < ms < 1e14):
         return ""
-    return time.strftime("%Y-%m-%d", time.localtime(ms / 1000.0))
+    return _day_key(ms)
+
+
+def _raw_lines(path):
+    if path.endswith(".zst"):
+        with open(path, "rb") as f:
+            stream = io.BytesIO(_zdec(f.read()))
+    else:
+        stream = open(path, "rb")
+    with stream:
+        for line in stream:
+            # isspace() 在首个非空白字节（如 `{`）立即返回 False，避免 strip() 复制 50 KB 整行
+            if line and not line.isspace():
+                yield line
 
 
 def session_files(home=None):
@@ -112,15 +130,64 @@ def parse(path, keep_ctx=True):
     """解析单个 rollout，返回会话摘要 + ctx + calls，字段与 gen_trace 对齐。
 
     keep_ctx=False 供 scan() 用：只数块、只留少量 user 文本做标题，不构造
-    完整块列表。块本身占内存也占时间（每条都要估 token），扫一遍全库只为
-    出摘要时没必要付这份成本。
+    完整块列表；对 function_call_output / reasoning / 非前 8 条 user 的
+    message / 带简单 name 的 function_call 跳过整行 json.loads（实测提速 10x+），
+    任何非常规行自动回退到完整 json.loads 保证零漂移。
     """
     meta, model = {}, ""
     ctx, calls, head = [], [], []
     nblocks = 0
     pending = []          # 当前这次调用之后出现的工具名，等下次 usage 落账
     bad = 0
-    for d in rows(path):
+
+    def _iter_records():
+        nonlocal nblocks
+        if keep_ctx:
+            for row in rows(path):
+                yield row
+            return
+        for raw in _raw_lines(path):
+            # O(1) 零拷贝检查行尾闭合大括号；截断残行交给 json.loads 记 bad
+            if raw.endswith((b"}\n", b"}\r\n", b"}")):
+                hb = raw[:512]
+                if b'"response_item"' in hb:
+                    p = hb.find(b'"payload"')
+                    if p > 0:
+                        tm = _FAST_TYPE_RX.search(hb, 0, p)
+                        if tm and tm.group(1) == b"response_item":
+                            pm = _FAST_TYPE_RX.search(hb, p)
+                            if pm:
+                                pt = pm.group(1)
+                                if pt == b"reasoning":
+                                    continue
+                                if pt in (b"function_call_output", b"custom_tool_call_output"):
+                                    nblocks += 1
+                                    continue
+                                if pt == b"message":
+                                    if len(head) >= 8:
+                                        nblocks += 1
+                                        continue
+                                    rm = _FAST_ROLE_RX.search(hb, pm.end())
+                                    if rm and rm.group(1) != b"user":
+                                        nblocks += 1
+                                        continue
+                                elif pt in (b"function_call", b"custom_tool_call"):
+                                    nm = _FAST_NAME_RX.search(hb, pm.end())
+                                    if nm:
+                                        arg_pos = hb.find(b'"arguments"', pm.end())
+                                        inp_pos = hb.find(b'"input"', pm.end())
+                                        lim = min(x for x in (arg_pos, inp_pos, len(hb)) if x >= 0)
+                                        if nm.start() < lim:
+                                            nblocks += 1
+                                            pending.append(nm.group(1).decode("utf-8"))
+                                            continue
+            try:
+                row = json.loads(raw.decode("utf-8", "replace"))
+            except (ValueError, RecursionError):
+                row = None
+            yield row if isinstance(row, dict) else {"_bad": 1}
+
+    for d in _iter_records():
         if d.get("_bad"):
             bad += 1
             continue
@@ -353,6 +420,7 @@ def merge_parsed(items):
             g["mtime"] = max(g["mtime"], mt)
             if len(r["calls"]) > len(g["r"]["calls"]):
                 g["r"] = r          # 块级上下文取最完整的那份
+                g["file"] = p
 
     out = []
     for sid, g in groups.items():
@@ -394,31 +462,42 @@ def merge_parsed(items):
     return out
 
 
-def build(path):
+def build(path, file_hint=None):
     """伪路径 codex://<sid> → (ctx, calls, meta, turns)。
 
     同一 sid 的多个分片里取 calls 最多的那份：块级详情必须与 calls 同源，
     把不同分片的块拼在一起会让 ctxN 错位。会话级统计走 scan() 的合并口径。
     """
     sid = path.split("://", 1)[1]
-    files = session_files()
-    # 文件名里带 sid 的前 8 位（uuid 足够唯一），先缩小到 1–3 个文件再解析，
-    # 否则每次打开会话都要把上百个 rollout 全解一遍。
-    cand = [p for p in files if sid[:8] in os.path.basename(p)]
     best = None
     seen = set()
-    # 先在候选里直接完整解析：命中就只解一遍。旧写法是「_parse_cached 定位 →
-    # parse 完整解析」，同一个文件被读两遍（冷进程里 _PARSED 空，代价翻倍，
-    # 实测外部源摘要预热 6.6 s 里一半是这重复）。候选通常 1–3 个文件，直接
-    # 完整解析反而更快。
-    for p in cand:
-        seen.add(p)
+    # 调用方已知最完整分片路径时直接解析，避免枚举全部 rollout 并避免文件名 uuid
+    # 不匹配时退回全库扫描。
+    if file_hint and os.path.isfile(file_hint):
+        seen.add(file_hint)
         try:
-            r = parse(p)
+            r = parse(file_hint)
+            if r["sid"] == sid:
+                best = r
         except Exception:
-            continue
-        if r["sid"] == sid and (best is None or len(r["calls"]) > len(best["calls"])):
-            best = r
+            pass
+    if best is None:
+        files = session_files()
+        # 文件名里带 sid 的前 8 位（uuid 足够唯一），先缩小到 1–3 个文件再解析，
+        # 否则每次打开会话都要把上百个 rollout 全解一遍。
+        cand = [p for p in files if p not in seen and sid[:8] in os.path.basename(p)]
+        # 先在候选里直接完整解析：命中就只解一遍。旧写法是「_parse_cached 定位 →
+        # parse 完整解析」，同一个文件被读两遍（冷进程里 _PARSED 空，代价翻倍，
+        # 实测外部源摘要预热 6.6 s 里一半是这重复）。候选通常 1–3 个文件，直接
+        # 完整解析反而更快。
+        for p in cand:
+            seen.add(p)
+            try:
+                r = parse(p)
+            except Exception:
+                continue
+            if r["sid"] == sid and (best is None or len(r["calls"]) > len(best["calls"])):
+                best = r
     if best is None:
         # 前缀只是加速：Codex resume 时新 rollout 的文件名 uuid 与内部 session_id
         # 可能不同，只看前缀会漏（实测 01a2334a 命中 3 个无关文件，真正的 sid 在
