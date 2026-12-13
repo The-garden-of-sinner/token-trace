@@ -583,6 +583,9 @@ class Store(object):
         self._public_rules = None
         self._public_by_id = {}
         self._cache = OrderedDict()
+        # sid -> 全库统计摘要（约 1 KB/会话）。与 _cache 分开存：/stats 只要摘要，
+        # 不必为了聚合把每个会话的 ctx 全文塞进 LRU（那是 400 MB 的来源）。
+        self._digests = {}
         self._loading = {}          # sid -> Event，防止并发首访重复解析
         self.settings_path = settings_path
         self._privacy_stamp = None
@@ -608,6 +611,10 @@ class Store(object):
             if rules.enabled(self._cache[sid]["s"]):
                 del self._cache[sid]
                 dropped = True
+        for sid in list(self._digests):
+            s = self._by_id.get(sid)
+            if s is not None and rules.enabled(s):
+                del self._digests[sid]
         if dropped:
             # 刚把隐私会话的全文抖掉，顺手把空闲堆还回去。
             trim_heap()
@@ -638,6 +645,69 @@ class Store(object):
             while len(self._cache) > self.cap:
                 self._cache.popitem(last=False)
             return True
+
+    def digest(self, sid):
+        """读摘要，不触发解析；索引里没有或已过期就返回 None。
+
+        过期判据与 get() 一致（mtime / 调用数），源文件追加了新行后不会拿旧摘要
+        糊弄 /stats。
+        """
+        with self.lock:
+            dig = self._digests.get(sid)
+            s = self._by_id.get(sid)
+            if dig is None or s is None:
+                return None
+            if (dig["_mtime"] != s.get("mtime")
+                    or dig["_calls"] != s.get("raw_calls", s.get("calls"))):
+                self._digests.pop(sid, None)
+                return None
+            return dig
+
+    def put_digest(self, d):
+        """把派生结果压成摘要存下（预热与 /stats 兜底共用）。
+
+        与 put_derived 同一道门：索引里没有、或被隐私规则屏蔽就丢弃。
+        """
+        dig = self._digest(d)
+        dig["_mtime"] = d.get("_mtime")
+        dig["_calls"] = d.get("_calls")
+        with self.lock:
+            s = self._by_id.get(d["s"]["id"])
+            if s is None or self.privacy.enabled(s):
+                return None
+            self._digests[s["id"]] = dig
+            return dig
+
+    def put_digest_raw(self, sid, dig):
+        """直接写入已经算好的摘要（预热 worker 在子进程算完，主进程只剩这一步）。"""
+        with self.lock:
+            s = self._by_id.get(sid)
+            if s is None or self.privacy.enabled(s):
+                return False
+            self._digests[sid] = dig
+            return True
+
+    def digest_of(self, sid):
+        """确保有摘要：没有就现算，但**不进 LRU**。
+
+        /stats 在预热还没跑到时会走这里。若顺手 put 进 _cache，全库聚合又会把
+        每个会话的 ctx 顶进内存（正是 400 MB 的来源），所以这条路径只留摘要。
+        """
+        dig = self.digest(sid)
+        if dig is not None:
+            return dig
+        with self.lock:
+            s = self.by_id(sid)
+            index = self._index
+        ctx, calls, meta, turns = G.build(s["path"], full=True)
+        d = self._derive(s, ctx, calls, meta, turns)
+        d["_mtime"] = s.get("mtime")
+        d["_calls"] = s.get("raw_calls", s.get("calls"))
+        with self.lock:
+            changed = index is not self._index
+        if changed:
+            return self._digest(d)     # 索引换了就别存，下一轮重算
+        return self.put_digest(d) or self._digest(d)
 
     def _replan_cap(self, force=False):
         """按会话数与设备可用内存重算 LRU 容量。
@@ -681,6 +751,8 @@ class Store(object):
                     self._by_id = {s["id"]: s for s in index}
                     for sid in self._cache.keys() - self._by_id.keys():
                         del self._cache[sid]
+                    for sid in self._digests.keys() - self._by_id.keys():
+                        del self._digests[sid]
                 self._index_at = time.time()
                 if refresh:
                     # 显式刷新同时丢弃会话全文缓存：宽表 / 调用明细走 STORE.get()
@@ -848,6 +920,77 @@ class Store(object):
                 "skipped_lines": meta.get("_skipped_lines", 0),
             },
         }
+
+    @staticmethod
+    def _digest(d):
+        """把派生好的会话压成「全库统计需要的最小集」（本机约 1 KB/会话）。
+
+        `/stats` 只用到标量聚合和每会话前几名：冷启动调用、最贵调用、最大块、
+        最贵块、工具归因。这些算完就不再需要 ctx / calls——于是预热可以只留摘要
+        （357 个会话不到 1 MB），把详情页的全文 LRU 彻底腾出来。
+        口径与原来 global_stats 里那段每会话循环逐字段一致（`rate` 留给聚合端算）。
+        """
+        s, st = d["s"], d["stats"]
+        dig = {
+            "sid": s["id"], "ws": s["ws"],
+            "calls": st["calls"], "turns": st["turns"], "blocks": st["blocks"],
+            "chars": st["chars"], "pin": st["pin"], "hit": st["hit"],
+            "miss": st["miss"], "pout": st["pout"], "credit": st["credit"],
+            "visible_peak": st["visible_peak"], "compactions": st["compactions"],
+            "compose": st["compose"],
+            "cost": 0.0, "unpriced": 0,
+            "cost_fresh": 0.0, "cost_cache": 0.0, "cost_out": 0.0,
+            "tools": {},
+            "cold": [], "top_calls": [], "top_blocks": [], "costly_blocks": [],
+        }
+        for i in d["cold"]:
+            c = d["calls"][i]
+            dig["cold"].append({"sid": s["id"], "ws": s["ws"], "seq": c["seq"],
+                                "ts": c["ts"], "pin": c["pin"], "hit": c["hit"],
+                                "rate": (c["hit"] / c["pin"]) if c["pin"] else 0,
+                                "credit": c["credit"], "cost": call_cost(c)})
+        ranked = []
+        for c in d["calls"]:
+            parts = pricing.cost_split(c["model"], c["pin"], c["hit"], c["pout"])
+            cost = None if parts is None else parts[0] + parts[1] + parts[2]
+            dig["cost"] += cost or 0.0
+            dig["unpriced"] += 1 if cost is None else 0
+            if parts:
+                dig["cost_fresh"] += parts[0]
+                dig["cost_cache"] += parts[1]
+                dig["cost_out"] += parts[2]
+            tb = dig["tools"].get(tool_bucket(c["tool"]))
+            if tb is None:
+                tb = dig["tools"][tool_bucket(c["tool"])] = {
+                    "calls": 0, "pin": 0, "hit": 0, "pout": 0,
+                    "fresh": 0, "cost": 0.0}
+            tb["calls"] += 1
+            tb["pin"] += c["pin"]
+            tb["hit"] += c["hit"]
+            tb["pout"] += c["pout"]
+            tb["fresh"] += max(0, c["pin"] - c["hit"])
+            tb["cost"] += cost or 0.0
+            ranked.append((cost or 0.0, c))
+        for cost, c in sorted(ranked, key=lambda x: -x[0])[:5]:
+            dig["top_calls"].append({"sid": s["id"], "ws": s["ws"], "seq": c["seq"],
+                                     "credit": c["credit"], "cost": cost,
+                                     "pin": c["pin"],
+                                     "rate": (c["hit"] / c["pin"]) if c["pin"] else 0,
+                                     "tool": c["tool"]})
+        for i, b in sorted(enumerate(d["ctx"]), key=lambda x: -x[1]["n"])[:3]:
+            dig["top_blocks"].append({"sid": s["id"], "idx": i, "chars": b["n"],
+                                      "kind": b["k"], "label": b["l"]})
+        # 「最贵的块」按「估算 token × 被携带次数」排，与最大块口径不同。
+        uses = block_use_counts(d)
+        costs = []
+        for i, b in enumerate(d["ctx"]):
+            est = b.get("e") or (b["n"] // 3)
+            costs.append((est * uses[i], i, est, uses[i], b))
+        for cost, i, est, u, b in sorted(costs, reverse=True)[:3]:
+            dig["costly_blocks"].append({"sid": s["id"], "idx": i, "kind": b["k"],
+                                        "label": b["l"], "est": est, "users": u,
+                                        "cost": cost, "carry_tokens": cost})
+        return dig
 
 
 def rss_mb():
@@ -1105,74 +1248,37 @@ def global_stats(ss=None, tag=""):
            "tools": {},
            "cold": [], "top_calls": [], "top_blocks": [], "costly_blocks": []}
     for s in ss:
-        d = STORE.get(s["id"])
-        st = d["stats"]
+        dig = STORE.digest(s["id"])
+        if dig is None:
+            # 预热还没跑到这个会话：现算一份摘要（只留摘要，不占 LRU）
+            dig = STORE.digest_of(s["id"])
         for k in ("calls", "turns", "blocks", "chars", "pin", "hit", "pout", "credit"):
-            out[k] += st[k]
+            out[k] += dig[k]
         # 积分只有 WorkBuddy 侧有（Codex/ZCode 没有这个字段），单价分母也必须
         # 只取「有积分的会话」的未命中量，否则混入外部平台会把 unit_miss 拉低。
-        if st["credit"]:
-            out["wb_miss"] += st["miss"]
-        out["visible_peak_sum"] += st["visible_peak"]
-        out["compactions"] += st["compactions"]
-        out["compose"].update(st["compose"])
-        for i in d["cold"]:
-            c = d["calls"][i]
-            out["cold"].append({"sid": s["id"], "ws": s["ws"], "seq": c["seq"],
-                                "ts": c["ts"], "pin": c["pin"], "hit": c["hit"],
-                                "rate": c["hit"] / c["pin"], "credit": c["credit"],
-                                "cost": call_cost(c)})
-        # 排序键改成「按刊例价估算的成本」：WorkBuddy 的 credit 只在自家数据上有值，
-        # 接多平台后 Codex/ZCode 没有积分字段，继续按 credit 排会让它们永远沉底。
-        ranked = []
-        for c in d["calls"]:
-            parts = pricing.cost_split(c["model"], c["pin"], c["hit"], c["pout"])
-            cost = None if parts is None else parts[0] + parts[1] + parts[2]
-            out["cost"] += cost or 0.0
-            out["unpriced"] += 1 if cost is None else 0
-            if parts:
-                out["cost_fresh"] += parts[0]
-                out["cost_cache"] += parts[1]
-                out["cost_out"] += parts[2]
-            # 按工具归因：一次遍历顺带累加，不额外扫库。fresh 是这次调用真正
-            # 按未命中价付钱的输入量，比 pin 更能指出「谁在往上下文里灌东西」。
-            tb = out["tools"].get(tool_bucket(c["tool"]))
+        if dig["credit"]:
+            out["wb_miss"] += dig["miss"]
+        out["visible_peak_sum"] += dig["visible_peak"]
+        out["compactions"] += dig["compactions"]
+        out["compose"].update(dig["compose"])
+        # 成本与工具归因都在摘要里算好了（排序键是刊例价估算，不是 credit
+        # ——WorkBuddy 才有积分，按它排会让外部平台永远沉底）。
+        out["cost"] += dig["cost"]
+        out["unpriced"] += dig["unpriced"]
+        out["cost_fresh"] += dig["cost_fresh"]
+        out["cost_cache"] += dig["cost_cache"]
+        out["cost_out"] += dig["cost_out"]
+        for name, t in dig["tools"].items():
+            tb = out["tools"].get(name)
             if tb is None:
-                tb = out["tools"][tool_bucket(c["tool"])] = {
-                    "calls": 0, "pin": 0, "hit": 0, "pout": 0,
-                    "fresh": 0, "cost": 0.0}
-            tb["calls"] += 1
-            tb["pin"] += c["pin"]
-            tb["hit"] += c["hit"]
-            tb["pout"] += c["pout"]
-            tb["fresh"] += max(0, c["pin"] - c["hit"])
-            tb["cost"] += cost or 0.0
-            ranked.append((cost or 0.0, c))
-        for cost, c in sorted(ranked, key=lambda x: -x[0])[:5]:
-            out["top_calls"].append({"sid": s["id"], "ws": s["ws"], "seq": c["seq"],
-                                     "credit": c["credit"], "cost": cost, "pin": c["pin"],
-                                     "rate": (c["hit"] / c["pin"]) if c["pin"] else 0,
-                                     "tool": c["tool"]})
-        for i, b in sorted(enumerate(d["ctx"]), key=lambda x: -x[1]["n"])[:3]:
-            out["top_blocks"].append({"sid": s["id"], "idx": i, "chars": b["n"],
-                                      "kind": b["k"], "label": b["l"]})
-        # 「最贵的块」与「最大的块」口径不同：一个块哪怕不大，只要被成百上千次
-        # 调用反复带上，累计输入量就很可观。cost = 估算 token × 被携带次数。
-        # block_users 是二分查找，逐块算一次即可；估算 token 解析期已存好。
-        uses = block_use_counts(d)
-        costs = []
-        for i, b in enumerate(d["ctx"]):
-            # 旧缓存若没有 e，用字符数 /3 粗估（O(1)），避免为兜底扫长块全文。
-            est = b.get("e") or (b["n"] // 3)
-            u = uses[i]
-            costs.append((est * u, i, est, u, b))
-        for cost, i, est, u, b in sorted(costs, reverse=True)[:3]:
-            out["costly_blocks"].append({"sid": s["id"], "idx": i,
-                                         "kind": b["k"], "label": b["l"],
-                                         "est": est, "users": u, "cost": cost,
-                                         # 与全局 cost（元）同名但含义不同，
-                                         # 给个自解释的别名，避免取数方按货币读
-                                         "carry_tokens": cost})
+                out["tools"][name] = dict(t)
+                continue
+            for f in ("calls", "pin", "hit", "pout", "fresh", "cost"):
+                tb[f] += t[f]
+        out["cold"].extend(dig["cold"])
+        out["top_calls"].extend(dig["top_calls"])
+        out["top_blocks"].extend(dig["top_blocks"])
+        out["costly_blocks"].extend(dig["costly_blocks"])
     out["rate"] = (out["hit"] / out["pin"]) if out["pin"] else 0
     out["miss"] = out["pin"] - out["hit"]
     # 实测单价：积分 / 未命中输入（分母只含真正有积分的平台）
@@ -1260,12 +1366,12 @@ def _search_session(ctx, calls, turns, sid, ws, q, rx, scope, limit, hits):
 
 
 def _ext_warm_worker(job):
-    """子进程：解析 + 派生一个外部源会话，返回 (path, sid, 已派生好的 d)。
+    """子进程：解析 + 派生 + 压摘要，返回 (path, sid, 摘要)。
 
     外部源（Codex / AGY / ZCode）的解析是纯 CPU 的 json / sqlite 作业，与主进程
-    预热本地会话完全独立，放到进程池里就能重叠掉。**派生（前缀和 / by_turn /
-    冷启动判定）也在这里做**：`Store._derive` 是纯静态函数，主进程只剩「塞缓存」
-    这一步，64 个会话的串行派生开销（约 0.45 s）一并省掉。
+    预热本地会话完全独立，放到进程池里就能重叠掉。**派生与摘要压缩也在这里做**：
+    `Store._derive` / `Store._digest` 都是纯静态函数，主进程只剩「存摘要」一步。
+    只回摘要而不是整个 d：后者带 ctx / calls，pickle 回来比重新解析还贵。
     失败返回 None，主进程会退回串行。
     """
     path, s = job
@@ -1275,8 +1381,13 @@ def _ext_warm_worker(job):
         d = _T.Store._derive(s, ctx, calls, meta, turns)
         d["_mtime"] = s.get("mtime")
         d["_calls"] = s.get("raw_calls", s.get("calls"))
-        d["parse_ms"] = 0
-        return path, s.get("id"), d
+        if os.environ.get("TRACE_WARM_FULL"):
+            # 回退档：照旧把整个派生对象带回来，主进程塞进 LRU
+            return path, s.get("id"), d
+        dig = _T.Store._digest(d)
+        dig["_mtime"] = d["_mtime"]
+        dig["_calls"] = d["_calls"]
+        return path, s.get("id"), dig
     except Exception:
         return path, None, None
 
@@ -5788,8 +5899,15 @@ def v_stats(q):
                                  if (s.get("src") or "workbuddy") == src]
     with CALC_LOCK:
         st = global_stats(ss, tag=src or "")
-        compact_sid = next((s["id"] for s in ss
-                            if STORE.get(s["id"])["compacts"]), "")
+        # 找一个「有压缩事件」的会话做示例链接。这里必须只看摘要：以前是
+        # STORE.get(s["id"])["compacts"] —— 预热改成只产摘要后，那等于把全库
+        # 逐个现解析（实测 /stats 首刷因此从 30 ms 涨到 2.46 s）。
+        compact_sid = ""
+        for s in ss:
+            dg = STORE.digest(s["id"])
+            if dg and dg["compactions"]:
+                compact_sid = s["id"]
+                break
     ms = int((time.time() - t0) * 1000)
     # 成本构成：命中率 96% 看着很健康，但缓存读便宜×量极大时仍是主要开销，
     # 只给一个总数会误导「没什么可优化」。三段各占百分比直接摆出来。
@@ -6644,6 +6762,9 @@ def api_route(path, q):
             "rss_mb": rss_mb(),
             "sessions": len(sessions),
             "cached_sessions": sum(s["id"] in STORE._cache for s in sessions),
+            # 预热默认只产摘要：cached_sessions 会长期是 0，看这个才知道全库统计
+            # 是否已经热好（详见 docs/BENCHMARKS.md「详情页流式渲染」后的摘要一节）
+            "digest_sessions": sum(s["id"] in STORE._digests for s in sessions),
             "cache_cap": STORE.cap,
             "cache_auto": STORE.auto,
             "cache_plan": dict(STORE.plan),
@@ -7490,15 +7611,17 @@ def main():
     def do_warm(sessions, targets):
         """预热：本地在主进程串行，外部源交进程池，两者重叠跑。
 
-        外部源 64 个会话串行要 6.9 s，放到 4 个 spawn worker 后 3.2 s，且被主进程
-        的本地预热（本机 22.9 s）完全盖住——实测“本地 293 + 外部 64”共 20.3 s，比
-        只预热本地还短。并行结果直接是派生好的会话对象（解析 + 前缀和都在
-        worker 里做完），主进程只剩 put_derived 的同一道守卫（隐私、索引已变
-        都丢弃）。
+        默认**只产摘要**（派生完立刻压成约 1 KB 的 /stats 摘要，ctx / calls 当场
+        丢弃）：全库统计从此不必把每个会话的全文塞进 LRU，常驻从近 400 MB 降到
+        /stats 摘要的几 MB，详情页则按需解析（有流式骨架兜着）。
+        `TRACE_WARM_FULL=1` 回退到「把派生对象整个塞进 LRU」的旧行为。
 
+        外部源 64 个会话串行要 6.9 s，放到 3 个 spawn worker 后 3.2 s，且被主进程
+        的本地预热完全盖住。worker 里连派生带摘要一起做完，主进程只剩存摘要。
         Windows 单文件 bat 从内存注册模块，spawn 子进程 import 不到主模块，所以
         只在 posix 且非 daemon 进程时走并行；起不来就退回串行，结果一致。
         """
+        full = bool(os.environ.get("TRACE_WARM_FULL"))
         ext = [s for s in targets if is_ext_summary(s)]
         local = [s for s in targets if not is_ext_summary(s)]
         pool = None
@@ -7521,18 +7644,29 @@ def main():
         try:
             for s in local:
                 if not STORE.privacy.enabled(s):
-                    STORE.get(s["id"])
+                    if full:
+                        STORE.get(s["id"])
+                    else:
+                        STORE.digest_of(s["id"])
             for fut in pending:
-                path, sid, d = fut.result()
-                if d is not None and sid:
-                    STORE.put_derived(sid, d)
+                path, sid, payload = fut.result()
+                if payload is None or not sid:
+                    continue
+                if full:
+                    STORE.put_derived(sid, payload)
+                else:
+                    # 子进程只带回摘要；全 ctx 在 worker 结束时随进程回收
+                    STORE.put_digest_raw(sid, payload)
         finally:
             if pool is not None:
                 pool.shutdown(wait=True)
         if pool is None:
             for s in ext:
                 if not STORE.privacy.enabled(s):
-                    STORE.get(s["id"])
+                    if full:
+                        STORE.get(s["id"])
+                    else:
+                        STORE.digest_of(s["id"])
 
     if a.warm:
         t0 = time.time()

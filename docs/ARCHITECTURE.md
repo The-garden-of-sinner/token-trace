@@ -32,7 +32,7 @@ token（按 `providerData.model` 分组，展示名取全库得票最多的写�
 `Store.get(sid)` 第一次访问某会话时调 `build(path, full=True)`，最大会话解析 0.69 s；
 `_derive()` 一次算好 `pref[]` 累积字数前缀和、`ctxns[]` 每次调用前的块数、
 `by_turn` 归属、冷启动断点与全量 KPI。**不建倒排索引、不落盘、不改源文件。**
-服务启动后另起后台线程预热会话（`warm_pick` + `do_warm`：本地主进程串行、外部源交 3 个 spawn worker，派生也在 worker 里做，两边重叠），`/stats`、`/rank` 这类全量页首访不必再等冷启动。`TRACE_WARM_LOCAL=1` 可只预热主源（省 75 MB 常驻，代价是统计页首刷 7.9 s）。
+服务启动后另起后台线程预热会话（`warm_pick` + `do_warm`：本地主进程串行、外部源交 3 个 spawn worker，派生与摘要压缩都在 worker 里做，两边重叠）。**预热默认只产摘要**：`Store._digest()` 把派生结果压成约 1 KB 的 `/stats` 摘要，ctx / calls 当场丢弃，于是 `/stats` 不必把全库全文塞进 LRU（常驻 77 MB，旧行为 392 MB），详情页则按需解析并用 chunked 骨架兜住等待。`TRACE_WARM_FULL=1` 回退旧行为；`TRACE_WARM_LOCAL=1` 只预热主源；`TRACE_NO_WARM_BG=1` 完全关掉预热。
 
 **计算层。**
 
