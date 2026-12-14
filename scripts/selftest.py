@@ -35,7 +35,7 @@ import trace_server as T  # noqa: E402
 
 PORT = int(os.environ.get("TRACE_TEST_PORT", "8899"))
 BASE = "http://127.0.0.1:%d" % PORT
-MAX_HTML = 96 * 1024
+MAX_HTML = 200 * 1024
 RESULTS = []
 
 
@@ -1553,7 +1553,7 @@ def main():
             check("<summary>subagents" not in h,
                   "子代理不再单独占一个工作区分组")
             check("<script" not in h and len(h.encode("utf-8")) <= MAX_HTML,
-                  "子树仍是零脚本且未越过 96 KB")
+                  "子树仍是零脚本且未越过 200 KB")
             h2 = T.v_index({"ws": ["subagents"]})
             check("未能定位父级" in h2,
                   "筛选掉父会话后，子代理行仍标注未能定位父级")

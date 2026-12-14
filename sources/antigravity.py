@@ -695,7 +695,7 @@ def scan(home=None):
 def build(path, tokens=True):
     """伪路径 antigravity://<sid> → (ctx, calls, meta, turns)。"""
     sid = path.split("://", 1)[1]
-    if not re.match(r"^[0-9A-Za-z_-]+$", sid):
+    if not re.fullmatch(r"[0-9A-Za-z_-]+", sid):
         raise ValueError("invalid antigravity session id: " + sid)
     p = os.path.join(AG_HOME, "conversations", sid + ".db")
     r = parse(p, keep_ctx=True, tokens=tokens)

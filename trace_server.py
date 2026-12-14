@@ -58,7 +58,10 @@ PAGE_BLOCKS = 40       # 单次调用的上下文块列表每页条数
 PAGE_SESSIONS = 32     # 首页每页会话数：约 0.6 KB/会话，32 条约 20 KB；
                        # 多平台接入后单页基数变大，40 条会贴到 96 KB 硬闸
 PART_CHARS = 12000     # 全文每片字数（约 30 KB HTML）
-SEARCH_MAX = 80        # 搜索结果上限
+SEARCH_MAX = 100       # 跨会话搜索上限（单页只渲染 50 条，页面体积稳定在 60 KB 线）
+SEARCH_PAGE = 50       # 每页命中数：100 条单页会顶到 99 KB，越过 96 KB 页面硬闸
+SEARCH_PER_SESSION = 4  # 单会话最多收这么多条：避免一个大会话吃满 100 条
+                        # （实测一个 zcode 会话曾独占 28/80）；100/4 至少覆盖 25 个会话
 FIND_MAX_BLOCKS = 40   # 块检索结果每页块数（与 PAGE_BLOCKS 同量级）
 FIND_MAX_HITS = 500    # 单块最多记录多少处命中位置
 FIND_MAX_PARTS = 60    # 单块导航最多列多少个命中分片
@@ -79,6 +82,10 @@ TRIM_OFF = bool(os.environ.get("TRACE_NO_TRIM"))  # 关掉堆裁剪（仅计时/
 LIGHT_OFF = bool(os.environ.get("TRACE_NO_LIGHT_INDEX"))
 DEEP_WAIT_SEC = 300.0     # /stats 这类页面等全量索引的上限；超时就降级现算
 API_MAX_LIMIT = 500    # /api/ 单次返回条数上限
+# /api/sessions 与 /api/s/<sid> 共用：索引里挂的 digest / rows_b / rows_c / uses
+# 都是进程内对象（BlockRows/CallRows），json_bytes 的 default=str 会把它们序列化成
+# "<gen_trace.BlockRows object at 0x...>"，既污染 JSON 契约又泄露内存地址。
+_PUBLIC_SESSION_SKIP = frozenset(("path", "digest", "rows_b", "rows_c", "uses"))
 MAX_CHARS = 10_000_000  # 块/输出全文的字符 offset 上限，与 limit 同一量级
 # 同机 WorkBuddy 用量监视（workbuddy-token-monitor --web）的地址。
 # 不去猜它装在哪，只在 /api/ping 有应答时给一个跳转入口，避免页面上出现死链。
@@ -225,6 +232,8 @@ def check_update(timeout=5.0, force=False):
             d = json.load(r)
         tag = (d.get("tag_name") or "").strip()
         page = (d.get("html_url") or "").strip()
+        if not page.startswith("https://"):
+            page = ""                 # 非 https 不吃：渲染成 <a href> 后可能带协议注入
         if not tag:
             raise ValueError("release 里没有 tag_name")
     except Exception as e:      # 断网 / 代理 / 限流 / 解析失败，一律不吵
@@ -814,6 +823,9 @@ class Store(object):
                         for sid in self._digests.keys() - self._by_id.keys():
                             del self._digests[sid]
                         self._public_base = None
+                        # 旧索引对象已换代：把钉住它的衍生缓存一并丢掉，否则
+                        # 90 MB 的 rows_b/rows_c 会被 60 s TTL 缓存拖住不回收。
+                        _drop_derived_caches()
                     self._index_at = time.time()
                     self._deep = True
                     self._gen += 1
@@ -1280,6 +1292,24 @@ def _pick_src(src):
     return [s for s in ss if (s.get("src") or "workbuddy") == src]
 
 
+def _drop_derived_caches():
+    """索引换代时丢掉所有会钉住旧 SessionIndex 的衍生缓存。
+
+    这些缓存的 value 里都持有 base / ss 引用（用来防 id() 复用误命中），
+    不清就会把上一代索引（含 rows_b/rows_c，实测可达 90 MB）一直钉在内存里，
+    refresh 后的 trim_heap() 也就还不回给 OS。索引对象没换时不要调——那时清
+    等于白白丢掉本可复用的衍生结果。
+
+    **刻意不碰 SEARCH_CACHE / FIND_CACHE**：它们自带「索引对象身份 + 内容指纹」
+    校验，换代后不命中就是失效，而命中时代表会话内容没变、结果仍然正确；
+    清掉会让「重建索引但签名未变」的检索重扫全库（实测 6.66 s），
+    把内存回收的收益换成了一次无谓的全量扫描。
+    """
+    for c in (_GS_CACHE, _RANK_CACHE,
+              _OVERVIEW_CACHE, _HEATMAP_CACHE, _API_SESSIONS_CACHE):
+        c.clear()
+
+
 _GS_CACHE = {}
 
 
@@ -1376,12 +1406,16 @@ def _lean_search():
     return STORE.cap < len(STORE.sessions(light_ok=True))
 
 
-def _search_session(ctx, calls, turns, sid, ws, q, rx, scope, limit, hits):
-    """把一个会话的命中追加到 hits；返回是否已达上限。
+def _search_session(ctx, calls, turns, sid, ws, q, rx, scope, limit, hits, cap=0):
+    """把一个会话的命中追加到 hits；返回是否已达全局上限。
 
     单独抽出来是为了让主进程与并行 worker 用**同一份**扫描逻辑 —— 并行只改
     分片与合并顺序，不改任何一处命中判定，结果才能与串行逐字段一致。
+
+    `cap>0` 时单个会话最多收 cap 条（收满返回 False，让调用方扫下一个会话）：
+    检索按 mtime 降序走，若不限单会话条数，一个巨型会话会把前 100 条全部吃掉。
     """
+    start = len(hits)
     if scope in ("all", "blocks"):
         for i, b in enumerate(ctx):
             pos, _cap = _hit_positions(b["t"], q, 1)
@@ -1398,6 +1432,8 @@ def _search_session(ctx, calls, turns, sid, ws, q, rx, scope, limit, hits):
                                  (sid, i, urlencode({"part": part, "q": q}))})
             if len(hits) >= limit:
                 return True
+            if cap and len(hits) - start >= cap:
+                return False
     if scope in ("all", "outputs"):
         for seq, c in enumerate(calls):
             for k, o in enumerate(c["out"]):
@@ -1413,6 +1449,8 @@ def _search_session(ctx, calls, turns, sid, ws, q, rx, scope, limit, hits):
                              "href": "/s/%s/o/%d?seg=%d" % (sid, seq + 1, k)})
                 if len(hits) >= limit:
                     return True
+                if cap and len(hits) - start >= cap:
+                    return False
     if scope in ("all", "turns"):
         for t in turns:
             if not _hit_positions(t["q"], q, 1)[0]:
@@ -1423,6 +1461,8 @@ def _search_session(ctx, calls, turns, sid, ws, q, rx, scope, limit, hits):
                          "href": "/s/%s/t/%d" % (sid, t["i"])})
             if len(hits) >= limit:
                 return True
+            if cap and len(hits) - start >= cap:
+                return False
     return False
 
 
@@ -1455,29 +1495,6 @@ def _ext_warm_worker(job):
         return path, s.get("id"), dig
     except Exception:
         return path, None, None
-    except Exception:
-        return path, None, None
-
-
-def _search_worker(job):
-    """子进程：解析分片内的会话并收集命中，最多 limit 条（主进程按序合并）。
-
-    stop 是主进程的「已凑够」信号：每扫完一个会话看一眼，命中够数就立刻收手，
-    不必把整个分片算完 —— 并行才有资格在稀疏命中时也快。
-    """
-    targets, q, scope, limit, stop = job
-    rx = re.compile(re.escape(q), re.I)
-    hits = []
-    for i, (sid, ws, path) in enumerate(targets):
-        if i % 4 == 0 and stop.is_set():   # 每 4 个会话查一次：Manager 代理是 IPC，别每会话都问
-            break
-        try:
-            ctx, calls, meta, turns = G.build(path, full=True, tokens=False)
-        except (OSError, ValueError, KeyError):
-            continue
-        if _search_session(ctx, calls, turns, sid, ws, q, rx, scope, limit, hits):
-            break
-    return hits
 
 
 SEARCH_PARALLEL_MIN = 32     # 少于这么多会话不值得起进程池
@@ -1485,6 +1502,7 @@ SEARCH_PARALLEL_CHUNK = 2    # 每个分片 2 个会话：命中满额时停机�
 SEARCH_SERIAL_SWITCH_SEC = 2.5  # 串行扫这么久且命中稀疏时，才切并行扫剩余
 
 _MGR = {"mgr": None}
+_MGR_LOCK = threading.Lock()
 
 
 def _shared_event():
@@ -1493,14 +1511,18 @@ def _shared_event():
     spawn 出来的子进程不能直接 pickle `multiprocessing.Event`
     （"Synchronized objects should only be shared through inheritance"），
     代理对象可以；Manager 进程只起一次，后续 Event 复用同一进程。
+
+    并发检索可能同时进这里：双重检查必须在锁内，否则会起两个 Manager 进程，
+    其中一个再无人释放。
     """
     import multiprocessing
-    if _MGR["mgr"] is None:
-        _MGR["mgr"] = multiprocessing.Manager()
-    return _MGR["mgr"].Event()
+    with _MGR_LOCK:
+        if _MGR["mgr"] is None:
+            _MGR["mgr"] = multiprocessing.Manager()
+        return _MGR["mgr"].Event()
 
 
-def _search_parallel(targets, q, scope, limit):
+def _search_parallel(targets, q, scope, limit, cap=0):
     """按会话分片并行解析，按原顺序合并。失败或环境不支持时返回 None 退回串行。"""
     if not G._can_spawn_pool():
         return None
@@ -1514,7 +1536,7 @@ def _search_parallel(targets, q, scope, limit):
         for i in range(0, len(targets), SEARCH_PARALLEL_CHUNK):
             part = targets[i:i + SEARCH_PARALLEL_CHUNK]
             jobs.append(([(s["id"], s["ws"], s.get("path") or "", s.get("file")) for s in part],
-                         q, scope, limit, PART_CHARS, stop))
+                         q, scope, limit, PART_CHARS, stop, cap))
         workers = min(8, len(jobs), G._cpu_workers())
         avail = mem.available_mb()
         if avail is not None and avail < 1500:
@@ -1581,12 +1603,18 @@ def _prefilter_needles(term):
             return None
     forms = [term.encode("utf-8")]
     try:
-        esc = json.dumps(term, ensure_ascii=True)[1:-1].encode("ascii")
+        one = json.dumps(term, ensure_ascii=True)[1:-1]
+        esc = one.encode("ascii")
     except (ValueError, UnicodeError):
         return None
     if esc != forms[0]:
         forms.append(esc)
-        forms.append(esc.replace(b"\\", b"\\\\"))
+        # 二层转义必须「对一层转义的结果再做一次 json.dumps」：拿 esc 里的反斜杠
+        # 做 replace 在含 " 时会得到 \\"（2 个反斜杠），而真实落盘是 \\\"
+        # （3 个反斜杠 + 引号），三种 needle 全失配 → 整个会话被预筛静默跳过。
+        two = json.dumps(one, ensure_ascii=True)[1:-1].encode("ascii")
+        if two != esc:
+            forms.append(two)
     # 只用字面 needle：实测 bytes.find 1.4 GB/s，而 re.I 的 bytes 正则是
     # 38 MB/s（逐字节折叠、没有字面量快扫），整库要 14 s —— 比 JSON 解码还慢。
     fold = any(ch.isascii() and ch.isalpha() for ch in term)
@@ -1659,6 +1687,7 @@ def _prefilter(targets, term):
 
 
 LINE_CACHE = OrderedDict()   # 路径 -> (mtime_ns, size, starts, cum)
+LINE_CACHE_LOCK = threading.Lock()  # 后台 warm_lines 与请求线程都会写它
 LINE_CACHE_MAX = 512         # 每项 (8+4) B/行 × 97k 行 ≈ 1.2 MB，512 个够覆盖整库
 
 
@@ -1740,7 +1769,8 @@ def _line_prefix_cached(path):
         return None
     ent = LINE_CACHE.get(path)
     if ent is not None and ent[0] == st.st_mtime_ns and ent[1] == st.st_size:
-        LINE_CACHE.move_to_end(path)
+        with LINE_CACHE_LOCK:
+            LINE_CACHE.move_to_end(path)
         return ent[2], ent[3]
     pre = G.line_prefix(path)
     if pre is None:
@@ -1753,10 +1783,12 @@ def _line_prefix_cached(path):
         # 扫描期间文件在追加（会话正在写）：这份前缀可能跨了两个版本，不缓存
         return pre[0], pre[1]
     ent = (st.st_mtime_ns, st.st_size, pre[0], pre[1])
-    LINE_CACHE[path] = ent
-    LINE_CACHE.move_to_end(path)
-    while len(LINE_CACHE) > LINE_CACHE_MAX:
-        LINE_CACHE.popitem(last=False)
+    # 扫描（可能几百 ms）在锁外；只有字典查改在锁内，后台预热线程并发也无损。
+    with LINE_CACHE_LOCK:
+        LINE_CACHE[path] = ent
+        LINE_CACHE.move_to_end(path)
+        while len(LINE_CACHE) > LINE_CACHE_MAX:
+            LINE_CACHE.popitem(last=False)
     return ent[2], ent[3]
 
 
@@ -1896,7 +1928,7 @@ def _block_rows_line(s, term, needles, fold, rx):
     return rows
 
 
-def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None):
+def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None):
     """跨会话全文搜索。用 re 直接在原文上扫，不复制一份小写副本。
 
     结果按 (关键词, 范围, 会话, 平台, 上限) 缓存：检索是只读的，同一个词没
@@ -1922,12 +1954,23 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None):
     hit = SEARCH_CACHE.get(key)
     if hit is not None and hit[0] is base and now - hit[1] < FIND_CACHE_TTL:
         SEARCH_CACHE.move_to_end(key)
+        if stats is not None:
+            stats["scanned"] = hit[3] if len(hit) > 3 else 0
         return hit[2]
     rx = re.compile(re.escape(q), re.I)
     hits = []
     truncated = False
     targets = [STORE.by_id(sid)] if sid else (
         [s for s in base if (s.get("src") or "workbuddy") == src] if src else base)
+    if not sid:
+        # 索引按 (ws, -mtime) 排序是给首页按工作区分组用的；检索必须按「最近活跃」
+        # 全局降序。沿用索引序会让工作区名字典序在前的平台（/home/x/.zcode、
+        # %E6.. 编码路径）把主源挤出前 N 条 —— 实测 80 条全部来自外部源、
+        # WorkBuddy 会话一条不到。
+        targets = sorted(targets, key=lambda s: -(s.get("mtime") or 0))
+    # 单会话配额：不限的话一个巨型会话能独占全部额度（实测 28/80）。
+    cap = 0 if sid else SEARCH_PER_SESSION
+    n_scan = [0]
     heavy = bool(os.environ.get("TRACE_SEARCH_HEAVY"))
     # 是否「解析后即弃」：内存预算装不下全部会话时才走它（_lean_search 按 cap 与
     # 会话数比较）。预算够时走 STORE.get，解析结果留在 LRU 里，连续换词检索才
@@ -1941,6 +1984,7 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None):
     local_spec = None if os.environ.get("TRACE_NO_PREFILTER") else _prefilter_needles(q)
 
     def scan(s):
+        n_scan[0] += 1
         path = s.get("path") or ""
         in_cache = s["id"] in STORE._cache
         if not in_cache:
@@ -1958,7 +2002,8 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None):
             # 又不把几百 MB 全文顶进 STORE._cache LRU（防止检索推高常驻 RSS）。
             ctx, calls, meta, turns = G.build(
                 path, full=True, tokens=False, file_hint=s.get("file"))
-        return _search_session(ctx, calls, turns, s["id"], s["ws"], q, rx, scope, limit, hits)
+        return _search_session(ctx, calls, turns, s["id"], s["ws"], q, rx, scope, limit,
+                               hits, cap=cap)
 
     if sid:
         scan(targets[0])
@@ -1969,12 +2014,14 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None):
         # 外部源等返回 None 的会话照旧整份解析，结果逐字段一致。
         needles, fold = _prefilter_needles(q)
         for s in targets:
+            n_scan[0] += 1
             rows = _block_rows_line(s, q, needles, fold, rx)
             if rows is None:
                 if scan(s):
                     truncated = True
                     break
                 continue
+            n0 = len(hits)
             for r in rows:
                 hits.append({"kind": "block", "sid": r["sid"], "ws": r["ws"],
                              "idx": r["idx"], "label": r["label"],
@@ -1983,6 +2030,8 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None):
                              "snippet": r["snippet"], "href": r["href"]})
                 if len(hits) >= limit:
                     truncated = True
+                    break
+                if cap and len(hits) - n0 >= cap:
                     break
             if truncated:
                 break
@@ -2011,7 +2060,7 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None):
                     rest = [s for s in rest
                             if "://" not in (s.get("path") or "")
                             or _block_rows_ext(s, q, ext_spec[0], ext_spec[1], rx) is None]
-                flat = _search_parallel(rest, q, scope, limit - len(hits)) if rest \
+                flat = _search_parallel(rest, q, scope, limit - len(hits), cap) if rest \
                     else ([], False)
                 if flat is not None:
                     hits.extend(flat[0])
@@ -2024,8 +2073,10 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None):
                 break
     result = (hits, ("结果超过 %d 条，已截断；缩小范围或换更具体的词" % limit)
               if truncated else "")
+    if stats is not None:
+        stats["scanned"] = n_scan[0]
     if not sid:
-        SEARCH_CACHE[key] = (base, now, result)
+        SEARCH_CACHE[key] = (base, now, result, n_scan[0])
         SEARCH_CACHE.move_to_end(key)
         while len(SEARCH_CACHE) > SEARCH_CACHE_MAX:
             SEARCH_CACHE.popitem(last=False)
@@ -3743,6 +3794,17 @@ def boot_html(hint, immediate=False):
     return ('<div id="ttboot"%s role="status" aria-live="polite"><div class="bx">%s'
             '<div class="bar"><i></i></div><div class="tx">%s</div></div></div>'
             % (cls, head, hint))
+
+
+def _safe_local_target(path, qs=""):
+    """只允许本站绝对路径：拒 //host（协议相对跳转）与反斜杠。
+
+    Referer 为 http://127.0.0.1:8765//evil.com/x 时 urlsplit 的 host 校验会通过，
+    但 path 是 //evil.com/x，直接放进 Location 就是开放重定向。
+    """
+    if not path.startswith("/") or path.startswith("//") or "\\" in path:
+        path = "/"
+    return path + qs
 
 
 def page(title, crumbs, body, sub="", extra_head="", need=(), topbar="", with_motion=True):
@@ -5867,8 +5929,9 @@ def v_search(q, sid=None):
     src = "" if sid else qstr(q, "src")
     d = STORE.get(sid) if sid else None
     t0 = time.time()
+    st = {}
     with CALC_LOCK:
-        hits, warn = search(term, sid=sid, scope=scope, src=src)
+        hits, warn = search(term, sid=sid, scope=scope, src=src, stats=st)
     ms = int((time.time() - t0) * 1000)
     action = "/s/%s/search" % sid if sid else "/search"
     crumbs = [("索引", "/")] + ([(d["title"][:24], "/s/%s" % sid)] if d else []) + [("搜索", "")]
@@ -5884,15 +5947,22 @@ def v_search(q, sid=None):
         # 形同虚设：结果只有 codex，文案却说「扫描全部 N 个会话」。
         if sid:
             scan_label = "这个会话"
-        elif src:
-            scan_label = "平台 %s 的 %d 个会话" % (
-                esc(PLAT_NAME.get(src, src)), len(_pick_src(src)))
         else:
-            scan_label = "全部 %d 个会话" % len(STORE.sessions(light_ok=True))
+            # 报「实际扫了几个」而不是总会话数：命中满 100 条就停，写「全部 288」
+            # 会让用户以为全库都看过了（实测只扫了 30 多个就被截断）。
+            total = len(_pick_src(src)) if src else len(STORE.sessions(light_ok=True))
+            scan_label = "已扫 %d / 共 %d 个会话" % (st.get("scanned", 0), total)
         body += '<h2>命中 %d 条 <small>扫描 %s · %d ms</small></h2>' % (
             len(hits), scan_label, ms)
         rx = re.compile(re.escape(term), re.I)
-        for h in hits:
+        p = clamp_p(q, len(hits), SEARCH_PAGE)
+        shown = hits[p * SEARCH_PAGE:(p + 1) * SEARCH_PAGE]
+        for h in shown:
+            # chip 与排行 / 详情页同口径：块用 type_chip(btype)，输出与提问
+            # 各对应一类块，不再直接输出英文 kind（同一批数据两种语言）。
+            kind = h["kind"]
+            chip = (type_chip(h.get("btype") or "") if kind == "block"
+                    else type_chip("tool_result" if kind == "output" else "user"))
             raw = h["snippet"]
             parts, pos = [], 0
             for m in rx.finditer(raw):
@@ -5902,16 +5972,19 @@ def v_search(q, sid=None):
             parts.append(esc(raw[pos:]))
             sn = "".join(parts)
             body += ('<a class="row" href="%s" style="display:block;padding:9px 12px">'
-                     '<span class="chip t">%s</span> <b style="font-weight:500">%s</b> '
+                     '%s <b style="font-weight:500">%s</b> '
                      '<span class="fine">%s 字 · 命中位置 %s · %s</span>'
                      '<div class="snip">…%s…</div></a>' %
-                     (esc(h["href"]), esc(h["kind"]), esc(h["label"]),
+                     (esc(h["href"]), chip, esc(h["label"]),
                       nfmt(h["chars"]), nfmt(h["pos"]), esc(h["ws"]), sn))
+        body += pager(action, q, p, SEARCH_PAGE, len(hits), "条命中")
     else:
         body += '<div class="note">输入关键词检索；点击结果项可查看对应原文明细。</div>'
     return page("全文搜索", crumbs, body,
                 sub="全库原文实时逐行检索",
-                topbar="" if sid else plat_switch(STORE.sessions(light_ok=True), src, "/search"))
+                topbar="" if sid else plat_switch(
+                    STORE.sessions(light_ok=True), src, "/search",
+                    keep=[("q", term), ("scope", scope)] if term else [("scope", scope)]))
 
 
 def v_find(q, sid=None):
@@ -6398,12 +6471,12 @@ def rank_rows(what):
     """
     with CALC_LOCK:
         ss = STORE.sessions()
-        key = (what, id(ss), len(ss))
+        key = (what, len(ss))
         hit = _RANK_CACHE.get(key)
         # 只把 id 存进 key 是不够的：旧索引列表一旦被回收，新列表可能分配到同一
         # 地址，刷新后就会误命中旧结果。缓存 value 持有 ss 本身可杜绝 id 复用，
-        # `is ss` 再挡一层，失效判定不依赖分配器的偶然行为。指纹比对是第二道：
-        # 60 秒 TTL 换掉索引对象、但每个会话都没变时，行数据仍然有效。
+        # `is ss` 再挡一层；把 id 放进 key 则相反——缓存钉住的旧 ss 永不回收，
+        # id 必然变，指纹兜底永远走不到（实测该分支是死的）。
         if hit is not None and (hit[0] is ss or hit[2] == _index_fingerprint(ss)):
             return hit[1]
         rows = []
@@ -7362,7 +7435,7 @@ def api_route(path, q):
             return hit[2]
         # 剔除索引内挂的内部缓存字段（digest / rows_b / rows_c / uses），避免把几十 MB
         # 块/调用明细吐进 /api/sessions 响应里（保持几百 KB / 毫秒级契约）。
-        _skip = ("digest", "rows_b", "rows_c", "uses")
+        _skip = _PUBLIC_SESSION_SKIP
         res = json_bytes(env(
             [{k: v for k, v in s.items() if k not in _skip} for s in sessions],
             total=len(sessions)))
@@ -7471,7 +7544,8 @@ def api_route(path, q):
 
     if rest == "":
         return json_bytes(env({
-            "session": {k: v for k, v in d["s"].items() if k != "path"},
+            "session": {k: v for k, v in d["s"].items()
+                        if k not in _PUBLIC_SESSION_SKIP},
             "source": d["s"]["path"], "stats": d["stats"],
             "turns": [turn_brief(d, t) for t in d["turns"]],
             "cold_calls": [d["calls"][i]["seq"] for i in d["cold"]],
@@ -7750,7 +7824,7 @@ class Handler(BaseHTTPRequestHandler):
             return ""
         if u.port not in (port, None):
             return ""
-        return u.path + (("?" + u.query) if u.query else "")
+        return _safe_local_target(u.path, ("?" + u.query) if u.query else "")
 
     def _drain_body(self):
         """消费请求体并关闭连接，避免 HTTP/1.1 下残留 body 被当成下一个请求行。"""
@@ -7836,7 +7910,7 @@ class Handler(BaseHTTPRequestHandler):
         if getattr(self, "_set_cookie", False) and "token" in q and not path.startswith(("/api/", "/health")):
             clean_q = {k: v for k, v in q.items() if k != "token"}
             clean_qs = ("?" + urlencode(clean_q, doseq=True)) if clean_q else ""
-            clean_loc = path + clean_qs
+            clean_loc = _safe_local_target(path, clean_qs)
             self.send_response(303)
             self.send_header("Location", clean_loc)
             self.send_header("Set-Cookie",
@@ -7855,6 +7929,12 @@ class Handler(BaseHTTPRequestHandler):
         stream = None
         try:
             try:
+                if path in ("/update-toggle", "/check") and not self._same_origin_ok():
+                    # 这两个端点会改进程状态 / 触发外联，必须挡住跨站 GET：
+                    # <img src="http://127.0.0.1:8765/update-toggle?on=1"> 就能让
+                    # 任意网页静默开启自动更新（本项目默认承诺不联网）。
+                    self._reply(403, "text/plain; charset=utf-8", b"forbidden")
+                    return
                 if path == "/update-toggle":
                     # 标题栏开关：只切进程内 auto 标志，开启时顺手查一次。
                     # 回跳只认本机同源 Referer；启动参数关掉时这里也不重新打开。

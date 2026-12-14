@@ -206,3 +206,20 @@
     transcript 自身有缺名调用时才会执行；transcript 完整覆盖的会话直接跳过。
     这两条路必须保持同口径：`keep_ctx=False` 与 `keep_ctx=True` 的 `tool` 逐调用
     必须一致（`/tools`、`/api/analytics` 读的是索引侧，详情页读的是另一侧）。
+
+39. **预筛 needle 的二次转义只能由 `json.dumps` 生成**。`_prefilter_needles()` 里
+    `json.dumps(一层转义结果)` 是唯一正确写法：用 `esc.replace(b"\\", b"\\\\")`
+    在关键词含 `"` 时只得 2 个反斜杠，而真实落盘是 3 个（`\\\"`），三种 needle
+    全失配，该会话会被字节预筛**静默跳过**（表现为「明明有这条，搜不到」）。
+    改这里必须带一个含双引号的词跑端到端用例。
+
+40. **`/api/sessions` 与 `/api/s/<sid>` 共用 `_PUBLIC_SESSION_SKIP`**。索引条目上挂着
+    `digest` / `rows_b` / `rows_c` / `uses`（BlockRows / CallRows 进程内对象），
+    `json_bytes(default=str)` 会把它们序列化成 `"<gen_trace.BlockRows object at 0x...>"`，
+    既破坏 JSON 契约又泄露内存地址。新增索引字段时若它是内部对象，必须同步加进集合。
+
+41. **索引换代时不要清 `SEARCH_CACHE` / `FIND_CACHE`**。`_drop_derived_caches()` 只清
+    `_GS/_RANK/_OVERVIEW/_HEATMAP/_API_SESSIONS`：后五个重算便宜且换代后数据可能变；
+    检索缓存自带「索引对象身份 + 内容指纹」校验，换代后不命中就是自然失效，命中则
+    说明会话内容没变、结果仍正确。实测清掉它们会让「重建索引但签名未变」的检索
+    重扫全库 6.66 s，自检有一条断言守着这个契约。

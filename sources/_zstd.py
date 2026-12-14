@@ -95,19 +95,25 @@ def _bind(lib):
                 raise RuntimeError("ZSTD_initDStream 失败")
             src = ctypes.create_string_buffer(bytes(raw), len(raw))
             inb = _In(ctypes.cast(src, ctypes.c_void_p), len(raw), 0)
-            chunk, out, last = 1 << 16, [], -1
-            while inb.pos < inb.size:
-                buf = ctypes.create_string_buffer(chunk)
-                ob = _Out(ctypes.cast(buf, ctypes.c_void_p), chunk, 0)
+            chunk, out = 1 << 16, []
+            # 缓冲提到循环外：大文件不再每轮在 C 堆新分配并清零 64 KB。
+            buf = ctypes.create_string_buffer(chunk)
+            ob = _Out(ctypes.cast(buf, ctypes.c_void_p), chunk, 0)
+            rc = 0
+            # 输入吃完不等于输出吃完：ZSTD_decompressStream 可能在 inb 耗尽时仍
+            # 返回 rc > 0（解码器内部还有未取出数据）。只判 inb.pos < inb.size
+            # 会在文件尾部静默丢数据。
+            while inb.pos < inb.size or rc > 0:
+                prev_in = inb.pos
+                ob.pos = 0
                 rc = lib.ZSTD_decompressStream(ds, ctypes.byref(ob),
                                                ctypes.byref(inb))
                 if lib.ZSTD_isError(rc):
                     raise RuntimeError("zstd 解码失败（输入可能被截断）")
                 if ob.pos:
                     out.append(buf.raw[:ob.pos])
-                if ob.pos == 0 and inb.pos == last:
-                    break       # 输入用完但解码器还要数据：文件被截断，保留已解部分
-                last = inb.pos
+                elif inb.pos == prev_in:
+                    break       # 无输入进展也无输出：输入被截断，保留已解部分
             return b"".join(out)
         finally:
             lib.ZSTD_freeDStream(ds)

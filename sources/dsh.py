@@ -59,7 +59,10 @@ def session_files(home=None):
 
 
 def rows(path):
-    raw = open(path, "rb").read()
+    # with 上下文：裸 open().read() 在解压/解析抛错时会把句柄留到 GC 才关，
+    # 一次扫描几百个会话就可能顶到 fd 上限。
+    with open(path, "rb") as fh:
+        raw = fh.read()
     if path.endswith((".zstd", ".zst")):
         raw = _zdec(raw)
     for line in raw.decode("utf-8", "replace").splitlines():
@@ -122,7 +125,7 @@ def _title(cands, cwd):
             continue
         first = " ".join(txt.split())
         return first[:40] + ("…" if len(first) > 40 else "")
-    return os.path.basename((cwd or "").rstrip("/")) or "(无标题)"
+    return os.path.basename((cwd or "").rstrip("/\\")) or "(无标题)"
 
 
 def parse(path, keep_ctx=True):

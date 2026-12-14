@@ -2352,7 +2352,7 @@ def _find_worker(job):
 def _search_worker_lite(job):
     """轻量子进程 worker：并行执行 /search 全文检索（不 import trace_server）。"""
     from urllib.parse import urlencode
-    targets, q, scope, limit, part_chars, stop = job
+    targets, q, scope, limit, part_chars, stop, cap = job
     hits = []
     qenc = urlencode({"q": q})
     for idx_t, (sid, ws, path, file_hint) in enumerate(targets):
@@ -2362,6 +2362,7 @@ def _search_worker_lite(job):
             ctx, calls, _meta, turns = build(path, full=True, tokens=False, file_hint=file_hint)
         except (OSError, ValueError, KeyError):
             continue
+        start = len(hits)
         if scope in ("all", "blocks"):
             for i, b in enumerate(ctx):
                 pos, _cap = _hit_positions_fast(b["t"], q, 1)
@@ -2377,6 +2378,10 @@ def _search_worker_lite(job):
                              "href": "/s/%s/b/%d?part=%d&%s" % (sid, i, part, qenc)})
                 if len(hits) >= limit:
                     return hits
+                if cap and len(hits) - start >= cap:
+                    break
+        if cap and len(hits) - start >= cap:
+            continue
         if scope in ("all", "outputs"):
             for seq, c in enumerate(calls):
                 for k, o in enumerate(c["out"]):
@@ -2392,6 +2397,12 @@ def _search_worker_lite(job):
                                  "href": "/s/%s/o/%d?seg=%d" % (sid, seq + 1, k)})
                     if len(hits) >= limit:
                         return hits
+                    if cap and len(hits) - start >= cap:
+                        break
+                if cap and len(hits) - start >= cap:
+                    break          # outputs 是双层循环，只 break 内层会让同一会话继续累加
+        if cap and len(hits) - start >= cap:
+            continue
         if scope in ("all", "turns"):
             for t in turns:
                 if not _hit_positions_fast(t["q"], q, 1)[0]:
@@ -2402,6 +2413,8 @@ def _search_worker_lite(job):
                              "href": "/s/%s/t/%d" % (sid, t["i"])})
                 if len(hits) >= limit:
                     return hits
+                if cap and len(hits) - start >= cap:
+                    break
     return hits
 
 

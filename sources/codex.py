@@ -188,7 +188,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False):
                         lim = min(x for x in (arg_pos, inp_pos, len(hb)) if x >= 0)
                         if nm.start() < lim:
                             nblocks += 1
-                            pending.append(nm.group(1).decode("utf-8"))
+                            pending.append(nm.group(1).decode("utf-8", "replace"))
                             return True
         return False
 
@@ -387,7 +387,7 @@ def _title(ctx, cwd):
             continue
         first = " ".join(txt.split())
         return first[:40] + ("…" if len(first) > 40 else "")
-    return os.path.basename((cwd or "").rstrip("/")) or "(无标题)"
+    return os.path.basename((cwd or "").rstrip("/\\")) or "(无标题)"
 
 
 def _merge_calls(parts):
