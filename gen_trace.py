@@ -549,7 +549,12 @@ def _rows_lean(path, stats=None):
                                 yield ln, d
                                 continue
             try:
-                row = json.loads(raw.decode("utf-8", "replace"))
+                row = json.loads(raw)
+            except UnicodeDecodeError:
+                try:
+                    row = json.loads(raw.decode("utf-8", "replace"))
+                except (ValueError, UnicodeError):
+                    row = None
             except (ValueError, UnicodeError):
                 row = None
             if isinstance(row, dict):
@@ -591,13 +596,14 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
     if isinstance(path, str) and path.startswith(
             ("codex://", "zcode://", "dsh://", "antigravity://")):
         from sources import bridge
-        ctx, calls, meta, turns = bridge.build(path, file_hint=file_hint)
+        ctx, calls, meta, turns = bridge.build(path, file_hint=file_hint, tokens=tokens, lean=lean)
         if not full:
             for b in ctx:
                 b["t"] = clip(b["t"])
         if lean:
             for b in ctx:
-                b["t"] = ""
+                if b["t"]:
+                    b["t"] = ""
                 # 命令摘要留前 120 字：/rank 的块行要回显 $ 命令，全删就没得显示，
                 # 全留则 9.5 万块的索引常驻又要多十几 MB。120 字足够辨认。
                 # 截断前先按完整命令算好 shell 程序名 p，避免管道尾部程序丢失。
@@ -1483,32 +1489,234 @@ class SessionIndex(list):
                             self.meta, self.meta_ok, self.file_sig)
 
 
+class _BlockRef(object):
+    """列式块表的轻量单行视图（48 B，兼容 dict 下标与 .get()）。"""
+    __slots__ = ("_t", "_i")
+
+    def __init__(self, table, idx):
+        self._t = table
+        self._i = idx
+
+    def __getitem__(self, key):
+        t, i = self._t, self._i
+        if key == "k":
+            return t.k[i]
+        if key == "l":
+            return t.l[i]
+        if key == "c":
+            return t.c[i]
+        if key == "p":
+            return t.p[i]
+        if key == "n":
+            return t.n[i]
+        if key == "e":
+            return t.e[i]
+        if key == "ts":
+            return t.ts[i]
+        raise KeyError(key)
+
+    def get(self, key, default=None):
+        t, i = self._t, self._i
+        if key == "k":
+            return t.k[i]
+        if key == "l":
+            return t.l[i]
+        if key == "c":
+            return t.c[i]
+        if key == "p":
+            return t.p[i]
+        if key == "n":
+            return t.n[i]
+        if key == "e":
+            return t.e[i]
+        if key == "ts":
+            return t.ts[i]
+        return default
+
+
+class BlockRows(object):
+    """列式紧凑块行表：array('I'/'q') + intern 字符串元组，常驻比逐行 dict 省 ~90%。"""
+    __slots__ = ("k", "l", "c", "p", "n", "e", "ts")
+
+    def __init__(self, k, l, c, p, n, e, ts):
+        self.k = k
+        self.l = l
+        self.c = c
+        self.p = p
+        self.n = n
+        self.e = e
+        self.ts = ts
+
+    def __len__(self):
+        return len(self.n)
+
+    def __getitem__(self, idx):
+        return _BlockRef(self, idx)
+
+    def __iter__(self):
+        for i in range(len(self.n)):
+            yield _BlockRef(self, i)
+
+    def __getstate__(self):
+        return (self.k, self.l, self.c, self.p, self.n, self.e, self.ts)
+
+    def __setstate__(self, st):
+        intern = sys.intern
+        k, l, c, p, n, e, ts = st
+        self.k = tuple(intern(x) for x in k)
+        self.l = tuple(intern(x) for x in l)
+        self.c = c
+        self.p = tuple(intern(x) if x else "" for x in p)
+        self.n = n
+        self.e = e
+        self.ts = ts
+
+
+class _CallRef(object):
+    """列式调用表的轻量单行视图（48 B，兼容 dict 下标与 .get()）。"""
+    __slots__ = ("_t", "_i")
+
+    def __init__(self, table, idx):
+        self._t = table
+        self._i = idx
+
+    def __getitem__(self, key):
+        t, i = self._t, self._i
+        if key == "pin":
+            return t.pin[i]
+        if key == "pout":
+            return t.pout[i]
+        if key == "hit":
+            return t.hit[i]
+        if key == "seq":
+            return t.seq[i]
+        if key == "ts":
+            return t.ts[i]
+        if key == "model":
+            return t.model[i]
+        if key == "tool":
+            return t.tool[i]
+        if key == "credit":
+            return t.credit[i]
+        if key == "turn":
+            return t.turn[i]
+        raise KeyError(key)
+
+    def get(self, key, default=None):
+        t, i = self._t, self._i
+        if key == "pin":
+            return t.pin[i]
+        if key == "pout":
+            return t.pout[i]
+        if key == "hit":
+            return t.hit[i]
+        if key == "seq":
+            return t.seq[i]
+        if key == "ts":
+            return t.ts[i]
+        if key == "model":
+            return t.model[i]
+        if key == "tool":
+            return t.tool[i]
+        if key == "credit":
+            return t.credit[i]
+        if key == "turn":
+            return t.turn[i]
+        return default
+
+
+class CallRows(object):
+    """列式紧凑调用行表：array('I'/'q'/'d') + intern 字符串元组，常驻比逐行 dict 省 ~90%。"""
+    __slots__ = ("seq", "pin", "hit", "pout", "ts", "model", "tool", "credit", "turn")
+
+    def __init__(self, seq, pin, hit, pout, ts, model, tool, credit, turn):
+        self.seq = seq
+        self.pin = pin
+        self.hit = hit
+        self.pout = pout
+        self.ts = ts
+        self.model = model
+        self.tool = tool
+        self.credit = credit
+        self.turn = turn
+
+    def __len__(self):
+        return len(self.seq)
+
+    def __getitem__(self, idx):
+        return _CallRef(self, idx)
+
+    def __iter__(self):
+        for i in range(len(self.seq)):
+            yield _CallRef(self, i)
+
+    def __getstate__(self):
+        return (self.seq, self.pin, self.hit, self.pout, self.ts,
+                self.model, self.tool, self.credit, self.turn)
+
+    def __setstate__(self, st):
+        intern = sys.intern
+        seq, pin, hit, pout, ts, model, tool, credit, turn = st
+        self.seq = seq
+        self.pin = pin
+        self.hit = hit
+        self.pout = pout
+        self.ts = ts
+        self.model = tuple(intern(x) if x else "" for x in model)
+        self.tool = tuple(intern(x) if x else "" for x in tool)
+        self.credit = credit
+        self.turn = turn
+
+
 def session_rows(ctx, calls, uses=None):
-    """把一次解析压成 /rank 用的行数据（不背正文，只留展示字段）。
+    """把一次解析压成 /rank /tools /api/analytics 用的列式紧凑行数据。
 
-    /rank 原先对每个会话 `STORE.get()` 再解一遍全库（本机 23.7 s，且把全 ctx
-    顶进 LRU → RSS 437 MB）。这些字段在索引扫描时已经全部在手：块只要
-    (k, l, c, n, e, ts)，调用只要 (seq, pin, pout, ts, model)，另加每块被携带
-    次数。一起存进索引后 /rank 变成纯内存遍历。
-
-    uses 用差分求前缀和（等价 `block_use_counts`），O(块数 + 调用数)。
+    旧版为每个块/调用建 Python dict（11.5 万行常驻约 90 MB，且跨进程 pickle 重）。
+    改为 BlockRows / CallRows 列式 array + sys.intern 字符串后，常驻压到 ~10 MB，
+    跨进程 IPC 体积同步缩减一个量级。
     """
+    from array import array
+    intern = sys.intern
     if uses is None:
         uses = _block_uses(calls, len(ctx))
-    return (tuple({"k": b["k"], "l": b["l"], "c": b.get("c") or "",
-                   "p": b.get("p") or (prog_of(b["c"]) if (
-                       b["k"] == "tool_result" and b.get("c")
-                       and any(x in b["l"] for x in SHELL_TOOLS)) else ""),
-                   "n": b["n"], "e": b.get("e") or 0,
-                   "ts": b.get("ts") or 0} for b in ctx),
-            tuple({"seq": c["seq"], "pin": c["pin"], "hit": c["hit"],
-                   "pout": c["pout"],
-                   "ts": c.get("ts") or 0, "model": c.get("model") or "",
-                   "tool": c.get("tool") or "",
-                   "credit": c.get("credit") or 0,
-                   "turn": c.get("turn") or 0}
-                  for c in calls),
-            tuple(uses))
+    bk, bl, bc, bp = [], [], [], []
+    bn, be, bts = array("I"), array("I"), array("q")
+    for b in ctx:
+        k = b["k"]
+        l = b["l"]
+        c = b.get("c") or ""
+        p = b.get("p") or (prog_of(c) if (
+            k == "tool_result" and c and any(x in l for x in SHELL_TOOLS)) else "")
+        bk.append(intern(k))
+        bl.append(intern(l))
+        bc.append(c)
+        bp.append(intern(p) if p else "")
+        nv = b["n"]
+        ev = b.get("e") or 0
+        bn.append(nv if nv > 0 else 0)
+        be.append(ev if ev > 0 else 0)
+        bts.append(int(b.get("ts") or 0))
+    cseq, cturn = array("I"), array("I")
+    cpin, chit, cpout, cts = array("q"), array("q"), array("q"), array("q")
+    ccr = array("d")
+    cmod, ctool = [], []
+    for c in calls:
+        sq = c["seq"]
+        tn = c.get("turn") or 0
+        cseq.append(sq if sq > 0 else 0)
+        cpin.append(int(c["pin"] or 0))
+        chit.append(int(c["hit"] or 0))
+        cpout.append(int(c["pout"] or 0))
+        cts.append(int(c.get("ts") or 0))
+        m = c.get("model") or ""
+        tl = c.get("tool") or ""
+        cmod.append(intern(m) if m else "")
+        ctool.append(intern(tl) if tl else "")
+        ccr.append(float(c.get("credit") or 0.0))
+        cturn.append(tn if tn > 0 else 0)
+    return (BlockRows(tuple(bk), tuple(bl), tuple(bc), tuple(bp), bn, be, bts),
+            CallRows(cseq, cpin, chit, cpout, cts, tuple(cmod), tuple(ctool), ccr, cturn),
+            array("I", (u if u > 0 else 0 for u in uses)))
 
 
 def scan_file(f):
@@ -1755,6 +1963,7 @@ def _scan_sources(changed, force, light=False):
     local = None
     codex_files = []
     codex_sizes = {}
+    agy_files = []
     if need_ext and bridge is not None:
         try:
             codex_files = bridge.files_of("codex") or []
@@ -1765,6 +1974,10 @@ def _scan_sources(changed, force, light=False):
                 codex_sizes[cf] = os.path.getsize(cf)
             except OSError:
                 codex_sizes[cf] = 0
+        try:
+            agy_files = bridge.files_of("antigravity") or []
+        except Exception:
+            agy_files = []
     total_local_bytes = sum(size for _, (_, size) in changed)
     total_codex_bytes = sum(codex_sizes.values())
     total_bytes = total_local_bytes + total_codex_bytes
@@ -1772,7 +1985,7 @@ def _scan_sources(changed, force, light=False):
     # 仅在总语料足够大时启用并行（Windows 上 spawn 较重，阈值稍高一档）。
     min_mb = (96 if os.name == "nt" else 64) if light else (32 if os.name == "nt" else 24)
     big_enough = total_bytes >= min_mb * 1024 * 1024
-    has_multi_tasks = (len(paths) + len(codex_files) + (3 if need_ext and ext_sig else 0)) >= 4
+    has_multi_tasks = (len(paths) + len(codex_files) + len(agy_files) + (2 if need_ext and ext_sig else 0)) >= 4
     use_pool = (big_enough and has_multi_tasks) or (
         not light and need_ext and ext_sig and len(ext_sig) >= 4
         and (total_codex_bytes >= 16 * 1024 * 1024 or total_local_bytes >= 16 * 1024 * 1024))
@@ -1780,7 +1993,7 @@ def _scan_sources(changed, force, light=False):
         try:
             import multiprocessing
             from concurrent.futures import ProcessPoolExecutor
-            est_tasks = len(paths) + (len(codex_files) + 3 if need_ext else 0)
+            est_tasks = len(paths) + (len(codex_files) + len(agy_files) + 2 if need_ext else 0)
             cpu = _cpu_workers()
             # Windows 上 spawn 单个进程约 150~250ms，16~24 核桌面机封顶 8 worker；
             # 同时按数据量缩放 worker 数，避免中等语料白启 8 个进程。
@@ -1789,8 +2002,15 @@ def _scan_sources(changed, force, light=False):
             workers = min(cap, cpu, max(2, est_tasks), by_size)
             if workers > 1 and not multiprocessing.current_process().daemon:
                 with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) as pool:
-                    f_exts = ([pool.submit(_scan_one_source, n) for n in _EXT_SOURCES if n != "codex"]
+                    split_agy = need_ext and len(agy_files) >= 6
+                    f_exts = ([pool.submit(_scan_one_source, n) for n in _EXT_SOURCES
+                               if n != "codex" and not (split_agy and n == "antigravity")]
                               if need_ext else [])
+                    f_agy_batch = []
+                    if split_agy:
+                        for i in range(0, len(agy_files), 4):
+                            chunk = [("antigravity", p) for p in agy_files[i:i + 4]]
+                            f_agy_batch.append(pool.submit(_scan_ext_chunk, chunk))
                     # LPT 调度：大文件排最前单独派发，避免尾部慢任务；<512 KB 小文件按 8 个打包减少 IPC 往返
                     f_codex_single, f_codex_batch = [], []
                     if need_ext and codex_files:
@@ -1832,6 +2052,17 @@ def _scan_sources(changed, force, light=False):
                                 part_order = sorted(
                                     part,
                                     key=lambda s: -(codex_sizes.get(s.get("file"), 0) or s.get("calls") or 0))
+                                dig_futs.extend(pool.submit(_ext_digest_worker, s) for s in part_order)
+                        if f_agy_batch and bridge is not None:
+                            agy_items = []
+                            for f in f_agy_batch:
+                                for it in f.result():
+                                    if it[1]:
+                                        agy_items.append(it)
+                            part = bridge.merge_files("antigravity", agy_items)
+                            external.extend(part)
+                            if not light:
+                                part_order = sorted(part, key=lambda s: -(s.get("calls") or 0))
                                 dig_futs.extend(pool.submit(_ext_digest_worker, s) for s in part_order)
                         for f in f_exts:
                             part = f.result()
@@ -1885,6 +2116,293 @@ def _scan_sources(changed, force, light=False):
         _attach_ext_digests(external)
         remember_ext(external)
     return external, None
+
+
+def _hit_positions_fast(text, term, cap=None):
+    """块文本命中起点（与 trace_server._hit_positions 逐字同口径），供轻量子进程 worker 用。"""
+    low = term.lower()
+    if low == term and term.upper() == term:
+        hay, needle = text, term
+    else:
+        hay = text.lower()
+        if len(hay) != len(text):
+            rx = re.compile(re.escape(term), re.I)
+            pos = []
+            for m in rx.finditer(text):
+                pos.append(m.start())
+                if cap and len(pos) >= cap:
+                    return pos, True
+            return pos, False
+        needle = low
+    pos = []
+    n = len(needle)
+    i = 0
+    while True:
+        i = hay.find(needle, i)
+        if i < 0:
+            return pos, False
+        pos.append(i)
+        if cap and len(pos) >= cap:
+            return pos, True
+        i += n
+
+
+def _file_may_contain_fast(path, needles, fold, chunk=4 << 20):
+    import mmap as _mmap
+    try:
+        with open(path, "rb") as fh:
+            try:
+                mm = _mmap.mmap(fh.fileno(), 0, access=_mmap.ACCESS_READ)
+            except (OSError, ValueError):
+                mm = None
+            if mm is not None:
+                try:
+                    if not fold:
+                        return any(mm.find(n) >= 0 for n in needles)
+                    keep = max(len(n) for n in needles) - 1
+                    tail = b""
+                    for st in range(0, len(mm), chunk):
+                        buf = tail + mm[st:st + chunk].lower()
+                        if any(n in buf for n in needles):
+                            return True
+                        tail = buf[-keep:] if keep > 0 else b""
+                    return False
+                finally:
+                    mm.close()
+            tail = b""
+            keep = max(len(n) for n in needles) - 1
+            while True:
+                buf_raw = fh.read(chunk)
+                if not buf_raw:
+                    return False
+                buf = tail + (buf_raw.lower() if fold else buf_raw)
+                if any(n in buf for n in needles):
+                    return True
+                tail = buf[-keep:] if keep > 0 else b""
+    except OSError:
+        return True
+
+
+def _line_scan_fast(path, needles, fold, chunk=4 << 20):
+    """快速扫描候选行：同一行命中一次即跳到下一换行符，避免同词高频行产生海量重复 bisect。"""
+    import bisect as _bisect
+    import mmap as _mmap
+    from array import array
+    try:
+        with open(path, "rb") as fh:
+            size = os.fstat(fh.fileno()).st_size
+            if not size:
+                return None
+            mm = _mmap.mmap(fh.fileno(), 0, access=_mmap.ACCESS_READ)
+            try:
+                hits = []
+                keep = max(len(n) for n in needles) - 1
+                if not fold:
+                    for n in needles:
+                        nlen = len(n)
+                        i = mm.find(n)
+                        while i >= 0:
+                            hits.append(i)
+                            nl = mm.find(b"\n", i + nlen)
+                            if nl < 0:
+                                break
+                            i = mm.find(n, nl + 1)
+                else:
+                    tail = b""
+                    for st in range(0, size, chunk):
+                        buf = tail + mm[st:st + chunk].lower()
+                        base = st - len(tail)
+                        for n in needles:
+                            nlen = len(n)
+                            i = buf.find(n)
+                            while i >= 0:
+                                hits.append(base + i)
+                                nl = buf.find(b"\n", i + nlen)
+                                if nl < 0:
+                                    break
+                                i = buf.find(n, nl + 1)
+                        tail = buf[-keep:] if keep > 0 else b""
+                if not hits:
+                    return array("q"), []
+                starts = array("q")
+                pos = 0
+                while pos < size:
+                    starts.append(pos)
+                    q = mm.find(b"\n", pos)
+                    if q < 0:
+                        break
+                    pos = q + 1
+                lns = sorted({_bisect.bisect_right(starts, h) - 1 for h in hits
+                              if 0 <= h < size})
+                return starts, [x for x in lns if x >= 0]
+            finally:
+                mm.close()
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _find_worker(job):
+    """轻量子进程 worker：并行执行 /find 块检索（只 import gen_trace，不拖入 trace_server）。"""
+    import mmap as _mmap
+    items, term, needles, fold, max_hits, max_parts, part_chars, qenc, no_linescan, no_extscan = job
+    out = []
+    for sid, ws, path, file_hint in items:
+        if not path:
+            continue
+        rows = None
+        if "://" not in path:
+            if not no_linescan and needles is not None and os.path.exists(path):
+                got = _line_scan_fast(path, needles, fold)
+                if got is not None:
+                    starts, lns = got
+                    if not lns:
+                        rows = []
+                    else:
+                        pre = line_prefix(path, upto=lns[-1] + 1)
+                        if pre is not None and len(pre[1]) > lns[-1] and pre[0][lns[-1]] == starts[lns[-1]]:
+                            cum = pre[1]
+                            lines = []
+                            try:
+                                with open(path, "rb") as fh:
+                                    size = os.fstat(fh.fileno()).st_size
+                                    mm = _mmap.mmap(fh.fileno(), 0, access=_mmap.ACCESS_READ)
+                                    try:
+                                        for li in lns:
+                                            a = starts[li]
+                                            b = starts[li + 1] - 1 if li + 1 < len(starts) else size
+                                            raw = mm[a:b].strip()
+                                            if not raw:
+                                                continue
+                                            try:
+                                                d = json.loads(raw)
+                                            except (ValueError, UnicodeError):
+                                                continue
+                                            if isinstance(d, dict):
+                                                lines.append((li + 1, d))
+                                    finally:
+                                        mm.close()
+                            except (OSError, ValueError):
+                                lines = None
+                            if lines is not None:
+                                if not lines:
+                                    rows = []
+                                else:
+                                    ctx = build(path, full=True, tokens=False, rows=lines)[0]
+                                    rows = []
+                                    seen = {}
+                                    ok = True
+                                    for blk in ctx:
+                                        ln = blk.get("ln") or 0
+                                        li = ln - 1
+                                        if li < 0 or li >= len(cum):
+                                            ok = False
+                                            break
+                                        k = seen.get(ln, 0)
+                                        seen[ln] = k + 1
+                                        idx = cum[li] + k
+                                        pos, capped = _hit_positions_fast(blk["t"], term, max_hits)
+                                        if not pos:
+                                            continue
+                                        parts = sorted(set(p // part_chars for p in pos))
+                                        lo, hi = max(0, pos[0] - 60), min(len(blk["t"]), pos[0] + len(term) + 90)
+                                        rows.append({
+                                            "kind": "block", "sid": sid, "ws": ws, "idx": idx,
+                                            "label": blk["l"], "btype": blk["k"], "chars": blk["n"],
+                                            "count": len(pos), "capped": capped,
+                                            "positions": pos[:5], "parts": parts[:max_parts],
+                                            "parts_total": len(parts), "pos": pos[0],
+                                            "snippet": blk["t"][lo:hi],
+                                            "href": "/s/%s/b/%d?part=%d&%s" % (sid, idx, parts[0], qenc),
+                                        })
+                                    if not ok:
+                                        rows = None
+        else:
+            if (not no_extscan and needles is not None and file_hint
+                    and path.startswith("codex://")
+                    and not file_hint.endswith((".zst", ".zstd"))
+                    and os.path.isfile(file_hint)):
+                if not _file_may_contain_fast(file_hint, needles, fold):
+                    rows = []
+        if rows is None:
+            try:
+                ctx = build(path, full=True, tokens=False, file_hint=file_hint)[0]
+            except Exception:
+                continue
+            rows = []
+            for i, b in enumerate(ctx):
+                pos, capped = _hit_positions_fast(b["t"], term, max_hits)
+                if not pos:
+                    continue
+                parts = sorted(set(p // part_chars for p in pos))
+                lo, hi = max(0, pos[0] - 60), min(len(b["t"]), pos[0] + len(term) + 90)
+                rows.append({
+                    "kind": "block", "sid": sid, "ws": ws, "idx": i,
+                    "label": b["l"], "btype": b["k"], "chars": b["n"],
+                    "count": len(pos), "capped": capped,
+                    "positions": pos[:5], "parts": parts[:max_parts],
+                    "parts_total": len(parts), "pos": pos[0],
+                    "snippet": b["t"][lo:hi],
+                    "href": "/s/%s/b/%d?part=%d&%s" % (sid, i, parts[0], qenc),
+                })
+        if rows:
+            out.append((sid, rows))
+    return out
+
+
+def _search_worker_lite(job):
+    """轻量子进程 worker：并行执行 /search 全文检索（不 import trace_server）。"""
+    from urllib.parse import urlencode
+    targets, q, scope, limit, part_chars, stop = job
+    hits = []
+    qenc = urlencode({"q": q})
+    for idx_t, (sid, ws, path, file_hint) in enumerate(targets):
+        if idx_t % 4 == 0 and stop.is_set():
+            break
+        try:
+            ctx, calls, _meta, turns = build(path, full=True, tokens=False, file_hint=file_hint)
+        except (OSError, ValueError, KeyError):
+            continue
+        if scope in ("all", "blocks"):
+            for i, b in enumerate(ctx):
+                pos, _cap = _hit_positions_fast(b["t"], q, 1)
+                if not pos:
+                    continue
+                st = pos[0]
+                lo, hi = max(0, st - 60), min(len(b["t"]), st + len(q) + 90)
+                part = st // part_chars
+                hits.append({"kind": "block", "sid": sid, "ws": ws,
+                             "idx": i, "label": b["l"], "btype": b["k"],
+                             "chars": b["n"], "pos": st, "part": part,
+                             "snippet": b["t"][lo:hi],
+                             "href": "/s/%s/b/%d?part=%d&%s" % (sid, i, part, qenc)})
+                if len(hits) >= limit:
+                    return hits
+        if scope in ("all", "outputs"):
+            for seq, c in enumerate(calls):
+                for k, o in enumerate(c["out"]):
+                    pos, _cap = _hit_positions_fast(o["text"], q, 1)
+                    if not pos:
+                        continue
+                    st = pos[0]
+                    lo, hi = max(0, st - 60), min(len(o["text"]), st + len(q) + 90)
+                    hits.append({"kind": "output", "sid": sid, "ws": ws,
+                                 "seq": c["seq"], "label": o["label"] + " · #%d" % c["seq"],
+                                 "chars": len(o["text"]), "pos": st,
+                                 "snippet": o["text"][lo:hi],
+                                 "href": "/s/%s/o/%d?seg=%d" % (sid, seq + 1, k)})
+                    if len(hits) >= limit:
+                        return hits
+        if scope in ("all", "turns"):
+            for t in turns:
+                if not _hit_positions_fast(t["q"], q, 1)[0]:
+                    continue
+                hits.append({"kind": "turn", "sid": sid, "ws": ws,
+                             "idx": t["i"], "label": "轮 %d" % t["i"],
+                             "chars": len(t["q"]), "pos": 0, "snippet": t["q"],
+                             "href": "/s/%s/t/%d" % (sid, t["i"])})
+                if len(hits) >= limit:
+                    return hits
+    return hits
 
 
 def scan_all(force=False, light=False):

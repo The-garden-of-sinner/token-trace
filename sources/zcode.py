@@ -93,7 +93,7 @@ def calls(con, sid=None):
     return out
 
 
-def blocks(con, sid):
+def blocks(con, sid, tokens=True):
     """按 message.sequence / part.sequence 还原 ctx 块。
     text 按角色分 user/assistant；tool 拆成 tool_call + tool_result；reasoning 不入 ctx
     （与 WorkBuddy 口径一致：多数实现不回传思考内容）。"""
@@ -130,7 +130,7 @@ def blocks(con, sid):
                 ctx.append({"k": "user" if role == "user" else "assistant",
                             "l": "用户输入" if role == "user" else "助手回复",
                             "n": len(txt), "t": txt, "c": "", "ts": ts,
-                            "e": _est(txt), "src": "zcode"})
+                            "e": _est(txt) if tokens else 0, "src": "zcode"})
         elif t == "tool":
             name = p.get("tool") or ""
             st = p.get("state") or {}
@@ -138,17 +138,18 @@ def blocks(con, sid):
             args = json.dumps(inp, ensure_ascii=False, indent=1)
             cmd = inp.get("command") or inp.get("file_path") or ""
             ctx.append({"k": "tool_call", "l": "工具参数 · %s" % name, "n": len(args),
-                        "t": args, "c": str(cmd)[:120], "ts": ts, "e": _est(args),
+                        "t": args, "c": str(cmd)[:120], "ts": ts,
+                        "e": _est(args) if tokens else 0,
                         "src": "zcode"})
             out = st.get("output") or ""
             if out:
                 ctx.append({"k": "tool_result", "l": "工具返回 · %s" % name,
                             "n": len(out), "t": out, "c": str(cmd)[:120], "ts": ts,
-                            "e": _est(out), "src": "zcode"})
+                            "e": _est(out) if tokens else 0, "src": "zcode"})
         elif t == "file":
             fn = p.get("filename") or "附件"
             ctx.append({"k": "injected", "l": "附件 · %s" % fn, "n": len(fn), "t": fn,
-                        "c": "", "ts": ts, "e": _est(fn), "src": "zcode"})
+                        "c": "", "ts": ts, "e": _est(fn) if tokens else 0, "src": "zcode"})
     return ctx
 
 
@@ -188,14 +189,14 @@ def modelio_files(home=None):
                                          "model-io-*.jsonl")))
 
 
-def build(con, sid):
+def build(con, sid, tokens=True):
     """伪路径 zcode://<sid> → (ctx, calls, meta, turns)。
 
     ctxN（本次请求带上的块数）只能按时间戳推进：db 里 message.sequence 与
     part.sequence 实测全为 0，无法做序列切分；part.time_created 完整（0 缺失）。
     用 <= 而不是 <，才能把「工具刚跑完、同一毫秒发起下一次调用」的那条结果算进去。
     """
-    ctx = blocks(con, sid)
+    ctx = blocks(con, sid, tokens=tokens)
     cs = calls(con, sid)
     j = 0
     for c in cs:

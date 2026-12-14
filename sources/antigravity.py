@@ -26,6 +26,7 @@
 某一次调用；`tool` 留空，不宣称精确到单次调用的工具归属。
 """
 import bisect
+import calendar
 import datetime
 import glob
 import json
@@ -35,14 +36,14 @@ import sqlite3
 import time
 
 try:
-    from core.text import est_tokens as _est, _ms
+    from core.text import est_tokens as _est, _ms, day_key as _day_key
 except ImportError:
     try:
-        from ..core.text import est_tokens as _est, _ms
+        from ..core.text import est_tokens as _est, _ms, day_key as _day_key
     except ImportError:
         import sys
         sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        from core.text import est_tokens as _est, _ms
+        from core.text import est_tokens as _est, _ms, day_key as _day_key
 
 AG_HOME = os.environ.get("AG_HOME", os.path.expanduser("~/.gemini/antigravity"))
 _PREFIX = "antigravity://"
@@ -114,17 +115,132 @@ def _str(fs, fld, default=""):
     return e[0][1].decode("utf-8", "replace")
 
 
+def _proto_pick(d, want):
+    """只提取 want 集合里字段的首个值，跳过其余字段且不分配中间 list/tuple。
+
+    与 _proto(d) 取每字段首个元素等价：wire 0 -> ("v", int)，wire 1/2/5 -> ("b", bytes)。
+    """
+    p, n_d = 0, len(d)
+    out = {}
+    need = len(want)
+    while p < n_d:
+        b = d[p]
+        p += 1
+        if b < 0x80:
+            tag = b
+        else:
+            tag = b & 0x7f
+            s = 7
+            while p < n_d:
+                b = d[p]
+                p += 1
+                tag |= (b & 0x7f) << s
+                if b < 0x80:
+                    break
+                s += 7
+            else:
+                break
+        wire, fld = tag & 7, tag >> 3
+        if not fld:
+            break
+        if wire == 0:
+            if p >= n_d:
+                break
+            b = d[p]
+            p += 1
+            if b < 0x80:
+                v = b
+            else:
+                v = b & 0x7f
+                s = 7
+                while p < n_d:
+                    b = d[p]
+                    p += 1
+                    v |= (b & 0x7f) << s
+                    if b < 0x80:
+                        break
+                    s += 7
+                else:
+                    break
+            if fld in want and fld not in out:
+                out[fld] = ("v", v)
+                if len(out) == need:
+                    break
+        elif wire == 2:
+            if p >= n_d:
+                break
+            b = d[p]
+            p += 1
+            if b < 0x80:
+                ln = b
+            else:
+                ln = b & 0x7f
+                s = 7
+                while p < n_d:
+                    b = d[p]
+                    p += 1
+                    ln |= (b & 0x7f) << s
+                    if b < 0x80:
+                        break
+                    s += 7
+                else:
+                    break
+            end = p + ln
+            if end > n_d:
+                break
+            if fld in want and fld not in out:
+                out[fld] = ("b", d[p:end])
+                if len(out) == need:
+                    break
+            p = end
+        elif wire == 1:
+            end = p + 8
+            if end > n_d:
+                break
+            if fld in want and fld not in out:
+                out[fld] = ("b", d[p:end])
+                if len(out) == need:
+                    break
+            p = end
+        elif wire == 5:
+            end = p + 4
+            if end > n_d:
+                break
+            if fld in want and fld not in out:
+                out[fld] = ("b", d[p:end])
+                if len(out) == need:
+                    break
+            p = end
+        else:
+            break
+    return out
+
+
+_F1 = frozenset((1,))
+_F1_4_19 = frozenset((4, 19))
+_F4_USAGE = frozenset((2, 3, 5, 9, 10))
+_F_TS = frozenset((1, 2))
+_F_5 = frozenset((5,))
+_F_4 = frozenset((4,))
+_F_2_3 = frozenset((2, 3))
+
+
 def _gen_record(blob):
-    f = _proto(blob)
-    e = f.get(1)
-    if not e or e[0][0] != "b":
+    e = _proto_pick(blob, _F1).get(1)
+    if not e or e[0] != "b":
         return None
-    f1 = _proto(e[0][1])
-    f4 = _sub(f1, 4)
-    uncached, out, cached = _var(f4, 2), _var(f4, 3), _var(f4, 5)
-    return {"model": _str(f1, 19) or "unknown", "pin": uncached + cached,
-            "hit": cached, "pout": out, "think": _var(f4, 9),
-            "text": _var(f4, 10)}
+    f1 = _proto_pick(e[1], _F1_4_19)
+    e4 = f1.get(4)
+    f4 = _proto_pick(e4[1], _F4_USAGE) if e4 and e4[0] == "b" else {}
+    e19 = f1.get(19)
+    model = e19[1].decode("utf-8", "replace") if e19 and e19[0] == "b" else ""
+    uncached = f4[2][1] if 2 in f4 and f4[2][0] == "v" else 0
+    out = f4[3][1] if 3 in f4 and f4[3][0] == "v" else 0
+    cached = f4[5][1] if 5 in f4 and f4[5][0] == "v" else 0
+    think = f4[9][1] if 9 in f4 and f4[9][0] == "v" else 0
+    text = f4[10][1] if 10 in f4 and f4[10][0] == "v" else 0
+    return {"model": model or "unknown", "pin": uncached + cached,
+            "hit": cached, "pout": out, "think": think, "text": text}
 
 
 def _ts_map(con, calls_only=False):
@@ -136,30 +252,38 @@ def _ts_map(con, calls_only=False):
     for idx, meta in con.execute(sql):
         if not meta:
             continue
-        p = _proto(bytes(meta))
-        e = p.get(1)
-        if not e or e[0][0] != "b":
+        e = _proto_pick(bytes(meta), _F1).get(1)
+        if not e or e[0] != "b":
             continue
-        t = _proto(e[0][1])
-        sec = _var(t, 1)
+        t = _proto_pick(e[1], _F_TS)
+        s1 = t.get(1)
+        sec = s1[1] if s1 and s1[0] == "v" else 0
         if sec:
-            out[idx] = sec + _var(t, 2) / 1e9
+            s2 = t.get(2)
+            ns = s2[1] if s2 and s2[0] == "v" else 0
+            out[idx] = sec + ns / 1e9
     return out
 
 
 def _step_text(pl, fld, sub_fld):
-    e = _proto(pl).get(fld)
-    if not e or e[0][0] != "b":
+    e = _proto_pick(pl, (fld,)).get(fld)
+    if not e or e[0] != "b":
         return ""
-    return _str(_proto(e[0][1]), sub_fld).strip()
+    s = _proto_pick(e[1], (sub_fld,)).get(sub_fld)
+    return s[1].decode("utf-8", "replace").strip() if s and s[0] == "b" else ""
 
 
 def _tool(pl):
-    e = _proto(pl).get(5)
-    if not e or e[0][0] != "b":
+    e = _proto_pick(pl, _F_5).get(5)
+    if not e or e[0] != "b":
         return "", ""
-    inner = _sub(_proto(e[0][1]), 4)
-    return _str(inner, 2), _str(inner, 3)
+    e4 = _proto_pick(e[1], _F_4).get(4)
+    if not e4 or e4[0] != "b":
+        return "", ""
+    inner = _proto_pick(e4[1], _F_2_3)
+    s2, s3 = inner.get(2), inner.get(3)
+    return (s2[1].decode("utf-8", "replace") if s2 and s2[0] == "b" else "",
+            s3[1].decode("utf-8", "replace") if s3 and s3[0] == "b" else "")
 
 
 def _annotation_path(sid, home=None):
@@ -189,9 +313,9 @@ def _workspace(con):
     return ""
 
 
-def _block(k, label, txt, c, ts):
+def _block(k, label, txt, c, ts, tokens=True):
     return {"k": k, "l": label, "n": len(txt), "t": txt, "c": c,
-            "ts": ts, "e": _est(txt), "src": "antigravity"}
+            "ts": ts, "e": _est(txt) if tokens else 0, "src": "antigravity"}
 
 
 # v2.35.1（2026-11-25）起，AGY 把每次模型调用写进 brain/<sid>/.system_generated/
@@ -203,11 +327,21 @@ def _transcript_path(sid, home=None):
                         ".system_generated", "logs", "transcript_full.jsonl")
 
 
+def _transcript_compact_path(sid, home=None):
+    return os.path.join(home or AG_HOME, "brain", sid,
+                        ".system_generated", "logs", "transcript.jsonl")
+
+
 def _ts_utc(s):
     """'2026-11-25T02:42:08Z' -> 毫秒时间戳；失败返回 0。"""
     if not s:
         return 0
     try:
+        if len(s) >= 19 and s[4] == "-" and s[7] == "-" and s[10] == "T" and s[13] == ":" and s[16] == ":":
+            return int(calendar.timegm((
+                int(s[0:4]), int(s[5:7]), int(s[8:10]),
+                int(s[11:13]), int(s[14:16]), int(s[17:19]),
+            )) * 1000)
         dt = datetime.datetime.strptime(s[:19], "%Y-%m-%dT%H:%M:%S")
         return int(dt.replace(tzinfo=datetime.timezone.utc).timestamp() * 1000)
     except (ValueError, TypeError, OverflowError):
@@ -220,26 +354,40 @@ def _transcript_calls(sid, home=None):
     sig = _file_sig(p)
     if sig is None:
         return [], None
+    # 紧凑版 transcript.jsonl 与 transcript_full.jsonl 的 PLANNER_RESPONSE 用量字段完全一致，
+    # 且省去未截断的巨型工具输出；仅当紧凑版存在且与 full 同步（mtime 差 <= 2s）时优先读它。
+    read_p = p
+    cp = _transcript_compact_path(sid, home)
+    csig = _file_sig(cp)
+    if csig is not None and csig[1] > 0 and csig[1] < sig[1] and csig[0] >= sig[0] - 2_000_000_000:
+        read_p = cp
     out = []
+    loads = json.loads
+    ts_utc = _ts_utc
     try:
-        with open(p, "rb") as f:
+        with open(read_p, "rb") as f:
             for line in f:
-                if b'"input_tokens"' not in line:
+                if b'"input_tokens"' not in line or b'"PLANNER_RESPONSE"' not in line:
                     continue
                 try:
-                    d = json.loads(line.decode("utf-8", "replace"))
+                    d = loads(line)
+                except UnicodeDecodeError:
+                    try:
+                        d = loads(line.decode("utf-8", "replace"))
+                    except ValueError:
+                        continue
                 except ValueError:
                     continue
                 if d.get("type") != "PLANNER_RESPONSE":
                     continue
-                ts = _ts_utc(d.get("created_at"))
+                ts = ts_utc(d.get("created_at"))
                 if not ts:
                     continue
+                hit = int(d.get("cache_read_tokens") or 0)
                 out.append({
                     "idx": int(d.get("step_index") or 0),
-                    "pin": int(d.get("input_tokens") or 0)
-                           + int(d.get("cache_read_tokens") or 0),
-                    "hit": int(d.get("cache_read_tokens") or 0),
+                    "pin": int(d.get("input_tokens") or 0) + hit,
+                    "hit": hit,
                     "pout": int(d.get("output_tokens") or 0),
                     "ts": ts, "model": d.get("model") or "",
                 })
@@ -248,7 +396,7 @@ def _transcript_calls(sid, home=None):
     return out, sig
 
 
-def _step_context(con, ts_map):
+def _step_context(con, ts_map, tokens=True):
     ctx, block_idxs, user_idxs = [], [], []
     for idx, st, payload in con.execute(
             "select idx, step_type, step_payload from steps where step_type in (14,15,132) order by idx"):
@@ -266,12 +414,12 @@ def _step_context(con, ts_map):
             txt = args or name
             kind, label = "tool_call", "工具参数 · %s" % (name or "工具")
         if txt:
-            ctx.append(_block(kind, label, txt, name[:120], ts))
+            ctx.append(_block(kind, label, txt, name[:120], ts, tokens=tokens))
             block_idxs.append(idx)
     return ctx, block_idxs, user_idxs
 
 
-def parse(path, keep_ctx=True, home=None):
+def parse(path, keep_ctx=True, home=None, tokens=True):
     """解析单个会话库，返回 {sid, title, cwd, ctx, calls, bad, block_idxs, user_idxs}。"""
     sid = os.path.basename(path)[:-3] if path.endswith(".db") else os.path.basename(path)
     con = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=3)
@@ -294,7 +442,7 @@ def parse(path, keep_ctx=True, home=None):
         tr, _ = _transcript_calls(sid, home)
         if keep_ctx:
             ts_map = _ts_map(con)
-            ctx, block_idxs, user_idxs = _step_context(con, ts_map)
+            ctx, block_idxs, user_idxs = _step_context(con, ts_map, tokens=tokens)
         else:
             ctx, block_idxs = [], []
             user_idxs = [i for (i,) in con.execute("select idx from steps where step_type=14 order by idx")]
@@ -372,13 +520,14 @@ def _summary(path, r, mtime):
         m = c["model"]
         models[m] = models.get(m, 0) + c["pin"]
         if c["ts"]:
-            d = time.strftime("%Y-%m-%d", time.localtime(c["ts"] / 1000.0))
-            b = days.setdefault(d, [0, 0])
-            b[0] += c["pin"]
-            b[1] += 1
-            if m and c["pin"]:
-                dm = day_models.setdefault(d, {})
-                dm[m] = dm.get(m, 0) + c["pin"]
+            d = _day_key(c["ts"])
+            if d:
+                b = days.setdefault(d, [0, 0])
+                b[0] += c["pin"]
+                b[1] += 1
+                if m and c["pin"]:
+                    dm = day_models.setdefault(d, {})
+                    dm[m] = dm.get(m, 0) + c["pin"]
         turns.add(c["turn"])
     return {
         "path": _PREFIX + r["sid"], "id": "antigravity-" + r["sid"],
@@ -392,6 +541,19 @@ def _summary(path, r, mtime):
         "ws": r["cwd"] or "(未知工作区)", "src": "antigravity",
         "raw_calls": len(cs), "file": path, "mtime": mtime,
     }
+
+
+def scan_one(path, home=None):
+    """子进程单文件扫描：解析单个 Antigravity 会话库并返回摘要字典（可 pickle）。"""
+    try:
+        signature = session_signature(path, home)
+        if signature[0] is None:
+            return path, None
+        r = parse(path, keep_ctx=False, home=home)
+        mt = max(st[0] for st in signature if st is not None) / 1e9
+        return path, _summary(path, r, mt)
+    except (OSError, sqlite3.Error):
+        return path, None
 
 
 def scan(home=None):
@@ -410,13 +572,13 @@ def scan(home=None):
     return out
 
 
-def build(path):
+def build(path, tokens=True):
     """伪路径 antigravity://<sid> → (ctx, calls, meta, turns)。"""
     sid = path.split("://", 1)[1]
     if not re.match(r"^[0-9A-Za-z_-]+$", sid):
         raise ValueError("invalid antigravity session id: " + sid)
     p = os.path.join(AG_HOME, "conversations", sid + ".db")
-    r = parse(p, keep_ctx=True)
+    r = parse(p, keep_ctx=True, tokens=tokens)
     cs = r["calls"]
     meta = {"aiTitle": r["title"], "_compactions": [], "_skipped_lines": r["bad"]}
     return r["ctx"], cs, meta, sorted({c["turn"] for c in cs if c["turn"]})

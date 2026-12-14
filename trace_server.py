@@ -826,8 +826,11 @@ class Store(object):
                     # 几百兆的会话全文刚被丢掉：顺手把空闲堆还给 OS，否则 RSS
                     # 会一直停在峰值水位（实测 226 MB → 171 MB）。
                     trim_heap()
-            if self.auto:
-                # 索引刷新后同步容量：让「全部会话」能同时驻留，避免抖动。
+                if self.auto:
+                    # 索引刷新后同步容量：让「全部会话」能同时驻留，避免抖动。
+                    # 只在索引实际重建后重算，避免每次热请求都读两次 /proc/meminfo。
+                    self._replan_cap()
+            elif self.auto and not self.plan:
                 self._replan_cap()
             scope = PUBLIC_VIEW.get()
             if not all_sessions and scope is not None:
@@ -1477,9 +1480,9 @@ def _search_worker(job):
     return hits
 
 
-SEARCH_PARALLEL_MIN = 64     # 少于这么多会话不值得起进程池（启动成本 ~1.2 s）
+SEARCH_PARALLEL_MIN = 16     # 少于这么多会话不值得起进程池
 SEARCH_PARALLEL_CHUNK = 4    # 每个分片多少会话：越细负载越均衡（实测 4/1 差别很小）
-SEARCH_SERIAL_SWITCH_SEC = 4.0  # 串行扫这么久还没凑够，就切并行扫剩余
+SEARCH_SERIAL_SWITCH_SEC = 0.6  # 串行扫这么久还没凑够，就切并行扫剩余（避免 /search 干等 4s）
 
 _MGR = {"mgr": None}
 
@@ -1510,8 +1513,8 @@ def _search_parallel(targets, q, scope, limit):
         jobs = []
         for i in range(0, len(targets), SEARCH_PARALLEL_CHUNK):
             part = targets[i:i + SEARCH_PARALLEL_CHUNK]
-            jobs.append(([(s["id"], s["ws"], s.get("path") or "") for s in part],
-                         q, scope, limit, stop))
+            jobs.append(([(s["id"], s["ws"], s.get("path") or "", s.get("file")) for s in part],
+                         q, scope, limit, PART_CHARS, stop))
         workers = min(8, len(jobs), G._cpu_workers())
         avail = mem.available_mb()
         if avail is not None and avail < 1500:
@@ -1522,7 +1525,7 @@ def _search_parallel(targets, q, scope, limit):
         pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"))
         pending = []
         try:
-            pending = [pool.submit(_search_worker, job) for job in jobs]
+            pending = [pool.submit(G._search_worker_lite, job) for job in jobs]
             for fut in pending:        # 按分片顺序收，保证与串行同序
                 merged.extend(fut.result())
                 if len(merged) >= limit:
@@ -1531,10 +1534,7 @@ def _search_parallel(targets, q, scope, limit):
             stop.set()                 # 让还在跑的分片尽快收手
             for fut in pending:
                 fut.cancel()
-            try:
-                pool.shutdown(wait=False, cancel_futures=True)
-            except TypeError:
-                pool.shutdown(wait=False)
+            pool.shutdown(wait=True)
         return merged[:limit], len(merged) >= limit
     except (ImportError, OSError, RuntimeError):
         return None
@@ -1673,21 +1673,30 @@ def _line_scan(path, needles, fold):
                 keep = max(len(n) for n in needles) - 1
                 if not fold:
                     for n in needles:
+                        nlen = len(n)
                         i = mm.find(n)
                         while i >= 0:
                             hits.append(i)
-                            i = mm.find(n, i + 1)
+                            nl = mm.find(b"\n", i + nlen)
+                            if nl < 0:
+                                break
+                            i = mm.find(n, nl + 1)
                 else:
-                    # 分块 lower：mmap 不能原地折叠，整份复制会多占一个文件的内存
+                    # 分块 lower：mmap 不能原地折叠，整份复制会多占一个文件的内存；
+                    # 同一行命中一次即跳到下一换行符，避免高频词在单行产生几十次重复 bisect。
                     tail = b""
                     for st in range(0, size, PREFILTER_CHUNK):
                         buf = tail + mm[st:st + PREFILTER_CHUNK].lower()
                         base = st - len(tail)
                         for n in needles:
+                            nlen = len(n)
                             i = buf.find(n)
                             while i >= 0:
                                 hits.append(base + i)
-                                i = buf.find(n, i + 1)
+                                nl = buf.find(b"\n", i + nlen)
+                                if nl < 0:
+                                    break
+                                i = buf.find(n, nl + 1)
                         tail = buf[-keep:] if keep > 0 else b""
                 if not hits:
                     return array("q"), []      # 没有候选行就不必算行边界（0.23 s）
@@ -1776,8 +1785,16 @@ def _block_rows_ext(s, term, needles, fold, rx):
     本机 Codex 是 16 个会话 / 178 MB，整份解析 3.3 s；字节扫 178 MB 只要
     0.16 s。返回 [] 表示确定没有命中，None 表示不确定（照旧整份解析）。
     """
-    files = _ext_files(s.get("path") or "")
-    if files is None or os.environ.get("TRACE_NO_EXTSCAN"):
+    if os.environ.get("TRACE_NO_EXTSCAN"):
+        return None
+    path = s.get("path") or ""
+    fhint = s.get("file")
+    if (fhint and path.startswith("codex://")
+            and not str(fhint).endswith((".zst", ".zstd"))
+            and os.path.isfile(fhint)):
+        return None if _file_may_contain(fhint, needles, fold) else []
+    files = _ext_files(path)
+    if files is None:
         return None
     if any(_file_may_contain(f, needles, fold) for f in files):
         return None
@@ -1913,7 +1930,8 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None):
         if lean:
             # 检索只读 ctx / calls / turns，不需要 est_tokens 的逐字遍历（实测占
             # build 的 1/4），写 0 占位即可；块页与统计仍走完整解析。
-            ctx, calls, meta, turns = G.build(s.get("path") or "", full=True, tokens=False)
+            ctx, calls, meta, turns = G.build(
+                s.get("path") or "", full=True, tokens=False, file_hint=s.get("file"))
         else:
             d = STORE.get(s["id"])
             ctx, calls, turns = d["ctx"], d["calls"], d["turns"]
@@ -2098,12 +2116,24 @@ def _hit_positions(text, term, cap=None):
         i += n
 
 
-def _block_rows_for(s, rx, term):
-    """扫一个会话的全部上下文块，命中块一行：位置、分片与首个片段。"""
-    d = STORE.get(s["id"])
+def _block_rows_for(s, rx, term, *, cache_ok=True):
+    """扫一个会话的全部上下文块，命中块一行：位置、分片与首个片段。
+
+    cache_ok=False（或未进 LRU 时）：直接走 G.build(tokens=False) 扫完即弃，
+    避免 /find 把全库几百 MB 完整会话顶进 STORE._cache LRU（此前这是 323 MB
+    RSS 尖峰的真实来源，同时省掉 est_tokens 与 _derive 开销）。
+    """
+    if cache_ok and s["id"] in STORE._cache:
+        ctx = STORE.get(s["id"])["ctx"]
+    else:
+        path = s.get("path") or ""
+        if path:
+            ctx = G.build(path, full=True, tokens=False, file_hint=s.get("file"))[0]
+        else:
+            ctx = STORE.get(s["id"])["ctx"]
     rows = []
     qenc = urlencode({"q": term})
-    for i, b in enumerate(d["ctx"]):
+    for i, b in enumerate(ctx):
         pos, capped = _hit_positions(b["t"], term, FIND_MAX_HITS)
         if not pos:
             continue
@@ -2143,7 +2173,12 @@ def _reuse_find(entry, base, term, targets):
     if len(changed) + len(removed) > max(8, len(new) // 3):
         return None                     # 大面积变动：增量不如整扫
     if not changed and not removed:
-        return _find_result(entry, targets, 0)
+        if entry.get("base") is base and "cached_result" in entry:
+            return entry["cached_result"]
+        res = _find_result(entry, targets, 0)
+        entry["base"] = base
+        entry["cached_result"] = res
+        return res
     by_sid = dict(entry["by_sid"])
     for k in removed:
         by_sid.pop(k, None)
@@ -2158,8 +2193,10 @@ def _reuse_find(entry, base, term, targets):
         rows = _block_rows_for(s, rx, term)
         if rows:
             by_sid[k] = rows
-    entry.update(by_sid=by_sid, fp=new, ts=time.time())
-    return _find_result(entry, targets, int((time.time() - t0) * 1000))
+    entry.update(by_sid=by_sid, fp=new, ts=time.time(), base=base)
+    res = _find_result(entry, targets, int((time.time() - t0) * 1000))
+    entry["cached_result"] = (res[0], res[1], res[2], 0)
+    return res
 
 
 def find_blocks(term, sid=None, refresh=False, src=None):
@@ -2188,43 +2225,93 @@ def find_blocks(term, sid=None, refresh=False, src=None):
         t0 = time.time()
         rx = re.compile(re.escape(term), re.I)
         by_sid = {}
-        # 行级路径：只解码含有该关键词的那几行，块号由行前缀和精确推出
-        # （见 _block_rows_line）。外部源（codex:// 等）没有可直接字节扫的
-        # jsonl，或关键词含会被额外转义的字符时，退回整份解析 —— 宁可慢，
-        # 不能漏。
-        spec = None if (os.environ.get("TRACE_NO_LINESCAN")
-                        or os.environ.get("TRACE_NO_PREFILTER")) \
-            else _prefilter_needles(term)
-        if spec is None:
-            # 关键词含会被额外转义的字符（`<> & /` 等）：退回整份解析，宁可慢
-            scan_targets, _pruned = _prefilter(targets, term) if not sid else (targets, 0)
-            for s in scan_targets:
-                rows = _block_rows_for(s, rx, term)
-                if rows:
-                    by_sid[s["id"]] = rows
-        else:
-            needles, fold = spec
-            for s in targets:
-                if s["id"] in STORE._cache:
-                    # 全文已在 LRU 里：直接扫内存比重新解码便宜（实测 warm 时
-                    # token 这类「几乎每行都含」的词，重解码 9.8 s，扫内存 2 s）
+        no_linescan = bool(os.environ.get("TRACE_NO_LINESCAN")
+                           or os.environ.get("TRACE_NO_PREFILTER"))
+        no_extscan = bool(os.environ.get("TRACE_NO_EXTSCAN")
+                          or os.environ.get("TRACE_NO_PREFILTER"))
+        spec = None if (no_linescan and no_extscan) else _prefilter_needles(term)
+        needles, fold = spec if spec is not None else (None, False)
+        cached_targets = []
+        uncached_targets = []
+        for s in targets:
+            if s["id"] in STORE._cache or not s.get("path"):
+                cached_targets.append(s)
+            else:
+                uncached_targets.append(s)
+        for s in cached_targets:
+            rows = _block_rows_for(s, rx, term)
+            if rows:
+                by_sid[s["id"]] = rows
+        ran_parallel = False
+        if (not sid and len(uncached_targets) >= 8
+                and G._can_spawn_pool()
+                and not os.environ.get("TRACE_NO_FIND_PARALLEL")):
+            try:
+                import multiprocessing
+                from concurrent.futures import ProcessPoolExecutor
+                workers = min(8, len(uncached_targets), G._cpu_workers())
+                avail = mem.available_mb()
+                if avail is not None and avail < 1500:
+                    workers = min(workers, 2)
+                if workers >= 2 and not multiprocessing.current_process().daemon:
+                    qenc = urlencode({"q": term})
+
+                    def _est_sz(s):
+                        sz = s.get("source_bytes") or 0
+                        if not sz and s.get("file"):
+                            try:
+                                sz = os.path.getsize(s["file"])
+                            except OSError:
+                                sz = 0
+                        return sz or (s.get("calls") or 0) * 4096
+
+                    ordered = sorted(uncached_targets, key=lambda s: -_est_sz(s))
+                    big = [s for s in ordered if _est_sz(s) >= 512 * 1024]
+                    small = [s for s in ordered if _est_sz(s) < 512 * 1024]
+                    jobs = []
+                    for s in big:
+                        jobs.append(([(s["id"], s["ws"], s.get("path") or "", s.get("file"))],
+                                     term, needles, fold, FIND_MAX_HITS, FIND_MAX_PARTS,
+                                     PART_CHARS, qenc, no_linescan, no_extscan))
+                    for i in range(0, len(small), 4):
+                        chunk = [(s["id"], s["ws"], s.get("path") or "", s.get("file"))
+                                 for s in small[i:i + 4]]
+                        jobs.append((chunk, term, needles, fold, FIND_MAX_HITS, FIND_MAX_PARTS,
+                                     PART_CHARS, qenc, no_linescan, no_extscan))
+                    with ProcessPoolExecutor(
+                            workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+                        futs = [pool.submit(G._find_worker, job) for job in jobs]
+                        for fut in futs:
+                            for r_sid, r_rows in fut.result():
+                                if r_rows:
+                                    by_sid[r_sid] = r_rows
+                    ran_parallel = True
+            except (ImportError, OSError, RuntimeError):
+                ran_parallel = False
+        if not ran_parallel:
+            if spec is None:
+                scan_targets, _pruned = _prefilter(uncached_targets, term) if not sid else (uncached_targets, 0)
+                for s in scan_targets:
                     rows = _block_rows_for(s, rx, term)
-                else:
-                    rows = _block_rows_line(s, term, needles, fold, rx)
+                    if rows:
+                        by_sid[s["id"]] = rows
+            else:
+                for s in uncached_targets:
+                    rows = None if no_linescan else _block_rows_line(s, term, needles, fold, rx)
                     if rows is None:
-                        # 外部源：先按原始 jsonl 字节扫一遍，扫不出就是确定空
                         rows = _block_rows_ext(s, term, needles, fold, rx)
                     if rows is None:
-                        # 伪路径 / 判不准：退回整份解析
                         rows = _block_rows_for(s, rx, term)
-                if rows:
-                    by_sid[s["id"]] = rows
-        entry = {"ts": now, "fp": _index_fingerprint(base), "by_sid": by_sid}
+                    if rows:
+                        by_sid[s["id"]] = rows
+        entry = {"ts": now, "fp": _index_fingerprint(base), "by_sid": by_sid, "base": base}
+        res = _find_result(entry, targets, int((time.time() - t0) * 1000))
+        entry["cached_result"] = (res[0], res[1], res[2], 0)
         FIND_CACHE[key] = entry
         FIND_CACHE.move_to_end(key)
         while len(FIND_CACHE) > FIND_CACHE_MAX:
             FIND_CACHE.popitem(last=False)
-        return _find_result(entry, targets, int((time.time() - t0) * 1000))
+        return res
 
 
 SHELL_TOOLS = ("Bash", "Shell", "execute_command")
@@ -2389,40 +2476,79 @@ def tool_stats(sid=None, src=None):
         rb = s.get("rows_b")
         if rc is not None and rb is not None:
             s_id = s["id"]
-            for c in rc:
-                name = c["tool"] or "最终回答"
-                t = tools.get(name)
-                if t is None:
-                    t = tools[name] = {"tool": name, "calls": 0, "credit": 0.0, "cost": 0.0,
-                                       "pin": 0, "hit": 0, "pout": 0,
-                                       "sids": set(), "last_ts": 0}
-                pin = c["pin"]
-                hit = c["hit"]
-                pout = c["pout"]
-                cr = c["credit"]
-                t["calls"] += 1
-                t["credit"] += cr
-                t["cost"] += cost_fn(c["model"], pin, hit, pout) or 0.0
-                t["pin"] += pin
-                t["hit"] += hit
-                t["pout"] += pout
-                t["sids"].add(s_id)
-                ts = c["ts"]
-                if ts > t["last_ts"]:
-                    t["last_ts"] = ts
-                total_calls += 1
-                total_credit += cr
-            for b in rb:
-                p = b.get("p")
-                if not p:
-                    continue
-                if b["k"] != "tool_result" or not b["c"]:
-                    continue
-                g = progs.get(p)
-                if g is None:
-                    g = progs[p] = {"prog": p, "runs": 0, "chars": 0}
-                g["runs"] += 1
-                g["chars"] += b["n"]
+            if isinstance(rc, G.CallRows):
+                c_tool, c_pin, c_hit, c_pout = rc.tool, rc.pin, rc.hit, rc.pout
+                c_cr, c_mod, c_ts = rc.credit, rc.model, rc.ts
+                for i in range(len(c_pin)):
+                    name = c_tool[i] or "最终回答"
+                    t = tools.get(name)
+                    if t is None:
+                        t = tools[name] = {"tool": name, "calls": 0, "credit": 0.0, "cost": 0.0,
+                                           "pin": 0, "hit": 0, "pout": 0,
+                                           "sids": set(), "last_ts": 0}
+                    pin = c_pin[i]
+                    hit = c_hit[i]
+                    pout = c_pout[i]
+                    cr = c_cr[i]
+                    t["calls"] += 1
+                    t["credit"] += cr
+                    t["cost"] += cost_fn(c_mod[i], pin, hit, pout) or 0.0
+                    t["pin"] += pin
+                    t["hit"] += hit
+                    t["pout"] += pout
+                    t["sids"].add(s_id)
+                    ts = c_ts[i]
+                    if ts > t["last_ts"]:
+                        t["last_ts"] = ts
+                    total_calls += 1
+                    total_credit += cr
+            else:
+                for c in rc:
+                    name = c["tool"] or "最终回答"
+                    t = tools.get(name)
+                    if t is None:
+                        t = tools[name] = {"tool": name, "calls": 0, "credit": 0.0, "cost": 0.0,
+                                           "pin": 0, "hit": 0, "pout": 0,
+                                           "sids": set(), "last_ts": 0}
+                    pin = c["pin"]
+                    hit = c["hit"]
+                    pout = c["pout"]
+                    cr = c["credit"]
+                    t["calls"] += 1
+                    t["credit"] += cr
+                    t["cost"] += cost_fn(c["model"], pin, hit, pout) or 0.0
+                    t["pin"] += pin
+                    t["hit"] += hit
+                    t["pout"] += pout
+                    t["sids"].add(s_id)
+                    ts = c["ts"]
+                    if ts > t["last_ts"]:
+                        t["last_ts"] = ts
+                    total_calls += 1
+                    total_credit += cr
+            if isinstance(rb, G.BlockRows):
+                b_p, b_k, b_c, b_n = rb.p, rb.k, rb.c, rb.n
+                for i in range(len(b_p)):
+                    p = b_p[i]
+                    if not p or b_k[i] != "tool_result" or not b_c[i]:
+                        continue
+                    g = progs.get(p)
+                    if g is None:
+                        g = progs[p] = {"prog": p, "runs": 0, "chars": 0}
+                    g["runs"] += 1
+                    g["chars"] += b_n[i]
+            else:
+                for b in rb:
+                    p = b.get("p")
+                    if not p:
+                        continue
+                    if b["k"] != "tool_result" or not b["c"]:
+                        continue
+                    g = progs.get(p)
+                    if g is None:
+                        g = progs[p] = {"prog": p, "runs": 0, "chars": 0}
+                    g["runs"] += 1
+                    g["chars"] += b["n"]
             continue
         d = STORE.get(s["id"])
         for c in d["calls"]:
@@ -2489,6 +2615,21 @@ def tool_calls(sid, tool, offset=0, limit=40, src=None, by_cost=False):
     rows = []
     for s in ([STORE.by_id(sid)] if sid else _pick_src(src)):
         rc = s.get("rows_c")
+        if isinstance(rc, G.CallRows):
+            c_tool, c_seq, c_turn = rc.tool, rc.seq, rc.turn
+            c_cr, c_pin, c_hit, c_pout, c_ts, c_mod = (
+                rc.credit, rc.pin, rc.hit, rc.pout, rc.ts, rc.model)
+            s_id, s_ws = s["id"], s["ws"]
+            for i in range(len(c_tool)):
+                if (c_tool[i] or "最终回答") != tool:
+                    continue
+                rows.append({"sid": s_id, "ws": s_ws, "seq": c_seq[i],
+                             "turn": c_turn[i], "credit": c_cr[i],
+                             "pin": c_pin[i], "hit": c_hit[i], "ts": c_ts[i],
+                             "cost": pricing.cost_cny(c_mod[i], c_pin[i],
+                                                      c_hit[i], c_pout[i]) or 0.0,
+                             "href": "/s/%s/c/%d" % (s_id, i + 1)})
+            continue
         calls = rc if rc is not None else STORE.get(s["id"])["calls"]
         for i, c in enumerate(calls):
             if (c.get("tool") or "最终回答") != tool:
@@ -3062,7 +3203,7 @@ CSS_VIZ = """
 /* 折线图的绘制：polyline 用 clip 从左往右揭开，读起来像笔尖描过一遍；
    面积延后淡入并轻微上浮，两者错开半拍。裁剪只改可见区域，不碰描边几何，
    因此 non-scaling-stroke 的等宽描边在任何缩放下都成立。 */
-.spark{width:100%;height:38px;display:block}
+.spark{width:100%;height:38px;display:block;contain:strict}
 .spark polyline{fill:none;stroke:var(--accent);stroke-width:1.6;vector-effect:non-scaling-stroke;
  animation:tt-draw .82s var(--ease-in) backwards}
 .spark polygon{fill:var(--accent);opacity:.11;animation:tt-area .72s .18s var(--ease-in) backwards}
@@ -3081,7 +3222,7 @@ CSS_VIZ = """
    放大写在 i 上、气泡挂在外层 div——直接 scale 外层会把气泡一起放大成糊字。
    .pad（月初补位）与 .fut（本月未到）都不显示任何底色或边框，只占位保对齐；
    「有格子但没记录」才是 --track 实底。 */
-.cal{display:flex;gap:16px;margin-top:3px}
+.cal{display:flex;gap:16px;margin-top:3px;contain:layout style}
 .cal-m{flex:1;min-width:0}
 .cal-t{display:flex;align-items:baseline;gap:5px;font-size:10px;line-height:1;
  color:var(--faint);margin:0 0 6px;letter-spacing:.04em;white-space:nowrap}
@@ -3105,7 +3246,7 @@ CSS_HM = """
    行数必须显式声明，否则 grid-auto-flow:column 下每格各占一列、横向冲出卡片。
    align-items:start 让 aspect-ratio 生效（默认 stretch 会把格子拉成横条）。
    容器不能设 overflow：祖先链路上任何 overflow 都会把悬浮气泡裁掉（踩过一次）。 */
-.hmw{--hmc:26;--hmg:4px;max-width:640px;margin:0 auto}
+.hmw{--hmc:26;--hmg:4px;max-width:640px;margin:0 auto;contain:layout style}
 .hm{display:grid;grid-auto-flow:column;grid-template-rows:repeat(7,auto);
  grid-template-columns:18px repeat(var(--hmc),minmax(0,1fr));gap:var(--hmg);align-items:start}
 .hm-mon{display:grid;grid-template-columns:18px repeat(var(--hmc),minmax(0,1fr));
@@ -3216,7 +3357,7 @@ details.grp{animation:none}
   transform var(--page-motion-duration) var(--page-motion-ease)
 }
 @starting-style{.hero,.session-list{opacity:.52;transform:translateY(5px)}}
-.session-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px;margin-bottom:4px}
+.session-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px;margin-bottom:4px;contain:layout style paint}
 .session-row>.row{margin:0}
 .privacy-form{margin:0;align-self:center}
 .privacy-toggle{display:inline-flex;align-items:center;gap:5px;padding:4px 7px;border:1px solid var(--line);
@@ -3226,7 +3367,7 @@ details.grp{animation:none}
 .privacy-toggle[aria-checked=true]{border-color:var(--accent);color:var(--accent-fg);background:var(--accent-bg)}
 .privacy-toggle[aria-checked=true] i{border-color:currentColor}
 .privacy-toggle[aria-checked=true] i:after{content:"✓"}
-.workspace-group{position:relative}
+.workspace-group{position:relative;content-visibility:auto;contain-intrinsic-size:auto 260px}
 .workspace-group>form{position:absolute;z-index:1;top:4px;right:8px}
 .workspace-group>details.grp>summary{padding-right:126px;overflow-wrap:anywhere}
 @media(max-width:480px){.session-row{grid-template-columns:minmax(0,1fr);gap:3px}.session-row>form{justify-self:end}}
@@ -3627,16 +3768,16 @@ def page(title, crumbs, body, sub="", extra_head="", need=(), topbar="", with_mo
            (esc(ZHIHU_URL), esc(GITHUB_URL)) + stop_control() + '</footer>' +
            back + '</div></html>')
     # 页脚口径与 96 KB 硬闸对齐：算整页响应字节（含内联 CSS 与 header），
-    # 不是只算 body。替换会改变长度（"99.9" 与 "100.0" 差 2 字节），迭代到
-    # 数字稳定；6 轮足够覆盖位数变化的边界，真出现来回跳时最多少报 0.1 KB。
+    # 不是只算 body。@@KB@@ 为 6 字节纯 ASCII，替换后的 kb 也是纯 ASCII，
+    # 只需对 doc 做一次 UTF-8 编码即可用整数运算迭代到精确字节数。
+    base_bytes = len(doc.encode("utf-8")) - 6
     kb = "0.0"
     for _ in range(6):
-        out = doc.replace("@@KB@@", kb)
-        nxt = "%.1f" % (len(out.encode("utf-8")) / 1024.0)
+        nxt = "%.1f" % ((base_bytes + len(kb)) / 1024.0)
         if nxt == kb:
             break
         kb = nxt
-    return out
+    return doc.replace("@@KB@@", kb, 1)
 
 
 # 流式第一段要带全量图形样式：正文还没算出来，page() 的样式探测无从下手。
@@ -4720,6 +4861,43 @@ def _overview_shell(cell, ovt1, ovt2, line, axis, ws_cell, note):
             '</div></div>' % (note, ovt1, cell, ovt2, line, axis, ws_cell))
 
 
+_OVERVIEW_CACHE = {}
+
+
+def _index_overview_cached(ss_all, ss, focus=""):
+    """首页全库画像按 (索引对象身份, 平台筛选, 本地日期) 缓存。
+
+    索引刷新 / 后台全量 swap / 隐私规则变更都会产生新的 ss_all 对象，
+    不会出现陈旧内容；命中时省去 3 个月 126 格日历 strftime 与 SVG 拼接。
+    """
+    today = time.strftime("%Y-%m-%d")
+    key = (id(ss_all), focus, today)
+    hit = _OVERVIEW_CACHE.get(key)
+    if hit is not None and hit[0] is ss_all:
+        return hit[1]
+    html_out = index_overview(ss_all if not focus else ss, focus=focus)
+    if len(_OVERVIEW_CACHE) > 16:
+        _OVERVIEW_CACHE.clear()
+    _OVERVIEW_CACHE[key] = (ss_all, html_out)
+    return html_out
+
+
+_HEATMAP_CACHE = {}
+
+
+def _activity_heatmap_cached(ss_all, ss, src=""):
+    today = time.strftime("%Y-%m-%d")
+    key = (id(ss_all), src, today)
+    hit = _HEATMAP_CACHE.get(key)
+    if hit is not None and hit[0] is ss_all:
+        return hit[1]
+    html_out = activity_heatmap(ss)
+    if len(_HEATMAP_CACHE) > 16:
+        _HEATMAP_CACHE.clear()
+    _HEATMAP_CACHE[key] = (ss_all, html_out)
+    return html_out
+
+
 def index_overview(ss, focus=""):
     """首页画像分发：全部 = 平台拼接环 + 三色线；单平台 = 模型环 + 按天单线。
 
@@ -5073,7 +5251,7 @@ def v_index(q, can_manage=True):
     # 「全部」用全量会话画平台拼接环 + 三色线；切到单个平台则回到该平台
     # 自己的按模型环 + 单条按天折线。KPI 与会话列表始终跟随筛选。
     body = ('<div class="hero">' + kpi(kpis, fs=21, pad=42, animate_values=True) +
-            index_overview(ss_all if not src else ss, focus=src) + '</div>')
+            _index_overview_cached(ss_all, ss, focus=src) + '</div>')
     # 子代理关系用全量 shown 算（父在第 1 页、子在第 2 页时也能标出归属）。
     # 同一页内的父子在会话列表里收编成「父行 → 缩进子树」，不再各贴一个孤立
     # chip 平铺在不同工作区分组里；跨页 / 未定位的行内注明父级。
@@ -6126,7 +6304,7 @@ def v_stats(q):
         ss_all = full
     # 两张卡片内容都偏窄，各占整行时右边大片留白；并排成左右两栏（窄屏回落单列）。
     body += ('<div class="viz2">' + compose_bar(st["compose"]) +
-             activity_heatmap(ss) + '</div>')
+             _activity_heatmap_cached(ss_all, ss, src=src) + '</div>')
     body += ('<div class="note"><b>统计说明</b>：耗时 %d ms，覆盖 %d 个会话。'
              '<b>归档原文</b>为全量上下文块字符数汇总（包含保留供检索的历史块）；'
              '<b>可见峰值合计</b>为各会话单次请求可见上下文峰值之和%s。</div>' %
@@ -6210,11 +6388,18 @@ def rank_rows(what):
                 src = s.get("src") or "workbuddy"
                 rb, uses = s.get("rows_b"), s.get("uses")
                 if rb is not None and uses is not None and len(uses) == len(rb):
-                    # 索引扫描时已经存好块行（k/l/c/n/e/ts）与携带次数，直接拼成
-                    # 排行行；以前这里逐个 STORE.get 全库重新解析（23.7 s / 437 MB）。
-                    for i, b in enumerate(rb):
-                        append((s_id, title, i, b, b["e"] or (b["n"] // 3),
-                                uses[i], day(b["ts"]), src))
+                    # 索引扫描时已经存好列式块行与携带次数，直接拼成排行行
+                    if isinstance(rb, G.BlockRows):
+                        b_e, b_n, b_ts = rb.e, rb.n, rb.ts
+                        _Ref = G._BlockRef
+                        for i in range(len(b_n)):
+                            append((s_id, title, i, _Ref(rb, i),
+                                    b_e[i] or (b_n[i] // 3),
+                                    uses[i], day(b_ts[i]), src))
+                    else:
+                        for i, b in enumerate(rb):
+                            append((s_id, title, i, b, b["e"] or (b["n"] // 3),
+                                    uses[i], day(b["ts"]), src))
                     continue
                 d = STORE.get(s_id)
                 uses = block_use_counts(d)
@@ -6231,9 +6416,16 @@ def rank_rows(what):
                 src = s.get("src") or "workbuddy"
                 rc = s.get("rows_c")
                 if rc is not None:
-                    for c in rc:
-                        append((s_id, title, c, day(c["ts"]),
-                                canon(c["model"]), src))
+                    if isinstance(rc, G.CallRows):
+                        c_ts, c_mod = rc.ts, rc.model
+                        _CRef = G._CallRef
+                        for i in range(len(c_ts)):
+                            append((s_id, title, _CRef(rc, i), day(c_ts[i]),
+                                    canon(c_mod[i]), src))
+                    else:
+                        for c in rc:
+                            append((s_id, title, c, day(c["ts"]),
+                                    canon(c["model"]), src))
                     continue
                 d = STORE.get(s_id)
                 for c in d["calls"]:
@@ -6947,6 +7139,22 @@ def analytics_calls(q):
                 s["id"] == sid_f and scope["rules"].enabled(s) for s in STORE.sessions(all_sessions=True)):
             return {"ok": False, "error": "unknown session: " + sid_f}, 404
         total, rows = 0, []
+        end_off = off + lim
+        no_row_filter = lo is None and hi is None and not mf and not tf
+        # 模型名全库只有十几种，按 raw 缓存 display_model + canon_model，省去 4 万次重复查表
+        mod_cache = {}
+        canon_fn = G.canon_model
+        disp_fn = display_model
+        cost_fn = pricing.cost_cny
+
+        def _mod_info(raw_m):
+            v = mod_cache.get(raw_m)
+            if v is None:
+                dm = disp_fn(raw_m)
+                v = (dm, canon_fn(dm))
+                mod_cache[raw_m] = v
+            return v
+
         for s in sessions:
             if src_f and (s.get("src") or "workbuddy") != src_f:
                 continue
@@ -6957,30 +7165,97 @@ def analytics_calls(q):
             ws = s.get("ws") or ""
             if wf and wf not in ws.lower():
                 continue
-            d = None
             rc = s.get("rows_c")
-            if rc is not None:
-                # 索引里已有调用行（seq/pin/pout/ts/model/tool/credit），不必
-                # 再把全库 ctx 解一遍：/api/analytics/calls 原来 21.9 s / 487 MB。
-                calls = rc
-            else:
-                d = STORE.get(s["id"])
-                calls = d["calls"]
+            if isinstance(rc, G.CallRows):
+                n_calls = len(rc)
+                if no_row_filter and (total >= end_off or total + n_calls <= off):
+                    # 整段会话都在 [off, off+lim) 之外：O(1) 累加总数，零行遍历
+                    total += n_calls
+                    continue
+                s_id = s["id"]
+                s_src = s.get("src") or "workbuddy"
+                s_sub = bool(s.get("is_sub"))
+                s_root = s.get("root") or ""
+                c_seq, c_ts, c_mod, c_tool = rc.seq, rc.ts, rc.model, rc.tool
+                c_pin, c_hit, c_pout, c_cr, c_turn = (
+                    rc.pin, rc.hit, rc.pout, rc.credit, rc.turn)
+                if no_row_filter:
+                    lo_i = max(0, off - total)
+                    hi_i = min(n_calls, end_off - total)
+                    for i in range(lo_i, hi_i):
+                        ts = c_ts[i]
+                        raw_m = c_mod[i]
+                        model = _mod_info(raw_m)[0]
+                        pin = c_pin[i]
+                        hit = c_hit[i]
+                        pout = c_pout[i]
+                        full = {
+                            "sid": s_id, "seq": c_seq[i], "ts": ts,
+                            "date": G.day_key(ts), "model": model,
+                            "tool": c_tool[i], "pin": pin, "hit": hit, "miss": pin - hit,
+                            "pout": pout, "credit": c_cr[i],
+                            "cost": round(cost_fn(raw_m, pin, hit, pout) or 0.0, 4),
+                            "rate": (hit / pin) if pin else None,
+                            "turn": c_turn[i], "ws": ws,
+                            "src": s_src, "is_sub": s_sub, "root": s_root,
+                        }
+                        rows.append({k: full[k] for k in cols})
+                    total += n_calls
+                    continue
+                for i in range(n_calls):
+                    ts = c_ts[i]
+                    if (lo is not None and ts < lo) or (hi is not None and ts > hi):
+                        continue
+                    raw_m = c_mod[i]
+                    if mf:
+                        model, cm = _mod_info(raw_m)
+                        if cm != mf:
+                            continue
+                    tool = c_tool[i]
+                    if tf and tf not in tool.lower():
+                        continue
+                    if off <= total < end_off:
+                        model = _mod_info(raw_m)[0]
+                        pin = c_pin[i]
+                        hit = c_hit[i]
+                        pout = c_pout[i]
+                        full = {
+                            "sid": s_id, "seq": c_seq[i], "ts": ts,
+                            "date": G.day_key(ts), "model": model,
+                            "tool": tool, "pin": pin, "hit": hit, "miss": pin - hit,
+                            "pout": pout, "credit": c_cr[i],
+                            "cost": round(cost_fn(raw_m, pin, hit, pout) or 0.0, 4),
+                            "rate": (hit / pin) if pin else None,
+                            "turn": c_turn[i], "ws": ws,
+                            "src": s_src, "is_sub": s_sub, "root": s_root,
+                        }
+                        rows.append({k: full[k] for k in cols})
+                    total += 1
+                continue
+            calls = rc if rc is not None else STORE.get(s["id"])["calls"]
+            n_calls = len(calls)
+            if no_row_filter and (total >= end_off or total + n_calls <= off):
+                total += n_calls
+                continue
             for c in calls:
                 ts = c.get("ts") or 0
-                try:
-                    tsf = float(ts)
-                except (TypeError, ValueError):
-                    tsf = 0.0
-                if (lo is not None and tsf < lo) or (hi is not None and tsf > hi):
-                    continue
-                model = display_model(c.get("model"))
-                if mf and G.canon_model(model) != mf:
-                    continue
+                if lo is not None or hi is not None:
+                    try:
+                        tsf = float(ts)
+                    except (TypeError, ValueError):
+                        tsf = 0.0
+                    if (lo is not None and tsf < lo) or (hi is not None and tsf > hi):
+                        continue
+                raw_m = c.get("model")
+                if mf:
+                    model, cm = _mod_info(raw_m)
+                    if cm != mf:
+                        continue
                 tool = c.get("tool") or ""
                 if tf and tf not in tool.lower():
                     continue
-                if off <= total < off + lim:
+                if off <= total < end_off:
+                    model = _mod_info(raw_m)[0]
                     pin = c.get("pin") or 0
                     hit = c.get("hit") or 0
                     full = {
@@ -6995,7 +7270,7 @@ def analytics_calls(q):
                         "is_sub": bool(s.get("is_sub")),
                         "root": s.get("root") or "",
                     }
-                    rows.append(dict((k, full[k]) for k in cols))
+                    rows.append({k: full[k] for k in cols})
                 total += 1
 
     q_next = dict((k, v) for k, v in q.items() if k != "refresh")
@@ -7015,6 +7290,10 @@ def analytics_calls(q):
 def json_bytes(obj, status=200):
     return status, "application/json; charset=utf-8", json.dumps(
         obj, ensure_ascii=False, default=str).encode("utf-8")
+
+
+_API_SESSIONS_CACHE = {}
+_API_STATS_CACHE = {}
 
 
 def api_route(path, q):
@@ -7049,15 +7328,31 @@ def api_route(path, q):
         }))
     if path == "/api/sessions":
         sessions = STORE.sessions(light_ok=True)
+        # 按索引对象身份缓存已序列化 JSON bytes：索引未变时 0.1 ms 直出。
+        hit = _API_SESSIONS_CACHE.get(id(sessions))
+        if hit is not None and hit[0] is sessions and hit[1] == len(sessions):
+            return hit[2]
         # 剔除索引内挂的内部缓存字段（digest / rows_b / rows_c / uses），避免把几十 MB
         # 块/调用明细吐进 /api/sessions 响应里（保持几百 KB / 毫秒级契约）。
         _skip = ("digest", "rows_b", "rows_c", "uses")
-        return json_bytes(env(
+        res = json_bytes(env(
             [{k: v for k, v in s.items() if k not in _skip} for s in sessions],
             total=len(sessions)))
+        if len(_API_SESSIONS_CACHE) > 4:
+            _API_SESSIONS_CACHE.clear()
+        _API_SESSIONS_CACHE[id(sessions)] = (sessions, len(sessions), res)
+        return res
     if path == "/api/stats":
         with CALC_LOCK:
-            return json_bytes(env(global_stats()))
+            st = global_stats()
+            hit = _API_STATS_CACHE.get(id(st))
+            if hit is not None and hit[0] is st:
+                return hit[1]
+            res = json_bytes(env(st))
+            if len(_API_STATS_CACHE) > 4:
+                _API_STATS_CACHE.clear()
+            _API_STATS_CACHE[id(st)] = (st, res)
+            return res
     if path == "/api/analytics/calls":
         obj, st = analytics_calls(q)
         return json_bytes(obj, st)

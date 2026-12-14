@@ -130,7 +130,7 @@ def _text(pl):
     return "".join(out)
 
 
-def parse(path, keep_ctx=True):
+def parse(path, keep_ctx=True, tokens=True, lean=False):
     """解析单个 rollout，返回会话摘要 + ctx + calls，字段与 gen_trace 对齐。
 
     keep_ctx=False 供 scan() 用：只数块、只留少量 user 文本做标题，不构造
@@ -219,8 +219,14 @@ def parse(path, keep_ctx=True):
                                 if _try_skip_head(mm[pos:pos + 512 if end - pos > 512 else end]):
                                     pos = end + 1
                                     continue
+                            raw_b = mm[pos:end]
                             try:
-                                row = json.loads(mm[pos:end].decode("utf-8", "replace"))
+                                row = json.loads(raw_b)
+                            except UnicodeDecodeError:
+                                try:
+                                    row = json.loads(raw_b.decode("utf-8", "replace"))
+                                except (ValueError, RecursionError):
+                                    row = None
                             except (ValueError, RecursionError):
                                 row = None
                             yield row if isinstance(row, dict) else {"_bad": 1}
@@ -233,7 +239,12 @@ def parse(path, keep_ctx=True):
                 if _try_skip_head(raw[:512]):
                     continue
             try:
-                row = json.loads(raw.decode("utf-8", "replace"))
+                row = json.loads(raw)
+            except UnicodeDecodeError:
+                try:
+                    row = json.loads(raw.decode("utf-8", "replace"))
+                except (ValueError, RecursionError):
+                    row = None
             except (ValueError, RecursionError):
                 row = None
             yield row if isinstance(row, dict) else {"_bad": 1}
@@ -300,9 +311,11 @@ def parse(path, keep_ctx=True):
                               "tool_call": ("工具参数 · %s" % (pl.get("name") or ""), ""),
                               "tool_result": ("工具返回 · %s" % (pl.get("name") or ""), ""),
                               "injected": ("系统提示", "")}[k]
-                ctx.append({"k": k, "l": kind_label[0], "n": len(txt), "t": txt,
+                if k == "user" and len(head) < 8 and not _CODEX_TAG_RE.match(txt.lstrip()):
+                    head.append({"k": "user", "t": txt})
+                ctx.append({"k": k, "l": kind_label[0], "n": len(txt), "t": "" if lean else txt,
                             "c": str(pl.get("name") or "")[:120], "ts": _ms(d.get("timestamp")),
-                            "e": _est(txt), "src": "codex"})
+                            "e": _est(txt) if tokens else 0, "src": "codex"})
             continue
 
         if t == "event_msg" and pt == "token_count":
@@ -321,7 +334,7 @@ def parse(path, keep_ctx=True):
 
     sid = meta.get("sid") or os.path.basename(path).replace("rollout-", "").split(".")[0]
     cwd = meta.get("cwd") or ""
-    title = _title(ctx if keep_ctx else head, cwd)
+    title = _title(head if (not keep_ctx or lean) else ctx, cwd)
     return {"meta": meta, "model": model, "ctx": ctx, "calls": calls,
             "sid": sid, "cwd": cwd, "title": title, "bad": bad}
 
@@ -513,7 +526,7 @@ def merge_parsed(items):
     return out
 
 
-def build(path, file_hint=None):
+def build(path, file_hint=None, tokens=True, lean=False):
     """伪路径 codex://<sid> → (ctx, calls, meta, turns)。
 
     同一 sid 的多个分片里取 calls 最多的那份：块级详情必须与 calls 同源，
@@ -527,7 +540,7 @@ def build(path, file_hint=None):
     if file_hint and os.path.isfile(file_hint):
         seen.add(file_hint)
         try:
-            r = parse(file_hint)
+            r = parse(file_hint, tokens=tokens, lean=lean)
             if r["sid"] == sid:
                 best = r
         except Exception:
@@ -544,7 +557,7 @@ def build(path, file_hint=None):
         for p in cand:
             seen.add(p)
             try:
-                r = parse(p)
+                r = parse(p, tokens=tokens, lean=lean)
             except Exception:
                 continue
             if r["sid"] == sid and (best is None or len(r["calls"]) > len(best["calls"])):
@@ -568,7 +581,7 @@ def build(path, file_hint=None):
                 matched.append(p)
         for p in matched:
             try:
-                r = parse(p)
+                r = parse(p, tokens=tokens, lean=lean)
             except Exception:
                 continue
             if r["sid"] == sid and (best is None or len(r["calls"]) > len(best["calls"])):

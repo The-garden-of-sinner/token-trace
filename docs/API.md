@@ -367,3 +367,4 @@ URL 与列表语义不变。
 | 2026-11-28 v2.1.4 | DSH 工具参数取 `tool/call.data.arguments`、工具返回取 `tool/result.data.message.content[].text`（旧代码读 `data.input` / `data.content`，真实数据里这两个字段不存在，所有工具块都是空 `{}`）；工具名认领补齐 `message.toolCallId` / `message.source.callId`；JSON 端点与返回结构不变；自检 300 → 302 项 |
 | 2026-11-29 v2.1.5 | `--host 0.0.0.0 --token` 下 `/shutdown` 与 `/download` 不再恒 403：同源校验在 Host 非 loopback 时以合法令牌为准，跨站 Origin 与无令牌仍拒；`--no-update-check` 的 help 与默认关闭对齐；README 修正宽表列数、分页常量、打包清单、五源表述与架构图；JSON 端点与返回结构不变；自检 302 → 310 项 |
 | 2026-11-29 v2.1.6 | 文档重构：README 收敛为入口页，其余拆到 `docs/*.md`；JSON 端点与返回结构不变；自检 310 → 312 项 |
+| 2026-12-14 v2.1.17 | 块行/调用行改列式存储并保持 dict 兼容视图；检索、工具统计与分析端点改走索引行；Antigravity protobuf 按字段挑选、紧凑 transcript 优先；JSON 端点与返回结构不变；自检 422 项 |

@@ -70,8 +70,9 @@ tar 成员与 gzip 容器头的 `mtime` 都固定为 0（`GzipFile(..., mtime=0)
 
 ## 版本与更新
 
-当前版本 **v2.1.6**（版本号写在 `scripts/VERSION`，去掉 `-exp` 后 GitHub Release 会进入 `/releases/latest`）：
+当前版本 **v2.1.17**（版本号写在 `scripts/VERSION`，去掉 `-exp` 后 GitHub Release 会进入 `/releases/latest`）：
 
+- **v2.1.17（2026-12-14）索引列式化与检索提速**：`rows_b` / `rows_c` 由逐行 dict 改为列式 `BlockRows` / `CallRows`（`array` + intern 字符串 + 48 B 行视图，保持 dict 下标与 `.get()` 兼容），大幅压缩排行与工具明细的常驻开销；`/find`、`/search`、`/api/analytics/calls` 与工具统计改走索引行与并行行扫描；Antigravity 的 protobuf 解析改为按字段挑选、紧凑 transcript 优先且时间戳走 15 分钟分桶缓存；JSON 契约不变；自检 422 项 / 失败 1（既有首页 HTML 超 96 KB 硬闸）
 - **v2.1.6（2026-12-13）隐私模式、全链路性能重构与 Windows 多核并行**：
   - **隐私模式与桌面入口**：新增会话 / 工作区隐私模式与本机密码校验（关闭隐私验证密码，API 与跨会话统计全链路隔离）；单平台月历热力图增加当日分模型输入 token 统计；桌面启动器按源码指纹自动复用或重启进程。
   - **全链路性能重构与即时加载**：索引与摘要/排行行合并单趟扫描、两段式冷启动 + 零拷贝 `mmap` 轻索引（WorkBuddy `scan_light` 跳过大行 `arguments`/`content`，Codex 跳过 `event_msg` 与非块类 `response_item`）、UTF-8 字节级精确 `est_tokens`、15 分钟分桶 `day_key`、`/tools` 与 `tool_calls` 改读索引行、`/api/sessions` 剔除内部明细字段；修复轻索引期间持锁等 `_deep_ev` 的 300s 死锁、流式视图提前重置 `PUBLIC_VIEW`、外部源 TTL 丢失摘要等并发/口径问题；`/`、`/stats`、`/rank`、`/tools`、`/search`、`/find` 均支持零脚本流式加载动画。

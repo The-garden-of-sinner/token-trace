@@ -12,6 +12,9 @@ __pycache__/
 *.bak-*
 *.local.desktop
 
+# 本机性能审计记录（含本机语料规模与实测数字，随时可重测，不入库）
+AUDIT-*.md
+
 # 本机系统补丁：改的是 /opt 下的 WorkBuddy CLI 文件，与工具本身无关
 patch_cli.sh
 

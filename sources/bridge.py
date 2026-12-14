@@ -55,12 +55,13 @@ def _sig():
 def files_of(name):
     """该源可拆到多个子进程的文件列表；不适合拆的返 None。
 
-    只有 codex 值得拆：73 个 rollout / 170 MB，串行 4.25 s，且它是外部源的
-    关键路径（摘要任务要等它扫完才能开始排队）。其余三源本来就是一次 sqlite
-    查询，拆了反而多一层 IPC。
+    codex（73 个 rollout / 170 MB）与 antigravity（数十个独立 sqlite + transcript）
+    均适合按文件拆分并行扫描，消除单核长尾。
     """
     if name == "codex":
         return codex.session_files()
+    if name == "antigravity":
+        return antigravity.session_files()
     return None
 
 
@@ -68,6 +69,8 @@ def scan_one_file(name, path):
     """子进程：解析该源的单个文件，返回可 pickle 的解析结果。"""
     if name == "codex":
         return codex.parse_one(path)
+    if name == "antigravity":
+        return antigravity.scan_one(path)
     raise ValueError("source %s has no per-file scan" % name)
 
 
@@ -75,6 +78,8 @@ def merge_files(name, items):
     """把逐文件结果合并成会话摘要列表（与 scan_source 同口径）。"""
     if name == "codex":
         return codex.merge_parsed(items)
+    if name == "antigravity":
+        return [s for _, s in items if s]
     return []
 
 
@@ -124,19 +129,19 @@ def handles(path):
     return isinstance(path, str) and path.startswith(_PREFIX)
 
 
-def build(path, file_hint=None):
+def build(path, file_hint=None, tokens=True, lean=False):
     if path.startswith("codex://"):
-        ctx, calls, meta, _ = codex.build(path, file_hint=file_hint)
+        ctx, calls, meta, _ = codex.build(path, file_hint=file_hint, tokens=tokens, lean=lean)
     elif path.startswith("zcode://"):
         con = zcode.connect()
         try:
-            ctx, calls, meta, _ = zcode.build(con, path.split("://", 1)[1])
+            ctx, calls, meta, _ = zcode.build(con, path.split("://", 1)[1], tokens=tokens)
         finally:
             con.close()
     elif path.startswith("dsh://"):
         ctx, calls, meta, _ = dsh.build(path)
     elif path.startswith("antigravity://"):
-        ctx, calls, meta, _ = antigravity.build(path)
+        ctx, calls, meta, _ = antigravity.build(path, tokens=tokens)
     else:
         raise KeyError(path)
     return _turn_objects(ctx, calls, meta)
