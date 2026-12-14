@@ -2356,7 +2356,7 @@ def _search_worker_lite(job):
     hits = []
     qenc = urlencode({"q": q})
     for idx_t, (sid, ws, path, file_hint) in enumerate(targets):
-        if idx_t % 4 == 0 and stop.is_set():
+        if stop.is_set():
             break
         try:
             ctx, calls, _meta, turns = build(path, full=True, tokens=False, file_hint=file_hint)

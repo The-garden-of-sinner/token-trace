@@ -14,16 +14,15 @@
 - `steps(idx, step_type, metadata, step_payload)`：
       metadata.f1       秒 + 纳秒时间戳，与 gen_metadata.idx 共享索引空间
       step_type 14      用户消息，正文在 step_payload.f19.f2
-      step_type 15      模型回答，正文在 step_payload.f20.f3
+      step_type 15      模型回答，正文在 step_payload.f20.f3，工具调用列表在 step_payload.f20.f7[].f2
       step_type 132     工具调用，名 / 参数在 step_payload.f5.f4.{f2,f3}
 - `annotations/<uuid>.pbtxt`：`title:"..."` 是会话标题（13/14 有）。
 - `trajectory_metadata_blob.data`：含 `file:///...` 工作区 URI。
 
-口径边界：`gen_metadata.idx` 与 `step_type=15` 的 idx **并非一一对应**
-（实测 1425 条 / 1421 步，交集只有 691），所以逐调用统计只认 `gen_metadata`，
-时间戳按共享的 idx 空间从 `steps.metadata` 取（实测覆盖 100%），块数 `ctxN`
-按 idx 顺序用二分推进作近似。助手正文与工具调用来自 `steps`，不强行绑定到
-某一次调用；`tool` 留空，不宣称精确到单次调用的工具归属。
+口径边界：
+- 新版 transcript（`PLANNER_RESPONSE`）自带 `step_index` 与 `tool_calls` 列表，直接归属单次调用的工具名；
+- 旧版 SQLite-only 会话通过 `gen_metadata` 内 `last_step_index + 1` 关联 `step_type=15` 的 `f20.f7[].f2` 提取工具名（实测命中率 >99.6%）；
+- 确实没有发起工具调用的模型回复 `tool` 留空，下游归入「最终回答」。
 """
 import bisect
 import calendar
@@ -222,7 +221,88 @@ _F4_USAGE = frozenset((2, 3, 5, 9, 10))
 _F_TS = frozenset((1, 2))
 _F_5 = frozenset((5,))
 _F_4 = frozenset((4,))
+_F_2 = frozenset((2,))
 _F_2_3 = frozenset((2, 3))
+_F_20 = frozenset((20,))
+_LAST_STEP_RE = re.compile(rb"last_step_index\x12.(\d+)")
+
+
+def _tool_label(names):
+    """单次模型调用并行发起多个工具时压成 'tool' 或 'tool×N'（与 Codex/ZCode 同口径）。"""
+    clean = [n for n in names if n]
+    if not clean:
+        return ""
+    return clean[0] if len(clean) == 1 else "%s×%d" % (clean[0], len(clean))
+
+
+def _step15_tools(pl):
+    """提取 step_type=15（PLANNER_RESPONSE）里 f20.f7[].f2 的工具名列表。"""
+    e20 = _proto_pick(pl, _F_20).get(20)
+    if not e20 or e20[0] != "b":
+        return ""
+    d = e20[1]
+    p, n_d = 0, len(d)
+    names = []
+    while p < n_d:
+        b = d[p]
+        p += 1
+        if b < 0x80:
+            tag = b
+        else:
+            tag = b & 0x7f
+            s = 7
+            while p < n_d:
+                b = d[p]
+                p += 1
+                tag |= (b & 0x7f) << s
+                if b < 0x80:
+                    break
+                s += 7
+            else:
+                break
+        wire, fld = tag & 7, tag >> 3
+        if not fld:
+            break
+        if wire == 0:
+            while p < n_d and d[p] >= 0x80:
+                p += 1
+            p += 1
+        elif wire == 1:
+            p += 8
+        elif wire == 5:
+            p += 4
+        elif wire == 2:
+            if p >= n_d:
+                break
+            b = d[p]
+            p += 1
+            if b < 0x80:
+                ln = b
+            else:
+                ln = b & 0x7f
+                s = 7
+                while p < n_d:
+                    b = d[p]
+                    p += 1
+                    ln |= (b & 0x7f) << s
+                    if b < 0x80:
+                        break
+                    s += 7
+                else:
+                    break
+            end = p + ln
+            if end > n_d:
+                break
+            if fld == 7:
+                e2 = _proto_pick(d[p:end], _F_2).get(2)
+                if e2 and e2[0] == "b":
+                    nm = e2[1].decode("utf-8", "replace").strip()
+                    if nm:
+                        names.append(nm)
+            p = end
+        else:
+            break
+    return _tool_label(names)
 
 
 def _gen_record(blob):
@@ -239,8 +319,11 @@ def _gen_record(blob):
     cached = f4[5][1] if 5 in f4 and f4[5][0] == "v" else 0
     think = f4[9][1] if 9 in f4 and f4[9][0] == "v" else 0
     text = f4[10][1] if 10 in f4 and f4[10][0] == "v" else 0
+    m = _LAST_STEP_RE.search(e[1])
+    step_idx = (int(m.group(1)) + 1) if m else None
     return {"model": model or "unknown", "pin": uncached + cached,
-            "hit": cached, "pout": out, "think": think, "text": text}
+            "hit": cached, "pout": out, "think": think, "text": text,
+            "step_idx": step_idx}
 
 
 def _ts_map(con, calls_only=False):
@@ -384,12 +467,17 @@ def _transcript_calls(sid, home=None):
                 if not ts:
                     continue
                 hit = int(d.get("cache_read_tokens") or 0)
+                tcs = d.get("tool_calls")
+                tool = _tool_label(
+                    [tc.get("name") for tc in tcs if isinstance(tc, dict) and tc.get("name")]
+                ) if isinstance(tcs, list) and tcs else ""
                 out.append({
                     "idx": int(d.get("step_index") or 0),
                     "pin": int(d.get("input_tokens") or 0) + hit,
                     "hit": hit,
                     "pout": int(d.get("output_tokens") or 0),
                     "ts": ts, "model": d.get("model") or "",
+                    "tool": tool,
                 })
     except (OSError, UnicodeError):
         return [], None
@@ -397,7 +485,7 @@ def _transcript_calls(sid, home=None):
 
 
 def _step_context(con, ts_map, tokens=True):
-    ctx, block_idxs, user_idxs = [], [], []
+    ctx, block_idxs, user_idxs, s15_tools = [], [], [], {}
     for idx, st, payload in con.execute(
             "select idx, step_type, step_payload from steps where step_type in (14,15,132) order by idx"):
         pl = bytes(payload or b"")
@@ -407,6 +495,9 @@ def _step_context(con, ts_map, tokens=True):
             txt = _step_text(pl, 19, 2)
             kind, label, name = "user", "用户输入", ""
         elif st == 15:
+            tl = _step15_tools(pl)
+            if tl:
+                s15_tools[idx] = tl
             txt = _step_text(pl, 20, 3)
             kind, label, name = "assistant", "助手回复", ""
         else:
@@ -416,7 +507,23 @@ def _step_context(con, ts_map, tokens=True):
         if txt:
             ctx.append(_block(kind, label, txt, name[:120], ts, tokens=tokens))
             block_idxs.append(idx)
-    return ctx, block_idxs, user_idxs
+    return ctx, block_idxs, user_idxs, s15_tools
+
+
+def _s15_tools(con):
+    """只收集 step_type=15 的工具名，不建块（索引 / 摘要路径用）。
+
+    详情路径由 _step_context 顺带产出同一张表；索引路径不建 ctx，但旧库会话
+    的工具名只能从 steps 里取，少了这一步它们的每次调用都会记成「最终回答」，
+    /tools 与 /api/analytics 的工具分布因此偏斜。
+    """
+    out = {}
+    for idx, payload in con.execute(
+            "select idx, step_payload from steps where step_type=15 order by idx"):
+        tl = _step15_tools(bytes(payload or b""))
+        if tl:
+            out[idx] = tl
+    return out
 
 
 def parse(path, keep_ctx=True, home=None, tokens=True):
@@ -440,28 +547,41 @@ def parse(path, keep_ctx=True, home=None, tokens=True):
         # 新版 transcript 覆盖全部调用时优先用它：gen_metadata.idx 是调用序号，
         # 不是 step 索引，拿它去 ts_map 查时间会把整段会话压到升级前的那天。
         tr, _ = _transcript_calls(sid, home)
+        use_tr = bool(tr) and len(tr) >= len(gen)
         if keep_ctx:
             ts_map = _ts_map(con)
-            ctx, block_idxs, user_idxs = _step_context(con, ts_map, tokens=tokens)
+            ctx, block_idxs, user_idxs, s15_tools = _step_context(con, ts_map, tokens=tokens)
         else:
             ctx, block_idxs = [], []
             user_idxs = [i for (i,) in con.execute("select idx from steps where step_type=14 order by idx")]
-        if len(tr) >= len(gen) and tr:
+            # transcript 自带 tool_calls 时无需补扫；走 gen 路径或 transcript 有
+            # 缺名调用时，才为工具名多读一遍 step_type=15。
+            s15_tools = {} if (use_tr and all(r.get("tool") for r in tr)) else _s15_tools(con)
+        if use_tr:
             # transcript 的 model 常为空（老会话由 gen 写入模型名），按调用
             # 序号从 gen 补齐；只在 transcript 自己有值时才用它的新模型名。
             gmodels = [gen[i]["model"] for i in sorted(gen)]
             for i, row in enumerate(tr):
                 if row["model"] in ("", "unknown") and i < len(gmodels):
                     row["model"] = gmodels[i]
+                if not row.get("tool") and row["idx"] in s15_tools:
+                    row["tool"] = s15_tools[row["idx"]]
             rows = tr
         else:
             if not keep_ctx:
                 ts_map = _ts_map(con, calls_only=True)
-            rows = [{
-                "idx": idx, "pin": r["pin"], "hit": r["hit"],
-                "pout": r["pout"], "ts": int(ts_map.get(idx, 0) * 1000),
-                "model": r["model"],
-            } for idx, r in ((i, gen[i]) for i in sorted(gen))]
+            rows = []
+            for idx in sorted(gen):
+                r = gen[idx]
+                si = r.get("step_idx")
+                tool = (s15_tools.get(si, "") if si is not None else "") or s15_tools.get(idx, "")
+                ts_sec = ts_map.get(si, 0) if (si is not None and si in ts_map) else ts_map.get(idx, 0)
+                rows.append({
+                    "idx": si if (si is not None and si in s15_tools) else idx,
+                    "pin": r["pin"], "hit": r["hit"], "pout": r["pout"],
+                    "ts": int(ts_sec * 1000),
+                    "model": r["model"], "tool": tool,
+                })
 
         calls = []
         for r in rows:
@@ -471,7 +591,7 @@ def parse(path, keep_ctx=True, home=None, tokens=True):
                 "ts": r["ts"], "model": r["model"],
                 "ctxN": bisect.bisect_right(block_idxs, idx) if keep_ctx else 0,
                 "turn": bisect.bisect_right(user_idxs, idx) or 1,
-                "tool": "", "seq": len(calls) + 1,
+                "tool": r.get("tool") or "", "seq": len(calls) + 1,
                 "vf": 0, "credit": 0, "out": [], "src": "antigravity",
             })
         return {"sid": sid, "title": _title(sid, home), "cwd": cwd, "ctx": ctx,

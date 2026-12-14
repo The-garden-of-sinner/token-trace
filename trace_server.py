@@ -28,7 +28,7 @@ import sys
 import threading
 import time
 import traceback
-from collections import Counter, OrderedDict
+from collections import Counter, OrderedDict, deque
 from contextvars import ContextVar
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.request
@@ -1480,9 +1480,9 @@ def _search_worker(job):
     return hits
 
 
-SEARCH_PARALLEL_MIN = 16     # 少于这么多会话不值得起进程池
-SEARCH_PARALLEL_CHUNK = 4    # 每个分片多少会话：越细负载越均衡（实测 4/1 差别很小）
-SEARCH_SERIAL_SWITCH_SEC = 0.6  # 串行扫这么久还没凑够，就切并行扫剩余（避免 /search 干等 4s）
+SEARCH_PARALLEL_MIN = 32     # 少于这么多会话不值得起进程池
+SEARCH_PARALLEL_CHUNK = 2    # 每个分片 2 个会话：命中满额时停机快，不会白跑一整批大会话
+SEARCH_SERIAL_SWITCH_SEC = 2.5  # 串行扫这么久且命中稀疏时，才切并行扫剩余
 
 _MGR = {"mgr": None}
 
@@ -1523,16 +1523,27 @@ def _search_parallel(targets, q, scope, limit):
             return None
         merged = []
         pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"))
-        pending = []
+        in_flight = deque()
+        job_it = iter(jobs)
+        max_flight = workers * 2
         try:
-            pending = [pool.submit(G._search_worker_lite, job) for job in jobs]
-            for fut in pending:        # 按分片顺序收，保证与串行同序
+            for _ in range(max_flight):
+                try:
+                    in_flight.append(pool.submit(G._search_worker_lite, next(job_it)))
+                except StopIteration:
+                    break
+            while in_flight:
+                fut = in_flight.popleft()
                 merged.extend(fut.result())
                 if len(merged) >= limit:
                     break
+                try:
+                    in_flight.append(pool.submit(G._search_worker_lite, next(job_it)))
+                except StopIteration:
+                    pass
         finally:
             stop.set()                 # 让还在跑的分片尽快收手
-            for fut in pending:
+            for fut in in_flight:
                 fut.cancel()
             pool.shutdown(wait=True)
         return merged[:limit], len(merged) >= limit
@@ -1917,24 +1928,36 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None):
     truncated = False
     targets = [STORE.by_id(sid)] if sid else (
         [s for s in base if (s.get("src") or "workbuddy") == src] if src else base)
+    heavy = bool(os.environ.get("TRACE_SEARCH_HEAVY"))
+    # 是否「解析后即弃」：内存预算装不下全部会话时才走它（_lean_search 按 cap 与
+    # 会话数比较）。预算够时走 STORE.get，解析结果留在 LRU 里，连续换词检索才
+    # 能复用；只看单会话「在不在缓存」会让每个词把同一批会话重新解析一遍。
     lean = not sid and _lean_search()
-    # 外部源（Codex / DSH）同样先字节扫一遍：扫不出就是确定空，整份解析都省了。
+    # 字节预筛规格：本地 jsonl 与外部源（Codex / DSH）在单会话解析前惰性预筛，
+    # 不含关键词的会话毫秒级跳过，同时避免对密集词预先扫遍全库 287 个文件。
     ext_spec = None if (os.environ.get("TRACE_NO_EXTSCAN")
                         or os.environ.get("TRACE_NO_PREFILTER")) \
         else _prefilter_needles(q)
+    local_spec = None if os.environ.get("TRACE_NO_PREFILTER") else _prefilter_needles(q)
 
     def scan(s):
-        if ext_spec is not None and "://" in (s.get("path") or ""):
-            if _block_rows_ext(s, q, ext_spec[0], ext_spec[1], rx) == []:
-                return False
-        if lean:
-            # 检索只读 ctx / calls / turns，不需要 est_tokens 的逐字遍历（实测占
-            # build 的 1/4），写 0 占位即可；块页与统计仍走完整解析。
-            ctx, calls, meta, turns = G.build(
-                s.get("path") or "", full=True, tokens=False, file_hint=s.get("file"))
-        else:
+        path = s.get("path") or ""
+        in_cache = s["id"] in STORE._cache
+        if not in_cache:
+            if "://" in path:
+                if ext_spec is not None and _block_rows_ext(s, q, ext_spec[0], ext_spec[1], rx) == []:
+                    return False
+            elif local_spec is not None and path:
+                if not _file_may_contain(path, local_spec[0], local_spec[1]):
+                    return False
+        if in_cache or heavy or not lean:
             d = STORE.get(s["id"])
             ctx, calls, turns = d["ctx"], d["calls"], d["turns"]
+        else:
+            # 未进缓存的会话直接 tokens=False 解析、扫完即弃：既省 est_tokens 与 _derive，
+            # 又不把几百 MB 全文顶进 STORE._cache LRU（防止检索推高常驻 RSS）。
+            ctx, calls, meta, turns = G.build(
+                path, full=True, tokens=False, file_hint=s.get("file"))
         return _search_session(ctx, calls, turns, s["id"], s["ws"], q, rx, scope, limit, hits)
 
     if sid:
@@ -1974,8 +1997,13 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None):
             if scan(s):
                 truncated = True
                 break
-            if (time.time() - t0 >= SEARCH_SERIAL_SWITCH_SEC
+            elapsed = time.time() - t0
+            if (elapsed >= SEARCH_SERIAL_SWITCH_SEC
                     and n - idx - 1 >= SEARCH_PARALLEL_MIN):
+                # 密集词（命中已在快速增长、预计串行几秒内即可凑够 limit）不要切并行：
+                # 整库 _prefilter + 启 8 进程池有 2~3 s 固定开销，反拖慢密集查询（如 trace）。
+                if hits and elapsed * (limit - len(hits)) / len(hits) <= 4.0:
+                    continue
                 rest, _pruned = _prefilter(targets[idx + 1:], q)
                 if ext_spec is not None:
                     # 外部源也要在进进程池前剔掉确定空的，否则 worker 会把它们
