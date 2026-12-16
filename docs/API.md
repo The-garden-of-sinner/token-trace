@@ -205,7 +205,7 @@ by_model = df.groupby("model").agg(
 
 | 组 | 端点 |
 | --- | --- |
-| 全局 | `/api/health`、`/api/sessions`、`/api/stats`、`/api/tools` |
+| 全局 | `/api/health`（含可选 `index_cache` 状态）、`/api/sessions`（支持 `src`）、`/api/stats`（支持 `src`）、`/api/tools`（支持 `src`） |
 | 单会话 | `/api/s/<sid>`、`.../calls`、`.../calls/<seq>`、`.../turns/<n>`、`.../trend`、`.../compact` |
 | 上下文块 | `/api/s/<sid>/calls/<seq>/context`、`.../blocks/<idx>`、`.../blocks/<idx>/users`、`.../blocks/<idx>/find` |
 | 输出 | `/api/s/<sid>/outputs/<seq>` |

@@ -43,6 +43,7 @@ os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from core.desktop import SOURCE_HEADER, source_digest
 from core import bloom as bloom_mod
+from core import index_cache as _IC
 from core import memory as mem
 
 # Linux 桌面用启动时的源码快照识别旧进程。Windows 单文件版的模块在内存中。
@@ -678,6 +679,10 @@ class Store(object):
         if dropped:
             # 刚把隐私会话的全文抖掉，顺手把空闲堆还回去。
             trim_heap()
+        if _IC.enabled() and self._by_id:
+            hidden = [sid for sid, s in self._by_id.items() if rules.enabled(s)]
+            if hidden:
+                _IC.drop_sids(hidden)
 
     def is_cached(self, sid):
         """只查内存里有没有现成的派生对象，绝不触发解析。
@@ -830,14 +835,16 @@ class Store(object):
         with self.lock:
             if refresh or self._index is None or time.time() - self._index_at > 60:
                 need_scan = True
-                need_light = (self._index is None and not refresh and light_ok and not LIGHT_OFF)
+                need_light = (self._index is None and not refresh and light_ok
+                              and not LIGHT_OFF and not _IC.has_warm_data())
         if need_scan:
             # 在 self.lock 之外串行执行 scan_all：避免 60s 刷新或首次建库期间
             # 长时间占住 self.lock 导致 is_cached / digest / current_privacy 全线阻塞。
             with self._scan_lock:
                 with self.lock:
                     still_need = refresh or self._index is None or time.time() - self._index_at > 60
-                    need_light = (self._index is None and not refresh and light_ok and not LIGHT_OFF)
+                    need_light = (self._index is None and not refresh and light_ok
+                                  and not LIGHT_OFF and not _IC.has_warm_data())
                 if still_need:
                     if need_light:
                         # 冷启动快路径：轻索引先把首页顶出去，全量转后台线程补明细。
@@ -877,6 +884,11 @@ class Store(object):
                                 self._cache.clear()
                             if self.auto:
                                 self._replan_cap()
+                            if _IC.enabled() and (self.privacy.workspaces or self.privacy.sessions):
+                                _priv_sids = [sid for sid, s in self._by_id.items()
+                                              if self.privacy.enabled(s)]
+                                if _priv_sids:
+                                    _IC.drop_sids(_priv_sids)
                         if refresh:
                             trim_heap()
         with self.lock:
@@ -1830,7 +1842,10 @@ def _line_prefix_cached(path):
         with LINE_CACHE_LOCK:
             LINE_CACHE.move_to_end(path)
         return ent[2], ent[3]
-    pre = G.line_prefix(path)
+    pre = _IC.get_line_prefix(path, st.st_mtime_ns, st.st_size) if _IC.enabled() else None
+    from_disk = pre is not None
+    if pre is None:
+        pre = G.line_prefix(path)
     if pre is None:
         return None
     try:
@@ -1840,6 +1855,8 @@ def _line_prefix_cached(path):
     if st2.st_mtime_ns != st.st_mtime_ns or st2.st_size != st.st_size:
         # 扫描期间文件在追加（会话正在写）：这份前缀可能跨了两个版本，不缓存
         return pre[0], pre[1]
+    if not from_disk and _IC.enabled():
+        _IC.put_line_prefix(path, st.st_mtime_ns, st.st_size, pre[0], pre[1])
     ent = (st.st_mtime_ns, st.st_size, pre[0], pre[1])
     # 扫描（可能几百 ms）在锁外；只有字典查改在锁内，后台预热线程并发也无损。
     with LINE_CACHE_LOCK:
@@ -2284,8 +2301,16 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None,
     no_linescan = bool(os.environ.get("TRACE_NO_LINESCAN")
                        or os.environ.get("TRACE_NO_PREFILTER"))
     bchecks = () if os.environ.get("TRACE_NO_PREFILTER") else bloom_mod.query_checks(q)
+    ic_cand = None
+    if not sid and _IC.enabled() and not os.environ.get("TRACE_NO_PREFILTER"):
+        ic_cand = _IC.candidate_sids(
+            q, _index_fingerprint(base), require_all_scope=(scope in ("all", "outputs")))
 
     def _bloom_may_hit(s, sc):
+        if ic_cand is not None:
+            matched_sids, synced_sids = ic_cand
+            if s["id"] in synced_sids and s["id"] not in matched_sids:
+                return False
         if not bchecks:
             return True
         blm = s.get("bloom")
@@ -2709,9 +2734,17 @@ def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto=""):
         cached_targets = []
         uncached_targets = []
         bchecks = () if os.environ.get("TRACE_NO_PREFILTER") else bloom_mod.query_checks(term)
+        ic_cand = (
+            _IC.candidate_sids(term, _index_fingerprint(base), require_all_scope=False)
+            if (not sid and _IC.enabled() and not os.environ.get("TRACE_NO_PREFILTER"))
+            else None
+        )
         for s in targets:
             if s["id"] in STORE._cache or not s.get("path"):
                 cached_targets.append(s)
+            elif ic_cand is not None and s["id"] in ic_cand[1] and s["id"] not in ic_cand[0]:
+                # 可选持久化 SQLite n-gram 倒排表精确剪枝：确定不含该词，直接跳过
+                continue
             elif bchecks and s.get("bloom") and not bloom_mod.may_contain(s["bloom"], bchecks):
                 # 4 KB 会话级 3-gram/2-gram Bloom 确定不含该词：直接跳过，零 I/O（覆盖 SQLite / .zst）
                 continue
@@ -8339,9 +8372,14 @@ def api_route(path, q):
             "cache_cap": STORE.cap,
             "cache_auto": STORE.auto,
             "cache_plan": dict(STORE.plan),
-            "write_files": False,
-            "write_files_basis": ("只读查询不写盘，隐私开关单独保存配置；sys.dont_write_bytecode=%s"
-                                  % sys.dont_write_bytecode),
+            "write_files": bool(_IC.enabled()),
+            "write_files_basis": (
+                "已启用可选索引缓存（仅写系统缓存目录 %s，不碰源文件与项目目录）；sys.dont_write_bytecode=%s"
+                % (_IC.cache_path(), sys.dont_write_bytecode)
+                if _IC.enabled() else
+                "只读查询不写盘，隐私开关单独保存配置；sys.dont_write_bytecode=%s"
+                % sys.dont_write_bytecode),
+            "index_cache": _IC.status(),
             "python": sys.version.split()[0],
             "version": APP_VERSION,
             "perf_opt": PERF_OPT,
@@ -9367,6 +9405,9 @@ def main():
                     default=_env_int("TRACE_IDLE_TIMEOUT", IDLE_SECONDS),
                     help="多少秒无页面访问后自动停止，释放内存；默认 %d（10 小时），"
                          "0 表示不自动停止；也可用 TRACE_IDLE_TIMEOUT 设置" % IDLE_SECONDS)
+    ap.add_argument("--cache-db", nargs="?", const="auto", default="",
+                    help="可选：启用本机 SQLite 持久化索引缓存与 n-gram 倒排表（默认关闭，严格零写盘）；"
+                         "不带路径时写系统缓存目录，也可由 TRACE_INDEX_CACHE=1 或自定义路径启用")
     a = ap.parse_args()
     if a.set_privacy_password:
         try:
@@ -9386,6 +9427,16 @@ def main():
     except (OSError, ValueError) as exc:
         ap.error("无法加载隐私设置：%s" % exc)
     TOKEN = a.token
+    cache_target = a.cache_db or _IC.resolve_env_path()
+    if cache_target:
+        if _IC.configure(cache_target):
+            os.environ["_TT_CACHE_GRAMS"] = "1"
+            print("已启用持久化索引缓存: %s" % _IC.cache_path())
+        else:
+            os.environ.pop("_TT_CACHE_GRAMS", None)
+            print("持久化索引缓存初始化失败，自动退回纯内存零写盘模式", file=sys.stderr)
+    else:
+        os.environ.pop("_TT_CACHE_GRAMS", None)
     if a.no_update_check:
         UPDATE_OFF = True
     if UPDATE_OFF:
@@ -9607,6 +9658,7 @@ def main():
         pass
     finally:
         srv.server_close()
+        _IC.close()
     print("已停止")
 
 

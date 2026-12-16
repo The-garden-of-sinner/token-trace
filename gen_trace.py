@@ -22,11 +22,13 @@ import pricing      # 刊例价估算：会话级成本按各模型输入占比�
 
 try:
     from core.bloom import BloomBuilder
+    from core import index_cache as _IC
     from core.text import _ms, est_tokens, day_key, _CJK_RE
 except ImportError:
     import sys
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from core.bloom import BloomBuilder
+    from core import index_cache as _IC
     from core.text import _ms, est_tokens, day_key, _CJK_RE
 
 SR = re.compile(r"<system-reminder[^>]*>(.*?)</system-reminder>", re.S)
@@ -1745,7 +1747,8 @@ def scan_file(f):
     原先这里是独立的一遍轻量扫描（只解 rawUsage 那几行），和预热里的 build 各跑
     一遍全量 json.loads —— 本机 11.0 s + 21.8 s，合并后只跑一遍。
     """
-    bb = BloomBuilder()
+    keep_g = bool(os.environ.get("_TT_CACHE_GRAMS"))
+    bb = BloomBuilder(keep_grams=keep_g)
     ctx, calls, meta, turns = build(f, full=True, lean=True, scan=True, bloom=bb)
     s = meta["_scan"]
     s["path"] = f
@@ -1755,6 +1758,8 @@ def scan_file(f):
     s["digest"] = session_summary(ctx, calls, meta, turns, s["id"], "", uses=uses)
     s["bloom"] = bb.finish()
     s["bloom_scope"] = "blocks"
+    if keep_g:
+        s["_grams"] = bb.grams()
     if not os.environ.get("TRACE_NO_ROWS"):
         # /rank 的块行 / 调用行。关掉可省约 40 MB 常驻，代价是那三个页面
         # 退回全库现解析（本机 20 s 级）。只在扫描 worker 里算，不必回主进程重算。
@@ -1877,7 +1882,8 @@ def _ext_digest_worker(s):
     """
     sid = s.get("id") or ""
     try:
-        bb = BloomBuilder()
+        keep_g = bool(os.environ.get("_TT_CACHE_GRAMS"))
+        bb = BloomBuilder(keep_grams=keep_g)
         ctx, calls, meta, turns = build(
             s.get("path") or "", full=True, lean=True, file_hint=s.get("file"), bloom=bb)
         uses = _block_uses(calls, len(ctx))
@@ -1885,9 +1891,10 @@ def _ext_digest_worker(s):
         return (sid,
                 session_summary(ctx, calls, meta, turns, sid, s.get("ws") or "", uses=uses),
                 rows,
-                bb.finish())
+                bb.finish(),
+                bb.grams() if keep_g else None)
     except Exception:
-        return sid, None, None, None
+        return sid, None, None, None, None
 
 
 def _scan_chunk(paths):
@@ -1922,7 +1929,7 @@ def _attach_ext_digests(external):
     for s in external:
         if s.get("digest"):
             continue
-        _sid, d, rows, blm = _ext_digest_worker(s)
+        _sid, d, rows, blm, grams = _ext_digest_worker(s)
         if d:
             s["digest"] = d
             if rows:
@@ -1930,6 +1937,8 @@ def _attach_ext_digests(external):
             if blm:
                 s["bloom"] = blm
                 s["bloom_scope"] = "all"
+            if grams:
+                s["_grams"] = grams
 
 
 _EMPTY_EXT = []
@@ -1956,8 +1965,17 @@ def _scan_sources(changed, force, light=False):
                 and _EXT_DEEP_CACHE["no_rows"] == no_rows
                 and _EXT_DEEP_CACHE["out"] is not None):
             ext_cached = _EXT_DEEP_CACHE["out"]
-        elif (bridge is not None and bridge._CACHE.get("sig") == ext_sig
-              and bridge._CACHE.get("out") is not None):
+        elif _IC.enabled():
+            disk_ext = _IC.load_ext_bundle(ext_sig, no_rows)
+            if disk_ext is not None:
+                ext_cached = disk_ext
+                if bridge is not None:
+                    bridge._CACHE["sig"] = ext_sig
+                    bridge._CACHE["out"] = disk_ext
+                _EXT_DEEP_CACHE.update(sig=ext_sig, no_rows=no_rows, out=disk_ext)
+        if (ext_cached is None and bridge is not None
+                and bridge._CACHE.get("sig") == ext_sig
+                and bridge._CACHE.get("out") is not None):
             if light:
                 ext_cached = bridge._CACHE.get("out")
             else:
@@ -1999,6 +2017,34 @@ def _scan_sources(changed, force, light=False):
             bridge._CACHE["out"] = ext_list
         if not light and ext_sig is not None:
             _EXT_DEEP_CACHE.update(sig=ext_sig, no_rows=no_rows, out=ext_list)
+            if _IC.enabled():
+                _IC.save_ext_bundle(ext_sig, no_rows, ext_list)
+
+    def _persist_deep(scanned_paths, ext_list):
+        if light or not _IC.enabled():
+            return
+        loc_items = []
+        ng_entries = []
+        for p in scanned_paths:
+            hit = _SCAN_FILES.get(p)
+            if not hit:
+                continue
+            sig_p, summ = hit
+            grams = summ.pop("_grams", None)
+            loc_items.append((p, sig_p, summ))
+            if grams:
+                ng_entries.append((summ["id"], sig_p, "blocks", grams))
+        if ext_list:
+            for s in ext_list:
+                grams = s.pop("_grams", None)
+                if grams:
+                    efp = ("ext", s.get("mtime") or 0, s.get("turns") or 0,
+                           s.get("calls") or 0, s.get("pin") or 0, s.get("pout") or 0)
+                    ng_entries.append((s["id"], efp, "all", grams))
+        if loc_items:
+            _IC.save_local_many(loc_items)
+        if ng_entries:
+            _IC.update_ngrams(ng_entries)
 
     paths = [path for path, _ in changed]
     sigs = dict(changed)
@@ -2181,7 +2227,7 @@ def _scan_sources(changed, force, light=False):
                             done_dig, pending_dig = wait(
                                 pending_dig, return_when=FIRST_COMPLETED)
                             for f in done_dig:
-                                sid, d, rows, blm = f.result()
+                                sid, d, rows, blm, grams = f.result()
                                 if d:
                                     s = ext_by_id.get(sid)
                                     if s is not None:
@@ -2191,8 +2237,11 @@ def _scan_sources(changed, force, light=False):
                                         if blm:
                                             s["bloom"] = blm
                                             s["bloom_scope"] = "all"
+                                        if grams:
+                                            s["_grams"] = grams
                     if need_ext:
                         remember_ext(external)
+                    _persist_deep(paths, external if need_ext else None)
                 return external, local
         except (ImportError, OSError, RuntimeError):
             pass  # 部署环境禁止创建子进程时仍可生成完整索引。
@@ -2206,6 +2255,7 @@ def _scan_sources(changed, force, light=False):
         external = ext_light_reuse if ext_light_reuse is not None else _external_summaries(force)
         _attach_ext_digests(external)
         remember_ext(external)
+    _persist_deep(paths, external if need_ext else None)
     return external, None
 
 
@@ -2550,6 +2600,17 @@ def scan_all(force=False, light=False):
         hit = _SCAN_FILES.get(f)
         if hit is None or hit[0] != fsig:
             changed.append((f, fsig))
+    if _IC.enabled() and not force and changed:
+        disk_hits = _IC.load_local_many(dict(changed))
+        if disk_hits:
+            still_changed = []
+            for f, fsig in changed:
+                summ = disk_hits.get(f)
+                if summ is not None:
+                    _SCAN_FILES[f] = fsig, summ
+                else:
+                    still_changed.append((f, fsig))
+            changed = still_changed
     ext, local = _scan_sources(changed, force, light=light)
     if light:
         # 冷启动快速通道（首页）：只解首页需要的行类型，不写 _SCAN_FILES。
@@ -2579,9 +2640,15 @@ def scan_all(force=False, light=False):
     sig = meta_ok, meta_sig, tuple((f, st.st_mtime_ns, st.st_size) for f, st in file_stats.items())
 
     alive = set(files)
+    removed_sids = []
     for p in list(_SCAN_FILES):
         if p not in alive:
             _SCAN_FILES.pop(p, None)
+            removed_sids.append(os.path.basename(p)[:-6])
+    if _IC.enabled():
+        _IC.save_local_many([], alive_paths=alive)
+        if removed_sids:
+            _IC.drop_sids(removed_sids)
 
     # 文件签名随索引一起留在对象上：检索缓存按 sid 级比对，只有真的追加过
     # 内容的会话才重扫（SortedDict / 索引重建不再等于缓存整库作废）。

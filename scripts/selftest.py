@@ -2699,6 +2699,45 @@ def main():
               and _blm.may_contain(_bf, _blm.query_checks("性能"))
               and not _blm.may_contain(_bf, _blm.query_checks("unlikely_xyz987")),
               "Bloom 过滤器支持 ASCII 3-gram / 中文 2-gram 零假阴性判定并剪枝无关词")
+        # 10) 可选持久化 SQLite 索引缓存 + n-gram 倒排表（默认关闭；启用后跨重启复用且支持精确检索与隐私清理）
+        from core import index_cache as _IC
+        check(not _IC.enabled() and json.loads(get("/api/health")[1])["data"]["index_cache"]["enabled"] is False,
+              "默认模式不启用持久化索引缓存，严格保持零写盘")
+        _ic_dir = tempfile.mkdtemp(prefix="tt-icache-test-")
+        _ic_path = os.path.join(_ic_dir, "index.sqlite")
+        try:
+            check(_IC.configure(_ic_path), "可选 --cache-db SQLite 索引缓存可初始化")
+            os.environ["_TT_CACHE_GRAMS"] = "1"
+            T.G._SCAN_FILES.clear()
+            T.G._SCAN_LAST.update(sig=None, out=None)
+            T.G._EXT_DEEP_CACHE.update(sig=None, no_rows=None, out=None)
+            _idx1 = T.G.scan_all(force=False)
+            _st1 = _IC.status()
+            # 模拟冷重启：清空进程内全部索引缓存，确认第二次扫描直接从 SQLite 命中
+            T.G._SCAN_FILES.clear()
+            T.G._SCAN_LAST.update(sig=None, out=None)
+            T.G._EXT_DEEP_CACHE.update(sig=None, no_rows=None, out=None)
+            with patch.object(T.G, "scan_file", side_effect=AssertionError("should hit sqlite cache")):
+                _idx2 = T.G.scan_all(force=False)
+            check(len(_idx2) == len(_idx1) and _st1["local_cached"] > 0 and _st1["ngram_sessions"] > 0
+                  and all(s.get("digest") is not None for s in _idx2),
+                  "启用 --cache-db 后冷重启直接命中 SQLite 缓存（跳过 scan_file，%d 会话 / %d 倒排）"
+                  % (len(_idx2), _st1["ngram_sessions"]))
+            _fp_map = T._index_fingerprint(_idx2)
+            _cand_hit = _IC.candidate_sids(probe_term, _fp_map, require_all_scope=False)
+            _cand_miss = _IC.candidate_sids("neverexists998877", _fp_map, require_all_scope=False)
+            check(_cand_hit is not None and len(_cand_hit[0]) > 0
+                  and _cand_miss is not None and len(_cand_miss[0]) == 0 and len(_cand_miss[1]) > 0,
+                  "SQLite n-gram 倒排表精确命中关键词并 0 误杀剪枝无关词")
+            _drop_sid = _idx2[0]["id"]
+            _IC.drop_sids([_drop_sid])
+            _cand_after = _IC.candidate_sids(probe_term, _fp_map, require_all_scope=False)
+            check(_cand_after is None or _drop_sid not in _cand_after[1],
+                  "隐私/移除会话调用 drop_sids 后立即从倒排表清除")
+        finally:
+            os.environ.pop("_TT_CACHE_GRAMS", None)
+            _IC.close()
+            shutil.rmtree(_ic_dir, ignore_errors=True)
         st_stop, b_stop = get("/shutdown", method="POST")
         check(st_stop == 200 and "已停止".encode("utf-8") in b_stop,
               "页面「停止服务」POST 返回停止回执并关停进程")

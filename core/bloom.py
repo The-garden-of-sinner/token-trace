@@ -29,11 +29,12 @@ def _gram_hashes(g_bytes):
 
 class BloomBuilder(object):
     """单会话构建器：按词去重，避免重复文本反复做 n-gram 哈希。"""
-    __slots__ = ("_buf", "_seen")
+    __slots__ = ("_buf", "_seen", "_grams")
 
-    def __init__(self):
+    def __init__(self, keep_grams=False):
         self._buf = bytearray(BLOOM_BYTES)
         self._seen = set()
+        self._grams = set() if keep_grams else None
 
     def add(self, text):
         if not text:
@@ -48,6 +49,7 @@ class BloomBuilder(object):
             return
         seen.update(new_runs)
         buf = self._buf
+        grams = self._grams
         crc32 = zlib.crc32
         mask = _MASK
         for run in new_runs:
@@ -56,6 +58,8 @@ class BloomBuilder(object):
                 n = len(raw) - 2
                 for i in range(n):
                     g = raw[i:i + 3]
+                    if grams is not None:
+                        grams.add(g)
                     h1 = crc32(g) & mask
                     h2 = crc32(g, 0x9E3779B1) & mask
                     buf[h1 >> 3] |= 1 << (h1 & 7)
@@ -64,6 +68,8 @@ class BloomBuilder(object):
                 n = len(run) - 1
                 for i in range(n):
                     g = run[i:i + 2].encode("utf-8")
+                    if grams is not None:
+                        grams.add(g)
                     h1 = crc32(g) & mask
                     h2 = crc32(g, 0x9E3779B1) & mask
                     buf[h1 >> 3] |= 1 << (h1 & 7)
@@ -71,6 +77,35 @@ class BloomBuilder(object):
 
     def finish(self):
         return bytes(self._buf)
+
+    def grams(self):
+        return self._grams if self._grams is not None else ()
+
+
+def query_grams(term):
+    """提取查询词对应的唯一 n-gram 字节串列表（ASCII 3-gram + CJK 2-gram）。"""
+    if not term:
+        return ()
+    runs = _RUN_RE.findall(term.lower())
+    if not runs:
+        return ()
+    out = []
+    seen = set()
+    for run in runs:
+        if ord(run[0]) < 128:
+            raw = run.encode("ascii")
+            for i in range(len(raw) - 2):
+                g = raw[i:i + 3]
+                if g not in seen:
+                    seen.add(g)
+                    out.append(g)
+        else:
+            for i in range(len(run) - 1):
+                g = run[i:i + 2].encode("utf-8")
+                if g not in seen:
+                    seen.add(g)
+                    out.append(g)
+    return tuple(out)
 
 
 def query_checks(term):
