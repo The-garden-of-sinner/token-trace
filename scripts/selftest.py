@@ -2686,15 +2686,21 @@ def main():
         # 9) 4 KB 会话级 Bloom 过滤器（零写盘 / 零假阴性 / 不泄露到 API）+ 外部源早停
         from core import bloom as _blm
         _ss_deep = T.STORE.sessions()
-        # 外部源在 deep 阶段即带 Bloom；本地会话不在 deep 主路径构 Bloom，改由后台 warm_local_blooms 零 json.loads 补齐
+        # 外部源（SQLite/.zst/Codex）在 deep 阶段即带 Bloom；本地 .jsonl 已有 mmap 行级早停，
+        # 默认不在 deep 或后台常驻池构本地 Bloom（避免 540 MB 后台 CPU 争抢与 VmSize 膨胀），
+        # 仅在显式开启磁盘倒排同步时按需调用 warm_local_blooms。
         _ext_deep = [x for x in _ss_deep if T.is_ext_summary(x)]
+        _loc_deep = [x for x in _ss_deep if not T.is_ext_summary(x)]
         check(all(isinstance(x.get("bloom"), bytes) and len(x["bloom"]) == _blm.BLOOM_BYTES
                   for x in _ext_deep),
               "深索引为全部外部源会话构建 4 KB Bloom 过滤器（%d 个外部源）" % len(_ext_deep))
-        T.warm_local_blooms(_ss_deep, keep_grams=False)
+        check(all(x.get("bloom") is None for x in _loc_deep),
+              "默认 deep 索引不为本地 .jsonl 构 Bloom（零额外 CPU 开销，%d 个本地会话）" % len(_loc_deep))
+        _loc_sample = [dict(x) for x in _loc_deep[:3]]
+        T.warm_local_blooms(_loc_sample, keep_grams=False)
         check(all(isinstance(x.get("bloom"), bytes) and len(x["bloom"]) == _blm.BLOOM_BYTES
-                  for x in _ss_deep),
-              "后台 warm_local_blooms 为全部本地会话补齐 4 KB Bloom（共 %d 个会话）" % len(_ss_deep))
+                  for x in _loc_sample),
+              "按需 warm_local_blooms 可为本地会话生成 4 KB Bloom（抽检 %d 个）" % len(_loc_sample))
         _api_ss = json.loads(get("/api/sessions")[1])["data"]
         check(all("bloom" not in x and "bloom_scope" not in x and "file" not in x for x in _api_ss),
               "/api/sessions 剥离 bloom / bloom_scope / file 内部字段")
@@ -2703,51 +2709,91 @@ def main():
         _bf = _bb.finish()
         _bf_raw = _blm.bloom_from_raw_bytes(
             b'{"text":"TokenTrace_Search \\u6027\\u80fd\\u5206\\u6790 2026"}')
-        _rare_miss = "qzjx" + "".join(secrets.choice("qxzjkwvy") for _ in range(12))
+        _rare_miss = "龥齉龘爨爩"
         check(_blm.may_contain(_bf, _blm.query_checks("trace_search"))
               and _blm.may_contain(_bf, _blm.query_checks("性能"))
               and _blm.may_contain(_bf_raw, _blm.query_checks("性能"))
               and not _blm.may_contain(_bf, _blm.query_checks(_rare_miss)),
               "Bloom 过滤器支持 ASCII 3-gram / 中文 2-gram 及 \\uXXXX 转义零假阴性判定并剪枝无关词")
-        # 10) 可选持久化 SQLite 索引缓存 + n-gram 倒排表（默认关闭；启用后跨重启复用且支持精确检索与隐私清理）
+        # 10) 可选持久化 SQLite 索引缓存 + posting-BLOB n-gram 倒排表（在隔离临时库验证，不受本机活跃会话追加写与 base64 干扰）
         from core import index_cache as _IC
         check(not _IC.enabled() and json.loads(get("/api/health")[1])["data"]["index_cache"]["enabled"] is False,
               "默认模式不启用持久化索引缓存，严格保持零写盘")
         _ic_dir = tempfile.mkdtemp(prefix="tt-icache-test-")
         _ic_path = os.path.join(_ic_dir, "index.sqlite")
+        _ic_wb = os.path.join(_ic_dir, "wb_home")
+        _ic_proj = os.path.join(_ic_wb, "projects", "icache-ws")
+        os.makedirs(_ic_proj, exist_ok=True)
+        for _idx_i, (_sid_i, _txt_i) in enumerate((
+            ("icache-s1", "AlphaNeedle_TokenTrace 性能优化测试"),
+            ("icache-s2", "BetaOther_Session 普通内容记录"),
+            ("icache-s3", "GammaThird_Session 日志排查记录"),
+        )):
+            with open(os.path.join(_ic_proj, _sid_i + ".jsonl"), "w", encoding="utf-8") as _fh:
+                _fh.write(json.dumps({"type": "session-meta", "id": _sid_i, "cwd": "/tmp/icache"}) + "\n")
+                _fh.write(json.dumps({
+                    "type": "message", "role": "user", "timestamp": 1700000000000 + _idx_i * 1000,
+                    "content": [{"text": _txt_i}],
+                }, ensure_ascii=False) + "\n")
+                _fh.write(json.dumps({
+                    "type": "message", "role": "assistant", "timestamp": 1700000000500 + _idx_i * 1000,
+                    "content": [{"text": "回复 %d" % _idx_i}],
+                    "providerData": {"requestModelName": "claude-sonnet", "rawUsage": {
+                        "prompt_tokens": 100, "completion_tokens": 20, "prompt_cache_hit_tokens": 50,
+                    }},
+                }, ensure_ascii=False) + "\n")
+        _ic_env_keys = ("WORKBUDDY_HOME", "_TT_CACHE_GRAMS")
+        _ic_saved_env = {k: os.environ.get(k) for k in _ic_env_keys}
+        _ic_saved_files = dict(T.G._SCAN_FILES)
+        _ic_saved_last = dict(T.G._SCAN_LAST)
+        _ic_saved_ext = dict(T.G._EXT_DEEP_CACHE)
         try:
-            check(_IC.configure(_ic_path), "可选 --cache-db SQLite 索引缓存可初始化")
-            os.environ["_TT_CACHE_GRAMS"] = "1"
-            T.G._SCAN_FILES.clear()
-            T.G._SCAN_LAST.update(sig=None, out=None)
-            T.G._EXT_DEEP_CACHE.update(sig=None, no_rows=None, out=None)
-            _idx1 = T.G.scan_all(force=False)
-            _st1 = _IC.status()
-            # 模拟冷重启：清空进程内全部索引缓存，确认第二次扫描直接从 SQLite 命中
-            T.G._SCAN_FILES.clear()
-            T.G._SCAN_LAST.update(sig=None, out=None)
-            T.G._EXT_DEEP_CACHE.update(sig=None, no_rows=None, out=None)
-            with patch.object(T.G, "scan_file", side_effect=AssertionError("should hit sqlite cache")):
-                _idx2 = T.G.scan_all(force=False)
-            check(len(_idx2) == len(_idx1) and _st1["local_cached"] > 0 and _st1["ngram_sessions"] > 0
-                  and all(s.get("digest") is not None for s in _idx2),
-                  "启用 --cache-db 后冷重启直接命中 SQLite 缓存（跳过 scan_file，%d 会话 / %d 倒排）"
-                  % (len(_idx2), _st1["ngram_sessions"]))
-            _fp_map = T._index_fingerprint(_idx2)
-            _cand_hit = _IC.candidate_sids(probe_term, _fp_map, require_all_scope=False)
-            _miss_term = "qzjx" + "".join(secrets.choice("qxzjkwvy") for _ in range(12))
-            _cand_miss = _IC.candidate_sids(_miss_term, _fp_map, require_all_scope=False)
-            check(_cand_hit is not None and len(_cand_hit[0]) > 0
-                  and _cand_miss is not None and len(_cand_miss[0]) == 0 and len(_cand_miss[1]) > 0,
-                  "SQLite n-gram 倒排表精确命中关键词并 0 误杀剪枝无关词")
-            _drop_sid = _idx2[0]["id"]
-            _IC.drop_sids([_drop_sid])
-            _cand_after = _IC.candidate_sids(probe_term, _fp_map, require_all_scope=False)
-            check(_cand_after is None or _drop_sid not in _cand_after[1],
-                  "隐私/移除会话调用 drop_sids 后立即从倒排表清除")
+            from sources import bridge as _ic_br
+            os.environ["WORKBUDDY_HOME"] = _ic_wb
+            with patch.object(_ic_br, "_sig", return_value=None), \
+                 patch.object(T.G, "_external_summaries", return_value=[]):
+                check(_IC.configure(_ic_path), "可选 --cache-db SQLite 索引缓存可初始化")
+                T.G._SCAN_FILES.clear()
+                T.G._SCAN_LAST.update(sig=None, out=None)
+                T.G._EXT_DEEP_CACHE.update(sig=None, no_rows=None, out=None)
+                _idx1 = T.G.scan_all(force=False)
+                _st1 = _IC.status()
+                # 模拟冷重启：清空进程内全部索引缓存，确认第二次扫描直接从 SQLite 命中
+                T.G._SCAN_FILES.clear()
+                T.G._SCAN_LAST.update(sig=None, out=None)
+                T.G._EXT_DEEP_CACHE.update(sig=None, no_rows=None, out=None)
+                with patch.object(T.G, "scan_file", side_effect=AssertionError("should hit sqlite cache")):
+                    _idx2 = T.G.scan_all(force=False)
+                check(len(_idx2) == len(_idx1) == 3 and _st1["local_cached"] == 3 and _st1["ngram_sessions"] == 3
+                      and all(s.get("digest") is not None for s in _idx2),
+                      "启用 --cache-db 后冷重启直接命中 SQLite 缓存（跳过 scan_file，%d 会话 / %d 倒排）"
+                      % (len(_idx2), _st1["ngram_sessions"]))
+                _fp_map = T._index_fingerprint(_idx2)
+                _cand_en = _IC.candidate_sids("AlphaNeedle_TokenTrace", _fp_map, require_all_scope=False)
+                _cand_zh = _IC.candidate_sids("性能优化", _fp_map, require_all_scope=False)
+                _cand_miss = _IC.candidate_sids("龥齉龘爨爩", _fp_map, require_all_scope=False)
+                check(_cand_en is not None and _cand_en[0] == {"icache-s1"} and len(_cand_en[1]) == 3
+                      and _cand_zh is not None and _cand_zh[0] == {"icache-s1"}
+                      and _cand_miss is not None and len(_cand_miss[0]) == 0 and len(_cand_miss[1]) == 3,
+                      "SQLite n-gram 倒排表精确命中中英文关键词并 0 误杀剪枝无关词")
+                _drop_sid = "icache-s1"
+                _IC.drop_sids([_drop_sid])
+                _cand_after = _IC.candidate_sids("AlphaNeedle_TokenTrace", _fp_map, require_all_scope=False)
+                check(_cand_after is None or _drop_sid not in _cand_after[1],
+                      "隐私/移除会话调用 drop_sids 后立即从倒排表清除")
         finally:
-            os.environ.pop("_TT_CACHE_GRAMS", None)
             _IC.close()
+            for _ek, _ev in _ic_saved_env.items():
+                if _ev is None:
+                    os.environ.pop(_ek, None)
+                else:
+                    os.environ[_ek] = _ev
+            T.G._SCAN_FILES.clear()
+            T.G._SCAN_FILES.update(_ic_saved_files)
+            T.G._SCAN_LAST.clear()
+            T.G._SCAN_LAST.update(_ic_saved_last)
+            T.G._EXT_DEEP_CACHE.clear()
+            T.G._EXT_DEEP_CACHE.update(_ic_saved_ext)
             shutil.rmtree(_ic_dir, ignore_errors=True)
         # 11) 「更多性能选项」入口与 /perf 设置页（默认关闭、目录/更新模式/粒度配置、安全护栏、手动同步与清理）
         def _post_form(p, form=None, headers=None):

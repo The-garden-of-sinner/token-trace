@@ -8173,7 +8173,7 @@ def warm_local_blooms(sessions, keep_grams=False):
         try:
             import multiprocessing
             from concurrent.futures import ProcessPoolExecutor
-            workers = min(6, len(todo), G._cpu_workers())
+            workers = min(4, len(todo), G._cpu_workers())
             if workers >= 2 and not multiprocessing.current_process().daemon:
                 ordered = sorted(todo, key=lambda x: -x[2][1])
                 chunks = [[] for _ in range(workers)]
@@ -10073,14 +10073,11 @@ def main():
         GIL 上互相拖慢，把启动后的第一次检索从 3 s 拖成 13 s（实测过）。
         """
         try:
-            ss = STORE.sessions()
-            for s in ss:
+            for s in STORE.sessions():
                 path = s.get("path") or ""
                 if not path or "://" in path or STORE.privacy.enabled(s):
                     continue
                 _line_prefix_cached(path)
-            # 行前缀就绪后，顺手在后台从页缓存原始字节补齐本地会话 4 KB Bloom（不拖慢 deep 与 /stats）
-            warm_local_blooms(ss, keep_grams=False)
         except Exception:
             pass
 
