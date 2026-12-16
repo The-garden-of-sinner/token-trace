@@ -2742,7 +2742,9 @@ def main():
                         "prompt_tokens": 100, "completion_tokens": 20, "prompt_cache_hit_tokens": 50,
                     }},
                 }, ensure_ascii=False) + "\n")
-        _ic_env_keys = ("WORKBUDDY_HOME", "_TT_CACHE_GRAMS")
+        # spawn 子进程不继承父进程 patch，必须同时把外部源目录环境变量指向空目录
+        _ic_env_keys = ("WORKBUDDY_HOME", "_TT_CACHE_GRAMS",
+                        "CODEX_HOME", "ZCODE_HOME", "DSH_HOME", "AG_HOME")
         _ic_saved_env = {k: os.environ.get(k) for k in _ic_env_keys}
         _ic_saved_files = dict(T.G._SCAN_FILES)
         _ic_saved_last = dict(T.G._SCAN_LAST)
@@ -2750,7 +2752,15 @@ def main():
         try:
             from sources import bridge as _ic_br
             os.environ["WORKBUDDY_HOME"] = _ic_wb
+            for _src_env, _src_sub in (("CODEX_HOME", "empty-codex"),
+                                       ("ZCODE_HOME", "empty-zcode"),
+                                       ("DSH_HOME", "empty-dsh"),
+                                       ("AG_HOME", "empty-ag")):
+                _src_dir = os.path.join(_ic_dir, _src_sub)
+                os.makedirs(_src_dir, exist_ok=True)
+                os.environ[_src_env] = _src_dir
             with patch.object(_ic_br, "_sig", return_value=None), \
+                 patch.object(_ic_br, "files_of", return_value=[]), \
                  patch.object(T.G, "_external_summaries", return_value=[]):
                 check(_IC.configure(_ic_path), "可选 --cache-db SQLite 索引缓存可初始化")
                 T.G._SCAN_FILES.clear()

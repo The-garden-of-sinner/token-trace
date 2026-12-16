@@ -27,7 +27,7 @@ TRACE_PORT=9000 token-trace  # 换端口
 
 ### Windows：单文件 bat
 
-`TokenTrace.bat` 是**自包含**的：12 个运行期模块（3 个顶层 `.py` + `core/` 2 个 +
+`TokenTrace.bat` 是**自包含**的：17 个运行期模块（3 个顶层 `.py` + `core/` 7 个 +
 `sources/` 7 个）与 `assets/TokenTrace.ico` 经 zlib + base64 压缩后内嵌在文件尾部。双击时脚本自动寻找
 Python 3.8+（`py -3` → PATH → 常见安装目录 → WorkBuddy 内置运行时），把一段纯 ASCII
 loader 释放到 `%LOCALAPPDATA%\TokenTrace\launcher.py`，由它在内存里注册 `gen_trace`
@@ -70,8 +70,13 @@ tar 成员与 gzip 容器头的 `mtime` 都固定为 0（`GzipFile(..., mtime=0)
 
 ## 版本与更新
 
-当前版本 **v2.1.17**（版本号写在 `scripts/VERSION`，去掉 `-exp` 后 GitHub Release 会进入 `/releases/latest`）：
+当前版本 **v2.1.18**（版本号写在 `scripts/VERSION`，去掉 `-exp` 后 GitHub Release 会进入 `/releases/latest`）：
 
+- **v2.1.18（2026-12-17）检索与索引全面优化**：
+  - **检索**：4 KB Bloom 预筛、行级分块早停、Codex/AGY 早停块检索、`/find` 行缓存透传；检索总数 100 条、单会话配额与分页；冷启搜索 `trace` 4.2s→0.57s、`性能` 4.4s→0.93s、`token` 0.68s→0.39s；`/find` 首访约 5.6–5.8 s。
+  - **静态资源与骨架**：CSS 拆分同源强缓存 `/static/*.css`，流式响应先出 60 fps 动效骨架再补正文；首页约 68 KB。
+  - **索引与内存**：light 阶段外部源摘要复用到 deep；新增可选 `--cache-db` SQLite 持久化缓存与 `/perf` 设置页（默认关闭零写盘）；默认不再构建本地 Bloom / 常驻后台池，deep 18.6→13.5 s，稳态内存约 148 MB。
+  - **修复与自检**：修复 9 处前端交互、API 契约与并发锁问题；隔离 `--cache-db` 自检的外部源目录与父进程枚举；自检 469 项全过；单文件 `TokenTrace.bat` 内嵌模块补齐 `core/bloom.py`、`core/index_cache.py`（17 个模块）。
 - **v2.1.17（2026-12-14）索引列式化与检索提速**：`rows_b` / `rows_c` 由逐行 dict 改为列式 `BlockRows` / `CallRows`（`array` + intern 字符串 + 48 B 行视图，保持 dict 下标与 `.get()` 兼容），大幅压缩排行与工具明细的常驻开销；`/find`、`/search`、`/api/analytics/calls` 与工具统计改走索引行与并行行扫描；Antigravity 的 protobuf 解析改为按字段挑选、紧凑 transcript 优先且时间戳走 15 分钟分桶缓存；JSON 契约不变；自检 422 项 / 失败 1（既有首页 HTML 超 96 KB 硬闸）
 - **v2.1.6（2026-12-13）隐私模式、全链路性能重构与 Windows 多核并行**：
   - **隐私模式与桌面入口**：新增会话 / 工作区隐私模式与本机密码校验（关闭隐私验证密码，API 与跨会话统计全链路隔离）；单平台月历热力图增加当日分模型输入 token 统计；桌面启动器按源码指纹自动复用或重启进程。
