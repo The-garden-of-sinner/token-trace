@@ -21,13 +21,13 @@ from collections import Counter
 import pricing      # 刊例价估算：会话级成本按各模型输入占比分摊 hit/pout
 
 try:
-    from core.bloom import BloomBuilder
+    from core.bloom import BloomBuilder, bloom_from_raw_bytes
     from core import index_cache as _IC
     from core.text import _ms, est_tokens, day_key, _CJK_RE
 except ImportError:
     import sys
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from core.bloom import BloomBuilder
+    from core.bloom import BloomBuilder, bloom_from_raw_bytes
     from core import index_cache as _IC
     from core.text import _ms, est_tokens, day_key, _CJK_RE
 
@@ -1748,7 +1748,10 @@ def scan_file(f):
     一遍全量 json.loads —— 本机 11.0 s + 21.8 s，合并后只跑一遍。
     """
     keep_g = bool(os.environ.get("_TT_CACHE_GRAMS"))
-    bb = BloomBuilder(keep_grams=keep_g)
+    # 默认冷启动不在 deep 主路径里为 540 MB 本地 JSONL 构 Bloom（避免拖慢 deep 与 /stats）：
+    # 本地 Bloom 改由 deep 就绪后的后台预热线程从页缓存原始字节零 json.loads 补齐；
+    # 仅显式启用磁盘倒排同步（_TT_CACHE_GRAMS=1）时随扫描一并生成。
+    bb = BloomBuilder(keep_grams=True) if keep_g else None
     ctx, calls, meta, turns = build(f, full=True, lean=True, scan=True, bloom=bb)
     s = meta["_scan"]
     s["path"] = f
@@ -1756,10 +1759,10 @@ def scan_file(f):
     uses = _block_uses(calls, len(ctx))
     # ws / 标题由调用方从 db 补齐，这里先留空（见 scan_all）
     s["digest"] = session_summary(ctx, calls, meta, turns, s["id"], "", uses=uses)
-    s["bloom"] = bb.finish()
-    s["bloom_scope"] = "blocks"
-    if keep_g:
-        s["_grams"] = bb.grams()
+    if bb is not None:
+        s["bloom"] = bb.finish()
+        s["bloom_scope"] = "blocks"
+        s["_grams"] = bb.grams_u32()
     if not os.environ.get("TRACE_NO_ROWS"):
         # /rank 的块行 / 调用行。关掉可省约 40 MB 常驻，代价是那三个页面
         # 退回全库现解析（本机 20 s 级）。只在扫描 worker 里算，不必回主进程重算。
@@ -1892,9 +1895,41 @@ def _ext_digest_worker(s):
                 session_summary(ctx, calls, meta, turns, sid, s.get("ws") or "", uses=uses),
                 rows,
                 bb.finish(),
-                bb.grams() if keep_g else None)
+                bb.grams_u32() if keep_g else None)
     except Exception:
         return sid, None, None, None, None
+
+
+def warm_local_bloom(path, keep_grams=False):
+    """从本地 .jsonl 原始字节构建 4 KB Bloom（scope='all'，不走 json.loads，含 \\uXXXX 兜底）。"""
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return (None, None) if keep_grams else None
+    return bloom_from_raw_bytes(data, keep_grams=keep_grams)
+
+
+def _raw_bloom_worker(job):
+    """子进程 worker：批量从本地 .jsonl 原始字节生成 Bloom 与可选 uint32 grams。"""
+    items, keep_grams = job
+    out = []
+    for sid, path, fsig in items:
+        try:
+            with open(path, "rb") as fh:
+                st = os.fstat(fh.fileno())
+                if fsig is not None and (st.st_mtime_ns, st.st_size) != fsig:
+                    fsig = (st.st_mtime_ns, st.st_size)
+                data = fh.read()
+        except OSError:
+            continue
+        if keep_grams:
+            bf, gbytes = bloom_from_raw_bytes(data, keep_grams=True)
+            out.append((sid, path, fsig, bf, gbytes))
+        else:
+            bf = bloom_from_raw_bytes(data, keep_grams=False)
+            out.append((sid, path, fsig, bf, None))
+    return out
 
 
 def _scan_chunk(paths):
@@ -1937,7 +1972,7 @@ def _attach_ext_digests(external):
             if blm:
                 s["bloom"] = blm
                 s["bloom_scope"] = "all"
-            if grams:
+            if grams is not None:
                 s["_grams"] = grams
 
 
@@ -2237,7 +2272,7 @@ def _scan_sources(changed, force, light=False):
                                         if blm:
                                             s["bloom"] = blm
                                             s["bloom_scope"] = "all"
-                                        if grams:
+                                        if grams is not None:
                                             s["_grams"] = grams
                     if need_ext:
                         remember_ext(external)
@@ -2382,35 +2417,89 @@ def _line_scan_fast(path, needles, fold, chunk=4 << 20):
         return None
 
 
+def _scan_mm_hit_lines(mm, size, starts, needles, fold):
+    """在已打开的 mmap 与已知 starts 上扫命中行下标，免去第二次文件打开与换行扫描。"""
+    import bisect as _bisect
+    hits = []
+    chunk = 4 * 1024 * 1024
+    keep = max(len(n) for n in needles) - 1
+    if not fold:
+        for n in needles:
+            nlen = len(n)
+            i = mm.find(n)
+            while i >= 0:
+                hits.append(i)
+                nl = mm.find(b"\n", i + nlen)
+                if nl < 0:
+                    break
+                i = mm.find(n, nl + 1)
+    else:
+        tail = b""
+        for st in range(0, size, chunk):
+            buf = tail + mm[st:st + chunk].lower()
+            base = st - len(tail)
+            for n in needles:
+                nlen = len(n)
+                i = buf.find(n)
+                while i >= 0:
+                    hits.append(base + i)
+                    nl = buf.find(b"\n", i + nlen)
+                    if nl < 0:
+                        break
+                    i = buf.find(n, nl + 1)
+            tail = buf[-keep:] if keep > 0 else b""
+    if not hits:
+        return []
+    lns = sorted({_bisect.bisect_right(starts, h) - 1 for h in hits if 0 <= h < size})
+    return [x for x in lns if x >= 0]
+
+
 def _find_worker(job):
     """轻量子进程 worker：并行执行 /find 块检索（只 import gen_trace，不拖入 trace_server）。"""
     import mmap as _mmap
+    from array import array
     items, term, needles, fold, max_hits, max_parts, part_chars, qenc, no_linescan, no_extscan = job
     out = []
-    for sid, ws, path, file_hint in items:
+    for item in items:
+        if len(item) >= 5:
+            sid, ws, path, file_hint, pre_pack = item[:5]
+        else:
+            sid, ws, path, file_hint = item[:4]
+            pre_pack = None
         if not path:
             continue
         rows = None
         if "://" not in path:
             if not no_linescan and needles is not None and os.path.exists(path):
-                got = _line_scan_fast(path, needles, fold)
-                if got is not None:
-                    starts, lns = got
-                    if not lns:
-                        rows = []
-                    else:
-                        pre = line_prefix(path, upto=lns[-1] + 1)
-                        if pre is not None and len(pre[1]) > lns[-1] and pre[0][lns[-1]] == starts[lns[-1]]:
-                            cum = pre[1]
-                            lines = []
-                            try:
-                                with open(path, "rb") as fh:
-                                    size = os.fstat(fh.fileno()).st_size
-                                    mm = _mmap.mmap(fh.fileno(), 0, access=_mmap.ACCESS_READ)
-                                    try:
+                starts = cum = lns = lines = None
+                # 快路径：主进程已透传匹配的 LINE_CACHE (starts, cum) -> 单次 mmap 扫命中+过滤 0 块行+解码，
+                # 彻底免去 line_prefix 重扫与重复 open/mmap。
+                if pre_pack is not None:
+                    try:
+                        with open(path, "rb") as fh:
+                            st = os.fstat(fh.fileno())
+                            if st.st_size == 0:
+                                rows = []
+                            elif st.st_mtime_ns == pre_pack[0] and st.st_size == pre_pack[1]:
+                                starts = array("q")
+                                starts.frombytes(pre_pack[2])
+                                cum = array("i")
+                                cum.frombytes(pre_pack[3])
+                                mm = _mmap.mmap(fh.fileno(), 0, access=_mmap.ACCESS_READ)
+                                try:
+                                    lns = _scan_mm_hit_lines(mm, st.st_size, starts, needles, fold)
+                                    if not lns:
+                                        rows = []
+                                    else:
+                                        lines = []
+                                        n_cum = len(cum)
+                                        n_st = len(starts)
                                         for li in lns:
+                                            # 跳过不产出任何 ctx 块的行（如 reasoning/progress/metadata），免去大量 json.loads
+                                            if li + 1 < n_cum and cum[li + 1] == cum[li]:
+                                                continue
                                             a = starts[li]
-                                            b = starts[li + 1] - 1 if li + 1 < len(starts) else size
+                                            b = starts[li + 1] - 1 if li + 1 < n_st else st.st_size
                                             raw = mm[a:b].strip()
                                             if not raw:
                                                 continue
@@ -2420,43 +2509,79 @@ def _find_worker(job):
                                                 continue
                                             if isinstance(d, dict):
                                                 lines.append((li + 1, d))
-                                    finally:
-                                        mm.close()
-                            except (OSError, ValueError):
-                                lines = None
-                            if lines is not None:
-                                if not lines:
-                                    rows = []
-                                else:
-                                    ctx = build(path, full=True, tokens=False, rows=lines)[0]
-                                    rows = []
-                                    seen = {}
-                                    ok = True
-                                    for blk in ctx:
-                                        ln = blk.get("ln") or 0
-                                        li = ln - 1
-                                        if li < 0 or li >= len(cum):
-                                            ok = False
-                                            break
-                                        k = seen.get(ln, 0)
-                                        seen[ln] = k + 1
-                                        idx = cum[li] + k
-                                        pos, capped = _hit_positions_fast(blk["t"], term, max_hits)
-                                        if not pos:
-                                            continue
-                                        parts = sorted(set(p // part_chars for p in pos))
-                                        lo, hi = max(0, pos[0] - 60), min(len(blk["t"]), pos[0] + len(term) + 90)
-                                        rows.append({
-                                            "kind": "block", "sid": sid, "ws": ws, "idx": idx,
-                                            "label": blk["l"], "btype": blk["k"], "chars": blk["n"],
-                                            "count": len(pos), "capped": capped,
-                                            "positions": pos[:5], "parts": parts[:max_parts],
-                                            "parts_total": len(parts), "pos": pos[0],
-                                            "snippet": blk["t"][lo:hi],
-                                            "href": "/s/%s/b/%d?part=%d&%s" % (sid, idx, parts[0], qenc),
-                                        })
-                                    if not ok:
-                                        rows = None
+                                finally:
+                                    mm.close()
+                    except (OSError, ValueError):
+                        lines = None
+                if rows is None and lines is None:
+                    got = _line_scan_fast(path, needles, fold)
+                    if got is not None:
+                        starts, lns = got
+                        if not lns:
+                            rows = []
+                        else:
+                            pre = line_prefix(path, upto=lns[-1] + 2)
+                            if pre is not None and len(pre[1]) > lns[-1] and pre[0][lns[-1]] == starts[lns[-1]]:
+                                cum = pre[1]
+                                lines = []
+                                n_cum = len(cum)
+                                n_st = len(starts)
+                                try:
+                                    with open(path, "rb") as fh:
+                                        size = os.fstat(fh.fileno()).st_size
+                                        mm = _mmap.mmap(fh.fileno(), 0, access=_mmap.ACCESS_READ)
+                                        try:
+                                            for li in lns:
+                                                if li + 1 < n_cum and cum[li + 1] == cum[li]:
+                                                    continue
+                                                a = starts[li]
+                                                b = starts[li + 1] - 1 if li + 1 < n_st else size
+                                                raw = mm[a:b].strip()
+                                                if not raw:
+                                                    continue
+                                                try:
+                                                    d = json.loads(raw)
+                                                except (ValueError, UnicodeError):
+                                                    continue
+                                                if isinstance(d, dict):
+                                                    lines.append((li + 1, d))
+                                        finally:
+                                            mm.close()
+                                except (OSError, ValueError):
+                                    lines = None
+                if rows is None and lines is not None:
+                    if not lines:
+                        rows = []
+                    else:
+                        ctx = build(path, full=True, tokens=False, rows=lines)[0]
+                        rows = []
+                        seen = {}
+                        ok = True
+                        for blk in ctx:
+                            ln = blk.get("ln") or 0
+                            li = ln - 1
+                            if li < 0 or li >= len(cum):
+                                ok = False
+                                break
+                            k = seen.get(ln, 0)
+                            seen[ln] = k + 1
+                            idx = cum[li] + k
+                            pos, capped = _hit_positions_fast(blk["t"], term, max_hits)
+                            if not pos:
+                                continue
+                            parts = sorted(set(p // part_chars for p in pos))
+                            lo, hi = max(0, pos[0] - 60), min(len(blk["t"]), pos[0] + len(term) + 90)
+                            rows.append({
+                                "kind": "block", "sid": sid, "ws": ws, "idx": idx,
+                                "label": blk["l"], "btype": blk["k"], "chars": blk["n"],
+                                "count": len(pos), "capped": capped,
+                                "positions": pos[:5], "parts": parts[:max_parts],
+                                "parts_total": len(parts), "pos": pos[0],
+                                "snippet": blk["t"][lo:hi],
+                                "href": "/s/%s/b/%d?part=%d&%s" % (sid, idx, parts[0], qenc),
+                            })
+                        if not ok:
+                            rows = None
         else:
             if (not no_extscan and needles is not None and file_hint
                     and path.startswith("codex://")
@@ -2619,7 +2744,7 @@ def scan_all(force=False, light=False):
                 continue
             fsig = (st.st_mtime_ns, st.st_size)
             sid = os.path.basename(f)[:-6]
-            if ng_fps.get(sid) != (repr(fsig), "blocks"):
+            if ng_fps.get(sid) not in ((repr(fsig), "blocks"), (repr(fsig), "all")):
                 changed.append((f, fsig))
     ext, local = _scan_sources(changed, force, light=light)
     if light:

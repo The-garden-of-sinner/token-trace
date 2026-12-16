@@ -23,9 +23,9 @@ import sqlite3
 import threading
 import zlib
 
-from core.bloom import query_grams
+from core.bloom import query_grams_u32
 
-SCHEMA_VER = "1"
+SCHEMA_VER = "2"
 UPDATE_MODES = ("auto", "lazy", "readonly")
 _LOCK = threading.RLock()
 _STATE = {
@@ -156,7 +156,7 @@ def _init_schema(con):
     row = con.execute("SELECT v FROM meta WHERE k='schema_ver'").fetchone()
     if row is not None and row[0] != SCHEMA_VER:
         for tbl in ("local_sessions", "ext_bundle", "line_prefixes",
-                    "gram_postings", "sid_map"):
+                    "gram_postings", "sid_grams", "sid_map"):
             con.execute("DROP TABLE IF EXISTS " + tbl)
     con.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema_ver', ?)", (SCHEMA_VER,))
     con.execute(
@@ -176,9 +176,11 @@ def _init_schema(con):
         "sid_id INTEGER PRIMARY KEY AUTOINCREMENT, "
         "sid TEXT UNIQUE NOT NULL, fp TEXT NOT NULL, scope TEXT NOT NULL)")
     con.execute(
+        "CREATE TABLE IF NOT EXISTS sid_grams ("
+        "sid_id INTEGER PRIMARY KEY, grams BLOB NOT NULL)")
+    con.execute(
         "CREATE TABLE IF NOT EXISTS gram_postings ("
-        "gram BLOB NOT NULL, sid_id INTEGER NOT NULL, "
-        "PRIMARY KEY (gram, sid_id)) WITHOUT ROWID")
+        "gram INTEGER PRIMARY KEY, sids BLOB NOT NULL)")
     con.commit()
 
 
@@ -492,8 +494,61 @@ def _fp_str(fp):
     return repr(fp)
 
 
+def _unpack_u32(blob):
+    arr = array("I")
+    if blob:
+        arr.frombytes(blob)
+    return arr
+
+
+def _apply_posting_deltas(cur, to_add, to_remove):
+    """按 gram 批量更新 posting-BLOB（array('I')），单批写入比逐行 WITHOUT ROWID 快 40x。"""
+    touched = set(to_add) | set(to_remove)
+    if not touched:
+        return
+    # 若表为空且无删除，跳过 SELECT 直接批量写入（首次全库同步快路径）
+    existing = {}
+    has_rows = cur.execute("SELECT 1 FROM gram_postings LIMIT 1").fetchone() is not None
+    if has_rows:
+        t_list = list(touched)
+        for i in range(0, 500 * ((len(t_list) + 499) // 500), 500):
+            chunk = t_list[i:i + 500]
+            if not chunk:
+                break
+            qmarks = ",".join("?" * len(chunk))
+            for g, blob in cur.execute(
+                    "SELECT gram, sids FROM gram_postings WHERE gram IN (" + qmarks + ")",
+                    chunk):
+                existing[g] = blob
+    upserts = []
+    deletes = []
+    for g in touched:
+        old_blob = existing.get(g)
+        adds = to_add.get(g)
+        rems = to_remove.get(g)
+        if old_blob is None and not rems and adds:
+            arr = array("I", sorted(set(adds)))
+            upserts.append((g, arr.tobytes()))
+            continue
+        cur_set = set(_unpack_u32(old_blob)) if old_blob else set()
+        if rems:
+            cur_set.difference_update(rems)
+        if adds:
+            cur_set.update(adds)
+        if cur_set:
+            arr = array("I", sorted(cur_set))
+            upserts.append((g, arr.tobytes()))
+        elif old_blob is not None:
+            deletes.append((g,))
+    if upserts:
+        cur.executemany(
+            "INSERT OR REPLACE INTO gram_postings (gram, sids) VALUES (?, ?)", upserts)
+    if deletes:
+        cur.executemany("DELETE FROM gram_postings WHERE gram=?", deletes)
+
+
 def update_ngrams(entries, explicit=False):
-    """批量写入 [(sid, fp, scope, grams)] 到倒排表（增量覆盖变化会话，不存原文）。"""
+    """批量写入 [(sid, fp, scope, grams_u32_bytes)] 到倒排 posting-BLOB 表（增量覆盖，不存原文）。"""
     if not _STATE["save_ngrams"] or not can_write(explicit=explicit) or not entries:
         return
     with _LOCK:
@@ -502,25 +557,57 @@ def update_ngrams(entries, explicit=False):
             return
         try:
             cur = con.cursor()
+            to_add = {}
+            to_remove = {}
             for sid, fp, scope, grams in entries:
                 fps = _fp_str(fp)
                 row = cur.execute(
                     "SELECT sid_id, fp, scope FROM sid_map WHERE sid=?", (sid,)).fetchone()
                 if row is not None and row[1] == fps and row[2] == scope:
                     continue
+                if isinstance(grams, (bytes, bytearray, memoryview)):
+                    gbytes = bytes(grams)
+                    new_arr = _unpack_u32(gbytes)
+                else:
+                    new_arr = array("I", sorted(set(grams or ())))
+                    gbytes = new_arr.tobytes()
+                zbytes = zlib.compress(gbytes, level=1) if gbytes else b""
                 if row is not None:
                     sid_id = row[0]
-                    cur.execute("DELETE FROM gram_postings WHERE sid_id=?", (sid_id,))
+                    old_row = cur.execute(
+                        "SELECT grams FROM sid_grams WHERE sid_id=?", (sid_id,)).fetchone()
+                    old_set = (set(_unpack_u32(zlib.decompress(old_row[0])))
+                               if (old_row is not None and old_row[0]) else set())
+                    new_set = set(new_arr)
+                    for g in old_set - new_set:
+                        s = to_remove.get(g)
+                        if s is None:
+                            to_remove[g] = {sid_id}
+                        else:
+                            s.add(sid_id)
+                    for g in new_set - old_set:
+                        s = to_add.get(g)
+                        if s is None:
+                            to_add[g] = [sid_id]
+                        else:
+                            s.append(sid_id)
                     cur.execute("UPDATE sid_map SET fp=?, scope=? WHERE sid_id=?",
                                 (fps, scope, sid_id))
+                    cur.execute("INSERT OR REPLACE INTO sid_grams (sid_id, grams) VALUES (?, ?)",
+                                (sid_id, zbytes))
                 else:
                     cur.execute("INSERT INTO sid_map (sid, fp, scope) VALUES (?, ?, ?)",
                                 (sid, fps, scope))
                     sid_id = cur.lastrowid
-                if grams:
-                    cur.executemany(
-                        "INSERT OR IGNORE INTO gram_postings (gram, sid_id) VALUES (?, ?)",
-                        ((g, sid_id) for g in grams))
+                    cur.execute("INSERT OR REPLACE INTO sid_grams (sid_id, grams) VALUES (?, ?)",
+                                (sid_id, zbytes))
+                    for g in new_arr:
+                        s = to_add.get(g)
+                        if s is None:
+                            to_add[g] = [sid_id]
+                        else:
+                            s.append(sid_id)
+            _apply_posting_deltas(cur, to_add, to_remove)
             con.commit()
         except sqlite3.Error:
             try:
@@ -539,11 +626,28 @@ def drop_sids(sids):
             return
         try:
             cur = con.cursor()
+            to_remove = {}
+            drop_ids = []
             for sid in sids:
                 row = cur.execute("SELECT sid_id FROM sid_map WHERE sid=?", (sid,)).fetchone()
-                if row is not None:
-                    cur.execute("DELETE FROM gram_postings WHERE sid_id=?", (row[0],))
-                    cur.execute("DELETE FROM sid_map WHERE sid_id=?", (row[0],))
+                if row is None:
+                    continue
+                sid_id = row[0]
+                drop_ids.append(sid_id)
+                grow = cur.execute(
+                    "SELECT grams FROM sid_grams WHERE sid_id=?", (sid_id,)).fetchone()
+                if grow is not None and grow[0]:
+                    for g in _unpack_u32(zlib.decompress(grow[0])):
+                        s = to_remove.get(g)
+                        if s is None:
+                            to_remove[g] = {sid_id}
+                        else:
+                            s.add(sid_id)
+            if to_remove:
+                _apply_posting_deltas(cur, {}, to_remove)
+            if drop_ids:
+                cur.executemany("DELETE FROM sid_grams WHERE sid_id=?", [(i,) for i in drop_ids])
+                cur.executemany("DELETE FROM sid_map WHERE sid_id=?", [(i,) for i in drop_ids])
             con.commit()
         except sqlite3.Error:
             try:
@@ -553,7 +657,7 @@ def drop_sids(sids):
 
 
 def candidate_sids(term, fp_map, require_all_scope=False):
-    """用倒排表筛选可能命中 term 的会话集合。
+    """用倒排 posting-BLOB 表筛选可能命中 term 的会话集合。
 
     返回 (matched_sids, synced_sids) 或 None（无法筛选时）。
     调用方语义：只跳过 `sid in synced_sids and sid not in matched_sids` 的会话；
@@ -561,7 +665,7 @@ def candidate_sids(term, fp_map, require_all_scope=False):
     """
     if not _STATE["enabled"] or not _STATE["save_ngrams"]:
         return None
-    grams = query_grams(term)
+    grams = query_grams_u32(term)
     if not grams:
         return None
     with _LOCK:
@@ -583,8 +687,11 @@ def candidate_sids(term, fp_map, require_all_scope=False):
                 return None
             cur_ids = None
             for g in grams:
-                ids = {r[0] for r in con.execute(
-                    "SELECT sid_id FROM gram_postings WHERE gram=?", (g,))}
+                row = con.execute(
+                    "SELECT sids FROM gram_postings WHERE gram=?", (g,)).fetchone()
+                if row is None or not row[0]:
+                    return set(), set(synced.values())
+                ids = set(_unpack_u32(row[0]))
                 cur_ids = ids if cur_ids is None else (cur_ids & ids)
                 if not cur_ids:
                     return set(), set(synced.values())

@@ -2686,19 +2686,29 @@ def main():
         # 9) 4 KB 会话级 Bloom 过滤器（零写盘 / 零假阴性 / 不泄露到 API）+ 外部源早停
         from core import bloom as _blm
         _ss_deep = T.STORE.sessions()
+        # 外部源在 deep 阶段即带 Bloom；本地会话不在 deep 主路径构 Bloom，改由后台 warm_local_blooms 零 json.loads 补齐
+        _ext_deep = [x for x in _ss_deep if T.is_ext_summary(x)]
+        check(all(isinstance(x.get("bloom"), bytes) and len(x["bloom"]) == _blm.BLOOM_BYTES
+                  for x in _ext_deep),
+              "深索引为全部外部源会话构建 4 KB Bloom 过滤器（%d 个外部源）" % len(_ext_deep))
+        T.warm_local_blooms(_ss_deep, keep_grams=False)
         check(all(isinstance(x.get("bloom"), bytes) and len(x["bloom"]) == _blm.BLOOM_BYTES
                   for x in _ss_deep),
-              "深索引为全部会话构建 4 KB 3-gram/2-gram Bloom 过滤器（%d 个会话）" % len(_ss_deep))
+              "后台 warm_local_blooms 为全部本地会话补齐 4 KB Bloom（共 %d 个会话）" % len(_ss_deep))
         _api_ss = json.loads(get("/api/sessions")[1])["data"]
         check(all("bloom" not in x and "bloom_scope" not in x and "file" not in x for x in _api_ss),
               "/api/sessions 剥离 bloom / bloom_scope / file 内部字段")
         _bb = _blm.BloomBuilder()
         _bb.add("TokenTrace_Search 性能分析工具 2026")
         _bf = _bb.finish()
+        _bf_raw = _blm.bloom_from_raw_bytes(
+            b'{"text":"TokenTrace_Search \\u6027\\u80fd\\u5206\\u6790 2026"}')
+        _rare_miss = "qzjx" + "".join(secrets.choice("qxzjkwvy") for _ in range(12))
         check(_blm.may_contain(_bf, _blm.query_checks("trace_search"))
               and _blm.may_contain(_bf, _blm.query_checks("性能"))
-              and not _blm.may_contain(_bf, _blm.query_checks("unlikely_xyz987")),
-              "Bloom 过滤器支持 ASCII 3-gram / 中文 2-gram 零假阴性判定并剪枝无关词")
+              and _blm.may_contain(_bf_raw, _blm.query_checks("性能"))
+              and not _blm.may_contain(_bf, _blm.query_checks(_rare_miss)),
+              "Bloom 过滤器支持 ASCII 3-gram / 中文 2-gram 及 \\uXXXX 转义零假阴性判定并剪枝无关词")
         # 10) 可选持久化 SQLite 索引缓存 + n-gram 倒排表（默认关闭；启用后跨重启复用且支持精确检索与隐私清理）
         from core import index_cache as _IC
         check(not _IC.enabled() and json.loads(get("/api/health")[1])["data"]["index_cache"]["enabled"] is False,
@@ -2725,7 +2735,8 @@ def main():
                   % (len(_idx2), _st1["ngram_sessions"]))
             _fp_map = T._index_fingerprint(_idx2)
             _cand_hit = _IC.candidate_sids(probe_term, _fp_map, require_all_scope=False)
-            _cand_miss = _IC.candidate_sids("neverexists998877", _fp_map, require_all_scope=False)
+            _miss_term = "qzjx" + "".join(secrets.choice("qxzjkwvy") for _ in range(12))
+            _cand_miss = _IC.candidate_sids(_miss_term, _fp_map, require_all_scope=False)
             check(_cand_hit is not None and len(_cand_hit[0]) > 0
                   and _cand_miss is not None and len(_cand_miss[0]) == 0 and len(_cand_miss[1]) > 0,
                   "SQLite n-gram 倒排表精确命中关键词并 0 误杀剪枝无关词")

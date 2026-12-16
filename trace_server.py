@@ -2122,7 +2122,10 @@ def _block_rows_line(s, term, needles, fold, rx):
             size = os.fstat(fh.fileno()).st_size
             mm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
             try:
+                n_cum = len(cum)
                 for li in lns:
+                    if li + 1 < n_cum and cum[li + 1] == cum[li]:
+                        continue
                     a = starts[li]
                     b = starts[li + 1] - 1 if li + 1 < len(starts) else size
                     raw = mm[a:b].strip()
@@ -2786,17 +2789,25 @@ def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto=""):
                                 sz = 0
                         return sz or (s.get("calls") or 0) * 4096
 
+                    def _job_item(s):
+                        p = s.get("path") or ""
+                        pre_pack = None
+                        if p and "://" not in p:
+                            ent = LINE_CACHE.get(p)
+                            if ent is not None:
+                                pre_pack = (ent[0], ent[1], ent[2].tobytes(), ent[3].tobytes())
+                        return (s["id"], s["ws"], p, s.get("file"), pre_pack)
+
                     ordered = sorted(uncached_targets, key=lambda s: -_est_sz(s))
                     big = [s for s in ordered if _est_sz(s) >= 512 * 1024]
                     small = [s for s in ordered if _est_sz(s) < 512 * 1024]
                     jobs = []
                     for s in big:
-                        jobs.append(([(s["id"], s["ws"], s.get("path") or "", s.get("file"))],
+                        jobs.append(([_job_item(s)],
                                      term, needles, fold, FIND_MAX_HITS, FIND_MAX_PARTS,
                                      PART_CHARS, qenc, no_linescan, no_extscan))
                     for i in range(0, len(small), 4):
-                        chunk = [(s["id"], s["ws"], s.get("path") or "", s.get("file"))
-                                 for s in small[i:i + 4]]
+                        chunk = [_job_item(s) for s in small[i:i + 4]]
                         jobs.append((chunk, term, needles, fold, FIND_MAX_HITS, FIND_MAX_PARTS,
                                      PART_CHARS, qenc, no_linescan, no_extscan))
                     with ProcessPoolExecutor(
@@ -8132,6 +8143,171 @@ _PERF_MODE_LABEL = {
 }
 
 
+def warm_local_blooms(sessions, keep_grams=False):
+    """在 deep 之后为本地 .jsonl 会话后台构建 4 KB Bloom（零 json.loads，不拖慢 deep 与 /stats）。
+
+    返回 [(sid, fsig, 'all', grams_u32_bytes)]（仅 keep_grams=True 时非空）。
+    """
+    todo = []
+    by_path = {}
+    for s in sessions:
+        p = s.get("path") or ""
+        if not p or "://" in p or STORE.privacy.enabled(s):
+            continue
+        if not keep_grams and s.get("bloom"):
+            continue
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        fsig = (st.st_mtime_ns, st.st_size)
+        todo.append((s["id"], p, fsig))
+        by_path[p] = s
+    if not todo:
+        return []
+    total_bytes = sum(t[2][1] for t in todo)
+    results = []
+    ran_pool = False
+    if (len(todo) >= 4 and total_bytes >= 4 * 1024 * 1024
+            and G._can_spawn_pool() and not os.environ.get("TRACE_NO_WARM_PARALLEL")):
+        try:
+            import multiprocessing
+            from concurrent.futures import ProcessPoolExecutor
+            workers = min(6, len(todo), G._cpu_workers())
+            if workers >= 2 and not multiprocessing.current_process().daemon:
+                ordered = sorted(todo, key=lambda x: -x[2][1])
+                chunks = [[] for _ in range(workers)]
+                for idx, item in enumerate(ordered):
+                    chunks[idx % workers].append(item)
+                with ProcessPoolExecutor(
+                        workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+                    futs = [pool.submit(G._raw_bloom_worker, (ch, keep_grams))
+                            for ch in chunks if ch]
+                    for fut in futs:
+                        results.extend(fut.result())
+                ran_pool = True
+        except (ImportError, OSError, RuntimeError):
+            ran_pool = False
+    if not ran_pool:
+        results = G._raw_bloom_worker((todo, keep_grams))
+    ng_entries = []
+    for sid, p, fsig, bf, gbytes in results:
+        s = by_path.get(p)
+        if s is not None and bf:
+            s["bloom"] = bf
+            s["bloom_scope"] = "all"
+        hit = G._SCAN_FILES.get(p)
+        if hit is not None and bf:
+            hit[1]["bloom"] = bf
+            hit[1]["bloom_scope"] = "all"
+        if keep_grams and gbytes is not None:
+            ng_entries.append((sid, fsig, "all", gbytes))
+    return ng_entries
+
+
+def _sync_disk_cache_now():
+    """快速全库同步到 SQLite 缓存：复用内存 _SCAN_FILES / LINE_CACHE，本地倒排走原始字节零 json.loads。"""
+    sessions = STORE.sessions()
+    opts = _IC.options()
+    priv_sids = [s["id"] for s in sessions if STORE.privacy.enabled(s)]
+    if opts.get("save_index"):
+        loc_sigs = _IC.cached_local_sigs()
+        alive = {s.get("path") for s in sessions if s.get("path") and "://" not in s.get("path")}
+        missing_loc = [
+            (p, hit[0], hit[1])
+            for p, hit in list(G._SCAN_FILES.items())
+            if p in alive and loc_sigs.get(p) != hit[0]
+        ]
+        if missing_loc:
+            _IC.save_local_many(missing_loc, alive_paths=alive, explicit=True)
+        else:
+            _IC.save_local_many([], alive_paths=alive, explicit=True)
+        ext_sig = G._EXT_DEEP_CACHE.get("sig")
+        ext_out = G._EXT_DEEP_CACHE.get("out")
+        ext_nr = bool(G._EXT_DEEP_CACHE.get("no_rows"))
+        if ext_sig is not None and ext_out is not None:
+            if _IC.load_ext_bundle(ext_sig, ext_nr) is None:
+                _IC.save_ext_bundle(ext_sig, ext_nr, ext_out, explicit=True)
+    if opts.get("save_lines"):
+        for s in sessions:
+            p = s.get("path") or ""
+            if not p or "://" in p or STORE.privacy.enabled(s):
+                continue
+            _line_prefix_cached(p, explicit=True)
+    if opts.get("save_ngrams"):
+        ng_fps = _IC.synced_ngram_fps()
+        # 1) 本地会话：仅对尚未同步或指纹变动的走原始字节零 json.loads 构倒排（540 MB ~5 s）
+        need_loc = []
+        for s in sessions:
+            p = s.get("path") or ""
+            if not p or "://" in p or STORE.privacy.enabled(s):
+                continue
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            fsig = (st.st_mtime_ns, st.st_size)
+            if ng_fps.get(s["id"]) not in ((repr(fsig), "all"), (repr(fsig), "blocks")):
+                need_loc.append(s)
+        ng_entries = warm_local_blooms(need_loc, keep_grams=True) if need_loc else []
+        # 2) 外部源会话：仅对尚未同步的补算 uint32 grams
+        need_ext = []
+        for s in sessions:
+            if not is_ext_summary(s) or STORE.privacy.enabled(s):
+                continue
+            efp = ("ext", s.get("mtime") or 0, s.get("turns") or 0,
+                   s.get("calls") or 0, s.get("pin") or 0, s.get("pout") or 0)
+            if ng_fps.get(s["id"]) != (repr(efp), "all"):
+                need_ext.append((s, efp))
+        if need_ext:
+            prev_env = os.environ.get("_TT_CACHE_GRAMS")
+            os.environ["_TT_CACHE_GRAMS"] = "1"
+            try:
+                ext_results = []
+                ran_ext_pool = False
+                if (len(need_ext) >= 4 and G._can_spawn_pool()
+                        and not os.environ.get("TRACE_NO_WARM_PARALLEL")):
+                    try:
+                        import multiprocessing
+                        from concurrent.futures import ProcessPoolExecutor
+                        ew = min(6, len(need_ext), G._cpu_workers())
+                        if ew >= 2 and not multiprocessing.current_process().daemon:
+                            efp_by_sid = {s["id"]: (s, efp) for s, efp in need_ext}
+                            ordered_ext = sorted(
+                                (s for s, _ in need_ext),
+                                key=lambda x: -(x.get("source_bytes") or 0))
+                            with ProcessPoolExecutor(
+                                    ew, mp_context=multiprocessing.get_context("spawn")) as pool:
+                                futs = [pool.submit(G._ext_digest_worker, s) for s in ordered_ext]
+                                for fut in futs:
+                                    sid, _d, _rows, blm, gbytes = fut.result()
+                                    pair = efp_by_sid.get(sid)
+                                    if pair is not None:
+                                        ext_results.append((pair[0], pair[1], blm, gbytes))
+                            ran_ext_pool = True
+                    except (ImportError, OSError, RuntimeError):
+                        ran_ext_pool = False
+                if not ran_ext_pool:
+                    for s, efp in need_ext:
+                        _sid, _d, _rows, blm, gbytes = G._ext_digest_worker(s)
+                        ext_results.append((s, efp, blm, gbytes))
+                for s, efp, blm, gbytes in ext_results:
+                    if blm:
+                        s["bloom"] = blm
+                        s["bloom_scope"] = "all"
+                    if gbytes is not None:
+                        ng_entries.append((s["id"], efp, "all", gbytes))
+            finally:
+                if prev_env is None:
+                    os.environ.pop("_TT_CACHE_GRAMS", None)
+                else:
+                    os.environ["_TT_CACHE_GRAMS"] = prev_env
+        if ng_entries:
+            _IC.update_ngrams(ng_entries, explicit=True)
+    if priv_sids:
+        _IC.drop_sids(priv_sids)
+
+
 def _cache_forbid_dirs():
     """禁止把 SQLite 缓存写进项目源码目录或只读会话数据目录。"""
     dirs = [os.path.dirname(os.path.abspath(__file__))]
@@ -8259,7 +8435,7 @@ def v_perf(q, can_manage=True):
         '<label class="perf-subchk"><input type="checkbox" name="save_lines" value="1"%s%s>'
         '<div><b>行号 → 块号前缀表</b><span>缓存物理行偏移前缀，重启后首次 <code>/search</code> 与 <code>/find</code> 无需再扫整库行偏移。</span></div></label>'
         '<label class="perf-subchk"><input type="checkbox" name="save_ngrams" value="1"%s%s>'
-        '<div><b>n-gram 精确倒排表</b><span>英文 3-gram + 中文 2-gram <code>WITHOUT ROWID</code> 倒排，冷检索直接定位候选会话；仅存短切片，<b>不存原文</b>。</span></div></label>'
+        '<div><b>n-gram 精确倒排表</b><span>英文 3-gram + 中文 2-gram 压缩倒排表，冷检索直接定位候选会话；仅存 32 位短切片哈希，<b>不存原文</b>。</span></div></label>'
         '</div></div>'
         '<div class="perf-acts">'
         '<button class="btn on" type="submit"%s>保存并应用</button>'
@@ -8331,8 +8507,8 @@ def v_perf(q, can_manage=True):
         '<tr><td><b>磁盘缓存：n-gram 倒排表</b><br><code>save_ngrams</code></td>'
         '<td><span class="perf-tag off">默认关闭</span></td>'
         '<td>跨会话全文检索提速 <b>5–20×</b>（秒级降至几十~百毫秒），冷/热查询均可受益</td>'
-        '<td>首次同步多耗约 <b>2–6 s</b>；额外占约 <b>15–45 MB</b> 磁盘（受会话总字数影响）</td>'
-        '<td><code>WITHOUT ROWID</code> 仅存 2–3 字短切片与会话编号，<b>不落盘原文</b>；隐私屏蔽会话自动剔除</td></tr>'
+        '<td>首次同步多耗约 <b>4–10 s</b>；额外占约 <b>6–18 MB</b> 磁盘（按会话总字数浮动）</td>'
+        '<td>压缩 posting-BLOB 仅存 2–3 字短切片 32 位哈希与会话编号，<b>不落盘原文</b>；隐私屏蔽会话自动剔除</td></tr>'
         '</tbody></table>'
         '<div class="perf-hint">提示：若担心 SSD 频繁写入，可选择「<b>仅手动 / 显式刷新更新</b>」模式，'
         '同步一次后日常浏览零写盘；若只需要加速冷启动、不在乎全文检索耗时，可只勾选「会话索引与统计摘要」并取消「n-gram 精确倒排表」以把缓存体积压在几 MB 内。</div>'
@@ -9671,16 +9847,7 @@ class Handler(BaseHTTPRequestHandler):
             if not _IC.writes_enabled():
                 self._perf_redirect("err=readonly_sync")
                 return
-            sessions = STORE.sessions(refresh=True)
-            priv_sids = [s["id"] for s in sessions if STORE.privacy.enabled(s)]
-            if priv_sids:
-                _IC.drop_sids(priv_sids)
-            if _IC.options().get("save_lines"):
-                for s in sessions:
-                    p = s.get("path") or ""
-                    if not p or "://" in p or STORE.privacy.enabled(s):
-                        continue
-                    _line_prefix_cached(p, explicit=True)
+            _sync_disk_cache_now()
             SEARCH_CACHE.clear()
             FIND_CACHE.clear()
             self._perf_redirect("synced=1")
@@ -9906,11 +10073,14 @@ def main():
         GIL 上互相拖慢，把启动后的第一次检索从 3 s 拖成 13 s（实测过）。
         """
         try:
-            for s in STORE.sessions():
+            ss = STORE.sessions()
+            for s in ss:
                 path = s.get("path") or ""
                 if not path or "://" in path or STORE.privacy.enabled(s):
                     continue
                 _line_prefix_cached(path)
+            # 行前缀就绪后，顺手在后台从页缓存原始字节补齐本地会话 4 KB Bloom（不拖慢 deep 与 /stats）
+            warm_local_blooms(ss, keep_grams=False)
         except Exception:
             pass
 
