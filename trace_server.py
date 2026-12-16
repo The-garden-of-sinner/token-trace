@@ -612,6 +612,7 @@ class Store(object):
         self.cache_mb = float(cache_mb or 0)
         self.plan = {}              # 最近一次容量规划的诊断信息，/api/health 直接读
         self.lock = threading.RLock()
+        self._scan_lock = threading.Lock()  # 串行化 scan_all，避免持 self.lock 扫描阻塞读路径
         self._index = None
         self._by_id = {}
         self._index_at = 0.0
@@ -753,8 +754,8 @@ class Store(object):
         dig = self.digest(sid)
         if dig is not None:
             return dig
+        s = self.by_id(sid)
         with self.lock:
-            s = self.by_id(sid)
             index = self._index
         ctx, calls, meta, turns = G.build(s["path"], full=True)
         d = self._derive(s, ctx, calls, meta, turns)
@@ -822,48 +823,62 @@ class Store(object):
             # 持锁等就是自己锁死自己（by_id / get 等已持有 self.lock 的路径一律走 light_ok=True）。
             FIRST_HOME.set()
             self._deep_ev.wait(timeout=DEEP_WAIT_SEC)
+        need_scan = False
+        need_light = False
         with self.lock:
             if refresh or self._index is None or time.time() - self._index_at > 60:
-                if (self._index is None and not refresh and light_ok and not LIGHT_OFF):
-                    # 冷启动快路径：轻索引先把首页顶出去，全量转后台线程补明细。
-                    index = G.scan_all(light=True)
-                    self._index = index
-                    self._by_id = {s["id"]: s for s in index}
-                    self._index_at = time.time()
-                    self._deep = False
-                    self._deep_ev.clear()
-                    self._gen += 1
-                    self._start_deep(self._gen)
-                else:
-                    index = G.scan_all(force=refresh)
-                    if index is not self._index:
-                        self._index = index
-                        self._by_id = {s["id"]: s for s in index}
-                        for sid in self._cache.keys() - self._by_id.keys():
-                            del self._cache[sid]
-                        for sid in self._digests.keys() - self._by_id.keys():
-                            del self._digests[sid]
-                        self._public_base = None
-                        # 旧索引对象已换代：把钉住它的衍生缓存一并丢掉，否则
-                        # 90 MB 的 rows_b/rows_c 会被 60 s TTL 缓存拖住不回收。
-                        _drop_derived_caches()
-                    self._index_at = time.time()
-                    self._deep = True
-                    self._gen += 1
-                    self._deep_ev.set()
-                if refresh:
-                    # 显式刷新同时丢弃会话全文缓存：宽表 / 调用明细走 STORE.get()
-                    # 首次解析的快照，源 jsonl 追加新行后不会自动更新。不清就会出现
-                    # /api/sessions 是新的、宽表还是旧的（实测两者 pin 差 3 倍）。
-                    self._cache.clear()
-                    # 几百兆的会话全文刚被丢掉：顺手把空闲堆还给 OS，否则 RSS
-                    # 会一直停在峰值水位（实测 226 MB → 171 MB）。
-                    trim_heap()
-                if self.auto:
-                    # 索引刷新后同步容量：让「全部会话」能同时驻留，避免抖动。
-                    # 只在索引实际重建后重算，避免每次热请求都读两次 /proc/meminfo。
-                    self._replan_cap()
-            elif self.auto and not self.plan:
+                need_scan = True
+                need_light = (self._index is None and not refresh and light_ok and not LIGHT_OFF)
+        if need_scan:
+            # 在 self.lock 之外串行执行 scan_all：避免 60s 刷新或首次建库期间
+            # 长时间占住 self.lock 导致 is_cached / digest / current_privacy 全线阻塞。
+            with self._scan_lock:
+                with self.lock:
+                    still_need = refresh or self._index is None or time.time() - self._index_at > 60
+                    need_light = (self._index is None and not refresh and light_ok and not LIGHT_OFF)
+                if still_need:
+                    if need_light:
+                        # 冷启动快路径：轻索引先把首页顶出去，全量转后台线程补明细。
+                        index = G.scan_all(light=True)
+                        with self.lock:
+                            if self._index is None:
+                                self._index = index
+                                self._by_id = {s["id"]: s for s in index}
+                                self._index_at = time.time()
+                                self._deep = False
+                                self._deep_ev.clear()
+                                self._gen += 1
+                                self._start_deep(self._gen)
+                                if self.auto:
+                                    self._replan_cap()
+                    else:
+                        index = G.scan_all(force=refresh)
+                        with self.lock:
+                            if index is not self._index:
+                                self._index = index
+                                self._by_id = {s["id"]: s for s in index}
+                                for sid in self._cache.keys() - self._by_id.keys():
+                                    del self._cache[sid]
+                                for sid in self._digests.keys() - self._by_id.keys():
+                                    del self._digests[sid]
+                                self._public_base = None
+                                # 旧索引对象已换代：把钉住它的衍生缓存一并丢掉，否则
+                                # 90 MB 的 rows_b/rows_c 会被 60 s TTL 缓存拖住不回收。
+                                _drop_derived_caches()
+                            self._index_at = time.time()
+                            self._deep = True
+                            self._gen += 1
+                            self._deep_ev.set()
+                            if refresh:
+                                # 显式刷新同时丢弃会话全文缓存：宽表 / 调用明细走 STORE.get()
+                                # 首次解析的快照，源 jsonl 追加新行后不会自动更新。
+                                self._cache.clear()
+                            if self.auto:
+                                self._replan_cap()
+                        if refresh:
+                            trim_heap()
+        with self.lock:
+            if self.auto and not self.plan and self._index is not None:
                 self._replan_cap()
             scope = PUBLIC_VIEW.get()
             if not all_sessions and scope is not None:
@@ -942,18 +957,22 @@ class Store(object):
             self._update_rule(target, key, enabled)
 
     def _update_rule(self, target, key, enabled):
+        # 锁外确保索引已就绪，保持全局锁序 _scan_lock -> self.lock，绝不在持 self.lock 时扫描。
+        ss_all = self.sessions(light_ok=True)
         with self.lock:
             self.current_privacy()
             workspaces = set(self.privacy.workspaces)
             sessions = dict(self.privacy.sessions)
             if target == "session":
-                summary = self.by_id(key)
+                summary = self._by_id.get(key)
+                if summary is None:
+                    raise KeyError(key)
                 if enabled == (summary["ws"] in workspaces):
                     sessions.pop(key, None)
                 else:
                     sessions[key] = enabled
             else:
-                if not any(s["ws"] == key for s in self.sessions(light_ok=True)):
+                if not any(s["ws"] == key for s in ss_all):
                     raise KeyError(key)
                 if enabled:
                     workspaces.add(key)
@@ -979,15 +998,15 @@ class Store(object):
     def by_id(self, sid, *, all_sessions=False):
         if not SID_RE.fullmatch(sid or ""):
             raise KeyError("bad session id")
+        # 锁外确保索引就绪（仅需轻索引），保持 _scan_lock -> self.lock 严格锁序。
+        self.sessions(all_sessions=all_sessions, light_ok=True)
         with self.lock:
-            # 详情页、隐私开关等按 sid 查元数据只需轻索引，且已持 self.lock 绝不能在锁内等 _deep_ev（会死锁 300s）
-            self.sessions(all_sessions=all_sessions, light_ok=True)
             index = self._by_id if all_sessions or PUBLIC_VIEW.get() is None else self._public_by_id
             return index[sid]
 
     def get(self, sid):
+        s = self.by_id(sid)
         with self.lock:
-            s = self.by_id(sid)
             index = self._index
             if sid in self._cache:
                 d = self._cache[sid]
@@ -1477,11 +1496,13 @@ def _search_session(ctx, calls, turns, sid, ws, q, rx, scope, limit, hits, cap=0
                     continue
                 st = pos[0]
                 lo, hi = max(0, st - 60), min(len(o["text"]), st + len(q) + 90)
+                part = st // PART_CHARS
                 hits.append({"kind": "output", "sid": sid, "ws": ws,
                              "seq": c["seq"], "label": o["label"] + " · #%d" % c["seq"],
-                             "chars": len(o["text"]), "pos": st,
+                             "chars": len(o["text"]), "pos": st, "part": part,
                              "snippet": o["text"][lo:hi],
-                             "href": "/s/%s/o/%d?seg=%d" % (sid, seq + 1, k)})
+                             "href": "/s/%s/o/%d?%s" %
+                                     (sid, seq + 1, urlencode({"seg": k, "part": part, "q": q}))})
                 if len(hits) >= limit:
                     return True
                 if cap and len(hits) - start >= cap:
@@ -4546,7 +4567,10 @@ def pager(base, q, p, size, total, label="条"):
         # 只有一页时不渲染分页条：四个禁用按钮 + 单页码 + 跳页表单全是死控件，
         # 而会话页一次能挂五个分页条（调用 / 轮次 / 块 / 上下文趋势），纯噪音。
         return ""
-    rest = {k: v[0] for k, v in q.items() if k not in ("p", "p1") and v}
+    # 翻页链接不传播一次性动作/状态参数，避免点完刷新或导出后每翻一页都重复触发。
+    _skip = ("p", "p1", "refresh", "_upd", "_desktop", "_privacy_changed",
+             "standalone", "download")
+    rest = {k: v[0] for k, v in q.items() if k not in _skip and v}
 
     def link(n):
         d = dict(rest)
@@ -6202,6 +6226,8 @@ def v_call(q, sid, seq):
     c = d["calls"][i]
     o = call_outline(d, i)
     state = qstr(q, "state", "all")
+    if state not in ("all", "hit", "miss", "part"):
+        state = "all"
     p = qint(q, "p")
     crumbs = [("索引", "/"), (d["title"][:20], "/s/%s" % sid),
               ("轮 %d" % c["turn"] if c["turn"] else "开场", "/s/%s/t/%d" % (sid, c["turn"])),
@@ -6359,10 +6385,11 @@ def v_block(q, sid, idx):
                   '<span class="num">输入 %s</span><span class="num credit">%s</span></a>' %
                   (esc(sid), c["seq"], c["seq"], c["turn"], esc(c["tool"] or "最终回答"),
                    nfmt(c["pin"]), money_label(c.get("credit"), call_cost(c))))
-    nav = ('<div class="tabs"><a class="btn %s" href="/s/%s/b/%d">← 上一块</a>' %
-           ("off" if idx == 0 else "", esc(sid), idx - 1) +
-           '<a class="btn %s" href="/s/%s/b/%d">下一块 →</a>' %
-           ("off" if idx >= len(d["ctx"]) - 1 else "", esc(sid), idx + 1) + '</div>')
+    ref_qs = ("?ref=%d" % ref) if ref else ""
+    nav = ('<div class="tabs"><a class="btn %s" href="/s/%s/b/%d%s">← 上一块</a>' %
+           ("off" if idx == 0 else "", esc(sid), idx - 1, ref_qs) +
+           '<a class="btn %s" href="/s/%s/b/%d%s">下一块 →</a>' %
+           ("off" if idx >= len(d["ctx"]) - 1 else "", esc(sid), idx + 1, ref_qs) + '</div>')
     return page("块 #%d · %s" % (idx, b["l"]), crumbs, body + nav,
                 sub="原文明细 · 共 %s 字" % nfmt(b["n"]))
 
@@ -6374,7 +6401,11 @@ def v_output(q, sid, seq):
     c = d["calls"][seq - 1]
     seg = qint(q, "seg")
     part = qint(q, "part")
+    raw = qstr(q, "raw") == "1"
+    term = qstr(q, "q").strip()
     if not c["out"]:
+        if raw:
+            return 200, "text/plain; charset=utf-8", b""
         body = '<div class="warn">这次调用没有单独记录的输出（并行工具调用常这样）。</div>'
         return page("输出 #%d" % seq, [("索引", "/"), ("会话", "/s/%s" % sid), ("输出", "")], body)
     seg = min(seg, len(c["out"]) - 1)
@@ -6383,19 +6414,49 @@ def v_output(q, sid, seq):
     parts = max(1, (len(text) + PART_CHARS - 1) // PART_CHARS)
     part = min(part, parts - 1)
     chunk = text[part * PART_CHARS:(part + 1) * PART_CHARS]
+    if raw:
+        return 200, "text/plain; charset=utf-8", chunk.encode("utf-8")
+    qenc = urlencode({"q": term}) if term else ""
+
+    def out_url(p_idx, seg_idx=None, keep_term=True):
+        s_i = seg if seg_idx is None else seg_idx
+        u = "/s/%s/o/%d?seg=%d&part=%d" % (sid, seq, s_i, p_idx)
+        if keep_term and qenc:
+            u += "&" + qenc
+        return esc(u)
+
+    hit_pos, hit_parts = block_hits(text, term)
     crumbs = [("索引", "/"), (d["title"][:20], "/s/%s" % sid),
               ("调用 #%d" % seq, "/s/%s/c/%d" % (sid, seq)), ("输出全文", "")]
     body = ('<div class="tabs">' + "".join(
-        '<a class="btn %s" href="/s/%s/o/%d?seg=%d">%s %s 字</a>' %
-        ("on" if k == seg else "", esc(sid), seq, k, esc(x["label"]), nfmt(len(x["text"])))
-        for k, x in enumerate(c["out"])) + '</div>')
+        '<a class="btn %s" href="%s">%s %s 字</a>' %
+        ("on" if k == seg else "", out_url(0, seg_idx=k), esc(x["label"]), nfmt(len(x["text"])))
+        for k, x in enumerate(c["out"])) +
+        '<a class="btn" href="%s">本片纯文本</a></div>' %
+        esc("/s/%s/o/%d?raw=1&seg=%d&part=%d" % (sid, seq, seg, part)))
+    if term:
+        body += ('<div class="warn">关键词 <b>%s</b>：本段输出共 <b>%s</b> 处命中，'
+                 '分布在 %d 个分片。点片号直接跳过去，命中处已高亮。</div>' %
+                 (esc(term), nfmt(len(hit_pos)), len(hit_parts)))
+        if hit_parts:
+            links = "".join('<a class="btn %s" href="%s">片 %d</a>' %
+                            ("on" if p == part else "", out_url(p), p + 1)
+                            for p in hit_parts[:FIND_MAX_PARTS])
+            nxt = next((p for p in hit_parts if p > part), None)
+            if nxt is not None:
+                links += '<a class="btn" href="%s">下一处命中 →</a>' % out_url(nxt)
+            body += '<div class="tabs">%s</div>' % links
     body += ('<div class="fine">第 %d/%d 片 · 每片 %s 字 · 全文 %s 字</div>' %
              (part + 1, parts, nfmt(PART_CHARS), nfmt(len(text))))
-    body += '<pre class="text">%s</pre>' % esc(chunk)
-    body += ('<div class="tabs"><a class="btn %s" href="/s/%s/o/%d?seg=%d&amp;part=%d">← 上一片</a>' %
-             ("off" if part == 0 else "", esc(sid), seq, seg, part - 1) +
-             '<a class="btn %s" href="/s/%s/o/%d?seg=%d&amp;part=%d">下一片 →</a>' %
-             ("off" if part >= parts - 1 else "", esc(sid), seq, seg, part + 1) + '</div>')
+    html_chunk, hl_n = hl_text(chunk, term)
+    body += '<pre class="text">%s</pre>' % html_chunk
+    if term and hl_n >= HL_MAX:
+        body += ('<div class="warn">本片命中超过 %d 处，只高亮前 %d 处；'
+                 '用上面的分片导航或 API 继续看。</div>' % (HL_MAX, HL_MAX))
+    body += ('<div class="tabs"><a class="btn %s" href="%s">← 上一片</a>' %
+             ("off" if part == 0 else "", out_url(part - 1)) +
+             '<a class="btn %s" href="%s">下一片 →</a>' %
+             ("off" if part >= parts - 1 else "", out_url(part + 1)) + '</div>')
     return page("调用 #%d 的输出" % seq, crumbs, body,
                 sub="%s · 不占输入上下文" % o["label"])
 
@@ -6748,7 +6809,8 @@ def v_find(q, sid=None):
                      (type_chip(r["btype"]), esc(r["href"]),
                       r["idx"], esc(r["label"]), nfmt(r["chars"]), nfmt(r["count"]),
                       nfmt(r["pos"]), esc(r["ws"]), chips, sn))
-        pager_q = {k: v for k, v in q.items() if k not in ("cal", "calfield", "mode")}
+        pager_q = {k: v for k, v in q.items()
+                   if k not in ("cal", "calfield", "mode", "limit", "per", "scope", "refresh")}
         body += pager(base, pager_q, p, FIND_MAX_BLOCKS, total, "个块")
     else:
         body += '<div class="note">输入至少 2 个字开始检索。</div>'
@@ -6771,8 +6833,13 @@ def v_tools(q, sid=None):
     base = "/s/%s/tools" % sid if sid else "/tools"
     base_q = {"src": src} if src else {}
     d = STORE.get(sid) if sid else None
-    crumbs = [("索引", "/")] + ([(d["title"][:24], "/s/%s" % sid)] if d else []) + [("工具与命令", "")]
-    hidden = ('<input type="hidden" name="src" value="%s">' % esc(src)) if src else ""
+    tools_home = base + ("?" + urlencode(base_q) if base_q else "")
+    crumbs = ([("索引", "/")]
+              + ([(d["title"][:24], "/s/%s" % sid)] if d else [])
+              + ([("工具与命令", tools_home), (tool, "")] if tool else [("工具与命令", "")]))
+    hidden = (('<input type="hidden" name="src" value="%s">' % esc_attr(src)) if src else "")
+    if view != "tools" and not tool:
+        hidden += '<input type="hidden" name="view" value="%s">' % esc_attr(view)
     body = ('<form class="searchbox" method="get" action="%s">'
             '%s'
             '<input type="text" name="q" value="%s" placeholder="筛选工具名 / 程序名">'
@@ -6795,6 +6862,8 @@ def v_tools(q, sid=None):
                                      by_cost=not has_cr)
         p = clamp_p(q, total, PAGE_CALLS)
         rows = all_rows[p * PAGE_CALLS:(p + 1) * PAGE_CALLS]
+        body += ('<div class="tabs"><a class="btn" href="%s">← 返回工具列表</a></div>' %
+                 esc(tools_home))
         body += '<h2>工具 %s 的调用 <small>共 %s 次 · 按%s降序</small></h2>' % (
             esc(tool), nfmt(total), "积分" if has_cr else "估算成本")
         for r in rows:
@@ -7729,7 +7798,7 @@ def v_rank(q):
             d.pop("cx", None)
         else:
             d["cx"] = "1"
-        cx_href = esc("/rank?" + urlencode(dict({"what": what, "sort": sort}, **d)))
+        cx_href = url(what, sort, d)
         cx_html = ('<a class="btn %s" href="%s" '
                    'title="上下文压缩产生的历史摘要，单块可达几十万字">%s</a>' %
                    ("on" if show_compact else "", cx_href,
@@ -7930,7 +7999,8 @@ def env(data, **meta):
 def paged(data, total, offset, limit, base, q):
     m = {"total": total, "offset": offset, "limit": limit}
     if offset + limit < total:
-        rest = {k: v[0] for k, v in q.items() if k not in ("offset", "limit") and v}
+        # 翻页链接自动剥离一次性 refresh 参数，防止脚本顺着 meta.next 每页重扫全库。
+        rest = {k: v[0] for k, v in q.items() if k not in ("offset", "limit", "refresh") and v}
         rest.update({"offset": offset + limit, "limit": limit})
         m["next"] = base + "?" + urlencode(rest)
     return env(data, **m)
@@ -8218,28 +8288,36 @@ def api_route(path, q):
         }))
     if path == "/api/sessions":
         sessions = STORE.sessions(light_ok=True)
-        # 按索引对象身份缓存已序列化 JSON bytes：索引未变时 0.1 ms 直出。
-        hit = _API_SESSIONS_CACHE.get(id(sessions))
+        src = qstr(q, "src").strip()
+        ckey = (id(sessions), src)
+        # 按 (索引对象身份, 平台筛选) 缓存已序列化 JSON bytes：索引未变时 0.1 ms 直出。
+        hit = _API_SESSIONS_CACHE.get(ckey)
         if hit is not None and hit[0] is sessions and hit[1] == len(sessions):
             return hit[2]
+        shown = ([s for s in sessions if (s.get("src") or "workbuddy") == src]
+                 if src else sessions)
         # 剔除索引内挂的内部缓存字段（digest / rows_b / rows_c / uses），避免把几十 MB
         # 块/调用明细吐进 /api/sessions 响应里（保持几百 KB / 毫秒级契约）。
         _skip = _PUBLIC_SESSION_SKIP
         res = json_bytes(env(
-            [{k: v for k, v in s.items() if k not in _skip} for s in sessions],
-            total=len(sessions)))
-        if len(_API_SESSIONS_CACHE) > 4:
+            [{k: v for k, v in s.items() if k not in _skip} for s in shown],
+            total=len(shown)))
+        if len(_API_SESSIONS_CACHE) > 12:
             _API_SESSIONS_CACHE.clear()
-        _API_SESSIONS_CACHE[id(sessions)] = (sessions, len(sessions), res)
+        _API_SESSIONS_CACHE[ckey] = (sessions, len(sessions), res)
         return res
     if path == "/api/stats":
+        src = qstr(q, "src").strip()
         with CALC_LOCK:
-            st = global_stats()
+            ss_all = STORE.sessions()
+            ss = ([s for s in ss_all if (s.get("src") or "workbuddy") == src]
+                  if src else ss_all)
+            st = global_stats(ss, tag=src)
             hit = _API_STATS_CACHE.get(id(st))
             if hit is not None and hit[0] is st:
                 return hit[1]
             res = json_bytes(env(st))
-            if len(_API_STATS_CACHE) > 4:
+            if len(_API_STATS_CACHE) > 12:
                 _API_STATS_CACHE.clear()
             _API_STATS_CACHE[id(st)] = (st, res)
             return res
@@ -8301,13 +8379,14 @@ def api_route(path, q):
                 STORE.by_id(sid)
             except KeyError:
                 return json_bytes({"ok": False, "error": "unknown session: " + sid}, 404)
+        src = "" if sid else qstr(q, "src").strip()
         off = qint(q, "offset")
         lim = min(API_MAX_LIMIT, qint(q, "limit", 50, 1))
         tool = qstr(q, "tool").strip()
         if tool:
-            rows, total = tool_calls(sid, tool, off, lim)
+            rows, total = tool_calls(sid, tool, off, lim, src=src or None)
             return json_bytes(paged(rows, total, off, lim, "/api/tools", q))
-        st = tool_stats_cached(sid=sid, refresh=qstr(q, "refresh") == "1")
+        st = tool_stats_cached(sid=sid, refresh=qstr(q, "refresh") == "1", src=src or None)
         key = "progs" if qstr(q, "view", "tools") == "progs" else "tools"
         data = st[key]
         resp = paged(data[off:off + lim], len(data), off, lim, "/api/tools", q)
@@ -8375,6 +8454,8 @@ def api_route(path, q):
             off = qint(q, "offset")
             lim = min(API_MAX_LIMIT, qint(q, "limit", 50, 1))
             state = qstr(q, "state", "all")
+            if state not in ("all", "hit", "miss", "part"):
+                state = "all"
             idxs = list(range(o["lo"], o["hi"])) if state == "all" else [
                 j for j in range(o["lo"], o["hi"]) if call_state(d, seq - 1, j) == state]
             rows = []
@@ -8884,7 +8965,7 @@ class Handler(BaseHTTPRequestHandler):
                         """跨会话 /search 与 /find：冷索引或缓存未命中时立即先发加载动画，翻页/命中缓存走同步直出。"""
                         is_find = (p_path == "/find" or qstr(qp, "mode", "text") == "blocks")
                         title = "块检索" if is_find else "全文搜索"
-                        if not STORE.is_index_ready():
+                        if STORE._index is None:
                             return title, "正在建立会话索引，完成后自动开始检索"
                         term = qstr(qp, "q").strip()
                         if len(term) < 2 or len(term) > 200:
@@ -8894,29 +8975,44 @@ class Handler(BaseHTTPRequestHandler):
                             return None
                         src = qstr(qp, "src")
                         now = time.time()
-                        base = STORE._index
-                        if is_find:
-                            if qstr(qp, "refresh") != "1":
-                                fk = (term, "", src)
-                                k = fk if (not dfrom and not dto) else (term, "", src, dfrom, dto)
-                                ent = FIND_CACHE.get(k) or (FIND_CACHE.get(fk) if k != fk else None)
-                                if ent is not None and now - ent["ts"] < FIND_CACHE_TTL:
+                        # 与 search() / find_blocks() 对齐当前视角索引（开启隐私规则时为 _public_index）
+                        base = (STORE._public_index
+                                if (PUBLIC_VIEW.get() is not None
+                                    and STORE._public_base is STORE._index
+                                    and STORE._public_index is not None)
+                                else STORE._index)
+                        got_lock = SEARCH_LOCK.acquire(blocking=False)
+                        try:
+                            if is_find:
+                                if got_lock and qstr(qp, "refresh") != "1":
+                                    fk = (term, "", src)
+                                    k = fk if (not dfrom and not dto) else (term, "", src, dfrom, dto)
+                                    ent = FIND_CACHE.get(k) or (FIND_CACHE.get(fk) if k != fk else None)
+                                    if (ent is not None and now - ent["ts"] < FIND_CACHE_TTL
+                                            and (ent.get("base") is base
+                                                 or ent.get("fp") == _index_fingerprint(base))):
+                                        return None
+                                rng = (" · %s 至 %s" % (dfrom or "起", dto or "今")) if (dfrom or dto) else ""
+                                return title, ('正在按块检索 <b class="k">%s</b><br>'
+                                               '扫描上下文块并定位分片%s，完成后自动呈现' %
+                                               (esc(term[:28]), esc(rng)))
+                            scope_v = qstr(qp, "scope", "all")
+                            if scope_v not in ("all", "blocks", "outputs", "turns"):
+                                return None
+                            if got_lock:
+                                k = _search_cache_key(term, scope_v, "", src, limit, per, dfrom, dto)
+                                hit = SEARCH_CACHE.get(k)
+                                if (hit is not None and now - hit[1] < FIND_CACHE_TTL
+                                        and (hit[0] is base
+                                             or (len(hit) > 5 and hit[5] == _index_fingerprint(base)))):
                                     return None
                             rng = (" · %s 至 %s" % (dfrom or "起", dto or "今")) if (dfrom or dto) else ""
-                            return title, ('正在按块检索 <b class="k">%s</b><br>'
-                                           '扫描上下文块并定位分片%s，完成后自动呈现' %
+                            return title, ('正在搜索 <b class="k">%s</b><br>'
+                                           '按最近活跃顺序扫描会话%s，完成后自动呈现' %
                                            (esc(term[:28]), esc(rng)))
-                        scope_v = qstr(qp, "scope", "all")
-                        if scope_v not in ("all", "blocks", "outputs", "turns"):
-                            return None
-                        k = _search_cache_key(term, scope_v, "", src, limit, per, dfrom, dto)
-                        hit = SEARCH_CACHE.get(k)
-                        if hit is not None and hit[0] is base and now - hit[1] < FIND_CACHE_TTL:
-                            return None
-                        rng = (" · %s 至 %s" % (dfrom or "起", dto or "今")) if (dfrom or dto) else ""
-                        return title, ('正在搜索 <b class="k">%s</b><br>'
-                                       '按最近活跃顺序扫描会话%s，完成后自动呈现' %
-                                       (esc(term[:28]), esc(rng)))
+                        finally:
+                            if got_lock:
+                                SEARCH_LOCK.release()
 
                     def _deep_stream_hint(p_path, qp):
                         """统计/排行/工具页：未就绪、刷新或大库冷排序未命中时先发骨架。"""

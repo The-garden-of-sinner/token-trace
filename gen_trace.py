@@ -2452,11 +2452,12 @@ def _search_worker_lite(job):
                         continue
                     st = pos[0]
                     lo, hi = max(0, st - 60), min(len(o["text"]), st + len(q) + 90)
+                    part = st // part_chars
                     hits.append({"kind": "output", "sid": sid, "ws": ws,
                                  "seq": c["seq"], "label": o["label"] + " · #%d" % c["seq"],
-                                 "chars": len(o["text"]), "pos": st,
+                                 "chars": len(o["text"]), "pos": st, "part": part,
                                  "snippet": o["text"][lo:hi],
-                                 "href": "/s/%s/o/%d?seg=%d" % (sid, seq + 1, k)})
+                                 "href": "/s/%s/o/%d?seg=%d&part=%d&%s" % (sid, seq + 1, k, part, qenc)})
                     if len(hits) >= limit:
                         return hits
                     if cap and len(hits) - start >= cap:

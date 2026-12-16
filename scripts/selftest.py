@@ -2640,6 +2640,49 @@ def main():
             os.environ.pop("TRACE_NO_LINESCAN", None)
         check(eq_fast == eq_full and len(eq_fast[0]) > 0,
               "scope=all 行级分块早停与全量扫描结果逐字段一致（%d 条）" % len(eq_fast[0]))
+        # 8) 前端/API 交互一致性回归：分页不传 refresh、/tools?view=progs 保留视图、
+        #    /rank 正序切压缩摘要保 order=asc、v_output ?raw=1/高亮、/api/* ?src= 生效、state 白名单
+        pg_clean = T.pager("/find", {"q": ["token"], "refresh": ["1"], "standalone": ["1"]}, 0, 10, 25)
+        api_pg = T.paged([1], 10, 0, 1, "/api/find", {"q": ["token"], "refresh": ["1"]})
+        check("refresh=" not in pg_clean and "standalone=" not in pg_clean
+              and "refresh=" not in (api_pg["meta"].get("next") or ""),
+              "HTML 与 API 分页链接自动剥离一次性 refresh / standalone 参数")
+        tp_html = T.v_tools({"view": ["progs"]})
+        check('name="view" value="progs"' in tp_html,
+              "/tools?view=progs 筛选表单保留 view=progs，提交不弹回按工具视图")
+        rk_asc = T.v_rank({"what": ["block"], "sort": ["token"], "order": ["asc"]})
+        check("order=asc" in rk_asc and ("cx=1" in rk_asc),
+              "/rank 正序视图下压缩摘要开关保留 order=asc")
+        cx_m = re.search(r'href="([^"]*cx=1[^"]*)"', rk_asc)
+        check(bool(cx_m) and "order=asc" in cx_m.group(1),
+              "/rank 正序切换「显示压缩摘要」链接完整保留 order=asc")
+        st_as, b_as = get("/api/stats?src=workbuddy")
+        st_at, b_at = get("/api/tools?src=workbuddy")
+        st_ase, b_ase = get("/api/sessions?src=workbuddy")
+        st_as0, b_as0 = get("/api/stats?src=__none__")
+        check(st_as == 200 and st_at == 200 and st_ase == 200 and st_as0 == 200
+              and json.loads(b_as0)["data"]["sessions"] == 0
+              and json.loads(b_as)["data"]["sessions"] > 0
+              and all((x.get("src") or "workbuddy") == "workbuddy"
+                      for x in json.loads(b_ase)["data"]),
+              "/api/stats、/api/tools、/api/sessions 正确支持 ?src= 平台筛选")
+        st_bad_st, b_bad_st = get("/api/s/%s/calls/1/context?state=invalid_xyz" % sid)
+        st_all_st, b_all_st = get("/api/s/%s/calls/1/context?state=all" % sid)
+        check(st_bad_st == 200 and st_all_st == 200
+              and json.loads(b_bad_st)["meta"]["total"] == json.loads(b_all_st)["meta"]["total"],
+              "调用上下文 API 对非法 state 白名单回落到 all，不返回误导性空表")
+        d_out = T.STORE.get(sid)
+        out_seq = next((c["seq"] for c in d_out["calls"] if c["out"]), 0)
+        if out_seq:
+            st_oraw, b_oraw = get("/s/%s/o/%d?raw=1" % (sid, out_seq))
+            out_txt = d_out["calls"][out_seq - 1]["out"][0]["text"]
+            m_w = re.search(r"[A-Za-z]{3,}", out_txt)
+            if m_w:
+                st_oq, b_oq = get("/s/%s/o/%d?q=%s" % (sid, out_seq, m_w.group(0)))
+                check(st_oraw == 200 and st_oq == 200 and b"<mark>" in b_oq,
+                      "输出详情页支持 ?raw=1 纯文本与 ?q= 关键词高亮及跳片")
+            else:
+                check(st_oraw == 200, "输出详情页支持 ?raw=1 纯文本")
         st_stop, b_stop = get("/shutdown", method="POST")
         check(st_stop == 200 and "已停止".encode("utf-8") in b_stop,
               "页面「停止服务」POST 返回停止回执并关停进程")
