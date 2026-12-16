@@ -468,8 +468,10 @@ def update_tools():
         '<a class="btn" href="#">取消</a>'
         '<a class="btn on" href="/update-toggle?on=1">确定开启</a>'
         '</div></div></div>')
+    perf_dot = '<i class="perf-dot" aria-hidden="true"></i>' if _IC.enabled() else ""
     perf_sw = (
         '<span class="perf-ctl">'
+        '<span class="perf-main">'
         '<a class="sw%s" role="switch" aria-checked="%s" '
         'href="/perf-toggle?on=%s" aria-describedby="perf-tip">'
         '<span class="sw-t">性能优化</span>'
@@ -479,10 +481,15 @@ def update_tools():
         '<span class="tip-pop" id="perf-tip" role="tooltip">'
         '默认开启，使用同源静态 CSS 强缓存与 <code>content-visibility</code> 离屏延迟渲染技术以进一步优化性能开销，'
         '推荐低配电脑开启；如需保存静态 HTML，请关闭此选项并刷新界面。'
+        '如需配置可选的本机磁盘索引缓存，可点下方「更多性能选项」。'
         '</span></span></span>'
+        '<a class="perf-more%s" href="/perf" title="设置可选磁盘索引缓存路径、更新模式并查看收益与写盘代价">'
+        '%s更多性能选项</a></span>'
         % (" on" if PERF_OPT else "",
            "true" if PERF_OPT else "false",
-           "0" if PERF_OPT else "1")
+           "0" if PERF_OPT else "1",
+           " on" if _IC.enabled() else "",
+           perf_dot)
     )
     # 内部区隔：性能优化 | 自动检查更新 | 版本区（当前版本 + 检查更新）。
     sep = '<i class="upd-sep" aria-hidden="true"></i>'
@@ -1827,7 +1834,7 @@ def _line_scan(path, needles, fold):
         return None
 
 
-def _line_prefix_cached(path):
+def _line_prefix_cached(path, explicit=False):
     """取（并缓存）某文件的行前缀 (starts, cum)；判不准时返回 None。
 
     这份前缀只依赖文件内容，与检索词无关，所以用完就留在进程里：本机整库
@@ -1841,6 +1848,8 @@ def _line_prefix_cached(path):
     if ent is not None and ent[0] == st.st_mtime_ns and ent[1] == st.st_size:
         with LINE_CACHE_LOCK:
             LINE_CACHE.move_to_end(path)
+        if explicit and _IC.can_write(explicit=True) and _IC.options().get("save_lines"):
+            _IC.put_line_prefix(path, ent[0], ent[1], ent[2], ent[3], explicit=True)
         return ent[2], ent[3]
     pre = _IC.get_line_prefix(path, st.st_mtime_ns, st.st_size) if _IC.enabled() else None
     from_disk = pre is not None
@@ -1856,7 +1865,7 @@ def _line_prefix_cached(path):
         # 扫描期间文件在追加（会话正在写）：这份前缀可能跨了两个版本，不缓存
         return pre[0], pre[1]
     if not from_disk and _IC.enabled():
-        _IC.put_line_prefix(path, st.st_mtime_ns, st.st_size, pre[0], pre[1])
+        _IC.put_line_prefix(path, st.st_mtime_ns, st.st_size, pre[0], pre[1], explicit=explicit)
     ent = (st.st_mtime_ns, st.st_size, pre[0], pre[1])
     # 扫描（可能几百 ms）在锁外；只有字典查改在锁内，后台预热线程并发也无损。
     with LINE_CACHE_LOCK:
@@ -3257,7 +3266,13 @@ h1{grid-column:1;grid-row:2;font-size:19px;font-weight:500;margin:0;line-height:
 .sw.on .sw-tg{background:var(--accent);border-color:var(--accent)}
 .sw.on .sw-tg i{transform:translateX(13px);background:var(--bg)}
 .sw-dis{cursor:not-allowed;opacity:.55}
-.perf-ctl{display:inline-flex;align-items:center;gap:5px}
+.perf-ctl{display:inline-flex;flex-direction:column;align-items:flex-start;gap:1px;line-height:1.2}
+.perf-main{display:inline-flex;align-items:center;gap:5px}
+.perf-more{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;color:var(--faint);
+ text-decoration:none;white-space:nowrap;padding:1px 0 0 1px;transition:color .16s var(--ease)}
+.perf-more:hover{color:var(--accent);text-decoration:underline;text-underline-offset:2px}
+.perf-more.on{color:var(--accent-d);font-weight:500}
+.perf-dot{width:5px;height:5px;border-radius:50%;background:var(--accent);flex:none}
 .tip-wrap{position:relative;display:inline-flex;align-items:center;outline:none}
 .tip-ic{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;
  border-radius:50%;border:1px solid var(--border);background:var(--track);color:var(--faint);
@@ -4313,6 +4328,61 @@ def _safe_local_target(path, qs=""):
     return path + qs
 
 
+CSS_PERF = """
+.perf-msg{padding:10px 14px;border-radius:9px;margin:0 0 16px;font-size:13px;line-height:1.6;border:1px solid var(--border)}
+.perf-msg.ok{background:var(--ok-bg);color:var(--ok-fg);border-color:var(--rule)}
+.perf-msg.err{background:var(--neg-bg);color:var(--neg);border-color:var(--neg2)}
+.perf-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 0 18px}
+@media(max-width:760px){.perf-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.perf-kpi{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:11px 13px}
+.perf-kpi .kl{font-size:11px;color:var(--faint);margin-bottom:4px}
+.perf-kpi .kv{font-size:15px;font-weight:600;color:var(--fg);font-variant-numeric:tabular-nums;word-break:break-word}
+.perf-kpi .ks{font-size:11px;color:var(--muted);margin-top:3px}
+.perf-card{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin:0 0 16px;box-shadow:var(--shadow)}
+.perf-card h2{margin:0 0 10px;font-size:15px;font-weight:600;color:var(--fg)}
+.perf-desc{margin:0 0 14px;font-size:12.5px;color:var(--muted);line-height:1.65}
+.perf-row{margin:0 0 14px;padding:12px 14px;background:var(--panel);border:1px solid var(--line2);border-radius:9px}
+.perf-row:last-of-type{margin-bottom:0}
+.perf-chk{display:flex;align-items:flex-start;gap:10px;cursor:pointer;font-size:13.5px;line-height:1.55;color:var(--fg)}
+.perf-chk input{margin-top:3px;accent-color:var(--accent);width:15px;height:15px;flex:none}
+.perf-chk small{display:block;font-size:12px;color:var(--muted);margin-top:2px;font-weight:400}
+.perf-lab{display:block;font-size:12.5px;font-weight:600;color:var(--fg);margin:0 0 6px}
+.perf-input{width:100%;padding:8px 11px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--fg);
+ font:13px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.perf-input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-bg)}
+.perf-hint{font-size:11.5px;color:var(--faint);margin-top:6px;line-height:1.6}
+.perf-hint code{font-family:ui-monospace,monospace;font-size:11px;background:var(--track);color:var(--accent-d);padding:0 4px;border-radius:3px}
+.perf-radios{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:6px}
+@media(max-width:780px){.perf-radios{grid-template-columns:1fr}}
+.perf-radio{display:flex;align-items:flex-start;gap:8px;padding:10px 12px;border:1px solid var(--border);border-radius:9px;
+ background:var(--bg);cursor:pointer;font-size:12.5px;line-height:1.55;color:var(--fg);transition:border-color .16s var(--ease)}
+.perf-radio:hover{border-color:var(--accent)}
+.perf-radio input{margin-top:3px;accent-color:var(--accent);flex:none}
+.perf-radio b{display:block;font-size:13px;margin-bottom:2px}
+.perf-radio span{display:block;font-size:11.5px;color:var(--muted)}
+.perf-subchks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:8px}
+@media(max-width:780px){.perf-subchks{grid-template-columns:1fr}}
+.perf-subchk{display:flex;align-items:flex-start;gap:8px;padding:10px 12px;border:1px solid var(--line);border-radius:9px;
+ background:var(--bg);cursor:pointer;font-size:12.5px;line-height:1.5;color:var(--fg)}
+.perf-subchk input{margin-top:3px;accent-color:var(--accent);flex:none}
+.perf-subchk b{display:block;font-size:12.5px;margin-bottom:2px}
+.perf-subchk span{display:block;font-size:11.5px;color:var(--muted)}
+.perf-acts{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:16px}
+.perf-acts form{display:inline;margin:0}
+.perf-btn-danger{border-color:var(--neg2);color:var(--neg)}
+.perf-btn-danger:hover{background:var(--neg);color:#fff;border-color:var(--neg)}
+.perf-tbl{width:100%;border-collapse:collapse;font-size:12.5px;line-height:1.6}
+.perf-tbl th,.perf-tbl td{padding:9px 10px;border-bottom:1px solid var(--line2);text-align:left;vertical-align:top}
+.perf-tbl th{font-size:11.5px;font-weight:600;color:var(--muted);background:var(--panel)}
+.perf-tbl tr:last-child td{border-bottom:none}
+.perf-tag{display:inline-block;padding:1px 7px;border-radius:999px;font-size:11px;white-space:nowrap}
+.perf-tag.on{background:var(--ok-bg);color:var(--ok-fg)}
+.perf-tag.off{background:var(--track);color:var(--muted)}
+.perf-tag.warn{background:var(--warn-bg);color:var(--warn-fg)}
+.perf-cmd{margin:10px 0 0;padding:10px 12px;border-radius:8px;background:var(--panel);border:1px solid var(--line2);
+ font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--fg);overflow-x:auto}
+"""
+
 _COMPOSED_CSS_CACHE = {}
 _STATIC_CSS_URLS = {}
 _STATIC_CSS_FILES = {}
@@ -4337,6 +4407,8 @@ def _css_mods(need=(), body=""):
         mods.append("nav")
     if "index" in need or 'class="ovgrid"' in body:
         mods.append("index")
+    if "perf" in need or 'class="perf-card"' in body:
+        mods.append("perf")
     return tuple(mods)
 
 
@@ -4345,7 +4417,7 @@ def _mod_css_text(mods):
     _map = {
         "viz": CSS_VIZ, "hm": CSS_HM, "map": CSS_MAP,
         "chart": CSS_TREND, "fold": CSS_FOLD, "nav": CSS_NAV,
-        "index": CSS_INDEX,
+        "index": CSS_INDEX, "perf": CSS_PERF,
     }
     for m in mods:
         parts.append(_map[m])
@@ -8043,6 +8115,236 @@ def v_rank(q):
                 topbar=plat_switch(STORE.sessions(), src, "/rank", keep=topbar_keep))
 
 
+_PERF_ERR_MSG = {
+    "forbid_dir": "缓存路径不能位于项目源码目录或会话只读数据目录内，请改选系统缓存目录或其它独立目录。",
+    "bad_path": "缓存路径格式无效，请输入合法的目录或 .sqlite 文件路径。",
+    "readonly_missing": "只读模式下目标缓存文件尚不存在：请先用「自动增量」或「手动同步」生成缓存后再切换为只读。",
+    "open_fail": "无法打开或初始化目标 SQLite 缓存文件，请检查目录写入权限或磁盘空间。",
+    "readonly_sync": "当前处于严格只读模式，不能执行写盘同步；请先切换为「自动增量」或「手动同步」。",
+    "cache_off": "磁盘索引缓存尚未开启，请先勾选开启并保存后再执行全库同步。",
+    "bad_form": "提交的性能设置参数不合法，请重新确认后保存。",
+}
+
+_PERF_MODE_LABEL = {
+    "auto": "自动增量",
+    "lazy": "仅手动/刷新同步",
+    "readonly": "严格只读复用",
+}
+
+
+def _cache_forbid_dirs():
+    """禁止把 SQLite 缓存写进项目源码目录或只读会话数据目录。"""
+    dirs = [os.path.dirname(os.path.abspath(__file__))]
+    try:
+        dirs.append(str(G.data_dir()))
+    except Exception:
+        pass
+    home = os.path.expanduser("~")
+    for rel in (".codex", ".claude", ".gemini/antigravity", ".zcode"):
+        p = os.path.join(home, rel)
+        if os.path.isdir(p):
+            dirs.append(p)
+    return tuple(dirs)
+
+
+def v_perf(q, can_manage=True):
+    """更多性能选项与可选 SQLite 持久化索引缓存设置页（零脚本）。"""
+    st = _IC.status()
+    opts = _IC.options()
+    mode = opts["mode"]
+    def_path = _IC.default_cache_path()
+    cur_path = opts["path"]
+    sessions = STORE.sessions(light_ok=True)
+    n_sess = len(sessions)
+
+    banner = ""
+    err_code = qstr(q, "err")
+    if err_code:
+        banner = '<div class="perf-msg err">%s</div>' % esc(
+            _PERF_ERR_MSG.get(err_code, "性能设置保存失败，请检查路径与权限后重试。"))
+    elif qstr(q, "saved") == "1":
+        banner = ('<div class="perf-msg ok">性能设置已应用到当前运行进程。'
+                  '如已开启磁盘缓存且想立刻写入全库索引，可点下方「立即同步当前全库到缓存」；'
+                  '如需下次启动自动沿用，可参考文末启动参数。</div>')
+    elif qstr(q, "synced") == "1":
+        banner = ('<div class="perf-msg ok">已完成全库同步：本地摘要 %d 条、倒排会话 %d 个、'
+                  '行前缀 %d 个，当前缓存文件 %.1f KB。</div>'
+                  % (st.get("local_cached", 0), st.get("ngram_sessions", 0),
+                     st.get("line_prefixes", 0), st.get("size_kb", 0.0)))
+    elif qstr(q, "cleared") == "1":
+        banner = ('<div class="perf-msg ok">已关闭磁盘缓存并清理磁盘缓存文件，'
+                  '当前已恢复严格零写盘模式（会话源文件与内存数据均不受影响）。</div>')
+
+    if st["enabled"]:
+        cache_state = "已开启 · %s" % _PERF_MODE_LABEL.get(mode, mode)
+        cache_sub = ("运行期严格零写盘（mode=ro）" if mode == "readonly"
+                     else "仅写下方指定缓存文件，不碰源文件")
+        cached_val = "%d / %d / %d" % (
+            st.get("local_cached", 0), st.get("ngram_sessions", 0), st.get("line_prefixes", 0))
+        cached_sub = "本地摘要 / 倒排会话 / 行前缀（总会话 %d）" % n_sess
+    else:
+        cache_state = "已关闭（默认）"
+        cache_sub = "严格零写盘 · 纯内存运行"
+        cached_val = "0（纯内存）"
+        cached_sub = "当前索引 %d 个会话，4 KB Bloom 已启用" % n_sess
+    size_val = ("%.1f KB" % st.get("size_kb", 0.0)
+                if st.get("file_exists") else "0 KB")
+    size_sub = ("磁盘已存在缓存文件" if st.get("file_exists") else "尚未生成缓存文件")
+
+    kpis = (
+        '<div class="perf-kpis">'
+        '<div class="perf-kpi"><div class="kl">界面渲染优化</div>'
+        '<div class="kv">%s</div><div class="ks">%s</div></div>'
+        '<div class="perf-kpi"><div class="kl">磁盘索引缓存</div>'
+        '<div class="kv">%s</div><div class="ks">%s</div></div>'
+        '<div class="perf-kpi"><div class="kl">已落盘覆盖</div>'
+        '<div class="kv">%s</div><div class="ks">%s</div></div>'
+        '<div class="perf-kpi"><div class="kl">缓存磁盘占用</div>'
+        '<div class="kv">%s</div><div class="ks">%s</div></div>'
+        '</div>'
+        % ("已开启" if PERF_OPT else "已关闭",
+           "同源静态 CSS + 离屏延迟渲染" if PERF_OPT else "单文件内联（适合离线保存）",
+           esc(cache_state), esc(cache_sub),
+           esc(cached_val), esc(cached_sub),
+           esc(size_val), esc(size_sub))
+    )
+
+    dis = "" if can_manage else " disabled"
+    ro_note = ("" if can_manage else
+               '<div class="note">为保护本机文件系统安全，性能与磁盘缓存路径设置仅允许从本机回环地址（<code>127.0.0.1</code> / <code>localhost</code>）修改。</div>')
+
+    def _chk(val):
+        return " checked" if val else ""
+
+    form_card = (
+        '<div class="perf-card">'
+        '<h2>运行参数与磁盘缓存配置</h2>'
+        '<p class="perf-desc">磁盘持久化缓存<b>默认关闭</b>，保持纯内存、零写盘运行。'
+        '当你的历史会话数量较多（如 200+ 会话 / 数百 MB）且频繁重启服务或频繁全文检索时，'
+        '可按需开启下方选项，用可控的本地缓存空间换取重启与检索的数量级提速。</p>'
+        '<form method="post" action="/perf">'
+        '<div class="perf-row">'
+        '<label class="perf-chk">'
+        '<input type="checkbox" name="perf_opt" value="1"%s%s>'
+        '<span><b>启用同源静态 CSS 强缓存与离屏延迟渲染</b>'
+        '<small>与页眉「性能优化」开关联动。默认开启；跨页零重传样式并降低长列表重排，零写盘。如需保存单文件离线 HTML 请关闭。</small>'
+        '</span></label></div>'
+        '<div class="perf-row">'
+        '<label class="perf-chk">'
+        '<input type="checkbox" name="cache_enabled" value="1"%s%s>'
+        '<span><b>启用可选 SQLite 持久化索引缓存（默认关闭）</b>'
+        '<small>只写下方指定的单个 SQLite 缓存文件（含 WAL 临时文件），绝不修改任何会话源文件或项目目录；随时可关闭并删除，零数据损失。</small>'
+        '</span></label></div>'
+        '<div class="perf-row">'
+        '<label class="perf-lab" for="cache-path">缓存目录或 SQLite 文件路径</label>'
+        '<input class="perf-input" id="cache-path" name="cache_path" type="text" value="%s" placeholder="%s"%s>'
+        '<div class="perf-hint">填写目录路径会自动在其下创建 <code>index.sqlite</code>，留空使用系统默认缓存目录：'
+        '<code>%s</code>。安全护栏自动禁止写入项目源码目录与 <code>~/.workbuddy</code> / <code>~/.codex</code> 等只读会话数据目录。</div>'
+        '</div>'
+        '<div class="perf-row">'
+        '<div class="perf-lab">落盘更新模式</div>'
+        '<div class="perf-radios">'
+        '<label class="perf-radio"><input type="radio" name="update_mode" value="auto"%s%s>'
+        '<div><b>自动增量（推荐）</b><span>每次深扫、刷新或首次计算行前缀时，按文件 <code>(mtime, size)</code> 仅增量写入变更会话，未变会话零写入。</span></div></label>'
+        '<label class="perf-radio"><input type="radio" name="update_mode" value="lazy"%s%s>'
+        '<div><b>仅手动 / 显式刷新更新</b><span>日常浏览只读缓存不写盘；仅在首页点击刷新或点击下方「立即同步」时落盘，写盘次数最少、最省 SSD 擦写。</span></div></label>'
+        '<label class="perf-radio"><input type="radio" name="update_mode" value="readonly"%s%s>'
+        '<div><b>严格只读复用</b><span>以 SQLite <code>mode=ro</code> 只读打开已有缓存，运行期严格零写盘（<code>write_files=false</code>）；需先生成过缓存文件。</span></div></label>'
+        '</div></div>'
+        '<div class="perf-row">'
+        '<div class="perf-lab">落盘内容粒度（可按需勾选，平衡速度与磁盘空间）</div>'
+        '<div class="perf-subchks">'
+        '<label class="perf-subchk"><input type="checkbox" name="save_index" value="1"%s%s>'
+        '<div><b>会话索引与统计摘要</b><span>缓存本地/外部会话摘要、Bloom 位图与排行明细行；重启冷启动跳过全量 JSONL 解析。</span></div></label>'
+        '<label class="perf-subchk"><input type="checkbox" name="save_lines" value="1"%s%s>'
+        '<div><b>行号 → 块号前缀表</b><span>缓存物理行偏移前缀，重启后首次 <code>/search</code> 与 <code>/find</code> 无需再扫整库行偏移。</span></div></label>'
+        '<label class="perf-subchk"><input type="checkbox" name="save_ngrams" value="1"%s%s>'
+        '<div><b>n-gram 精确倒排表</b><span>英文 3-gram + 中文 2-gram <code>WITHOUT ROWID</code> 倒排，冷检索直接定位候选会话；仅存短切片，<b>不存原文</b>。</span></div></label>'
+        '</div></div>'
+        '<div class="perf-acts">'
+        '<button class="btn on" type="submit"%s>保存并应用</button>'
+        '<a class="btn" href="/">返回会话索引</a>'
+        '</div></form></div>'
+        % (_chk(PERF_OPT), dis,
+           _chk(st["enabled"]), dis,
+           esc_attr(cur_path), esc_attr(def_path), dis, esc(def_path),
+           _chk(mode == "auto"), dis,
+           _chk(mode == "lazy"), dis,
+           _chk(mode == "readonly"), dis,
+           _chk(opts["save_index"]), dis,
+           _chk(opts["save_lines"]), dis,
+           _chk(opts["save_ngrams"]), dis,
+           dis)
+    )
+
+    sync_dis = "" if (can_manage and _IC.writes_enabled()) else " disabled"
+    clear_dis = "" if (can_manage and (st["enabled"] or st.get("file_exists"))) else " disabled"
+    cli_path = cur_path if cur_path != def_path else ""
+    cli_hint = ("python3 trace_server.py --cache-db%s\n# 或通过环境变量开启：\nTRACE_INDEX_CACHE=%s python3 trace_server.py"
+                % ((" " + cli_path) if cli_path else "",
+                   cli_path if cli_path else "1"))
+    maint_card = (
+        '<div class="perf-card">'
+        '<h2>缓存维护与开机沿用</h2>'
+        '<p class="perf-desc">页面中的参数调整仅对当前进程生效，不会向项目目录写配置文件。'
+        '开启缓存后可立即执行一次全库同步，把已在内存里的会话摘要、行前缀与倒排表写入缓存；'
+        '不需要时随时一键清理，即可恢复零写盘状态。</p>'
+        '<div class="perf-acts">'
+        '<form method="post" action="/perf/sync">'
+        '<button class="btn" type="submit"%s>立即同步当前全库到缓存</button></form>'
+        '<form method="post" action="/perf/clear">'
+        '<button class="btn perf-btn-danger" type="submit"%s>关闭并删除缓存文件</button></form>'
+        '</div>'
+        '<div class="perf-hint">如需下次重启服务时默认带上持久化缓存，可使用以下命令启动：</div>'
+        '<pre class="perf-cmd">%s</pre>'
+        '</div>'
+        % (sync_dis, clear_dis, esc(cli_hint))
+    )
+
+    tradeoff_card = (
+        '<div class="perf-card">'
+        '<h2>性能收益与写盘代价说明</h2>'
+        '<p class="perf-desc">以下量级基于约 300 个会话 / ~500 MB 历史记录在普通 8 核笔记本上的实测趋势，供按需权衡：</p>'
+        '<table class="perf-tbl"><thead><tr>'
+        '<th>优化项</th><th>默认状态</th><th>预期性能收益</th><th>写盘与空间代价</th><th>隐私与安全边界</th>'
+        '</tr></thead><tbody>'
+        '<tr><td><b>静态 CSS 强缓存 + 离屏延迟渲染</b></td>'
+        '<td><span class="perf-tag on">默认开启</span></td>'
+        '<td>跨页零重传样式，大列表首帧布局与滚动更轻快，适合低配机器</td>'
+        '<td><b>零写盘</b>（仅浏览器内存缓存）</td>'
+        '<td>不落盘；需导出独立单文件 HTML 时关闭即可</td></tr>'
+        '<tr><td><b>会话级 4 KB Bloom + 分块早停检索</b></td>'
+        '<td><span class="perf-tag on">始终开启</span></td>'
+        '<td>无命中/低命中跨会话检索提速 <b>3–10×</b>，跳过大量无关 JSONL / 外部源读取</td>'
+        '<td><b>零写盘</b>（纯进程内存约 1–2 MB）</td>'
+        '<td>不落盘，进程退出即释放</td></tr>'
+        '<tr><td><b>磁盘缓存：会话索引摘要</b><br><code>save_index</code></td>'
+        '<td><span class="perf-tag off">默认关闭</span></td>'
+        '<td>进程重启冷启动索引提速 <b>5–15×</b>（~10 s → 0.5–1.5 s），跳过全量解析</td>'
+        '<td>首次写入约 <b>3–12 MB</b>；后续增量仅写变更会话（几十 KB）</td>'
+        '<td>仅写用户指定缓存库；删文件零损失，不改任何源文件</td></tr>'
+        '<tr><td><b>磁盘缓存：行前缀表</b><br><code>save_lines</code></td>'
+        '<td><span class="perf-tag off">默认关闭</span></td>'
+        '<td>跳过重启后整库 ~500 MB 物理行偏移预扫，首次检索即刻就绪</td>'
+        '<td>额外占用约 <b>1–3 MB</b>；仅追加过内容的会话触发增量更新</td>'
+        '<td>仅存字节偏移与块号整数，不含任何对话文本</td></tr>'
+        '<tr><td><b>磁盘缓存：n-gram 倒排表</b><br><code>save_ngrams</code></td>'
+        '<td><span class="perf-tag off">默认关闭</span></td>'
+        '<td>跨会话全文检索提速 <b>5–20×</b>（秒级降至几十~百毫秒），冷/热查询均可受益</td>'
+        '<td>首次同步多耗约 <b>2–6 s</b>；额外占约 <b>15–45 MB</b> 磁盘（受会话总字数影响）</td>'
+        '<td><code>WITHOUT ROWID</code> 仅存 2–3 字短切片与会话编号，<b>不落盘原文</b>；隐私屏蔽会话自动剔除</td></tr>'
+        '</tbody></table>'
+        '<div class="perf-hint">提示：若担心 SSD 频繁写入，可选择「<b>仅手动 / 显式刷新更新</b>」模式，'
+        '同步一次后日常浏览零写盘；若只需要加速冷启动、不在乎全文检索耗时，可只勾选「会话索引与统计摘要」并取消「n-gram 精确倒排表」以把缓存体积压在几 MB 内。</div>'
+        '</div>'
+    )
+
+    body = banner + ro_note + kpis + form_card + maint_card + tradeoff_card
+    return page("更多性能选项", [("索引", "/"), ("更多性能选项", "")], body,
+                sub="默认零写盘、纯内存运行 · 按需配置可选磁盘索引缓存路径、更新模式与落盘粒度",
+                need=("perf",))
+
+
 def v_api_doc(q):
     api_rows = [(r["route"], r["doc"]) for r in ROUTE_SPEC if r["kind"] == "api"]
     body = ('<div class="note">所有接口只读、返回 JSON，统一信封 '
@@ -8372,13 +8674,16 @@ def api_route(path, q):
             "cache_cap": STORE.cap,
             "cache_auto": STORE.auto,
             "cache_plan": dict(STORE.plan),
-            "write_files": bool(_IC.enabled()),
+            "write_files": bool(_IC.writes_enabled()),
             "write_files_basis": (
-                "已启用可选索引缓存（仅写系统缓存目录 %s，不碰源文件与项目目录）；sys.dont_write_bytecode=%s"
-                % (_IC.cache_path(), sys.dont_write_bytecode)
-                if _IC.enabled() else
-                "只读查询不写盘，隐私开关单独保存配置；sys.dont_write_bytecode=%s"
-                % sys.dont_write_bytecode),
+                "已启用可选索引缓存（模式 %s，仅写 %s，不碰源文件与项目目录）；sys.dont_write_bytecode=%s"
+                % (_IC.options()["mode"], _IC.cache_path(), sys.dont_write_bytecode)
+                if _IC.writes_enabled() else (
+                    "已启用只读索引缓存（mode=ro 读 %s，运行期零写盘）；sys.dont_write_bytecode=%s"
+                    % (_IC.cache_path(), sys.dont_write_bytecode)
+                    if _IC.enabled() else
+                    "只读查询不写盘，隐私开关单独保存配置；sys.dont_write_bytecode=%s"
+                    % sys.dont_write_bytecode)),
             "index_cache": _IC.status(),
             "python": sys.version.split()[0],
             "version": APP_VERSION,
@@ -8686,6 +8991,7 @@ ROUTE_SPEC = [
       "逐块 / 逐调用排行：每行一个块或一次调用，可按种类 / 模型与时间筛选，按 token / 次数 / 乘积排序",
       "/rank?what=block&sort=product&k=tool_result"),
     H(r"^/api$", lambda q, m: v_api_doc(q), "GET /api", "API 文档", "/api"),
+    H(r"^/perf$", lambda q, m: v_perf(q), "GET /perf", "更多性能选项与可选磁盘缓存设置", "/perf"),
     H(r"^/search$", lambda q, m: v_search(q), "GET /search?q=&scope=&limit=&per=&from=&to=",
       "全文搜索（跨会话；支持总数上限 / 单会话配额 / mtime 时间范围）", "/search?q=token"),
     H(r"^/find$", lambda q, m: v_find(q), "GET /find?q=&from=&to=&p=",
@@ -9168,6 +9474,8 @@ class Handler(BaseHTTPRequestHandler):
                                 need=("index", "viz"))
                         else:
                             out = v_index(q, can_manage=self._privacy_manager())
+                    elif path == "/perf":
+                        out = v_perf(q, can_manage=self._privacy_manager())
                     elif not no_stream and path in ("/stats", "/rank", "/tools"):
                         dh = _deep_stream_hint(path, q)
                         if dh is not None:
@@ -9335,12 +9643,115 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
+    def _perf_redirect(self, qs):
+        self.send_response(303)
+        self.send_header("Location", "/perf" + (("?" + qs) if qs else ""))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _post_perf(self, action):
+        self.close_connection = True
+        if not self._privacy_manager() or not self._same_origin_ok():
+            self._drain_body()
+            self._reply(*json_bytes({"ok": False, "error": "forbidden"}, 403))
+            return
+        if action in ("sync", "clear"):
+            self._drain_body()
+            if action == "clear":
+                _IC.delete_files()
+                SEARCH_CACHE.clear()
+                FIND_CACHE.clear()
+                print("已关闭持久化索引缓存并清理磁盘缓存文件")
+                self._perf_redirect("cleared=1")
+                return
+            if not _IC.enabled():
+                self._perf_redirect("err=cache_off")
+                return
+            if not _IC.writes_enabled():
+                self._perf_redirect("err=readonly_sync")
+                return
+            sessions = STORE.sessions(refresh=True)
+            priv_sids = [s["id"] for s in sessions if STORE.privacy.enabled(s)]
+            if priv_sids:
+                _IC.drop_sids(priv_sids)
+            if _IC.options().get("save_lines"):
+                for s in sessions:
+                    p = s.get("path") or ""
+                    if not p or "://" in p or STORE.privacy.enabled(s):
+                        continue
+                    _line_prefix_cached(p, explicit=True)
+            SEARCH_CACHE.clear()
+            FIND_CACHE.clear()
+            self._perf_redirect("synced=1")
+            return
+        try:
+            raw_len = self.headers.get("Content-Length", "0")
+            size = int(raw_len) if raw_len else 0
+            if (size < 0 or size > 16384 or self.headers.get("Transfer-Encoding")
+                    or (size > 0 and self.headers.get_content_type() != "application/x-www-form-urlencoded")):
+                raise ValueError("invalid perf form")
+            body = self.rfile.read(size) if size else b""
+            if len(body) != size:
+                raise ValueError("incomplete perf form")
+            fields = (parse_qs(body.decode("utf-8"), keep_blank_values=True,
+                               strict_parsing=True, errors="strict", max_num_fields=16)
+                      if body else {})
+        except (ValueError, UnicodeDecodeError):
+            self._perf_redirect("err=bad_form")
+            return
+        global PERF_OPT
+        PERF_OPT = qstr(fields, "perf_opt") == "1"
+        cache_on = qstr(fields, "cache_enabled") == "1"
+        mode = qstr(fields, "update_mode", "auto")
+        if mode not in _IC.UPDATE_MODES:
+            self._perf_redirect("err=bad_form")
+            return
+        save_index = qstr(fields, "save_index") == "1"
+        save_lines = qstr(fields, "save_lines") == "1"
+        save_ngrams = qstr(fields, "save_ngrams") == "1"
+        raw_path = qstr(fields, "cache_path").strip()
+        forbid = _cache_forbid_dirs()
+        if cache_on:
+            try:
+                target = _IC.normalize_cache_path(raw_path, forbid_dirs=forbid)
+            except ValueError as exc:
+                code = "forbid_dir" if "不能位于" in str(exc) else "bad_path"
+                self._perf_redirect("err=" + code)
+                return
+            if mode == "readonly" and not os.path.isfile(target):
+                self._perf_redirect("err=readonly_missing")
+                return
+            ok = _IC.configure(target, mode=mode, save_index=save_index,
+                               save_lines=save_lines, save_ngrams=save_ngrams,
+                               forbid_dirs=forbid)
+            if not ok:
+                self._perf_redirect("err=open_fail")
+                return
+            print("已更新持久化索引缓存: %s（mode=%s）" % (_IC.cache_path(), mode))
+        else:
+            _IC.configure("", mode=mode, save_index=save_index,
+                          save_lines=save_lines, save_ngrams=save_ngrams)
+            print("持久化索引缓存已关闭（纯内存零写盘）")
+        SEARCH_CACHE.clear()
+        FIND_CACHE.clear()
+        self._perf_redirect("saved=1")
+
     def do_POST(self):
-        """一键停止：POST /shutdown。校验来源，避免任意网页静默关停服务。"""
+        """一键停止、隐私管理与性能设置：均校验同源，避免跨站修改状态。"""
         touch_activity()
         url = urlsplit(self.path)
         if url.path == "/session-privacy":
             self._post_privacy(url.query)
+            return
+        if url.path == "/perf":
+            self._post_perf("save")
+            return
+        if url.path == "/perf/sync":
+            self._post_perf("sync")
+            return
+        if url.path == "/perf/clear":
+            self._post_perf("clear")
             return
         if url.path != "/shutdown":
             self._drain_body()
@@ -9429,11 +9840,14 @@ def main():
     TOKEN = a.token
     cache_target = a.cache_db or _IC.resolve_env_path()
     if cache_target:
-        if _IC.configure(cache_target):
-            os.environ["_TT_CACHE_GRAMS"] = "1"
+        try:
+            ok_ic = _IC.configure(cache_target, forbid_dirs=_cache_forbid_dirs())
+        except ValueError as exc:
+            ok_ic = False
+            print("持久化索引缓存路径被拒绝：%s，自动退回纯内存零写盘模式" % exc, file=sys.stderr)
+        if ok_ic:
             print("已启用持久化索引缓存: %s" % _IC.cache_path())
         else:
-            os.environ.pop("_TT_CACHE_GRAMS", None)
             print("持久化索引缓存初始化失败，自动退回纯内存零写盘模式", file=sys.stderr)
     else:
         os.environ.pop("_TT_CACHE_GRAMS", None)

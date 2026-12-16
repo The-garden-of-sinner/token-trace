@@ -2738,6 +2738,95 @@ def main():
             os.environ.pop("_TT_CACHE_GRAMS", None)
             _IC.close()
             shutil.rmtree(_ic_dir, ignore_errors=True)
+        # 11) 「更多性能选项」入口与 /perf 设置页（默认关闭、目录/更新模式/粒度配置、安全护栏、手动同步与清理）
+        def _post_form(p, form=None, headers=None):
+            class _NR(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, req, fp, code, msg, hdrs, newurl):
+                    return None
+            data = urlencode(form).encode("utf-8") if form is not None else b""
+            hdrs = {"Content-Type": "application/x-www-form-urlencoded"}
+            if headers:
+                hdrs.update(headers)
+            req = urllib.request.Request(BASE + p, data=data, headers=hdrs, method="POST")
+            try:
+                with urllib.request.build_opener(_NR).open(req, timeout=60) as r:
+                    return r.status, dict(r.headers), r.read()
+            except urllib.error.HTTPError as e:
+                return e.code, dict(e.headers), e.read()
+
+        check('href="/perf"' in h_on_txt and "更多性能选项" in h_on_txt
+              and h_on_txt.index('class="perf-ctl"') < h_on_txt.index('href="/perf"')
+              and h_on_txt.index('href="/perf"') < h_on_txt.index('class="upd-sep"'),
+              "页眉「性能优化」开关下方提供「更多性能选项」(/perf) 入口")
+        st_pf, b_pf = get("/perf")
+        pf_txt = b_pf.decode("utf-8", "replace")
+        check(st_pf == 200 and "性能收益与写盘代价说明" in pf_txt
+              and "默认关闭" in pf_txt and "仅手动 / 显式刷新更新" in pf_txt
+              and "严格只读复用" in pf_txt and "<script" not in pf_txt.lower(),
+              "GET /perf 返回 200 零脚本设置页，展示默认关闭状态、更新模式与收益/写盘代价对照表")
+        st_pf403, _, _ = _post_form("/perf", {"perf_opt": "1"},
+                                    headers={"Origin": "https://evil.example"})
+        check(st_pf403 == 403, "POST /perf 拦截跨站请求（403）")
+        st_bad_dir, hd_bad_dir, _ = _post_form("/perf", {
+            "perf_opt": "1", "cache_enabled": "1",
+            "cache_path": os.path.join(ROOT, "bad.sqlite"),
+            "update_mode": "auto", "save_index": "1",
+        })
+        hl_bad = json.loads(get("/api/health")[1])["data"]
+        check(st_bad_dir == 303 and hd_bad_dir.get("Location") == "/perf?err=forbid_dir"
+              and hl_bad["index_cache"]["enabled"] is False and hl_bad["write_files"] is False,
+              "POST /perf 拒绝将缓存写入项目源码目录并保持零写盘状态")
+        _pf_tmp = tempfile.mkdtemp(prefix="tt-perf-ui-")
+        try:
+            st_ro0, hd_ro0, _ = _post_form("/perf", {
+                "perf_opt": "1", "cache_enabled": "1",
+                "cache_path": _pf_tmp, "update_mode": "readonly", "save_index": "1",
+            })
+            check(st_ro0 == 303 and hd_ro0.get("Location") == "/perf?err=readonly_missing",
+                  "只读模式下缓存文件不存在时给出明确提示，不建空库")
+            st_lz, hd_lz, _ = _post_form("/perf", {
+                "perf_opt": "1", "cache_enabled": "1",
+                "cache_path": _pf_tmp, "update_mode": "lazy",
+                "save_index": "1", "save_lines": "1", "save_ngrams": "1",
+            })
+            hl_lz = json.loads(get("/api/health")[1])["data"]
+            expected_db = os.path.join(os.path.abspath(_pf_tmp), "index.sqlite")
+            check(st_lz == 303 and hd_lz.get("Location") == "/perf?saved=1"
+                  and hl_lz["index_cache"]["enabled"] is True
+                  and hl_lz["index_cache"]["mode"] == "lazy"
+                  and hl_lz["index_cache"]["path"] == expected_db
+                  and hl_lz["index_cache"].get("local_cached", 0) == 0,
+                  "POST /perf 支持自定义目录自动补 index.sqlite 与 lazy 模式（未同步前不落盘）")
+            st_sy, hd_sy, _ = _post_form("/perf/sync")
+            hl_sy = json.loads(get("/api/health")[1])["data"]
+            check(st_sy == 303 and hd_sy.get("Location") == "/perf?synced=1"
+                  and hl_sy["index_cache"].get("local_cached", 0) > 0
+                  and hl_sy["index_cache"].get("ngram_sessions", 0) > 0
+                  and hl_sy["index_cache"].get("line_prefixes", 0) > 0
+                  and hl_sy["index_cache"].get("size_kb", 0) > 0,
+                  "POST /perf/sync 立即同步全库摘要、倒排表与行前缀到缓存文件")
+            st_ro1, hd_ro1, _ = _post_form("/perf", {
+                "perf_opt": "1", "cache_enabled": "1",
+                "cache_path": _pf_tmp, "update_mode": "readonly",
+                "save_index": "1", "save_lines": "1", "save_ngrams": "1",
+            })
+            hl_ro1 = json.loads(get("/api/health")[1])["data"]
+            st_rosy, hd_rosy, _ = _post_form("/perf/sync")
+            check(st_ro1 == 303 and hd_ro1.get("Location") == "/perf?saved=1"
+                  and hl_ro1["index_cache"]["enabled"] is True
+                  and hl_ro1["index_cache"]["mode"] == "readonly"
+                  and hl_ro1["write_files"] is False
+                  and st_rosy == 303 and hd_rosy.get("Location") == "/perf?err=readonly_sync",
+                  "切换为严格只读模式后 write_files=false 且拒绝写盘同步")
+            st_cl, hd_cl, _ = _post_form("/perf/clear")
+            hl_cl = json.loads(get("/api/health")[1])["data"]
+            check(st_cl == 303 and hd_cl.get("Location") == "/perf?cleared=1"
+                  and hl_cl["index_cache"]["enabled"] is False
+                  and hl_cl["write_files"] is False
+                  and not os.path.exists(expected_db),
+                  "POST /perf/clear 关闭缓存、删除磁盘文件并恢复严格零写盘")
+        finally:
+            shutil.rmtree(_pf_tmp, ignore_errors=True)
         st_stop, b_stop = get("/shutdown", method="POST")
         check(st_stop == 200 and "已停止".encode("utf-8") in b_stop,
               "页面「停止服务」POST 返回停止回执并关停进程")

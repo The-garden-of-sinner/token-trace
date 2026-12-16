@@ -2018,7 +2018,7 @@ def _scan_sources(changed, force, light=False):
         if not light and ext_sig is not None:
             _EXT_DEEP_CACHE.update(sig=ext_sig, no_rows=no_rows, out=ext_list)
             if _IC.enabled():
-                _IC.save_ext_bundle(ext_sig, no_rows, ext_list)
+                _IC.save_ext_bundle(ext_sig, no_rows, ext_list, explicit=force)
 
     def _persist_deep(scanned_paths, ext_list):
         if light or not _IC.enabled():
@@ -2032,19 +2032,19 @@ def _scan_sources(changed, force, light=False):
             sig_p, summ = hit
             grams = summ.pop("_grams", None)
             loc_items.append((p, sig_p, summ))
-            if grams:
+            if grams is not None:
                 ng_entries.append((summ["id"], sig_p, "blocks", grams))
         if ext_list:
             for s in ext_list:
                 grams = s.pop("_grams", None)
-                if grams:
+                if grams is not None:
                     efp = ("ext", s.get("mtime") or 0, s.get("turns") or 0,
                            s.get("calls") or 0, s.get("pin") or 0, s.get("pout") or 0)
                     ng_entries.append((s["id"], efp, "all", grams))
         if loc_items:
-            _IC.save_local_many(loc_items)
+            _IC.save_local_many(loc_items, explicit=force)
         if ng_entries:
-            _IC.update_ngrams(ng_entries)
+            _IC.update_ngrams(ng_entries, explicit=force)
 
     paths = [path for path, _ in changed]
     sigs = dict(changed)
@@ -2611,6 +2611,16 @@ def scan_all(force=False, light=False):
                 else:
                     still_changed.append((f, fsig))
             changed = still_changed
+    if not light and _IC.can_write(explicit=force) and _IC.options().get("save_ngrams"):
+        ng_fps = _IC.synced_ngram_fps()
+        in_changed = {f for f, _ in changed}
+        for f, st in file_stats.items():
+            if f in in_changed:
+                continue
+            fsig = (st.st_mtime_ns, st.st_size)
+            sid = os.path.basename(f)[:-6]
+            if ng_fps.get(sid) != (repr(fsig), "blocks"):
+                changed.append((f, fsig))
     ext, local = _scan_sources(changed, force, light=light)
     if light:
         # 冷启动快速通道（首页）：只解首页需要的行类型，不写 _SCAN_FILES。
@@ -2646,7 +2656,16 @@ def scan_all(force=False, light=False):
             _SCAN_FILES.pop(p, None)
             removed_sids.append(os.path.basename(p)[:-6])
     if _IC.enabled():
-        _IC.save_local_many([], alive_paths=alive)
+        if _IC.can_write(explicit=force) and _IC.options().get("save_index"):
+            loc_sigs = _IC.cached_local_sigs()
+            missing_loc = [
+                (p, hit[0], hit[1])
+                for p, hit in _SCAN_FILES.items()
+                if p in alive and loc_sigs.get(p) != hit[0]
+            ]
+            if missing_loc:
+                _IC.save_local_many(missing_loc, explicit=force)
+        _IC.save_local_many([], alive_paths=alive, explicit=force)
         if removed_sids:
             _IC.drop_sids(removed_sids)
 

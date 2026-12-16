@@ -1,24 +1,23 @@
 # -*- coding: utf-8 -*-
 """可选的本机 SQLite 持久化索引缓存 + 精确 n-gram 倒排表（默认关闭）。
 
-仅在显式启用 `--cache-db` 或设置 `TRACE_INDEX_CACHE=1`（或指定路径）时生效：
+仅在显式启用 `--cache-db`、设置 `TRACE_INDEX_CACHE=1` 或在 `/perf` 性能设置页
+手动开启时生效：
 - 默认写入系统缓存目录（Linux/macOS: `$XDG_CACHE_HOME/token-trace/index.sqlite`
   或 `~/.cache/token-trace/index.sqlite`；Windows: `%LOCALAPPDATA%\\token-trace\\index.sqlite`），
   绝不写项目目录，绝不修改任何会话源文件，删除缓存文件零损失；
-- 缓存内容：
-  1. `local_sessions`: 按 `(path, mtime_ns, size)` 持久化本地 WorkBuddy 会话的
-     `summary + digest + BlockRows + CallRows + uses + bloom`，冷重启跳过未变文件；
-  2. `ext_bundle`: 按外部源签名 `ext_sig` 持久化外部源摘要/明细包；
-  3. `line_prefixes`: 按 `(path, mtime_ns, size)` 持久化行前缀，重启后 `/search`
-     与 `/find` 立即命中 `LINE_CACHE`；
-  4. `gram_postings` (`WITHOUT ROWID` 倒排表): 存 ASCII 3-gram + CJK 2-gram 到
-     `sid_id` 的映射（兼容 SQLite 3.31+，且**不落盘任何原文文本**），为 `/search`
-     与 `/find` 提供毫秒级精确候选会话集合（零假阴性）。
+- 支持三种更新模式：
+  - `auto`     自动增量（默认）：每次深扫/刷新增量落盘变更会话；
+  - `lazy`     仅显式刷新 / 手动同步更新：常规浏览只读不写，仅 refresh=1 或手动同步落盘；
+  - `readonly` 严格只读复用：只读已有缓存文件，运行期零写入；
+- 支持三项独立粒度开关：`save_index`（索引摘要）、`save_lines`（行前缀）、
+  `save_ngrams`（n-gram WITHOUT ROWID 倒排表，不落盘任何原文文本）。
 """
 
 from array import array
 import hashlib
 import os
+from pathlib import Path
 import pickle
 import sqlite3
 import threading
@@ -27,8 +26,17 @@ import zlib
 from core.bloom import query_grams
 
 SCHEMA_VER = "1"
+UPDATE_MODES = ("auto", "lazy", "readonly")
 _LOCK = threading.RLock()
-_STATE = {"enabled": False, "path": "", "con": None}
+_STATE = {
+    "enabled": False,
+    "path": "",
+    "con": None,
+    "mode": "auto",
+    "save_index": True,
+    "save_lines": True,
+    "save_ngrams": True,
+}
 
 
 def default_cache_path():
@@ -51,12 +59,80 @@ def resolve_env_path():
     return os.path.expanduser(raw)
 
 
+def normalize_cache_path(raw, forbid_dirs=()):
+    """规范化用户输入的缓存目录或文件路径，并阻止写入项目源码或只读数据目录。"""
+    raw = (raw or "").strip()
+    if not raw or raw == "auto":
+        target = default_cache_path()
+    else:
+        if "\x00" in raw:
+            raise ValueError("缓存路径包含非法空字节")
+        exp = os.path.expanduser(raw)
+        if exp.endswith((os.sep, "/")) or (os.altsep and exp.endswith(os.altsep)):
+            target = os.path.join(exp, "index.sqlite")
+        elif os.path.isdir(exp):
+            target = os.path.join(exp, "index.sqlite")
+        else:
+            ext = os.path.splitext(exp)[1].lower()
+            if ext not in (".sqlite", ".sqlite3", ".db"):
+                target = os.path.join(exp, "index.sqlite")
+            else:
+                target = exp
+    target = os.path.abspath(target)
+    real_target = os.path.realpath(target)
+    for bad in forbid_dirs or ():
+        if not bad:
+            continue
+        real_bad = os.path.realpath(os.path.abspath(str(bad)))
+        try:
+            if os.path.commonpath([real_target, real_bad]) == real_bad:
+                raise ValueError("缓存路径不能位于项目源码或只读数据目录内：%s" % real_bad)
+        except ValueError as exc:
+            if "不能位于" in str(exc):
+                raise
+    return target
+
+
 def enabled():
     return _STATE["enabled"]
 
 
+def writes_enabled():
+    return bool(_STATE["enabled"] and _STATE["mode"] != "readonly")
+
+
+def can_write(explicit=False):
+    if not _STATE["enabled"]:
+        return False
+    mode = _STATE["mode"]
+    if mode == "readonly":
+        return False
+    if mode == "lazy":
+        return bool(explicit)
+    return True
+
+
 def cache_path():
     return _STATE["path"]
+
+
+def options():
+    with _LOCK:
+        return {
+            "enabled": _STATE["enabled"],
+            "path": _STATE["path"] or default_cache_path(),
+            "mode": _STATE["mode"],
+            "save_index": _STATE["save_index"],
+            "save_lines": _STATE["save_lines"],
+            "save_ngrams": _STATE["save_ngrams"],
+        }
+
+
+def _sync_gram_env():
+    if _STATE["enabled"] and _STATE["save_ngrams"] and _STATE["mode"] != "readonly":
+        os.environ["_TT_CACHE_GRAMS"] = "1"
+    else:
+        os.environ.pop("_TT_CACHE_GRAMS", None)
 
 
 def close():
@@ -67,7 +143,9 @@ def close():
                 con.close()
             except Exception:
                 pass
-        _STATE.update(enabled=False, path="", con=None)
+        _STATE["enabled"] = False
+        _STATE["con"] = None
+        _sync_gram_env()
 
 
 def _init_schema(con):
@@ -104,39 +182,82 @@ def _init_schema(con):
     con.commit()
 
 
-def configure(path=""):
-    """启用或关闭持久化缓存；打开失败时安全降级为关闭，绝不阻断服务启动。"""
+def configure(path="", mode="auto", save_index=True, save_lines=True, save_ngrams=True,
+              forbid_dirs=()):
+    """启用或更新持久化缓存参数；path 为空则关闭并保持偏好。"""
+    if mode not in UPDATE_MODES:
+        mode = "auto"
     close()
+    with _LOCK:
+        _STATE["mode"] = mode
+        _STATE["save_index"] = bool(save_index)
+        _STATE["save_lines"] = bool(save_lines)
+        _STATE["save_ngrams"] = bool(save_ngrams)
     if not path:
+        with _LOCK:
+            _STATE["enabled"] = False
+            _STATE["con"] = None
+            _sync_gram_env()
         return False
-    if path == "auto":
-        path = default_cache_path()
-    path = os.path.abspath(os.path.expanduser(path))
+    target = normalize_cache_path(path, forbid_dirs=forbid_dirs)
     with _LOCK:
         try:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            con = sqlite3.connect(path, timeout=5.0, check_same_thread=False)
-            try:
-                _init_schema(con)
-            except sqlite3.DatabaseError:
-                con.close()
-                for suf in ("", "-wal", "-shm"):
-                    try:
-                        os.remove(path + suf)
-                    except OSError:
-                        pass
-                con = sqlite3.connect(path, timeout=5.0, check_same_thread=False)
-                _init_schema(con)
-            _STATE.update(enabled=True, path=path, con=con)
+            if mode == "readonly":
+                if not os.path.isfile(target):
+                    _STATE.update(enabled=False, path=target, con=None)
+                    _sync_gram_env()
+                    return False
+                con = sqlite3.connect(Path(target).resolve().as_uri() + "?mode=ro",
+                                      uri=True, timeout=5.0, check_same_thread=False)
+                # 校验库结构版本，不匹配则安全回退关闭（只读模式绝不改盘）
+                row = con.execute("SELECT v FROM meta WHERE k='schema_ver'").fetchone()
+                if row is None or row[0] != SCHEMA_VER:
+                    con.close()
+                    _STATE.update(enabled=False, path=target, con=None)
+                    _sync_gram_env()
+                    return False
+            else:
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                con = sqlite3.connect(target, timeout=5.0, check_same_thread=False)
+                try:
+                    _init_schema(con)
+                except sqlite3.DatabaseError:
+                    con.close()
+                    for suf in ("", "-wal", "-shm"):
+                        try:
+                            os.remove(target + suf)
+                        except OSError:
+                            pass
+                    con = sqlite3.connect(target, timeout=5.0, check_same_thread=False)
+                    _init_schema(con)
+            _STATE.update(enabled=True, path=target, con=con)
+            _sync_gram_env()
             return True
         except Exception:
-            _STATE.update(enabled=False, path="", con=None)
+            _STATE.update(enabled=False, path=target, con=None)
+            _sync_gram_env()
             return False
+
+
+def delete_files(path=""):
+    """关闭缓存并删除磁盘缓存文件（.sqlite / -wal / -shm），恢复零写盘状态。"""
+    target = path or _STATE["path"] or default_cache_path()
+    close()
+    removed = 0
+    for suf in ("", "-wal", "-shm"):
+        p = target + suf
+        try:
+            if os.path.isfile(p):
+                os.remove(p)
+                removed += 1
+        except OSError:
+            pass
+    return removed
 
 
 def has_warm_data():
     """缓存库里是否已有持久化会话数据（决定冷启动是否跳过 light 直接深扫命中缓存）。"""
-    if not _STATE["enabled"]:
+    if not _STATE["enabled"] or not _STATE["save_index"]:
         return False
     with _LOCK:
         con = _STATE["con"]
@@ -153,22 +274,36 @@ def has_warm_data():
 
 
 def status():
-    if not _STATE["enabled"]:
-        return {"enabled": False}
     with _LOCK:
+        st = {
+            "enabled": _STATE["enabled"],
+            "mode": _STATE["mode"],
+            "save_index": _STATE["save_index"],
+            "save_lines": _STATE["save_lines"],
+            "save_ngrams": _STATE["save_ngrams"],
+            "path": _STATE["path"] or default_cache_path(),
+        }
+        if not _STATE["enabled"] or _STATE["con"] is None:
+            p = st["path"]
+            st["file_exists"] = os.path.isfile(p)
+            st["size_kb"] = round(os.path.getsize(p) / 1024.0, 1) if st["file_exists"] else 0.0
+            return st
         con = _STATE["con"]
-        if con is None:
-            return {"enabled": False}
         try:
             n_loc = con.execute("SELECT COUNT(*) FROM local_sessions").fetchone()[0]
             n_lp = con.execute("SELECT COUNT(*) FROM line_prefixes").fetchone()[0]
             n_ng = con.execute("SELECT COUNT(*) FROM sid_map").fetchone()[0]
-            size_kb = round(os.path.getsize(_STATE["path"]) / 1024.0, 1) if os.path.isfile(_STATE["path"]) else 0.0
-            return {"enabled": True, "path": _STATE["path"], "schema": SCHEMA_VER,
-                    "local_cached": n_loc, "line_prefixes": n_lp,
-                    "ngram_sessions": n_ng, "size_kb": size_kb}
+            total_b = 0
+            for suf in ("", "-wal", "-shm"):
+                p = _STATE["path"] + suf
+                if os.path.isfile(p):
+                    total_b += os.path.getsize(p)
+            st.update(schema=SCHEMA_VER, local_cached=n_loc, line_prefixes=n_lp,
+                      ngram_sessions=n_ng, file_exists=True,
+                      size_kb=round(total_b / 1024.0, 1))
+            return st
         except (sqlite3.Error, OSError):
-            return {"enabled": True, "path": _STATE["path"]}
+            return st
 
 
 def _pack(obj):
@@ -183,9 +318,39 @@ def _sig_hash(sig_obj):
     return hashlib.sha256(repr(sig_obj).encode("utf-8")).hexdigest()
 
 
+def cached_local_sigs():
+    """返回缓存库中已落盘的本地会话签名 {path: (mtime_ns, size)}。"""
+    if not _STATE["enabled"] or not _STATE["save_index"]:
+        return {}
+    with _LOCK:
+        con = _STATE["con"]
+        if con is None:
+            return {}
+        try:
+            return {p: (mt, sz) for p, mt, sz in
+                    con.execute("SELECT path, mtime_ns, size FROM local_sessions")}
+        except sqlite3.Error:
+            return {}
+
+
+def synced_ngram_fps():
+    """返回倒排表中已同步的会话指纹 {sid: (fp_str, scope)}。"""
+    if not _STATE["enabled"] or not _STATE["save_ngrams"]:
+        return {}
+    with _LOCK:
+        con = _STATE["con"]
+        if con is None:
+            return {}
+        try:
+            return {sid: (fp, sc) for sid, fp, sc in
+                    con.execute("SELECT sid, fp, scope FROM sid_map")}
+        except sqlite3.Error:
+            return {}
+
+
 def load_local_many(wanted):
     """批量加载命中 (mtime_ns, size) 的本地会话摘要，返回 {path: summary}。"""
-    if not _STATE["enabled"] or not wanted:
+    if not _STATE["enabled"] or not _STATE["save_index"] or not wanted:
         return {}
     out = {}
     with _LOCK:
@@ -193,7 +358,6 @@ def load_local_many(wanted):
         if con is None:
             return {}
         try:
-            # 一次查全表元数据比对，避免大 IN 列表超 SQLite 变量上限
             rows = con.execute("SELECT path, mtime_ns, size, payload FROM local_sessions")
             for p, mt, sz, blob in rows:
                 sig = wanted.get(p)
@@ -207,9 +371,9 @@ def load_local_many(wanted):
     return out
 
 
-def save_local_many(items, alive_paths=None):
+def save_local_many(items, alive_paths=None, explicit=False):
     """批量写入新扫出的本地会话摘要，并清理已删除文件。"""
-    if not _STATE["enabled"]:
+    if not _STATE["save_index"] or not can_write(explicit=explicit):
         return
     if not items and alive_paths is None:
         return
@@ -221,7 +385,6 @@ def save_local_many(items, alive_paths=None):
             if items:
                 rows = []
                 for p, sig, summary in items:
-                    # 不把临时 _grams 集合序列化进会话摘要
                     clean = {k: v for k, v in summary.items() if k != "_grams"}
                     rows.append((p, int(sig[0]), int(sig[1]), _pack(clean)))
                 con.executemany(
@@ -242,7 +405,7 @@ def save_local_many(items, alive_paths=None):
 
 
 def load_ext_bundle(ext_sig, no_rows):
-    if not _STATE["enabled"] or ext_sig is None:
+    if not _STATE["enabled"] or not _STATE["save_index"] or ext_sig is None:
         return None
     sh = _sig_hash(ext_sig)
     nr = 1 if no_rows else 0
@@ -260,8 +423,9 @@ def load_ext_bundle(ext_sig, no_rows):
     return None
 
 
-def save_ext_bundle(ext_sig, no_rows, ext_list):
-    if not _STATE["enabled"] or ext_sig is None or ext_list is None:
+def save_ext_bundle(ext_sig, no_rows, ext_list, explicit=False):
+    if (not _STATE["save_index"] or not can_write(explicit=explicit)
+            or ext_sig is None or ext_list is None):
         return
     sh = _sig_hash(ext_sig)
     nr = 1 if no_rows else 0
@@ -283,7 +447,7 @@ def save_ext_bundle(ext_sig, no_rows, ext_list):
 
 
 def get_line_prefix(path, mtime_ns, size):
-    if not _STATE["enabled"]:
+    if not _STATE["enabled"] or not _STATE["save_lines"]:
         return None
     with _LOCK:
         con = _STATE["con"]
@@ -304,8 +468,8 @@ def get_line_prefix(path, mtime_ns, size):
             return None
 
 
-def put_line_prefix(path, mtime_ns, size, starts, cum):
-    if not _STATE["enabled"]:
+def put_line_prefix(path, mtime_ns, size, starts, cum, explicit=False):
+    if not _STATE["save_lines"] or not can_write(explicit=explicit):
         return
     with _LOCK:
         con = _STATE["con"]
@@ -328,9 +492,9 @@ def _fp_str(fp):
     return repr(fp)
 
 
-def update_ngrams(entries):
+def update_ngrams(entries, explicit=False):
     """批量写入 [(sid, fp, scope, grams)] 到倒排表（增量覆盖变化会话，不存原文）。"""
-    if not _STATE["enabled"] or not entries:
+    if not _STATE["save_ngrams"] or not can_write(explicit=explicit) or not entries:
         return
     with _LOCK:
         con = _STATE["con"]
@@ -366,8 +530,8 @@ def update_ngrams(entries):
 
 
 def drop_sids(sids):
-    """删除指定会话的倒排记录（隐私屏蔽或会话移除时调用）。"""
-    if not _STATE["enabled"] or not sids:
+    """删除指定会话的倒排记录（隐私屏蔽或会话移除时调用；readonly 模式不写盘）。"""
+    if not _STATE["enabled"] or _STATE["mode"] == "readonly" or not sids:
         return
     with _LOCK:
         con = _STATE["con"]
@@ -395,7 +559,7 @@ def candidate_sids(term, fp_map, require_all_scope=False):
     调用方语义：只跳过 `sid in synced_sids and sid not in matched_sids` 的会话；
     尚未同步或指纹变动的会话一律保留，确保零假阴性。
     """
-    if not _STATE["enabled"]:
+    if not _STATE["enabled"] or not _STATE["save_ngrams"]:
         return None
     grams = query_grams(term)
     if not grams:
@@ -417,7 +581,6 @@ def candidate_sids(term, fp_map, require_all_scope=False):
                     synced[sid_id] = sid
             if not synced:
                 return None
-            # 逐个 gram 取交集：遇到空集立即提前返回
             cur_ids = None
             for g in grams:
                 ids = {r[0] for r in con.execute(
