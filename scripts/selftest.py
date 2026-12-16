@@ -734,9 +734,11 @@ def main():
 
         print("== HTML 路由（状态码 / 体积 / 零脚本）==")
         # 零脚本按严格口径：除了 <script>，还要没有内联事件、javascript: URL、
-        # 外链资源与 <link>（避免靠 CDN 偷偷引入脚本或样式）。
+        # 外链资源与非同源 <link>（避免靠 CDN 偷偷引入脚本或样式）；
+        # 仅放行「性能优化」开启时的同源内容哈希样式表 /static/*.css。
         RE_EVENT = re.compile(rb"<[^>]+\son[a-z]+\s*=", re.I)
         RE_EXT = re.compile(rb"""(?:src|href)\s*=\s*["'](?:https?:)?//""", re.I)
+        RE_LOCAL_CSS = re.compile(rb'<link\s+rel="stylesheet"\s+href="/static/[a-z0-9_-]+\.css">', re.I)
         RE_LINK = re.compile(rb"<link\b", re.I)
         for r in html_items:
             path = r["sample"].replace("{sid}", sid)
@@ -749,8 +751,9 @@ def main():
                        .replace(T.RELEASES_URL.encode(), b"releases") \
                        .replace(T.ZHIHU_URL.encode(), b"zhihu") \
                        .replace(T.GITHUB_URL.encode(), b"github")
+            scan_link = RE_LOCAL_CSS.sub(b"", scan)
             ev = len(RE_EVENT.findall(scan))
-            ext = len(RE_EXT.findall(scan)) + len(RE_LINK.findall(scan))
+            ext = len(RE_EXT.findall(scan)) + len(RE_LINK.findall(scan_link))
             jsu = scan.lower().count(b"javascript:")
             m = re.search(rb"HTML ([\d.]+) KB", body)
             kb_ok = bool(m) and abs(float(m.group(1)) - len(body) / 1024.0) <= 0.15
@@ -902,7 +905,11 @@ def main():
 
             T.STORE = _FakeStore([])
             h = T.v_index({})
-            check(".hero{" in h and ".toolbar{display" in h and ".kpi{" in h
+            h_css = h + "".join(
+                T._STATIC_CSS_FILES[u][0].decode("utf-8")
+                for u in re.findall(r'<link rel="stylesheet" href="(/static/[^"]+)"', h)
+                if u in T._STATIC_CSS_FILES)
+            check(".hero{" in h_css and ".toolbar{display" in h_css and ".kpi{" in h_css
                   and 'class="session-list"' not in h,
                   "空库首页仍注入 CSS_INDEX（hero / toolbar / kpi 不裸样式）")
 
@@ -1119,7 +1126,8 @@ def main():
                   < quiet.index('href="/update-toggle?on=1">确定开启</a>')
                   and ".upd-acts .btn{font-size:12px;padding:6px 16px;" in css,
                   "确认层按钮分层：取消在前，实心主按钮「确定开启」在右")
-            check(quiet.count('class="upd-sep"') == 1
+            check(quiet.count('class="upd-sep"') == 2
+                  and quiet.index('class="perf-ctl"') < quiet.index('class="upd-sep"')
                   and quiet.index('class="upd-sep"') < quiet.index('class="upd-cur"')
                   and quiet.index('class="upd-cur"') < quiet.index('class="upd-ver"')
                   and 'class="upd-cur" title="当前运行的版本">当前版本 '
@@ -1128,7 +1136,7 @@ def main():
                       "padding:0 4px; border:1px solid var(--upd-bd);"
                       "border-radius:2px}" in css
                   and ">检查更新</a>" in quiet,
-                  "胶囊只分两区一线：自动 | 当前版本 + 检查更新，版本号是灰底细边框的 markdown 行内代码小块")
+                  "胶囊分三区两线：性能优化 | 自动 | 当前版本 + 检查更新，版本号是灰底细边框的 markdown 行内代码小块")
             check(".upd-ver{display:inline-flex;align-items:center;padding:1px 10px; "
                   "border:1px solid var(--upd-bd);border-radius:6px;background:var(--track); " in css
                   and ".upd-ver:hover{background:var(--accent);color:var(--bg);"
@@ -1486,9 +1494,13 @@ def main():
               "KPI 与环心不再用 tok 简写，统一为 token")
         ss = T.STORE.sessions()
         st_html = T.v_stats({})
+        st_css = st_html + "".join(
+            T._STATIC_CSS_FILES[u][0].decode("utf-8")
+            for u in re.findall(r'<link rel="stylesheet" href="(/static/[^"]+)"', st_html)
+            if u in T._STATIC_CSS_FILES)
         check('class="viz2"' in st_html and st_html.count('class="viz"') >= 2,
               "全局统计两张卡片并排为左右两栏（viz2 容器）")
-        check("@media(max-width:900px){.viz2{grid-template-columns:1fr}}" in st_html,
+        check("@media(max-width:900px){.viz2{grid-template-columns:1fr}}" in st_css,
               "窄屏单列回退随 CSS_VIZ 注入 /stats（不只在首页的 CSS_INDEX 里）")
         ov = T.index_overview(ss)
         check('class="fine ovnote"' not in ov
@@ -2140,14 +2152,24 @@ def main():
                           "to": ["2099-12-31"]})
         check("没有匹配当前筛选条件" in hnone,
               "空结果给出提示而不是空白表格")
+        def _with_linked_css(body_bytes):
+            out = body_bytes
+            for u in re.findall(rb'<link rel="stylesheet" href="(/static/[a-z0-9_-]+\.css)"', body_bytes):
+                st_c, b_c = get(u.decode("ascii"))
+                if st_c == 200:
+                    out += b"\n" + b_c
+            return out
+
         # 原生控件统一：搜索范围改 radio、color-scheme 跟随主题、日历改自绘
         st, sbody = get("/search?q=token")
+        sbody_css = _with_linked_css(sbody)
         check(st == 200 and b'name="scope"' in sbody
               and b'<select name="scope"' not in sbody,
               "检索范围用 radio 分段控件，不再出现原生 select")
-        check(b"color-scheme:light" in sbody and b"color-scheme:dark" in sbody,
+        check(b"color-scheme:light" in sbody_css and b"color-scheme:dark" in sbody_css,
               "页面声明 color-scheme，原生控件跟随明暗主题")
         st, rbody = get("/rank?what=block")
+        rbody_css = _with_linked_css(rbody)
         check(st == 200 and b'class="datepick"' in rbody
               and b'class="calgrid"' in rbody and b'type="date"' not in rbody,
               "日期改自绘日历，页面不再有原生 date 弹层")
@@ -2204,26 +2226,27 @@ def main():
               and all("order=asc" in x for x in links if "sort=token" not in x),
               "正序下点当前标签翻回降序，点其他标签保留 order=asc")
         # 块类型标签按类别配色，五类各一色
-        check(b".chip.bk0" in rbody and b".chip.bk4" in rbody
+        check(b".chip.bk0" in rbody_css and b".chip.bk4" in rbody_css
               and b'class="chip t bk' in rbody,
               "块类型标签按类别配不同颜色")
         st, stats_body = get("/stats")
-        check(b".viz2{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:stretch" in stats_body,
+        stats_css = _with_linked_css(stats_body)
+        check(b".viz2{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:stretch" in stats_css,
               "全局统计两张卡片等高对齐，不再一高一低")
-        hm_rule = re.search(rb"\.hm\{[^}]*\}", stats_body)
+        hm_rule = re.search(rb"\.hm\{[^}]*\}", stats_css)
         check(st == 200 and hm_rule is not None
               and b"overflow" not in hm_rule.group(0)
               and b"grid-template-rows:repeat(7,auto)" in hm_rule.group(0)
               and b"grid-template-columns:18px repeat(var(--hmc)" in hm_rule.group(0),
               "热力图容器不裁切气泡，显式 7 行且首列留给星期标签")
         # 色阶不能再用 opacity：它会把格子里的 ::after 气泡一起带淡
-        check(b"color-mix(in srgb,var(--accent) 26%,var(--panel))" in stats_body
-              and b"opacity:.3}.hm i.h2" not in stats_body,
+        check(b"color-mix(in srgb,var(--accent) 26%,var(--panel))" in stats_css
+              and b"opacity:.3}.hm i.h2" not in stats_css,
               "色阶用 color-mix 混色，气泡不被格子 opacity 带淡")
-        check(b"width:max-content" in stats_body,
+        check(b"width:max-content" in stats_css,
               "气泡宽度用 max-content，不被小格子的包含块压成竖条")
-        check(b"--ease-in:cubic-bezier(.4,0,.2,1)" in stats_body
-              and b"::view-transition-group(trace-kpi){animation-duration:.24s" in stats_body,
+        check(b"--ease-in:cubic-bezier(.4,0,.2,1)" in stats_css
+              and b"::view-transition-group(trace-kpi){animation-duration:.24s" in stats_css,
               "详情入场用均衡缓动，切页使用短 KPI 过渡")
         # 性能：索引增量复用 + 已排序缓存
         a1 = G.scan_all()
@@ -2482,6 +2505,141 @@ def main():
         check("prefers-reduced-motion" in T.BOOT_CSS
               and "#ttboot .bar i{animation:none" in T.BOOT_CSS.replace("\n", ""),
               "reduce 动效偏好下骨架不动画")
+        print("== 检索配额 / 时间范围 / 流式骨架 / 渲染防卡顿 ==")
+        check(T.SEARCH_MAX == 80 and T.SEARCH_PER_SESSION == 4,
+              "默认检索总数回落到 80，单会话默认上限为 4（%d / %d）"
+              % (T.SEARCH_MAX, T.SEARCH_PER_SESSION))
+        check(T.SEARCH_LOCK is not T.CALC_LOCK,
+              "检索扫描与统计/排行聚合使用独立锁，互不阻塞")
+        # 1) 搜索页可调节 limit / per / 时间范围，且零脚本 / 无原生 select / 无原生 date
+        st_s, b_s = get("/search?q=token&limit=20&per=2")
+        s_txt = b_s.decode("utf-8", "replace")
+        check(st_s == 200 and b"<script" not in b_s and b"<select" not in b_s
+              and b'type="date"' not in b_s
+              and "总数 20 条" in s_txt and "单会话 2 条" in s_txt
+              and 'name="limit"' in s_txt and 'name="per"' in s_txt
+              and 'class="sfilt"' in s_txt and 'class="datepick' in s_txt
+              and "重置筛选" in s_txt,
+              "/search 提供总数/单会话配额调节与 mtime 时间范围控件（零脚本、无原生弹层）")
+        # 2) 流式骨架：未命中缓存的新词先发 ttboot，重复词（命中缓存）走同步直出
+        fresh_term = "streamprobe99"
+        st_m, b_m = get("/search?q=" + fresh_term)
+        st_h, b_h = get("/search?q=" + fresh_term)
+        m_kb = re.search(rb"HTML ([\d.]+) KB", b_m)
+        m_kb_ok = bool(m_kb) and abs(float(m_kb.group(1)) - len(b_m) / 1024.0) <= 0.15
+        check(st_m == 200 and b'id="ttboot"' in b_m and T.BOOT_OFF.encode() in b_m
+              and m_kb_ok and st_h == 200 and b'id="ttboot"' not in b_h,
+              "/search 新词走流式加载动画（页脚 KB 准确），缓存命中走同步直出")
+        st_fm, b_fm = get("/find?q=" + fresh_term)
+        st_fh, b_fh = get("/find?q=" + fresh_term)
+        check(st_fm == 200 and b'id="ttboot"' in b_fm and T.BOOT_OFF.encode() in b_fm
+              and st_fh == 200 and b'id="ttboot"' not in b_fh,
+              "/find 新词走流式加载动画，缓存命中走同步直出")
+        # 3) limit 与 per_session（含 per=0 不限）真实生效 + API 契约
+        q_probe = urlencode({"q": probe_term})
+        st_a1, b_a1 = get("/api/search?%s&limit=5&per=1" % q_probe)
+        st_a0, b_a0 = get("/api/search?%s&limit=50&per=0" % q_probe)
+        j_a1 = json.loads(b_a1)
+        j_a0 = json.loads(b_a0)
+        sid_counts_a1 = {}
+        for item in j_a1["data"]:
+            sid_counts_a1[item["sid"]] = sid_counts_a1.get(item["sid"], 0) + 1
+        check(st_a1 == 200 and j_a1["meta"]["limit"] == 5
+              and j_a1["meta"]["per_session"] == 1
+              and 0 < len(j_a1["data"]) <= 5
+              and all(v <= 1 for v in sid_counts_a1.values()),
+              "/api/search limit=5&per=1 精确生效（命中 %d 条，单会话最多 1 条）" % len(j_a1["data"]))
+        check(st_a0 == 200 and j_a0["meta"]["per_session"] == 0
+              and len(j_a0["data"]) >= len(j_a1["data"]),
+              "/api/search per=0 解除单会话上限（%d >= %d）"
+              % (len(j_a0["data"]), len(j_a1["data"])))
+        # 4) mtime 时间范围过滤：过去/未来区间裁剪、非法 from > to 提示、/find 不串缓存
+        latest_day = T.fmt_ts(max(s["mtime"] for s in sessions), "%Y-%m-%d", "")
+        st_in, b_in = get("/api/search?%s&from=%s&to=%s" % (q_probe, latest_day, latest_day))
+        st_out, b_out = get("/api/search?%s&from=2099-01-01&to=2099-12-31" % q_probe)
+        st_bad, b_bad = get("/api/search?%s&from=2026-12-31&to=2026-01-01" % q_probe)
+        j_in, j_out, j_bad = json.loads(b_in), json.loads(b_out), json.loads(b_bad)
+        check(st_in == 200 and j_in["meta"].get("from") == latest_day
+              and j_in["meta"].get("to") == latest_day and len(j_in["data"]) > 0,
+              "/api/search 按 mtime 当日区间命中（%s，%d 条）" % (latest_day, len(j_in["data"])))
+        check(st_out == 200 and len(j_out["data"]) == 0 and j_out["meta"]["scanned"] == 0,
+              "/api/search 未来区间零扫描提前裁剪（scanned=%d）" % j_out["meta"]["scanned"])
+        check(st_bad == 200 and "起始日期不能晚于结束日期" in j_bad["meta"]["note"],
+              "/api/search from > to 返回明确提示")
+        st_f_all, b_f_all = get("/api/find?" + q_probe)
+        st_f_out, b_f_out = get("/api/find?%s&from=2099-01-01&to=2099-12-31" % q_probe)
+        st_f_in, b_f_in = get("/api/find?%s&from=%s&to=%s" % (q_probe, latest_day, latest_day))
+        check(st_f_all == 200 and st_f_out == 200 and st_f_in == 200
+              and json.loads(b_f_out)["meta"]["total"] == 0
+              and json.loads(b_f_in)["meta"]["total"] > 0,
+              "/api/find 按 mtime 时间范围过滤且不误复用未过滤缓存")
+        # 5) stream_head 支持外部源体积估算（.zst / file / calls）与 1MB 阈值
+        fake_zst = {"id": "fake-zst-id", "path": "dsh://fake", "file": "/nonexistent.jsonl.zst",
+                    "source_bytes": 250 * 1024, "calls": 10, "title": "zst test"}
+        fake_zcode = {"id": "fake-zcode-id", "path": "zcode://fake",
+                      "source_bytes": 0, "calls": 120, "title": "zcode test"}
+        with patch.object(T.STORE, "by_id", return_value=fake_zst), \
+             patch.object(T.STORE, "is_cached", return_value=False):
+            hz = T.stream_head("fake-zst-id", "/s/fake-zst-id")
+        with patch.object(T.STORE, "by_id", return_value=fake_zcode), \
+             patch.object(T.STORE, "is_cached", return_value=False):
+            hzc = T.stream_head("fake-zcode-id", "/s/fake-zcode-id/b/0")
+        check(hz is not None and 'id="ttboot"' in hz and hzc is not None and "120 次调用" in hzc,
+              "stream_head 覆盖外部源（.zst 压缩估算 + ZCode 调用数估算）")
+        # 6) CSS 渲染防卡顿护栏 + 性能优化开关（静态 CSS 强缓存 & 离屏 content-visibility）
+        check("transform:scaleY" in T.CSS_NAV and "transition:top" not in T.CSS_NAV,
+              ".navcard:before 改用合成层 transform:scaleY，不触发布局重排")
+        check(".row{" in T.CSS and "content-visibility:auto;contain-intrinsic-size:auto 38px" in T.CSS
+              and ".row.srow{" in T.CSS,
+              "常规列表行与检索卡片均启用 content-visibility:auto 降低首帧布局与绘制开销")
+        check("box-shadow" not in T.CSS_VIZ[T.CSS_VIZ.index(".cal-c i{"):T.CSS_VIZ.index(".cal-c:hover")],
+              "月历格子过渡去掉逐帧 box-shadow 重绘")
+        st_h_on, b_h_on = get("/")
+        h_on_txt = b_h_on.decode("utf-8", "replace")
+        css_links = re.findall(r'<link rel="stylesheet" href="(/static/[a-z0-9_-]+\.css)"', h_on_txt)
+        check(st_h_on == 200 and "性能优化" in h_on_txt and 'id="perf-tip"' in h_on_txt
+              and 'href="/perf-toggle?on=0"' in h_on_txt and len(css_links) >= 1,
+              "性能优化默认开启：页眉提供开关与 ⓘ 说明浮层，页面使用同源 /static/*.css")
+        st_css_200, hd_css_200, b_css_200 = get_noredirect(css_links[0])
+        etag_css = hd_css_200.get("ETag") or ""
+        st_css_304, _, _ = get_noredirect(css_links[0], headers={"If-None-Match": etag_css})
+        check(st_css_200 == 200 and "immutable" in (hd_css_200.get("Cache-Control") or "")
+              and len(b_css_200) > 10000 and st_css_304 == 304,
+              "同源静态 CSS 返回 200 + immutable 强缓存，带 ETag 返回 304")
+        st_p403, _, _ = get_noredirect("/perf-toggle?on=0", headers={"Origin": "https://evil.example"})
+        st_poff, hd_poff, _ = get_noredirect("/perf-toggle?on=0", headers={"Referer": BASE + "/stats"})
+        st_h_off, b_h_off = get("/")
+        h_off_txt = b_h_off.decode("utf-8", "replace")
+        st_pon, _, _ = get_noredirect("/perf-toggle?on=1", headers={"Referer": BASE + "/"})
+        check(st_p403 == 403 and st_poff == 303 and hd_poff.get("Location") == "/stats"
+              and st_h_off == 200 and "<link " not in h_off_txt and "<style>" in h_off_txt
+              and "content-visibility:visible" in h_off_txt
+              and 'href="/perf-toggle?on=1"' in h_off_txt and len(b_h_off) > len(b_h_on) + 25000
+              and st_pon == 303,
+              "性能优化开关受同源保护：关闭后退回全量内联单文件 HTML（零 <link> 且恢复可见渲染），重开恢复瘦身")
+        st_sa, hd_sa, b_sa = get_noredirect("/?standalone=1&download=1")
+        sa_txt = b_sa.decode("utf-8", "replace")
+        st_h_after, b_h_after = get("/")
+        check(st_sa == 200 and "<link " not in sa_txt and "<style>" in sa_txt
+              and "content-visibility:visible" in sa_txt
+              and 'id="ttboot"' not in sa_txt
+              and "attachment" in (hd_sa.get("Content-Disposition") or "")
+              and st_h_after == 200 and b'<link rel="stylesheet"' in b_h_after,
+              "?standalone=1&download=1 单次导出自包含离线 HTML，不改变全局性能优化状态")
+        # 7) 行级分块早停检索与全量扫描口径一致（含 scope=all / blocks、per=1 / 4 / 0）
+        T.SEARCH_CACHE.clear()
+        T.STORE._cache.clear()
+        os.environ.pop("TRACE_NO_LINESCAN", None)
+        eq_fast = T.search(probe_term, scope="all", limit=20, per_session=2)
+        T.SEARCH_CACHE.clear()
+        T.STORE._cache.clear()
+        os.environ["TRACE_NO_LINESCAN"] = "1"
+        try:
+            eq_full = T.search(probe_term, scope="all", limit=20, per_session=2)
+        finally:
+            os.environ.pop("TRACE_NO_LINESCAN", None)
+        check(eq_fast == eq_full and len(eq_fast[0]) > 0,
+              "scope=all 行级分块早停与全量扫描结果逐字段一致（%d 条）" % len(eq_fast[0]))
         st_stop, b_stop = get("/shutdown", method="POST")
         check(st_stop == 200 and "已停止".encode("utf-8") in b_stop,
               "页面「停止服务」POST 返回停止回执并关停进程")

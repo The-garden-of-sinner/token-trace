@@ -58,10 +58,12 @@ PAGE_BLOCKS = 40       # 单次调用的上下文块列表每页条数
 PAGE_SESSIONS = 32     # 首页每页会话数：约 0.6 KB/会话，32 条约 20 KB；
                        # 多平台接入后单页基数变大，40 条会贴到 96 KB 硬闸
 PART_CHARS = 12000     # 全文每片字数（约 30 KB HTML）
-SEARCH_MAX = 100       # 跨会话搜索上限（单页只渲染 50 条，页面体积稳定在 60 KB 线）
-SEARCH_PAGE = 50       # 每页命中数：100 条单页会顶到 99 KB，越过 96 KB 页面硬闸
-SEARCH_PER_SESSION = 4  # 单会话最多收这么多条：避免一个大会话吃满 100 条
-                        # （实测一个 zcode 会话曾独占 28/80）；100/4 至少覆盖 25 个会话
+SEARCH_MAX = 80        # 跨会话搜索默认上限（单页渲染 50 条，页体轻量且覆盖 20 个会话）
+SEARCH_PAGE = 50       # 每页命中数：守住单页体积与首帧渲染耗时
+SEARCH_PER_SESSION = 4  # 单会话默认最多收这么多条：避免一个大会话吃满配额
+                        # （实测一个 zcode 会话曾独占 28/80）；80/4 至少覆盖 20 个会话
+SEARCH_LIMIT_PRESETS = (20, 50, 80, 150, 300, 500)
+SEARCH_PER_PRESETS = (1, 2, 4, 8, 15, 0)  # 0 = 不限单会话条数
 FIND_MAX_BLOCKS = 40   # 块检索结果每页块数（与 PAGE_BLOCKS 同量级）
 FIND_MAX_HITS = 500    # 单块最多记录多少处命中位置
 FIND_MAX_PARTS = 60    # 单块导航最多列多少个命中分片
@@ -161,6 +163,10 @@ UPDATE_OFF = bool(os.environ.get("TRACE_NO_UPDATE_CHECK"))
 UPDATE = {"state": "off", "latest": "", "url": "", "at": 0.0, "error": "",
           "auto": False}
 UPDATE_LOCK = threading.Lock()
+
+# 性能优化开关（默认开启）：启用同源静态 CSS 强缓存（/static/*.css，immutable）
+# 与跨页样式表复用；关闭后退回全量内联 <style>，便于保存单文件静态 HTML。
+PERF_OPT = not bool(os.environ.get("TRACE_NO_PERF_OPT"))
 
 # 空闲退出：只记成功请求的时间，后台预热线程不参与。默认 10 小时无访问就
 # 主动停服，避免服务长期挂在后台占内存；--idle-timeout 0 可完全关闭。
@@ -459,9 +465,23 @@ def update_tools():
         '<a class="btn" href="#">取消</a>'
         '<a class="btn on" href="/update-toggle?on=1">确定开启</a>'
         '</div></div></div>')
-    # 内部只分两区：控制区（自动开关）| 版本区（当前版本 + 检查更新）。
-    # 一道淡分隔划开「自动 / 手动」即可；当前版本是状态说明，不再加第二道线，
-    # 否则三段两线把一枚小胶囊切得太碎。
+    perf_sw = (
+        '<span class="perf-ctl">'
+        '<a class="sw%s" role="switch" aria-checked="%s" '
+        'href="/perf-toggle?on=%s" aria-describedby="perf-tip">'
+        '<span class="sw-t">性能优化</span>'
+        '<span class="sw-tg"><i></i></span></a>'
+        '<span class="tip-wrap" tabindex="0" aria-label="性能优化说明">'
+        '<span class="tip-ic" aria-hidden="true">i</span>'
+        '<span class="tip-pop" id="perf-tip" role="tooltip">'
+        '默认开启，使用同源静态 CSS 强缓存与 <code>content-visibility</code> 离屏延迟渲染技术以进一步优化性能开销，'
+        '推荐低配电脑开启；如需保存静态 HTML，请关闭此选项并刷新界面。'
+        '</span></span></span>'
+        % (" on" if PERF_OPT else "",
+           "true" if PERF_OPT else "false",
+           "0" if PERF_OPT else "1")
+    )
+    # 内部区隔：性能优化 | 自动检查更新 | 版本区（当前版本 + 检查更新）。
     sep = '<i class="upd-sep" aria-hidden="true"></i>'
     if update_newer():
         ver = ('<a class="upd-ver upd-new" href="#upd-result" '
@@ -472,8 +492,8 @@ def update_tools():
                'title="主动比对版本：检查后在本页弹出结果浮窗">检查更新</a>')
     cur = ('<span class="upd-cur" title="当前运行的版本">当前版本 '
            '<code>v%s</code></span>' % esc(APP_VERSION))
-    return ('<div class="updbox">%s%s%s%s%s%s</div>'
-            % (sw, sep, cur, ver, modal, update_result_modal()))
+    return ('<div class="updbox">%s%s%s%s%s%s%s%s</div>'
+            % (perf_sw, sep, sw, sep, cur, ver, modal, update_result_modal()))
 
 
 def esc(s):
@@ -570,6 +590,7 @@ def trim_heap():
 # ---------------------------------------------------------------- 数据层
 
 PUBLIC_VIEW = ContextVar("public_view", default=None)
+INLINE_CSS = ContextVar("inline_css", default=False)
 
 
 class Store(object):
@@ -871,7 +892,9 @@ class Store(object):
             # 先等首屏发出去或有深页需求立即唤醒，不抢首页的核。
             FIRST_HOME.wait(timeout=5.0)
             try:
-                idx = G.scan_all(force=True)
+                # force=False：light 阶段不写 _SCAN_FILES / _EXT_DEEP_CACHE，本地仍全量深扫，
+                # 但可复用 light 刚扫完的外部源摘要（bridge._CACHE），避免外部源被扫 3 遍。
+                idx = G.scan_all(force=False)
             except Exception:
                 # 全量失败不能把其他页面卡在 _deep_ev 上：置位后它们用轻索引
                 # 继续跑（缺 digest 的会话按旧路现算，只是慢）。
@@ -893,6 +916,7 @@ class Store(object):
                     self._index_at = time.time()
                     self._deep = True
                     self._public_base = None      # 强制重算公开索引
+                    _drop_derived_caches()        # 释放钉住旧轻索引的概览/API 缓存
             self._deep_ev.set()
             trim_heap()
             if os.environ.get("TRACE_VERBOSE"):
@@ -940,6 +964,17 @@ class Store(object):
             rules = PrivacyRules(workspaces, sessions)
             rules.save(self.settings_path)
             self._use_privacy(rules, file_stamp(self.settings_path))
+
+    def peek_by_id(self, sid, *, all_sessions=False):
+        """无锁快查当前内存索引中的会话元数据，绝不触发重扫。"""
+        if not SID_RE.fullmatch(sid or ""):
+            return None
+        if all_sessions or PUBLIC_VIEW.get() is None:
+            return self._by_id.get(sid)
+        idx = self._public_by_id
+        if idx:
+            return idx.get(sid)
+        return self._by_id.get(sid)
 
     def by_id(self, sid, *, all_sessions=False):
         if not SID_RE.fullmatch(sid or ""):
@@ -1072,7 +1107,8 @@ def rss_mb():
 
 
 STORE = Store()
-CALC_LOCK = threading.RLock()   # stats / search 这类全库遍历串行，避免与 LRU 互相驱逐
+CALC_LOCK = threading.RLock()    # stats / rank / tools / analytics 纯内存聚合锁
+SEARCH_LOCK = threading.RLock()  # search / find 磁盘扫描与并行检索独立锁，不阻塞统计/排行页
 START_TS = time.time()
 
 
@@ -1305,8 +1341,9 @@ def _drop_derived_caches():
     清掉会让「重建索引但签名未变」的检索重扫全库（实测 6.66 s），
     把内存回收的收益换成了一次无谓的全量扫描。
     """
-    for c in (_GS_CACHE, _RANK_CACHE,
-              _OVERVIEW_CACHE, _HEATMAP_CACHE, _API_SESSIONS_CACHE):
+    for c in (_GS_CACHE, _RANK_CACHE, _RANK_SORTED, _RANK_FILT,
+              TOOL_CACHE, _OVERVIEW_CACHE, _HEATMAP_CACHE,
+              _API_SESSIONS_CACHE, _API_STATS_CACHE):
         c.clear()
 
 
@@ -1391,19 +1428,17 @@ def global_stats(ss=None, tag=""):
 
 
 def _lean_search():
-    """全库检索是否走「解析后即弃」。
+    """全库检索是否走「解析后即弃」（跳过 STORE.get 的 est_tokens / _derive / LRU 写入）。
 
-    内存预算装不下全部会话时走它：不再把会话全文塞进 LRU，避免检索把详情
-    缓存洗一遍、下一次详情又要重解析。代价是同一个词之外的查询每次都要重新
-    解析（没有 LRU 复用），换来的是峰值 RSS 从 330 MB 级降到 60 MB 级。
-    内存充足时仍走 STORE.get，让连续多词检索复用已解析的会话。
-    `TRACE_SEARCH_HEAVY=1` 强制走 STORE.get，`TRACE_SEARCH_LEAN=1` 强制走轻量。
+    默认开启（与 /find 保持一致）：跨会话检索只需扫描原文，不必把未缓存的
+    几十个完整会话顶进 LRU 或为每个块算 est_tokens；已在 LRU 里的会话仍直接
+    复用内存对象。`TRACE_SEARCH_HEAVY=1` 强制走 STORE.get。
     """
     if os.environ.get("TRACE_SEARCH_HEAVY"):
         return False
-    if os.environ.get("TRACE_SEARCH_LEAN"):
-        return True
-    return STORE.cap < len(STORE.sessions(light_ok=True))
+    if os.environ.get("TRACE_SEARCH_LEAN") == "0":
+        return STORE.cap < len(STORE.sessions(light_ok=True))
+    return True
 
 
 def _search_session(ctx, calls, turns, sid, ws, q, rx, scope, limit, hits, cap=0):
@@ -1499,7 +1534,7 @@ def _ext_warm_worker(job):
 
 SEARCH_PARALLEL_MIN = 32     # 少于这么多会话不值得起进程池
 SEARCH_PARALLEL_CHUNK = 2    # 每个分片 2 个会话：命中满额时停机快，不会白跑一整批大会话
-SEARCH_SERIAL_SWITCH_SEC = 2.5  # 串行扫这么久且命中稀疏时，才切并行扫剩余
+SEARCH_SERIAL_SWITCH_SEC = 1.0  # 串行扫这么久且命中稀疏时，切并行扫剩余
 
 _MGR = {"mgr": None}
 _MGR_LOCK = threading.Lock()
@@ -1832,7 +1867,7 @@ def _block_rows_ext(s, term, needles, fold, rx):
         return None
     path = s.get("path") or ""
     fhint = s.get("file")
-    if (fhint and path.startswith("codex://")
+    if (fhint and path.startswith(("codex://", "dsh://"))
             and not str(fhint).endswith((".zst", ".zstd"))
             and os.path.isfile(fhint)):
         return None if _file_may_contain(fhint, needles, fold) else []
@@ -1842,6 +1877,163 @@ def _block_rows_ext(s, term, needles, fold, rx):
     if any(_file_may_contain(f, needles, fold) for f in files):
         return None
     return []
+
+
+_EARLY_LINE_CHUNK = 1 << 20   # 行级早停分块大小：1 MB 足以让高频词在巨型会话开头即截断
+
+
+def _line_search_blocks_early(s, term, needles, fold, max_rows=0, hit_cap=FIND_MAX_HITS):
+    """单次 mmap 分块行级块检索，支持 max_rows 早停与增量块号计数。
+
+    返回 (status, rows)：
+      - ("empty", [])      整份文件未出现任何 needle 字节（blocks/outputs/turns 必空）
+      - ("full", rows)     已收满 max_rows 条块命中并提前停止（无需读文件剩余部分）
+      - ("complete", rows) 已扫完整份文件，且无任何 reasoning/assistant/user 候选行
+                           （outputs/turns 必空，scope="all" 亦无需回退 G.build）
+      - ("done", rows)     已扫完整份文件，但可能存在 outputs/turns 命中
+      - ("fallback", None) 不适用或行边界判不准，调用方退回整份 G.build
+    """
+    path = s.get("path") or ""
+    if not path or "://" in path or not term or not needles:
+        return "fallback", None
+    import mmap
+    try:
+        with open(path, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            size = st.st_size
+            if not size:
+                return "empty", []
+            mm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+            try:
+                cached_pre = None
+                ent = LINE_CACHE.get(path)
+                if ent is not None and ent[0] == st.st_mtime_ns and ent[1] == size:
+                    cached_pre = (ent[2], ent[3])
+                rows = []
+                any_byte_hit = False
+                may_have_other = False
+                pref_pos = 0
+                pref_total = 0
+                qenc = urlencode({"q": term})
+                sid, ws = s["id"], s["ws"]
+                chunk_pos = 0
+                while chunk_pos < size:
+                    if chunk_pos + _EARLY_LINE_CHUNK >= size:
+                        chunk_end = size
+                    else:
+                        nl_end = mm.find(b"\n", chunk_pos + _EARLY_LINE_CHUNK)
+                        chunk_end = (nl_end + 1) if nl_end >= 0 else size
+                    raw_hits = []
+                    if not fold:
+                        for n in needles:
+                            nlen = len(n)
+                            i = mm.find(n, chunk_pos, chunk_end)
+                            while i >= 0:
+                                raw_hits.append(i)
+                                nl = mm.find(b"\n", i + nlen, chunk_end)
+                                if nl < 0:
+                                    break
+                                i = mm.find(n, nl + 1, chunk_end)
+                    else:
+                        buf = mm[chunk_pos:chunk_end].lower()
+                        for n in needles:
+                            nlen = len(n)
+                            i = buf.find(n)
+                            while i >= 0:
+                                raw_hits.append(chunk_pos + i)
+                                nl = buf.find(b"\n", i + nlen)
+                                if nl < 0:
+                                    break
+                                i = buf.find(n, nl + 1)
+                    if raw_hits:
+                        any_byte_hit = True
+                        spans = set()
+                        for h in raw_hits:
+                            pnl = mm.rfind(b"\n", chunk_pos, h)
+                            a = (pnl + 1) if pnl >= 0 else chunk_pos
+                            nnl = mm.find(b"\n", h, chunk_end)
+                            b = nnl if nnl >= 0 else chunk_end
+                            spans.add((a, b))
+                        for a, b in sorted(spans):
+                            raw = mm[a:b].strip()
+                            if not raw:
+                                continue
+                            try:
+                                d = json.loads(raw)
+                            except (ValueError, UnicodeError):
+                                continue
+                            if not isinstance(d, dict):
+                                continue
+                            typ = d.get("type")
+                            if typ == "reasoning":
+                                may_have_other = True
+                                continue
+                            if typ not in ("function_call", "function_call_result", "message"):
+                                continue
+                            role = d.get("role") if typ == "message" else ""
+                            if typ == "message":
+                                if role not in ("user", "assistant"):
+                                    continue
+                                if role == "user":
+                                    may_have_other = True
+                            ctx_line = G.build(path, full=True, tokens=False, rows=[(1, d)])[0]
+                            if not ctx_line:
+                                continue
+                            matched = []
+                            for k, blk in enumerate(ctx_line):
+                                pos, capped = _hit_positions(blk["t"], term, hit_cap)
+                                if pos:
+                                    matched.append((k, blk, pos, capped))
+                            if not matched:
+                                continue
+                            if role == "assistant":
+                                may_have_other = True
+                            if cached_pre is not None:
+                                st2, cum = cached_pre
+                                li = bisect.bisect_left(st2, a)
+                                if li >= len(st2) or st2[li] != a:
+                                    return "fallback", None
+                                base_idx = cum[li]
+                            else:
+                                while pref_pos < a:
+                                    nl = mm.find(b"\n", pref_pos, a)
+                                    end = nl if nl >= 0 else a
+                                    nb = G._line_blocks(mm, pref_pos, end)
+                                    if nb is None:
+                                        return "fallback", None
+                                    pref_total += nb
+                                    pref_pos = end + 1
+                                if pref_pos != a:
+                                    return "fallback", None
+                                base_idx = pref_total
+                                pref_total += len(ctx_line)
+                                pref_pos = b + 1 if b < size else size
+                            for k, blk, pos, capped in matched:
+                                idx = base_idx + k
+                                parts = sorted(set(p // PART_CHARS for p in pos))
+                                lo = max(0, pos[0] - 60)
+                                hi = min(len(blk["t"]), pos[0] + len(term) + 90)
+                                rows.append({
+                                    "kind": "block", "sid": sid, "ws": ws, "idx": idx,
+                                    "label": blk["l"], "btype": blk["k"], "chars": blk["n"],
+                                    "count": len(pos), "capped": capped,
+                                    "positions": pos[:5], "parts": parts[:FIND_MAX_PARTS],
+                                    "parts_total": len(parts), "pos": pos[0],
+                                    "snippet": blk["t"][lo:hi],
+                                    "href": "/s/%s/b/%d?part=%d&%s" % (sid, idx, parts[0], qenc),
+                                })
+                                if max_rows and len(rows) >= max_rows:
+                                    return "full", rows
+                    chunk_pos = chunk_end
+                if not any_byte_hit:
+                    return "empty", []
+                if not may_have_other:
+                    return "complete", rows
+                return "done", rows
+            finally:
+                mm.close()
+    except (OSError, ValueError, IndexError):
+        return "fallback", None
 
 
 def _block_rows_line(s, term, needles, fold, rx):
@@ -1928,18 +2120,88 @@ def _block_rows_line(s, term, needles, fold, rx):
     return rows
 
 
-def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None):
+def _norm_date(s):
+    """规范化 YYYY-MM-DD 日期字符串，非法值返回空串。"""
+    s = (s or "").strip()
+    if not s:
+        return ""
+    try:
+        return datetime.datetime.strptime(s, "%Y-%m-%d").strftime("%Y-%m-%d")
+    except ValueError:
+        return ""
+
+
+def _date_bounds_sec(dfrom, dto):
+    """将本地 YYYY-MM-DD 闭区间转成半开 Unix 秒区间 [lo, hi)。"""
+    lo = None
+    hi = None
+    if dfrom:
+        try:
+            lo = time.mktime(time.strptime(dfrom, "%Y-%m-%d"))
+        except (ValueError, OverflowError, OSError):
+            lo = None
+    if dto:
+        try:
+            hi = time.mktime(time.strptime(dto, "%Y-%m-%d")) + 86400.0
+        except (ValueError, OverflowError, OSError):
+            hi = None
+    return lo, hi
+
+
+def _filter_sessions_mtime(targets, dfrom, dto, sorted_desc=False):
+    """按会话最近修改时间（mtime）筛选目标会话；mtime 降序时触底提前退出。"""
+    if not dfrom and not dto:
+        return targets
+    lo, hi = _date_bounds_sec(dfrom, dto)
+    if lo is None and hi is None:
+        return targets
+    out = []
+    if sorted_desc:
+        for s in targets:
+            mt = s.get("mtime") or 0
+            if hi is not None and mt >= hi:
+                continue
+            if lo is not None and mt < lo:
+                break
+            out.append(s)
+        return out
+    for s in targets:
+        mt = s.get("mtime") or 0
+        if lo is not None and mt < lo:
+            continue
+        if hi is not None and mt >= hi:
+            continue
+        out.append(s)
+    return out
+
+
+def _search_cache_key(q, scope, sid, src, limit, cap, dfrom="", dto=""):
+    """保持默认参数 5 元组键（向后兼容），定制配额或时间范围时扩展为 8 元组。"""
+    if not sid and cap == SEARCH_PER_SESSION and not dfrom and not dto:
+        return (q, scope, "", src or "", limit)
+    return (q, scope, sid or "", src or "", limit, cap, dfrom or "", dto or "")
+
+
+def _parse_search_opts(q, sid=None):
+    """解析搜索页与 API 的配额及时间范围参数。"""
+    limit = qint(q, "limit", SEARCH_MAX, 1, API_MAX_LIMIT)
+    if sid:
+        per = 0
+    elif "per" in q and qstr(q, "per").strip() != "":
+        per = qint(q, "per", SEARCH_PER_SESSION, 0, API_MAX_LIMIT)
+    else:
+        per = SEARCH_PER_SESSION
+    dfrom = "" if sid else _norm_date(qstr(q, "from", ""))
+    dto = "" if sid else _norm_date(qstr(q, "to", ""))
+    return limit, per, dfrom, dto
+
+
+def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None,
+           per_session=None, dfrom="", dto=""):
     """跨会话全文搜索。用 re 直接在原文上扫，不复制一份小写副本。
 
-    结果按 (关键词, 范围, 会话, 平台, 上限) 缓存：检索是只读的，同一个词没
-    理由每次重扫全库。缓存按索引对象身份 + TTL 失效，口径与 find_blocks 一致。
-    单会话检索不进这张表——它走 STORE 自身的 LRU，2 ms 就够，占缓存格子反而
-    会把常用的全库检索挤出去。
-
-    跨会话检索在内存紧张时（cap 装不下全部会话）不走 `STORE.get()`：检索只要
-    ctx / calls / turns，不需要 `_derive()` 的前缀和与冷启动判定，更不需要把
-    全文留在 LRU 里把详情缓存洗一遍。改用 `G.build()` 解析、扫完即弃，峰值
-    只多一个会话。内存充足时仍走 STORE.get，连续多词检索能复用已解析会话。
+    结果按 (关键词, 范围, 会话, 平台, 上限[, 单会话上限, 起止日期]) 缓存：
+    支持索引对象身份 + 会话指纹复用，轻索引→全量索引换代或 TTL 刷新未变时不重扫。
     """
     q = (q or "").strip()
     if len(q) < 2:
@@ -1948,15 +2210,35 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None):
         return [], "关键词过长"
     if scope not in ("all", "blocks", "outputs", "turns"):
         return [], "scope 只能是 all / blocks / outputs / turns"
-    key = (q, scope, sid or "", src or "", limit)
+    dfrom = "" if sid else _norm_date(dfrom)
+    dto = "" if sid else _norm_date(dto)
+    if dfrom and dto and dfrom > dto:
+        return [], "起始日期不能晚于结束日期"
+    try:
+        limit = max(1, min(API_MAX_LIMIT, int(limit)))
+    except (TypeError, ValueError):
+        limit = SEARCH_MAX
+    if sid:
+        cap = 0
+    elif per_session is None:
+        cap = SEARCH_PER_SESSION
+    else:
+        try:
+            cap = max(0, min(API_MAX_LIMIT, int(per_session)))
+        except (TypeError, ValueError):
+            cap = SEARCH_PER_SESSION
+    key = _search_cache_key(q, scope, sid, src, limit, cap, dfrom, dto)
     now = time.time()
     base = STORE.sessions(light_ok=True)
     hit = SEARCH_CACHE.get(key)
-    if hit is not None and hit[0] is base and now - hit[1] < FIND_CACHE_TTL:
-        SEARCH_CACHE.move_to_end(key)
-        if stats is not None:
-            stats["scanned"] = hit[3] if len(hit) > 3 else 0
-        return hit[2]
+    if hit is not None and now - hit[1] < FIND_CACHE_TTL:
+        if hit[0] is base or (len(hit) > 5 and hit[5] == _index_fingerprint(base)):
+            SEARCH_CACHE.move_to_end(key)
+            if stats is not None:
+                stats["scanned"] = hit[3] if len(hit) > 3 else 0
+                if len(hit) > 4:
+                    stats["total"] = hit[4]
+            return hit[2]
     rx = re.compile(re.escape(q), re.I)
     hits = []
     truncated = False
@@ -1964,63 +2246,86 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None):
         [s for s in base if (s.get("src") or "workbuddy") == src] if src else base)
     if not sid:
         # 索引按 (ws, -mtime) 排序是给首页按工作区分组用的；检索必须按「最近活跃」
-        # 全局降序。沿用索引序会让工作区名字典序在前的平台（/home/x/.zcode、
-        # %E6.. 编码路径）把主源挤出前 N 条 —— 实测 80 条全部来自外部源、
-        # WorkBuddy 会话一条不到。
+        # 全局降序，同时借 mtime 降序对时间范围做剪枝与触底早停。
         targets = sorted(targets, key=lambda s: -(s.get("mtime") or 0))
-    # 单会话配额：不限的话一个巨型会话能独占全部额度（实测 28/80）。
-    cap = 0 if sid else SEARCH_PER_SESSION
+        targets = _filter_sessions_mtime(targets, dfrom, dto, sorted_desc=True)
+    total_targets = len(targets)
     n_scan = [0]
     heavy = bool(os.environ.get("TRACE_SEARCH_HEAVY"))
-    # 是否「解析后即弃」：内存预算装不下全部会话时才走它（_lean_search 按 cap 与
-    # 会话数比较）。预算够时走 STORE.get，解析结果留在 LRU 里，连续换词检索才
-    # 能复用；只看单会话「在不在缓存」会让每个词把同一批会话重新解析一遍。
     lean = not sid and _lean_search()
-    # 字节预筛规格：本地 jsonl 与外部源（Codex / DSH）在单会话解析前惰性预筛，
-    # 不含关键词的会话毫秒级跳过，同时避免对密集词预先扫遍全库 287 个文件。
     ext_spec = None if (os.environ.get("TRACE_NO_EXTSCAN")
                         or os.environ.get("TRACE_NO_PREFILTER")) \
         else _prefilter_needles(q)
     local_spec = None if os.environ.get("TRACE_NO_PREFILTER") else _prefilter_needles(q)
 
+    no_linescan = bool(os.environ.get("TRACE_NO_LINESCAN")
+                       or os.environ.get("TRACE_NO_PREFILTER"))
+
     def scan(s):
         n_scan[0] += 1
         path = s.get("path") or ""
         in_cache = s["id"] in STORE._cache
+        skip_prefilter = False
         if not in_cache:
             if "://" in path:
                 if ext_spec is not None and _block_rows_ext(s, q, ext_spec[0], ext_spec[1], rx) == []:
                     return False
             elif local_spec is not None and path:
-                if not _file_may_contain(path, local_spec[0], local_spec[1]):
+                if (not sid and scope == "all" and not no_linescan):
+                    # _search_session 先扫 blocks，收满 cap/limit 就直接退出，不进 outputs/turns；
+                    # 走行级分块早停：巨型会话只要前几百 KB 凑满配额即返回，省掉整份 G.build。
+                    rem = limit - len(hits)
+                    want = min(cap, rem) if cap else rem
+                    st_f, rows_f = _line_search_blocks_early(
+                        s, q, local_spec[0], local_spec[1], max_rows=want, hit_cap=1)
+                    if st_f == "empty":
+                        return False
+                    if st_f in ("full", "complete"):
+                        for r in rows_f:
+                            hits.append({"kind": "block", "sid": r["sid"], "ws": r["ws"],
+                                         "idx": r["idx"], "label": r["label"],
+                                         "btype": r["btype"], "chars": r["chars"],
+                                         "pos": r["pos"], "part": r["parts"][0],
+                                         "snippet": r["snippet"], "href": r["href"]})
+                            if len(hits) >= limit:
+                                return True
+                        return False
+                    if st_f == "done":
+                        skip_prefilter = True
+                if not skip_prefilter and not _file_may_contain(path, local_spec[0], local_spec[1]):
                     return False
         if in_cache or heavy or not lean:
             d = STORE.get(s["id"])
             ctx, calls, turns = d["ctx"], d["calls"], d["turns"]
         else:
-            # 未进缓存的会话直接 tokens=False 解析、扫完即弃：既省 est_tokens 与 _derive，
-            # 又不把几百 MB 全文顶进 STORE._cache LRU（防止检索推高常驻 RSS）。
             ctx, calls, meta, turns = G.build(
                 path, full=True, tokens=False, file_hint=s.get("file"))
         return _search_session(ctx, calls, turns, s["id"], s["ws"], q, rx, scope, limit,
                                hits, cap=cap)
 
-    if sid:
+    if not targets:
+        pass
+    elif sid:
         scan(targets[0])
-    elif (scope == "blocks" and not os.environ.get("TRACE_NO_LINESCAN")
-          and not os.environ.get("TRACE_NO_PREFILTER")
-          and _prefilter_needles(q) is not None):
-        # 只查块时可以直接走行级：与 /find 同一套候选行与前缀和，省掉整库解码。
-        # 外部源等返回 None 的会话照旧整份解析，结果逐字段一致。
-        needles, fold = _prefilter_needles(q)
+    elif (scope == "blocks" and not no_linescan and local_spec is not None):
+        # 只查块时直接走行级早停；已在 LRU 的会话直接扫内存，不重复读盘。
+        needles, fold = local_spec
         for s in targets:
-            n_scan[0] += 1
-            rows = _block_rows_line(s, q, needles, fold, rx)
-            if rows is None:
+            if s["id"] in STORE._cache:
                 if scan(s):
                     truncated = True
                     break
                 continue
+            rem = limit - len(hits)
+            want = min(cap, rem) if cap else rem
+            st_f, rows = _line_search_blocks_early(
+                s, q, needles, fold, max_rows=want, hit_cap=1)
+            if st_f == "fallback":
+                if scan(s):
+                    truncated = True
+                    break
+                continue
+            n_scan[0] += 1
             n0 = len(hits)
             for r in rows:
                 hits.append({"kind": "block", "sid": r["sid"], "ws": r["ws"],
@@ -2036,10 +2341,6 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None):
             if truncated:
                 break
     else:
-        # 先纯串行扫一小段：命中密集的词（大多数）在这一段就凑够了，完全不必付
-        # 预筛的固定成本（mmap 扫 534 MB：热页缓存 0.2 s，冷盘 5~8 s）。
-        # 只有确实在扫全库时，才先花 0.2 s 做字节预筛、剔掉「不可能命中」的
-        # 会话，再对剩下的并行——全量 json.loads 是 20 s 级，剔掉才叫省。
         t0 = time.time()
         n = len(targets)
         for idx, s in enumerate(targets):
@@ -2049,14 +2350,10 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None):
             elapsed = time.time() - t0
             if (elapsed >= SEARCH_SERIAL_SWITCH_SEC
                     and n - idx - 1 >= SEARCH_PARALLEL_MIN):
-                # 密集词（命中已在快速增长、预计串行几秒内即可凑够 limit）不要切并行：
-                # 整库 _prefilter + 启 8 进程池有 2~3 s 固定开销，反拖慢密集查询（如 trace）。
-                if hits and elapsed * (limit - len(hits)) / len(hits) <= 4.0:
+                if hits and elapsed * (limit - len(hits)) / len(hits) <= 1.5:
                     continue
                 rest, _pruned = _prefilter(targets[idx + 1:], q)
                 if ext_spec is not None:
-                    # 外部源也要在进进程池前剔掉确定空的，否则 worker 会把它们
-                    # 整份解析一遍（零命中词时那是 3 s 级）
                     rest = [s for s in rest
                             if "://" not in (s.get("path") or "")
                             or _block_rows_ext(s, q, ext_spec[0], ext_spec[1], rx) is None]
@@ -2065,18 +2362,21 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None):
                 if flat is not None:
                     hits.extend(flat[0])
                     truncated = flat[1]
+                    n_scan[0] = total_targets
                 else:
                     for s2 in rest:
                         if scan(s2):
                             truncated = True
                             break
                 break
-    result = (hits, ("结果超过 %d 条，已截断；缩小范围或换更具体的词" % limit)
+    result = (hits, ("结果超过 %d 条，已截断；可调大匹配总数上限、缩小时间范围或换更具体的词" % limit)
               if truncated else "")
     if stats is not None:
         stats["scanned"] = n_scan[0]
+        stats["total"] = total_targets
     if not sid:
-        SEARCH_CACHE[key] = (base, now, result, n_scan[0])
+        SEARCH_CACHE[key] = (base, now, result, n_scan[0], total_targets,
+                             _index_fingerprint(base))
         SEARCH_CACHE.move_to_end(key)
         while len(SEARCH_CACHE) > SEARCH_CACHE_MAX:
             SEARCH_CACHE.popitem(last=False)
@@ -2278,29 +2578,43 @@ def _reuse_find(entry, base, term, targets):
     return res
 
 
-def find_blocks(term, sid=None, refresh=False, src=None):
+def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto=""):
     """按块聚合的精确检索：一个块一行，记下全部命中位置与分片分布。
 
-    不建倒排索引，仍是流式正则扫描；结果按 (关键词, 会话, 平台) 缓存在进程内，
-    翻页 / 回看 / 点进块页都不会重扫全库原文。缓存按会话文件签名增量维护：
-    只有真的追加过内容的会话才重扫，索引对象因 60 秒 TTL 重建不再等于缓存作废。
+    支持按会话 mtime 时间范围 [dfrom, dto] 过滤；若全范围结果已在缓存中且未过期，
+    直接 0ms 切片复用，避免重复扫描。
     """
     term = (term or "").strip()
     if len(term) < 2:
         return [], "关键词至少 2 个字", 0, 0
     if len(term) > 200:
         return [], "关键词过长", 0, 0
-    key = (term, sid or "", src or "")
+    dfrom = "" if sid else _norm_date(dfrom)
+    dto = "" if sid else _norm_date(dto)
+    if dfrom and dto and dfrom > dto:
+        return [], "起始日期不能晚于结束日期", 0, 0
+    full_key = (term, sid or "", src or "")
+    key = full_key if (not dfrom and not dto) else (term, sid or "", src or "", dfrom, dto)
     now = time.time()
-    with CALC_LOCK:
+    with SEARCH_LOCK:
         base = STORE.sessions(light_ok=True)
         targets = _find_targets(base, sid, src)
+        if not sid and (dfrom or dto):
+            targets = _filter_sessions_mtime(targets, dfrom, dto, sorted_desc=False)
         entry = FIND_CACHE.get(key)
         if entry is not None and not refresh and now - entry["ts"] < FIND_CACHE_TTL:
             reused = _reuse_find(entry, base, term, targets)
             if reused is not None:
                 FIND_CACHE.move_to_end(key)
                 return reused
+        if key != full_key and not refresh:
+            full_entry = FIND_CACHE.get(full_key)
+            if full_entry is not None and now - full_entry["ts"] < FIND_CACHE_TTL:
+                if full_entry["fp"] == _index_fingerprint(base):
+                    FIND_CACHE.move_to_end(full_key)
+                    return _find_result(full_entry, targets, 0)
+        if not targets:
+            return [], "", 0, 0
         t0 = time.time()
         rx = re.compile(re.escape(term), re.I)
         by_sid = {}
@@ -2665,18 +2979,19 @@ TOOL_CACHE_TTL = 60
 
 
 def tool_stats_cached(sid=None, refresh=False, src=None):
-    """全库遍历较慢且结果稳定，缓存 60 秒（与会话索引同 TTL）。"""
+    """全库遍历较慢且结果稳定，缓存 60 秒（与会话索引同 TTL，支持指纹复用）。"""
     key = (sid or "") + "|" + (src or "")
     now = time.time()
     with CALC_LOCK:
         base = STORE.sessions()
         if not refresh and key in TOOL_CACHE:
-            ts, index, val = TOOL_CACHE[key]
-            if index is base and now - ts < TOOL_CACHE_TTL:
+            ent = TOOL_CACHE[key]
+            ts, index, fp, val = ent
+            if (index is base or fp == _index_fingerprint(base)) and now - ts < TOOL_CACHE_TTL:
                 TOOL_CACHE.move_to_end(key)
                 return val
         val = tool_stats(sid, src)
-        TOOL_CACHE[key] = (now, base, val)
+        TOOL_CACHE[key] = (now, base, _index_fingerprint(base), val)
         TOOL_CACHE.move_to_end(key)
         while len(TOOL_CACHE) > 8:
             TOOL_CACHE.popitem(last=False)
@@ -2823,6 +3138,29 @@ h1{grid-column:1;grid-row:2;font-size:19px;font-weight:500;margin:0;line-height:
 .sw.on .sw-tg{background:var(--accent);border-color:var(--accent)}
 .sw.on .sw-tg i{transform:translateX(13px);background:var(--bg)}
 .sw-dis{cursor:not-allowed;opacity:.55}
+.perf-ctl{display:inline-flex;align-items:center;gap:5px}
+.tip-wrap{position:relative;display:inline-flex;align-items:center;outline:none}
+.tip-ic{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;
+ border-radius:50%;border:1px solid var(--border);background:var(--track);color:var(--faint);
+ font-size:10px;font-weight:600;line-height:1;cursor:help;user-select:none;
+ transition:border-color .16s var(--ease),color .16s var(--ease),background-color .16s var(--ease)}
+.tip-wrap:hover .tip-ic,.tip-wrap:focus-within .tip-ic{border-color:var(--accent);color:var(--accent);background:var(--accent-bg)}
+.tip-pop{position:absolute;top:calc(100% + 9px);right:-12px;width:276px;max-width:min(286px,calc(100vw - 40px));
+ padding:10px 12px;border-radius:9px;background:var(--panel);border:1px solid var(--border);
+ box-shadow:0 8px 24px rgba(0,0,0,.14);color:var(--muted);font-size:11.5px;line-height:1.65;
+ white-space:normal;text-align:left;z-index:40;opacity:0;visibility:hidden;pointer-events:none;
+ transform:translateY(-4px);transition:opacity .16s var(--ease),transform .16s var(--ease),visibility .16s}
+.tip-pop::before{content:"";position:absolute;top:-5px;right:15px;width:8px;height:8px;
+ background:var(--panel);border-left:1px solid var(--border);border-top:1px solid var(--border);
+ transform:rotate(45deg)}
+.tip-pop::after{content:"";position:absolute;top:-11px;left:0;right:0;height:12px}
+.tip-pop code{font-family:ui-monospace,monospace;font-size:11px;background:var(--track);
+ color:var(--accent-d);padding:0 4px;border-radius:3px}
+.tip-wrap:hover .tip-pop,.tip-wrap:focus-within .tip-pop{opacity:1;visibility:visible;pointer-events:auto;transform:none}
+@media(max-width:960px){.updbox{flex-wrap:wrap;row-gap:5px;justify-content:flex-end}}
+@media(max-width:720px){.tip-pop{right:auto;left:50%;transform:translate(-50%,-4px)}
+ .tip-pop::before{right:auto;left:50%;margin-left:-4px}
+ .tip-wrap:hover .tip-pop,.tip-wrap:focus-within .tip-pop{transform:translateX(-50%)}}
 /* 只在「自动」与「手动」之间留这一道淡线，版本区内部靠间距，不再切第二刀 */
 .upd-sep{width:1px;height:13px;background:var(--upd-bd);display:inline-block;flex:none}
 /* 手动检查是版本区里唯一的可点药丸：跟版本号 code 块统一成「灰底 + 细边框」
@@ -2987,11 +3325,32 @@ form.searchbox button:hover{background:var(--link-h);border-color:var(--link-h);
 .calft a{font-size:11px;color:var(--link);text-decoration:none}
 .calft a:hover{color:var(--link-h)}
 .sb-sep{color:var(--faint);font-size:11px}
+.sfilt{display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap;margin:-8px 0 14px;
+ padding:8px 12px;border:1px solid var(--line2);border-radius:10px;background:var(--panel2)}
+.sfilt-g{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.sfilt-sep{width:1px;height:14px;background:var(--line);flex:none}
+.pick.on>summary,.datepick.on>summary{border-color:var(--accent);color:var(--accent-fg);background:var(--accent-bg);font-weight:500}
+.pick-custom{display:flex;align-items:center;gap:4px;margin-top:4px;padding-top:5px;border-top:1px solid var(--line2)}
+.pick-custom input{width:64px;height:26px;padding:0 6px;border:1px solid var(--line);border-radius:6px;
+ background:var(--bg);color:var(--fg);font:11.5px inherit;font-variant-numeric:tabular-nums}
+.pick-custom input:focus{outline:none;border-color:var(--accent)}
+.pick-custom button{height:26px;padding:0 9px;border-radius:6px;font-size:11px;background:var(--accent);
+ color:var(--bg);border-color:var(--accent)}
+.pick-custom button:hover{background:var(--link-h);border-color:var(--link-h);color:var(--bg)}
+.tquick{display:inline-flex;background:var(--track);border-radius:999px;padding:2px}
+.tquick a{padding:3px 9px;border-radius:999px;font-size:11px;color:var(--muted);text-decoration:none;
+ white-space:nowrap;transition:background-color .2s var(--ease),color .2s var(--ease)}
+.tquick a:hover{color:var(--link-h)}
+.tquick a.on{background:var(--bg);color:var(--fg);font-weight:600;box-shadow:var(--shadow)}
+.sfilt-reset{margin-left:auto;font-size:11px;color:var(--muted);text-decoration:none;padding:3px 10px;
+ border:1px solid var(--line);border-radius:999px;white-space:nowrap}
+.sfilt-reset:hover{color:var(--link-h);border-color:var(--accent)}
 button,.btn{display:inline-block;padding:6px 13px;border:1px solid var(--border);border-radius:7px;background:var(--bg);color:var(--fg);font:12px inherit;text-decoration:none;cursor:pointer}
 button:hover,.btn:hover{border-color:var(--accent);color:var(--link-h);background:var(--accent-bg)}
 .btn.on{background:var(--accent);color:var(--bg);border-color:var(--accent)}
 .tabs{display:flex;gap:6px;margin:14px 0;flex-wrap:wrap}
-.row{display:grid;grid-template-columns:var(--cols,1fr);align-items:center;gap:9px;padding:7px 11px;border:1px solid var(--line);border-radius:7px;margin-bottom:4px;background:var(--bg);color:var(--fg);font-size:12px}
+.row{display:grid;grid-template-columns:var(--cols,1fr);align-items:center;gap:9px;padding:7px 11px;border:1px solid var(--line);border-radius:7px;margin-bottom:4px;background:var(--bg);color:var(--fg);font-size:12px;contain:layout style;content-visibility:auto;contain-intrinsic-size:auto 38px}
+.row.srow{display:block;padding:9px 12px;content-visibility:auto;contain-intrinsic-size:auto 96px}
 @media(max-width:760px){.row{grid-template-columns:1fr auto!important;gap:6px;flex-wrap:wrap}.row .grow{grid-column:1/-1}}
 .row:hover{border-color:var(--accent);background:var(--panel);color:var(--fg)}
 .row .grow{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -3021,7 +3380,7 @@ button:hover,.btn:hover{border-color:var(--accent);color:var(--link-h);backgroun
 .bar i{display:block;height:100%}
 .bar .h{background:var(--accent)}.bar .m{background:var(--warn)}
 a:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.trow{display:grid;grid-template-columns:56px 44px 56px 82px 76px 64px 68px 68px;gap:7px;padding:5px 9px;border-bottom:1px solid var(--line2);font-size:11.5px}
+.trow{display:grid;grid-template-columns:56px 44px 56px 82px 76px 64px 68px 68px;gap:7px;padding:5px 9px;border-bottom:1px solid var(--line2);font-size:11.5px;contain:layout style}
 .trow.hd{color:var(--muted);font-weight:500;background:var(--panel)}
 .trow .num{text-align:right;font-variant-numeric:tabular-nums}
 .chip{display:inline-block;font-size:10.5px;padding:0 7px;border-radius:9px;line-height:17px;white-space:nowrap}
@@ -3182,8 +3541,10 @@ code{font:11.5px ui-monospace,monospace;background:var(--track);padding:1px 4px;
 details.grp:nth-of-type(2){animation-delay:.05s}
 details.grp:nth-of-type(3){animation-delay:.1s}
 details.grp:nth-of-type(n+4){animation-delay:.14s}
-.row,.btn,button,.chip,footer a,.crumb a{transition-property:border-color,background-color,color,transform,opacity;
- transition-duration:.32s;transition-timing-function:var(--ease)}
+.row,.chip,footer a,.crumb a{transition-property:border-color,background-color,color;
+ transition-duration:.24s;transition-timing-function:var(--ease)}
+.btn,button{transition-property:border-color,background-color,color,transform,opacity;
+ transition-duration:.24s;transition-timing-function:var(--ease)}
 .btn:active,button:active{transform:translateY(1px)}
 @supports (interpolate-size:allow-keywords){
  details.grp{interpolate-size:allow-keywords}
@@ -3198,7 +3559,7 @@ details.grp:nth-of-type(n+4){animation-delay:.14s}
 .back:hover{opacity:1;transform:translateY(-2px);color:var(--bg)}
 .back:active{transform:translateY(0)}
 .back .ar{font-size:15px;line-height:1}
-@media print{.back{display:none}*{animation:none!important;transition:none!important}}
+@media print{.back{display:none}.workspace-group,.row,.row.srow{content-visibility:visible!important}*{animation:none!important;transition:none!important}}
 @media(prefers-reduced-motion:reduce){
  *{animation:none!important;transition:none!important}
  ::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none!important}
@@ -3310,7 +3671,7 @@ CSS_VIZ = """
 .cal-g{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2.5px}
 .cal-c{position:relative;aspect-ratio:1;border-radius:2.5px;background:var(--track)}
 .cal-c i{display:block;width:100%;height:100%;border-radius:2.5px;
- transition:transform .12s var(--ease),box-shadow .12s var(--ease)}
+ transition:transform .12s var(--ease)}
 .cal-c:hover i{transform:scale(1.18);box-shadow:0 0 0 1px var(--fg)}
 /* 未来日期直接留白：不要细边框，否则月末会多出一片空心格子抢视觉 */
 .cal-c.pad,.cal-c.fut{background:transparent}
@@ -3334,7 +3695,7 @@ CSS_HM = """
 .hm b.wk{font-size:9px;font-weight:400;line-height:1;color:var(--faint);
  align-self:center;display:flex;align-items:center;white-space:nowrap}
 .hm i{aspect-ratio:1;border-radius:3px;background:var(--track);display:block;
- transition:transform .16s var(--ease-in),box-shadow .16s var(--ease-in)}
+ transition:transform .16s var(--ease-in)}
 /* 色阶用 color-mix 把 accent 混进面板底色，而不是给整格加 opacity：
    opacity 会连带把格子里的 ::after 气泡一起变淡（踩过），混色不会。
    每条前面留一个 var(--track) 兜底：不认 color-mix 的浏览器退化成灰格子，
@@ -3369,7 +3730,7 @@ CSS_TREND = """
 .chart{position:relative;padding-left:46px;margin:14px 0 6px}
 .chart-y{position:absolute;left:0;top:0;bottom:0;width:42px;display:flex;flex-direction:column;justify-content:space-between;
  font-size:10px;color:var(--faint);text-align:right;font-variant-numeric:tabular-nums;padding-bottom:2px}
-.trend{position:relative;display:flex;align-items:flex-end;gap:2px;height:172px;border-bottom:1px solid var(--line);
+.trend{position:relative;display:flex;align-items:flex-end;gap:2px;height:172px;border-bottom:1px solid var(--line);contain:layout style paint;
  background:repeating-linear-gradient(to top,transparent 0,transparent 24.6%,var(--line2) 24.6%,var(--line2) 25%)}
 .trend a{flex:1;min-width:3px;height:100%;display:flex;flex-direction:column-reverse;justify-content:flex-start;
  text-decoration:none;position:relative;transform-origin:bottom;animation:tt-rise .55s var(--ease-in) backwards}
@@ -3395,7 +3756,7 @@ CSS_FOLD = """
 .hitfold>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:10px;
  width:auto;padding:7px 15px;font-size:11.5px;border:1px solid var(--line);border-radius:999px;
  background:var(--panel2);color:var(--muted);
- transition:background-color .3s var(--ease),border-color .3s var(--ease),color .3s var(--ease),box-shadow .3s var(--ease),border-radius .3s var(--ease)}
+ transition:background-color .24s var(--ease),border-color .24s var(--ease),color .24s var(--ease)}
 .hitfold>summary::-webkit-details-marker{display:none}
 .hitfold>summary:before{content:"";width:0;height:0;flex:none;
  border-left:5px solid var(--accent);border-top:4px solid transparent;border-bottom:4px solid transparent;
@@ -3447,6 +3808,7 @@ details.grp{animation:none}
 .privacy-toggle[aria-checked=true] i{border-color:currentColor}
 .privacy-toggle[aria-checked=true] i:after{content:"✓"}
 .workspace-group{position:relative;content-visibility:auto;contain-intrinsic-size:auto 260px}
+.workspace-group .row{content-visibility:visible}
 .workspace-group>form{position:absolute;z-index:1;top:4px;right:8px}
 .workspace-group>details.grp>summary{padding-right:126px;overflow-wrap:anywhere}
 @media(max-width:480px){.session-row{grid-template-columns:minmax(0,1fr);gap:3px}.session-row>form{justify-self:end}}
@@ -3577,10 +3939,11 @@ CSS_NAV = """
  border:0;border-radius:12px;background:linear-gradient(150deg,var(--panel),var(--panel2));
  text-decoration:none;color:var(--fg);overflow:hidden;
  transition:transform .3s var(--ease),box-shadow .3s var(--ease)}
-.navcard:before{content:"";position:absolute;left:0;top:16px;bottom:16px;width:2px;border-radius:2px;
- background:var(--nc,var(--accent));opacity:.85;transition:top .34s var(--ease),bottom .34s var(--ease),opacity .34s var(--ease)}
+.navcard:before{content:"";position:absolute;left:0;top:0;bottom:0;width:2px;border-radius:2px;
+ background:var(--nc,var(--accent));opacity:.85;transform:scaleY(.52);transform-origin:center;
+ transition:transform .34s var(--ease),opacity .34s var(--ease)}
 .navcard:hover{transform:translateY(-2px);box-shadow:var(--shadow)}
-.navcard:hover:before{top:0;bottom:0;opacity:1}
+.navcard:hover:before{transform:scaleY(1);opacity:1}
 .navcard b{font-size:12px;font-weight:600;letter-spacing:.01em}
 .navcard span{font-size:10.5px;color:var(--muted);line-height:1.45}
 .navcard i{position:absolute;right:14px;top:12px;font-style:normal;font-size:13px;
@@ -3643,21 +4006,15 @@ def back_link(crumbs, footer=False):
 # 零脚本页面没法由浏览器判断「对面那个服务还在不在」，死链又比没有入口更烦。
 # 所以由服务端探一次 loopback：只连本机、不走 http_proxy、150 ms 超时，
 # 结果缓存 MONITOR_TTL 秒（成功失败都缓存），翻页时不会每页都去连一次。
-_MON = {"at": 0.0, "ok": False, "url": ""}
+_MON = {"at": 0.0, "ok": False, "url": "", "probing": False}
 _MON_LOCK = threading.Lock()
 
 
-def monitor_url():
-    """返回可点击的用量监视地址；没在跑就返回空串（调用方据此不渲染入口）。"""
-    if not MONITOR_URL:
-        return ""
-    now = time.time()
-    with _MON_LOCK:
-        if _MON["url"] == MONITOR_URL and now - _MON["at"] < MONITOR_TTL:
-            return MONITOR_URL if _MON["ok"] else ""
+def _probe_monitor(url, done_ev=None):
+    """后台探测本机用量监视器；只连本机、150ms 超时，绝不阻塞页面渲染。"""
     ok = False
     try:
-        u = urlsplit(MONITOR_URL)
+        u = urlsplit(url)
         conn = http.client.HTTPConnection(u.hostname or "127.0.0.1",
                                           u.port or 80, timeout=0.15)
         try:
@@ -3669,8 +4026,38 @@ def monitor_url():
     except (OSError, http.client.HTTPException, ValueError):
         ok = False
     with _MON_LOCK:
-        _MON.update(at=now, ok=ok, url=MONITOR_URL)
-    return MONITOR_URL if ok else ""
+        _MON.update(at=time.time(), ok=ok, url=url, probing=False)
+    if done_ev is not None:
+        done_ev.set()
+
+
+def monitor_url():
+    """返回可点击的用量监视地址；过期时后台异步刷新（stale-while-revalidate），不阻塞渲染。"""
+    url = MONITOR_URL
+    if not url:
+        return ""
+    now = time.time()
+    need_probe = False
+    first_cold = False
+    with _MON_LOCK:
+        same = _MON["url"] == url
+        if same and now - _MON["at"] < MONITOR_TTL:
+            return url if _MON["ok"] else ""
+        cached_ok = same and _MON["ok"]
+        first_cold = not same or _MON["at"] == 0.0
+        if not _MON["probing"]:
+            _MON["probing"] = True
+            need_probe = True
+    if need_probe:
+        ev = threading.Event() if first_cold else None
+        threading.Thread(target=_probe_monitor, args=(url, ev),
+                         name="monitor-probe", daemon=True).start()
+        if ev is not None:
+            # 首次冷态最多等 40ms（本机存活服务通常 <2ms 应答），避免 Windows 拒连 1-2s 卡死
+            ev.wait(timeout=0.04)
+            with _MON_LOCK:
+                return url if (_MON["url"] == url and _MON["ok"]) else ""
+    return url if cached_ok else ""
 
 
 def monitor_link(cls="tb-ext"):
@@ -3807,6 +4194,91 @@ def _safe_local_target(path, qs=""):
     return path + qs
 
 
+_COMPOSED_CSS_CACHE = {}
+_STATIC_CSS_URLS = {}
+_STATIC_CSS_FILES = {}
+_NO_MOTION_CSS = "\n@view-transition{navigation:none}\n.hero,.session-list,.donut-arcs{animation:none;transition:none}"
+_NO_CV_CSS = "\n.workspace-group,.row,.row.srow{content-visibility:visible}"
+
+
+def _css_mods(need=(), body=""):
+    need = set(need or ())
+    mods = []
+    if "viz" in need or 'class="viz' in body or 'class="cal"' in body:
+        mods.append("viz")
+    if "hm" in need or 'class="hm"' in body:
+        mods.append("hm")
+    if "map" in need or 'class="map"' in body:
+        mods.append("map")
+    if "chart" in need or 'class="chart"' in body:
+        mods.append("chart")
+    if "fold" in need or 'class="hitfold' in body:
+        mods.append("fold")
+    if "nav" in need or 'class="navgrid"' in body:
+        mods.append("nav")
+    if "index" in need or 'class="ovgrid"' in body:
+        mods.append("index")
+    return tuple(mods)
+
+
+def _mod_css_text(mods):
+    parts = []
+    _map = {
+        "viz": CSS_VIZ, "hm": CSS_HM, "map": CSS_MAP,
+        "chart": CSS_TREND, "fold": CSS_FOLD, "nav": CSS_NAV,
+        "index": CSS_INDEX,
+    }
+    for m in mods:
+        parts.append(_map[m])
+    return "".join(parts)
+
+
+def _compose_css(need=(), body="", with_motion=True):
+    mods = _css_mods(need, body)
+    key = (mods, bool(with_motion))
+    hit = _COMPOSED_CSS_CACHE.get(key)
+    if hit is not None:
+        return hit
+    css = CSS + _mod_css_text(mods)
+    if not with_motion:
+        css += _NO_MOTION_CSS
+    out = _squeeze_css(css)
+    _COMPOSED_CSS_CACHE[key] = out
+    return out
+
+
+def _static_css_url(mods=()):
+    """按内容哈希注册同源不可变 CSS 静态资源，供 Blink MemoryCache 跨页复用。"""
+    key = tuple(mods)
+    url = _STATIC_CSS_URLS.get(key)
+    if url is not None:
+        return url
+    raw = _squeeze_css(CSS if not key else _mod_css_text(key)).encode("utf-8")
+    digest = hashlib.sha256(raw).hexdigest()[:10]
+    name = "base" if not key else ("mod-" + "-".join(key))
+    url = "/static/%s-%s.css" % (name, digest)
+    _STATIC_CSS_URLS[key] = url
+    _STATIC_CSS_FILES[url] = (raw, '"%s"' % digest)
+    return url
+
+
+def _css_head_tags(need=(), body="", with_motion=True, extra_inline=""):
+    """性能优化开启时输出同源强缓存 <link>，关闭或 ?standalone=1 时全量内联 <style> 并恢复可见渲染。"""
+    if PERF_OPT and not INLINE_CSS.get():
+        mods = _css_mods(need, body)
+        tags = '<link rel="stylesheet" href="%s">' % _static_css_url(())
+        if mods:
+            tags += '<link rel="stylesheet" href="%s">' % _static_css_url(mods)
+        inline = ("" if with_motion else _squeeze_css(_NO_MOTION_CSS)) + (extra_inline or "")
+        if inline:
+            tags += '<style>%s</style>' % inline
+        return tags
+    return '<style>%s%s%s</style>' % (
+        _compose_css(need, body, with_motion),
+        _squeeze_css(_NO_CV_CSS),
+        extra_inline or "")
+
+
 def page(title, crumbs, body, sub="", extra_head="", need=(), topbar="", with_motion=True):
     """need 显式声明本页需要的图表样式片段（"viz"/"hm"/"map"/"chart"/
     "fold"/"nav"/"index"），与 body 探测取并集。
@@ -3815,29 +4287,10 @@ def page(title, crumbs, body, sub="", extra_head="", need=(), topbar="", with_mo
     index_overview() 返回空串，.ovgrid 不出现，而 .hero / .toolbar 照常渲染，
     整页就会裸样式。这类边界由调用方显式声明，探测继续兜住其余页面。
     """
-    need = set(need or ())
-    # 首页（含空库）使用索引页专属布局。
-    is_index = "index" in need or 'class="ovgrid"' in body
-    css = CSS
-    if "viz" in need or 'class="viz' in body or 'class="cal"' in body:
-        css += CSS_VIZ
-    if "hm" in need or 'class="hm"' in body:
-        css += CSS_HM
-    if "map" in need or 'class="map"' in body:
-        css += CSS_MAP
-    if "chart" in need or 'class="chart"' in body:
-        css += CSS_TREND
-    if "fold" in need or 'class="hitfold' in body:
-        css += CSS_FOLD
-    if "nav" in need or 'class="navgrid"' in body:
-        css += CSS_NAV
-    if is_index:
-        css += CSS_INDEX
-    if not with_motion:
-        css += "\n@view-transition{navigation:none}\n.hero,.session-list,.donut-arcs{animation:none;transition:none}"
     head = ('<!DOCTYPE html><html lang="zh-CN"><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            '<title>%s · Token 轨迹</title><style>%s</style>' % (esc(title), _squeeze_css(css)))
+            '<title>%s · Token 轨迹</title>%s' %
+            (esc(title), _css_head_tags(need, body, with_motion)))
     back = back_link(crumbs)
     h1 = '<h1>%s</h1>' % esc(title)
     # 更新控件独占页眉顶行的右上角（面包屑在左），平台切换留在标题行右侧；
@@ -3877,22 +4330,39 @@ _STREAM_NEED = ("viz", "hm", "map", "chart", "fold", "nav")
 
 
 def boot_page_head(title, crumbs, hint, need=None, immediate=True):
-    """冷启动 / 刷新页面的流式第一段：文档头 + 全屏加载动画，**不含 header**。
+    """冷启动 / 刷新 / 检索页面的流式第一段：文档头 + 全屏加载动画，**不含 header**。
 
-    页眉里的平台切换条需要会话索引，而索引或全量明细正是要等的东西；
-    所以先发 <head> + 加载层立即落屏（0ms 延迟），正文段就绪后再从 <header> 起整块补。
+    直接拼 <head>（不走整页 page()，避免为丢弃的页脚触发 monitor_link() 等额外工作），
+    按路由只带必需 CSS 模块，首字节 <5ms 落屏。
     """
-    doc = page(title, crumbs, "", need=need or (("index",) + _STREAM_NEED))
-    head = doc.split("<header>", 1)[0]
-    return head.replace("</style>", BOOT_CSS + "</style>", 1) + boot_html(hint, immediate=immediate)
+    use_need = (("index",) + _STREAM_NEED) if need is None else need
+    head = ('<!DOCTYPE html><html lang="zh-CN"><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<title>%s · Token 轨迹</title>%s' %
+            (esc(title), _css_head_tags(use_need, extra_inline=BOOT_CSS)))
+    return head + boot_html(hint, immediate=immediate)
+
+
+def _fix_footer_kb(rest, head_bytes):
+    if not head_bytes:
+        return rest
+    total = head_bytes + len(rest.encode("utf-8"))
+    for _ in range(3):
+        kb = "%.1f" % (total / 1024.0)
+        new = re.sub(r"(<footer><span>本页 HTML )[\d.]+( KB</span>)",
+                     r"\g<1>" + kb + r"\g<2>", rest, count=1)
+        if new == rest:
+            break
+        total += len(new.encode("utf-8")) - len(rest.encode("utf-8"))
+        rest = new
+    return rest
 
 
 def page_from_header(doc, head_bytes=0):
-    """首页流式第二段：从 <header> 起到底。
+    """流式第二段：从 <header> 起到底。
 
-    与 page_tail 的区别是分割点：详情页从 PAGE_SPLIT（页眉之后）切，首页从
-    <header> 切——首段根本没发页眉。页脚 KB 需要按「首段 + 本段」的真实字节
-    重算，否则会少报首段那一大截。
+    与 page_tail 的区别是分割点：详情页从 PAGE_SPLIT（页眉之后）切，全屏等待页从
+    <header> 切——首段根本没发页眉。页脚 KB 按「首段 + 本段」的真实字节重算。
     """
     i = doc.find("<header>")
     if i < 0:
@@ -3903,38 +4373,30 @@ def page_from_header(doc, head_bytes=0):
         rest = rest.replace("</html>", BOOT_OFF + "</html>", 1)
     else:
         rest = rest + BOOT_OFF
-    if head_bytes:
-        total = head_bytes + len(rest.encode("utf-8"))
-        for _ in range(3):
-            kb = "%.1f" % (total / 1024.0)
-            new = re.sub(r"(本页 HTML )[\d.]+( KB)", r"\g<1>" + kb + r"\g<2>",
-                         rest, count=1)
-            if new == rest:
-                break
-            total += len(new.encode("utf-8")) - len(rest.encode("utf-8"))
-            rest = new
-    return rest
+    return _fix_footer_kb(rest, head_bytes)
 
 
-def page_head_block(title, crumbs, hint, sub="", topbar=""):
+def page_head_block(title, crumbs, hint, sub="", topbar="", need=None):
     """流式页面第一段：文档头 + 页眉 + 骨架，正文留到解析完再补。
 
-    骨架样式并进 <head> 而不是放在 body 里：body 内 <style> 浏览器都认，但不是
-    规范位置，放进 head 不会给以后接校验工具留坑。
+    直接拼 <head> + <header>，不构造丢弃的页脚。
     """
-    doc = page(title, crumbs, "", sub=sub, topbar=topbar, need=_STREAM_NEED)
-    head = doc.split(PAGE_SPLIT, 1)[0]
-    return head.replace("</style>", BOOT_CSS + "</style>", 1) + boot_html(hint)
+    use_need = _STREAM_NEED if need is None else need
+    head = ('<!DOCTYPE html><html lang="zh-CN"><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<title>%s · Token 轨迹</title>%s' %
+            (esc(title), _css_head_tags(use_need, extra_inline=BOOT_CSS)))
+    h1 = '<h1>%s</h1>' % esc(title)
+    top = '<div class="hd-top">%s%s</div>' % (crumb(crumbs), update_tools())
+    hd = ('<div class="hdrow">%s%s</div>' % (h1, topbar) +
+          ('<div class="sub sub-wide">%s</div>' % esc(sub) if sub else ''))
+    return head + '<header><div class="wrap">' + top + hd + '</div></header>' + boot_html(hint)
 
 
 def page_tail(doc, head_bytes=0):
     """流式页面第二段：正文起到底，末尾附骨架撤场样式。
 
     doc 不是本模板生成的（异常分支手拼）时原样返回，避免 split 把内容吃掉。
-
-    head_bytes>0 时重算页脚「本页 HTML N KB」：page() 算的是整页口径，但流式
-    第一段带着全量 CSS（正文还没出来，探测不了用到哪几个模块），实际总字节
-    会比 page() 估的多几 KB。不重算页脚就会偏（实测 64.1 KB 写成 71.4 KB）。
     """
     if PAGE_SPLIT not in doc:
         return BOOT_OFF + doc
@@ -3944,49 +4406,67 @@ def page_tail(doc, head_bytes=0):
         rest = rest.replace("</html>", BOOT_OFF + "</html>", 1)
     else:
         rest = rest + BOOT_OFF
-    if head_bytes:
-        total = head_bytes + len(rest.encode("utf-8"))
-        # 数字长度会变（99.9 → 100.0 多一字节），迭代到稳定；两轮足够。
-        for _ in range(3):
-            kb = "%.1f" % (total / 1024.0)
-            new = re.sub(r"(本页 HTML )[\d.]+( KB)", r"\g<1>" + kb + r"\g<2>",
-                         rest, count=1)
-            if new == rest:
-                break
-            total += len(new.encode("utf-8")) - len(rest.encode("utf-8"))
-            rest = new
-    return rest
+    return _fix_footer_kb(rest, head_bytes)
+
+
+def _detail_stream_need(path):
+    """按详情子路由精确声明所需 CSS 模块，避免流式首段携带十几 KB 无用样式。"""
+    if "/map" in path:
+        return ("viz", "map")
+    if "/trend" in path:
+        return ("viz", "chart")
+    if "/c/" in path or "/calls" in path:
+        return ("fold",)
+    if any(seg in path for seg in ("/b/", "/o/", "/t/", "/compact", "/tools", "/search", "/find")):
+        return ()
+    return ("viz", "nav", "fold")
 
 
 def stream_head(sid, path=""):
     """判断这次要不要先发骨架；不需要时返回 None 走原来的整页响应。
 
-    阈值按源文件体积估解析耗时（本机实测约 32 ms/MB：4 MB→233 ms、16 MB→792 ms）。
-    2 MB 以下直接同步返回：几十毫秒的事，多一次分块反而多一层可能出错的环节。
-    缓存命中的会话也不再流式，直接给整页。
+    覆盖本地与全部外部源（Codex / Antigravity / DSH .zst / ZCode）：
+    - 本地/外部文件均检查 source_bytes 与 s["file"] 磁盘体积；
+    - .zst/.zstd 压缩流按 6× 估算解压后体积；
+    - 无单文件体积的外部源（如 ZCode SQLite）按调用数估算；
+    - 阈值降到 1 MB（骨架自带 140ms 淡入延迟，快于 140ms 的会话用户完全看不到闪屏，
+      慢于 140ms 或排在 DETAIL_GATE 后的会话都能平滑展示进度条）。
     """
     s = STORE.by_id(sid)
-    if not s:
+    if not s or STORE.is_cached(sid):
         return None
     size = s.get("source_bytes") or 0
     src = s.get("path") or ""
+    fhint = s.get("file") or ""
     if not size and src and "://" not in src:
         try:
             size = os.path.getsize(src)
         except OSError:
             size = 0
-    if size < 2 * 1024 * 1024 or STORE.is_cached(sid):
+    if not size and fhint and "://" not in fhint:
+        try:
+            size = os.path.getsize(fhint)
+        except OSError:
+            size = 0
+    est_size = size
+    if est_size and fhint.lower().endswith((".zst", ".zstd")):
+        est_size *= 6
+    if not est_size and "://" in src:
+        est_size = (s.get("raw_calls") or s.get("calls") or 0) * 16384
+    if est_size < 1 * 1024 * 1024:
         if os.environ.get("TRACE_VERBOSE"):
             sys.stderr.write("  stream? %s %.1fMB cached=%s -> off\n"
-                             % (sid[:8], size / 1048576.0, STORE.is_cached(sid)))
+                             % (sid[:8], est_size / 1048576.0, STORE.is_cached(sid)))
         return None
     if os.environ.get("TRACE_VERBOSE"):
-        sys.stderr.write("  stream? %s %.1fMB -> on\n" % (sid[:8], size / 1048576.0))
+        sys.stderr.write("  stream? %s %.1fMB -> on\n" % (sid[:8], est_size / 1048576.0))
     title = s.get("ai") or s.get("title") or sid
     what = "定位目标块" if "/b/" in path or "/c/" in path or "/o/" in path else "解析会话全文"
-    hint = ('正在%s <b class="k">%s</b><br>首次打开需要重建索引（%.1f MB），完成后会进缓存'
-            % (what, esc(title[:26]), size / 1048576.0))
-    return page_head_block(title, [("索引", "/"), (title[:30], "")], hint)
+    size_desc = ("%.1f MB" % (size / 1048576.0)) if size else ("%d 次调用" % (s.get("calls") or 0))
+    hint = ('正在%s <b class="k">%s</b><br>首次打开需要重建索引（%s），完成后会进缓存'
+            % (what, esc(title[:26]), size_desc))
+    return page_head_block(title, [("索引", "/"), (title[:30], "")], hint,
+                           need=_detail_stream_need(path))
 
 
 def stream_tail(view, q, m, head_bytes=0):
@@ -5920,46 +6400,244 @@ def v_output(q, sid, seq):
                 sub="%s · 不占输入上下文" % o["label"])
 
 
+def _date_pick_widget(q, field, label, cur, date_href_fn, cal_href_fn,
+                      group_name="cal-pick"):
+    """自绘日历弹层：零脚本，与 /rank 共用一套样式与翻月状态。"""
+    today = datetime.date.today()
+    cal_raw = qstr(q, "cal", "")
+    cal_field = qstr(q, "calfield", "")
+    if cal_field not in ("from", "to"):
+        cal_field = ""
+    try:
+        cy, cm = (int(x) for x in cal_raw.split("-")[:2])
+        datetime.date(cy, cm, 1)
+    except (ValueError, TypeError):
+        if cur:
+            try:
+                cy, cm = (int(x) for x in cur.split("-")[:2])
+                datetime.date(cy, cm, 1)
+            except (ValueError, TypeError):
+                cy, cm = today.year, today.month
+        else:
+            cy, cm = today.year, today.month
+    first_wd = datetime.date(cy, cm, 1).weekday()
+    days_in = (datetime.date(cy + (cm == 12), cm % 12 + 1, 1)
+               - datetime.timedelta(days=1)).day
+    prev_last = (datetime.date(cy, cm, 1) - datetime.timedelta(days=1)).day
+    prev_ym = "%04d-%02d" % (cy - (cm == 1), 12 if cm == 1 else cm - 1)
+    next_ym = "%04d-%02d" % (cy + (cm == 12), 1 if cm == 12 else cm + 1)
+    prev_y = "%04d-%02d" % (cy - 1, cm)
+    next_y = "%04d-%02d" % (cy + 1, cm)
+    cells = ['<span class="cald out">%d</span>' % (prev_last - first_wd + 1 + i)
+             for i in range(first_wd)]
+    for day in range(1, days_in + 1):
+        ds = "%04d-%02d-%02d" % (cy, cm, day)
+        cls = "cald"
+        if ds == cur:
+            cls += " on"
+        if ds == today.isoformat():
+            cls += " today"
+        cells.append('<a class="%s" href="%s">%d</a>' %
+                     (cls, date_href_fn(field, ds), day))
+    tail = (7 - len(cells) % 7) % 7
+    cells.extend('<span class="cald out">%d</span>' % i
+                 for i in range(1, tail + 1))
+    week = "".join('<span class="calw">%s</span>' % w for w in "一二三四五六日")
+    opened = " open" if (cal_field == field and cal_raw) else ""
+    dcls = "datepick on" if cur else "datepick"
+    return ('<details name="%s" class="%s"%s><summary>%s</summary>'
+            '<div class="calpop">'
+            '<div class="calhd"><a href="%s" aria-label="上一年">«</a>'
+            '<a href="%s" aria-label="上个月">‹</a>'
+            '<b>%d 年 %d 月</b><a href="%s" aria-label="下个月">›</a>'
+            '<a href="%s" aria-label="下一年">»</a></div>'
+            '<div class="calgrid">%s%s</div>'
+            '<div class="calft"><a href="%s">今天</a><a href="%s">清除</a></div>'
+            '</div></details>' %
+            (esc(group_name), dcls, opened, esc(cur or label),
+             cal_href_fn(prev_y, field), cal_href_fn(prev_ym, field),
+             cy, cm,
+             cal_href_fn(next_ym, field), cal_href_fn(next_y, field),
+             week, "".join(cells),
+             date_href_fn(field, today.isoformat()), date_href_fn(field, "")))
+
+
+def _search_time_controls(q, base_path, base_params, dfrom, dto, group_name="search-cal"):
+    """渲染时间快捷预设（全部/今天/近7天/近30天）+ 自绘起止日历。"""
+    today = datetime.date.today()
+    iso_today = today.isoformat()
+    iso_7d = (today - datetime.timedelta(days=6)).isoformat()
+    iso_30d = (today - datetime.timedelta(days=29)).isoformat()
+
+    def _href(extra):
+        d = dict(base_params)
+        for k, v in extra.items():
+            if v is None or v == "":
+                d.pop(k, None)
+            else:
+                d[k] = v
+        return esc(base_path + ("?" + urlencode(d) if d else ""))
+
+    presets = (
+        ("全部", "", ""),
+        ("今天", iso_today, iso_today),
+        ("近 7 天", iso_7d, iso_today),
+        ("近 30 天", iso_30d, iso_today),
+    )
+    qlinks = []
+    for lab, pf, pt in presets:
+        on = (dfrom == pf and dto == pt)
+        qlinks.append('<a class="%s" href="%s">%s</a>' %
+                      ("on" if on else "", _href({"from": pf, "to": pt}), lab))
+
+    def _date_href(field, val):
+        return _href({field: val})
+
+    def _cal_href(ym, field):
+        return _href({"cal": ym, "calfield": field})
+
+    return ('<span class="sfilt-g">'
+            '<b class="sb-lab" title="按会话最近修改时间（mtime）筛选">时间</b>'
+            '<span class="tquick">%s</span>%s<span class="sb-sep">至</span>%s</span>' %
+            ("".join(qlinks),
+             _date_pick_widget(q, "from", "起始日期", dfrom, _date_href, _cal_href, group_name),
+             _date_pick_widget(q, "to", "结束日期", dto, _date_href, _cal_href, group_name)))
+
+
 def v_search(q, sid=None):
     # 搜索框选「按块匹配」时服务端直接转交 v_find：form action 固定也能分流，零 JS。
     if qstr(q, "mode", "text") == "blocks":
         return v_find(q, sid)
     term = qstr(q, "q")
     scope = qstr(q, "scope", "all")
+    if scope not in ("all", "blocks", "outputs", "turns"):
+        scope = "all"
     src = "" if sid else qstr(q, "src")
+    limit, per, dfrom, dto = _parse_search_opts(q, sid=sid)
     d = STORE.get(sid) if sid else None
     t0 = time.time()
     st = {}
-    with CALC_LOCK:
-        hits, warn = search(term, sid=sid, scope=scope, src=src, stats=st)
+    with SEARCH_LOCK:
+        hits, warn = search(term, sid=sid, scope=scope, limit=limit, src=src,
+                            stats=st, per_session=per, dfrom=dfrom, dto=dto)
     ms = int((time.time() - t0) * 1000)
     action = "/s/%s/search" % sid if sid else "/search"
     crumbs = [("索引", "/")] + ([(d["title"][:24], "/s/%s" % sid)] if d else []) + [("搜索", "")]
-    hidden = ('<input type="hidden" name="src" value="%s">' % esc(src)) if src else ""
+
+    # 当前查询公共参数（供下拉菜单、日历、自定义表单、分页共享，跳过 p/cal）
+    base_params = {}
+    if term:
+        base_params["q"] = term
+    if scope != "all":
+        base_params["scope"] = scope
+    if src:
+        base_params["src"] = src
+    if limit != SEARCH_MAX:
+        base_params["limit"] = str(limit)
+    if not sid and per != SEARCH_PER_SESSION:
+        base_params["per"] = str(per)
+    if dfrom:
+        base_params["from"] = dfrom
+    if dto:
+        base_params["to"] = dto
+
+    def _link_with(**chg):
+        p2 = dict(base_params)
+        for k, v in chg.items():
+            if v is None or v == "":
+                p2.pop(k, None)
+            else:
+                p2[k] = str(v)
+        return esc(action + ("?" + urlencode(p2) if p2 else ""))
+
+    def _hidden_inputs(skip=()):
+        return "".join('<input type="hidden" name="%s" value="%s">' %
+                       (esc(k), esc_attr(v))
+                       for k, v in base_params.items() if k not in skip)
+
+    form_hidden = _hidden_inputs(skip=("q", "scope"))
     body = search_box(action, term, "text", scope, "全文关键词 · 可切换「按块匹配」",
-                      extra=hidden)
-    body += ('<div class="fine" style="margin:-8px 0 14px">切到「按块匹配」会按块聚合，'
-             '给出块内命中总数并直跳命中分片。</div>')
+                      extra=form_hidden)
+
+    # 匹配总数上限（limit）与单会话匹配上限（SEARCH_PER_SESSION / per）+ 会话时间范围筛选栏
+    lim_items = []
+    for lv in SEARCH_LIMIT_PRESETS:
+        lab = "%d 条%s" % (lv, "（默认）" if lv == SEARCH_MAX else "")
+        lim_items.append('<a class="%s" href="%s">%s</a>' %
+                         ("on" if limit == lv else "",
+                          _link_with(limit="" if lv == SEARCH_MAX else lv), lab))
+    lim_custom = ('<form class="pick-custom" method="get" action="%s">%s'
+                  '<input type="number" name="limit" min="1" max="%d" value="%d" '
+                  'inputmode="numeric" aria-label="自定义匹配总数">'
+                  '<button type="submit">应用</button></form>' %
+                  (esc(action), _hidden_inputs(skip=("limit",)), API_MAX_LIMIT, limit))
+    lim_pick = ('<details class="pick%s"><summary>总数 %d 条</summary>'
+                '<div class="pickmenu">%s%s</div></details>' %
+                (" on" if limit != SEARCH_MAX else "", limit,
+                 "".join(lim_items), lim_custom))
+
+    filt_parts = ['<span class="sfilt-g"><b class="sb-lab">配额</b>' + lim_pick]
+    if not sid:
+        per_items = []
+        for pv in SEARCH_PER_PRESETS:
+            lab = ("不限（0）" if pv == 0 else
+                   "%d 条 / 会话%s" % (pv, "（默认）" if pv == SEARCH_PER_SESSION else ""))
+            per_items.append('<a class="%s" href="%s">%s</a>' %
+                             ("on" if per == pv else "",
+                              _link_with(per="" if pv == SEARCH_PER_SESSION else pv), lab))
+        per_custom = ('<form class="pick-custom" method="get" action="%s">%s'
+                      '<input type="number" name="per" min="0" max="%d" value="%d" '
+                      'inputmode="numeric" aria-label="自定义单会话上限（0 为不限）">'
+                      '<button type="submit">应用</button></form>' %
+                      (esc(action), _hidden_inputs(skip=("per",)), API_MAX_LIMIT, per))
+        per_label = "单会话 不限" if per == 0 else "单会话 %d 条" % per
+        per_pick = ('<details class="pick%s"><summary>%s</summary>'
+                    '<div class="pickmenu">%s%s</div></details>' %
+                    (" on" if per != SEARCH_PER_SESSION else "", per_label,
+                     "".join(per_items), per_custom))
+        filt_parts[0] += per_pick + '</span>'
+        filt_parts.append('<span class="sfilt-sep" aria-hidden="true"></span>')
+        filt_parts.append(_search_time_controls(q, action, base_params, dfrom, dto,
+                                                group_name="search-cal"))
+    else:
+        filt_parts[0] += '</span>'
+
+    has_custom = (limit != SEARCH_MAX or (not sid and per != SEARCH_PER_SESSION)
+                  or bool(dfrom) or bool(dto))
+    if has_custom:
+        reset_p = {}
+        if term:
+            reset_p["q"] = term
+        if scope != "all":
+            reset_p["scope"] = scope
+        if src:
+            reset_p["src"] = src
+        filt_parts.append('<a class="sfilt-reset" href="%s">重置筛选</a>' %
+                          esc(action + ("?" + urlencode(reset_p) if reset_p else "")))
+    body += '<div class="sfilt">%s</div>' % "".join(filt_parts)
+    body += ('<div class="fine" style="margin:-6px 0 14px">切到「按块匹配」会按块聚合，'
+             '给出块内命中总数并直跳命中分片；跨会话检索按最近修改时间（mtime）降序扫描。</div>')
     if warn:
         body += '<div class="warn">%s</div>' % esc(warn)
     if term:
-        # 按平台检索时只报实际参与扫描的会话数，不报全库总数，否则 src 筛选
-        # 形同虚设：结果只有 codex，文案却说「扫描全部 N 个会话」。
+        ss_idx = STORE.sessions(light_ok=True)
+        mtime_map = {s["id"]: s.get("mtime") or 0 for s in ss_idx}
         if sid:
             scan_label = "这个会话"
+            quota_note = "上限 %d" % limit
         else:
-            # 报「实际扫了几个」而不是总会话数：命中满 100 条就停，写「全部 288」
-            # 会让用户以为全库都看过了（实测只扫了 30 多个就被截断）。
-            total = len(_pick_src(src)) if src else len(STORE.sessions(light_ok=True))
-            scan_label = "已扫 %d / 共 %d 个会话" % (st.get("scanned", 0), total)
-        body += '<h2>命中 %d 条 <small>扫描 %s · %d ms</small></h2>' % (
-            len(hits), scan_label, ms)
+            total_in = st.get("total")
+            if total_in is None:
+                total_in = len(_pick_src(src)) if src else len(ss_idx)
+            scope_txt = "范围内 %d" % total_in if (dfrom or dto) else "共 %d" % total_in
+            scan_label = "已扫 %d / %s 个会话" % (st.get("scanned", 0), scope_txt)
+            quota_note = "上限 %d · 单会话 %s" % (limit, "不限" if per == 0 else str(per))
+        body += '<h2>命中 %d 条 <small>扫描 %s · %s · %d ms</small></h2>' % (
+            len(hits), scan_label, quota_note, ms)
         rx = re.compile(re.escape(term), re.I)
         p = clamp_p(q, len(hits), SEARCH_PAGE)
         shown = hits[p * SEARCH_PAGE:(p + 1) * SEARCH_PAGE]
         for h in shown:
-            # chip 与排行 / 详情页同口径：块用 type_chip(btype)，输出与提问
-            # 各对应一类块，不再直接输出英文 kind（同一批数据两种语言）。
             kind = h["kind"]
             chip = (type_chip(h.get("btype") or "") if kind == "block"
                     else type_chip("tool_result" if kind == "output" else "user"))
@@ -5971,20 +6649,26 @@ def v_search(q, sid=None):
                 pos = m.end()
             parts.append(esc(raw[pos:]))
             sn = "".join(parts)
-            body += ('<a class="row" href="%s" style="display:block;padding:9px 12px">'
+            mt = fmt_ts(mtime_map.get(h["sid"]), "%m-%d %H:%M", "")
+            mt_txt = (" · " + mt) if mt else ""
+            body += ('<a class="row srow" href="%s">'
                      '%s <b style="font-weight:500">%s</b> '
-                     '<span class="fine">%s 字 · 命中位置 %s · %s</span>'
+                     '<span class="fine">%s 字 · 命中位置 %s · %s%s</span>'
                      '<div class="snip">…%s…</div></a>' %
                      (esc(h["href"]), chip, esc(h["label"]),
-                      nfmt(h["chars"]), nfmt(h["pos"]), esc(h["ws"]), sn))
-        body += pager(action, q, p, SEARCH_PAGE, len(hits), "条命中")
+                      nfmt(h["chars"]), nfmt(h["pos"]), esc(h["ws"]), esc(mt_txt), sn))
+        pager_q = {k: v for k, v in q.items() if k not in ("cal", "calfield")}
+        body += pager(action, pager_q, p, SEARCH_PAGE, len(hits), "条命中")
     else:
-        body += '<div class="note">输入关键词检索；点击结果项可查看对应原文明细。</div>'
+        body += '<div class="note">输入关键词检索；可调节匹配总数、单会话上限与时间范围，点击结果项查看原文明细。</div>'
+    plat_keep = [(k, v) for k, v in base_params.items() if k != "src"]
+    if scope != "all" and ("scope", scope) not in plat_keep:
+        plat_keep.append(("scope", scope))
     return page("全文搜索", crumbs, body,
-                sub="全库原文实时逐行检索",
+                sub="全库原文实时逐行检索 · 按会话 mtime 降序",
                 topbar="" if sid else plat_switch(
                     STORE.sessions(light_ok=True), src, "/search",
-                    keep=[("q", term), ("scope", scope)] if term else [("scope", scope)]))
+                    keep=plat_keep))
 
 
 def v_find(q, sid=None):
@@ -5992,30 +6676,49 @@ def v_find(q, sid=None):
     term = qstr(q, "q")
     p = qint(q, "p")
     src = "" if sid else qstr(q, "src")
+    dfrom = "" if sid else _norm_date(qstr(q, "from", ""))
+    dto = "" if sid else _norm_date(qstr(q, "to", ""))
     d = STORE.get(sid) if sid else None
-    with CALC_LOCK:
+    with SEARCH_LOCK:
         rows, warn, nsessions, ms = find_blocks(
-            term, sid=sid, refresh=qstr(q, "refresh") == "1", src=src)
+            term, sid=sid, refresh=qstr(q, "refresh") == "1", src=src,
+            dfrom=dfrom, dto=dto)
     total = len(rows)
     p = clamp_p(q, total, FIND_MAX_BLOCKS)
     lo = p * FIND_MAX_BLOCKS
     shown = rows[lo:lo + FIND_MAX_BLOCKS]
-    # 表单统一提交到 /search 由 mode 分流；分页仍走 /find，避免每次翻页重走分流。
     action = "/s/%s/search" % sid if sid else "/search"
     base = "/s/%s/find" % sid if sid else "/find"
     crumbs = [("索引", "/")] + ([(d["title"][:24], "/s/%s" % sid)] if d else []) + [("块检索", "")]
-    hidden = ('<input type="hidden" name="src" value="%s">' % esc(src)) if src else ""
+    base_params = {}
+    if term:
+        base_params["q"] = term
+    if src:
+        base_params["src"] = src
+    if dfrom:
+        base_params["from"] = dfrom
+    if dto:
+        base_params["to"] = dto
+    hidden = "".join('<input type="hidden" name="%s" value="%s">' %
+                     (esc(k), esc_attr(v)) for k, v in base_params.items() if k != "q")
     body = search_box(action, term, "blocks", placeholder="关键词：列出所有命中的上下文块",
                       extra=hidden)
+    if not sid:
+        f_parts = [_search_time_controls(q, base, base_params, dfrom, dto,
+                                         group_name="find-cal")]
+        if dfrom or dto:
+            rst = {k: v for k, v in base_params.items() if k not in ("from", "to")}
+            f_parts.append('<a class="sfilt-reset" href="%s">重置时间</a>' %
+                           esc(base + ("?" + urlencode(rst) if rst else "")))
+        body += '<div class="sfilt">%s</div>' % "".join(f_parts)
+    search_link_p = {k: v for k, v in base_params.items()}
+    search_href = ("/s/%s/search" % sid if sid else "/search") + (
+        "?" + urlencode(search_link_p) if search_link_p else "")
     body += ('<div class="note">按<b>块</b>聚合：一个块只列一行，给出块内命中总数与它们落在'
              '哪些 %s 字分片。点片号直接跳到该片并高亮，超长块不用手翻几十页。'
              '与<a href="%s">全文搜索</a>共用同一数据源。</div>' %
-             (nfmt(PART_CHARS), esc("/s/%s/search" % sid if sid else "/search")))
-    ref_qs = {}
-    if term:
-        ref_qs["q"] = term
-    if src:
-        ref_qs["src"] = src
+             (nfmt(PART_CHARS), esc(search_href)))
+    ref_qs = dict(base_params)
     ref_qs["refresh"] = "1"
     body += ('<div class="fine">结果按关键词缓存 %d 秒，翻页与回看不重扫；源文件有新增会话时'
              '点<a href="%s">强制重检</a>。首次检索需解析未缓存的会话文件，后续直接命中内存缓存。</div>' %
@@ -6036,7 +6739,7 @@ def v_find(q, sid=None):
                 chips += '<a class="btn" href="%s">全部 %d 片 →</a>' % (
                     esc(r["href"]), r["parts_total"])
             sn, _ = hl_text(r["snippet"], term, max_hits=20)
-            body += ('<div class="row" style="display:block;padding:9px 12px">'
+            body += ('<div class="row srow">'
                      '%s '
                      '<a href="%s"><b style="font-weight:500">块 #%d · %s</b></a> '
                      '<span class="fine">%s 字 · 命中 %s 处 · 首处 %s · %s</span>'
@@ -6045,11 +6748,13 @@ def v_find(q, sid=None):
                      (type_chip(r["btype"]), esc(r["href"]),
                       r["idx"], esc(r["label"]), nfmt(r["chars"]), nfmt(r["count"]),
                       nfmt(r["pos"]), esc(r["ws"]), chips, sn))
-        body += pager(base, q, p, FIND_MAX_BLOCKS, total, "个块")
+        pager_q = {k: v for k, v in q.items() if k not in ("cal", "calfield", "mode")}
+        body += pager(base, pager_q, p, FIND_MAX_BLOCKS, total, "个块")
     else:
         body += '<div class="note">输入至少 2 个字开始检索。</div>'
+    plat_keep = [(k, v) for k, v in base_params.items() if k != "src"]
     return page("块检索", crumbs, body, sub="按块聚合 · 命中分片快速跳转",
-                topbar="" if sid else plat_switch(STORE.sessions(light_ok=True), src, "/find", keep=[("q", term)] if term else []))
+                topbar="" if sid else plat_switch(STORE.sessions(light_ok=True), src, "/find", keep=plat_keep))
 
 
 def v_tools(q, sid=None):
@@ -6481,7 +7186,7 @@ def rank_rows(what):
             return hit[1]
         rows = []
         if what == "block":
-            day = G.day_key_of
+            day = G.day_key
             append = rows.append
             for s in ss:
                 s_id = s["id"]
@@ -6493,10 +7198,21 @@ def rank_rows(what):
                     if isinstance(rb, G.BlockRows):
                         b_e, b_n, b_ts = rb.e, rb.n, rb.ts
                         _Ref = G._BlockRef
+                        prev_bkt = -1
+                        prev_day = ""
                         for i in range(len(b_n)):
+                            ts = b_ts[i]
+                            if 100_000_000_000 < ts < 32_503_680_000_000:
+                                bkt = ts // 900_000
+                                if bkt != prev_bkt:
+                                    prev_bkt = bkt
+                                    prev_day = day(ts)
+                                dk = prev_day
+                            else:
+                                dk = day(ts) if ts else ""
                             append((s_id, title, i, _Ref(rb, i),
                                     b_e[i] or (b_n[i] // 3),
-                                    uses[i], day(b_ts[i]), src))
+                                    uses[i], dk, src))
                     else:
                         for i, b in enumerate(rb):
                             append((s_id, title, i, b, b["e"] or (b["n"] // 3),
@@ -6509,7 +7225,8 @@ def rank_rows(what):
                     append((s_id, title, i, b, est, uses[i],
                             day(b.get("ts")), src))
         else:
-            day, canon = G.day_key_of, G.canon_model
+            day, canon = G.day_key, G.canon_model
+            canon_cache = {}
             append = rows.append
             for s in ss:
                 s_id = s["id"]
@@ -6520,18 +7237,42 @@ def rank_rows(what):
                     if isinstance(rc, G.CallRows):
                         c_ts, c_mod = rc.ts, rc.model
                         _CRef = G._CallRef
+                        prev_bkt = -1
+                        prev_day = ""
                         for i in range(len(c_ts)):
-                            append((s_id, title, _CRef(rc, i), day(c_ts[i]),
-                                    canon(c_mod[i]), src))
+                            raw_m = c_mod[i]
+                            cm = canon_cache.get(raw_m)
+                            if cm is None:
+                                cm = canon(raw_m)
+                                canon_cache[raw_m] = cm
+                            ts = c_ts[i]
+                            if 100_000_000_000 < ts < 32_503_680_000_000:
+                                bkt = ts // 900_000
+                                if bkt != prev_bkt:
+                                    prev_bkt = bkt
+                                    prev_day = day(ts)
+                                dk = prev_day
+                            else:
+                                dk = day(ts) if ts else ""
+                            append((s_id, title, _CRef(rc, i), dk,
+                                    cm, src))
                     else:
                         for c in rc:
-                            append((s_id, title, c, day(c["ts"]),
-                                    canon(c["model"]), src))
+                            raw_m = c["model"]
+                            cm = canon_cache.get(raw_m)
+                            if cm is None:
+                                cm = canon(raw_m)
+                                canon_cache[raw_m] = cm
+                            append((s_id, title, c, day(c["ts"]), cm, src))
                     continue
                 d = STORE.get(s_id)
                 for c in d["calls"]:
-                    append((s_id, title, c, day(c.get("ts")),
-                            canon(c.get("model")), src))
+                    raw_m = c.get("model")
+                    cm = canon_cache.get(raw_m)
+                    if cm is None:
+                        cm = canon(raw_m)
+                        canon_cache[raw_m] = cm
+                    append((s_id, title, c, day(c.get("ts")), cm, src))
         if len(_RANK_CACHE) > 8:
             _RANK_CACHE.clear()
         _RANK_CACHE[key] = (ss, rows, _index_fingerprint(ss))
@@ -6551,11 +7292,30 @@ def rank_sort_key(what, sort, order="desc"):
         if sort == "product":
             return lambda r: (sgn * (r[4] * r[5]), -r[4], r[0], r[2])
         return lambda r: (sgn * r[4], -r[5], r[0], r[2])
+    _CRef = G._CallRef
     if sort == "in":
-        return lambda r: (sgn * r[2]["pin"], r[0], r[2]["seq"])
+        def _k_in(r):
+            c = r[2]
+            if type(c) is _CRef:
+                t, i = c._t, c._i
+                return (sgn * t.pin[i], r[0], t.seq[i])
+            return (sgn * c["pin"], r[0], c["seq"])
+        return _k_in
     if sort == "out":
-        return lambda r: (sgn * r[2]["pout"], r[0], r[2]["seq"])
-    return lambda r: (sgn * (r[2]["pin"] + r[2]["pout"]), r[0], r[2]["seq"])
+        def _k_out(r):
+            c = r[2]
+            if type(c) is _CRef:
+                t, i = c._t, c._i
+                return (sgn * t.pout[i], r[0], t.seq[i])
+            return (sgn * c["pout"], r[0], c["seq"])
+        return _k_out
+    def _k_tot(r):
+        c = r[2]
+        if type(c) is _CRef:
+            t, i = c._t, c._i
+            return (sgn * (t.pin[i] + t.pout[i]), r[0], t.seq[i])
+        return (sgn * (c["pin"] + c["pout"]), r[0], c["seq"])
+    return _k_tot
 
 
 def rank_metric(what, sort, r):
@@ -6567,6 +7327,13 @@ def rank_metric(what, sort, r):
             return r[4] * r[5]
         return r[4]
     c = r[2]
+    if type(c) is G._CallRef:
+        t, i = c._t, c._i
+        if sort == "in":
+            return t.pin[i]
+        if sort == "out":
+            return t.pout[i]
+        return t.pin[i] + t.pout[i]
     if sort == "in":
         return c["pin"]
     if sort == "out":
@@ -6591,14 +7358,22 @@ def rank_filter(what, rows, kinds, dfrom, dto, exclude_compact=False, src=""):
         kinds = set(x for x in kinds.split(",") if x)
     else:
         kinds = set(kinds or ())
+    _BRef = G._BlockRef
     if kinds:
         if what == "block":
-            rows = [r for r in rows if r[3]["k"] in kinds]
+            rows = [r for r in rows
+                    if (r[3]._t.k[r[3]._i] if type(r[3]) is _BRef else r[3]["k"]) in kinds]
         else:
             rows = [r for r in rows if r[4] in kinds]
     if exclude_compact and what == "block":
-        rows = [r for r in rows
-                if not str(r[3].get("l") or "").startswith("压缩摘要")]
+        out = []
+        for r in rows:
+            b = r[3]
+            lbl = b._t.l[b._i] if type(b) is _BRef else str(b.get("l") or "")
+            if lbl and lbl[0] == "压" and lbl.startswith("压缩摘要"):
+                continue
+            out.append(r)
+        rows = out
     if dfrom or dto:
         di = 6 if what == "block" else 3
         rows = [r for r in rows
@@ -6664,10 +7439,15 @@ def rank_view(what, sort, order, kind, dfrom, dto, exclude_compact, src):
         agg = {"a": a, "b": b, "c": c, "mx": mx or 1}
     else:
         a = b = c = mx = 0
+        _CRef = G._CallRef
         if sort == "in":
             for r in rows:
                 rc = r[2]
-                pin, pout = rc["pin"], rc["pout"]
+                if type(rc) is _CRef:
+                    t, i = rc._t, rc._i
+                    pin, pout = t.pin[i], t.pout[i]
+                else:
+                    pin, pout = rc["pin"], rc["pout"]
                 a += pin + pout
                 b += pin
                 c += pout
@@ -6676,7 +7456,11 @@ def rank_view(what, sort, order, kind, dfrom, dto, exclude_compact, src):
         elif sort == "out":
             for r in rows:
                 rc = r[2]
-                pin, pout = rc["pin"], rc["pout"]
+                if type(rc) is _CRef:
+                    t, i = rc._t, rc._i
+                    pin, pout = t.pin[i], t.pout[i]
+                else:
+                    pin, pout = rc["pin"], rc["pout"]
                 a += pin + pout
                 b += pin
                 c += pout
@@ -6685,7 +7469,11 @@ def rank_view(what, sort, order, kind, dfrom, dto, exclude_compact, src):
         else:
             for r in rows:
                 rc = r[2]
-                pin, pout = rc["pin"], rc["pout"]
+                if type(rc) is _CRef:
+                    t, i = rc._t, rc._i
+                    pin, pout = t.pin[i], t.pout[i]
+                else:
+                    pin, pout = rc["pin"], rc["pout"]
                 tot = pin + pout
                 a += tot
                 b += pin
@@ -7421,6 +8209,7 @@ def api_route(path, q):
                                   % sys.dont_write_bytecode),
             "python": sys.version.split()[0],
             "version": APP_VERSION,
+            "perf_opt": PERF_OPT,
             "update": {"state": UPDATE["state"], "latest": UPDATE["latest"],
                        "auto": UPDATE.get("auto", False) and not UPDATE_OFF,
                        "newer": update_newer(), "checked_at": int(UPDATE["at"])},
@@ -7464,11 +8253,21 @@ def api_route(path, q):
                 STORE.by_id(sid)
             except KeyError:
                 return json_bytes({"ok": False, "error": "unknown session: " + sid}, 404)
-        with CALC_LOCK:
+        limit, per, dfrom, dto = _parse_search_opts(q, sid=sid)
+        src = "" if sid else (qstr(q, "src") or "")
+        st = {}
+        with SEARCH_LOCK:
             hits, warn = search(qstr(q, "q"), sid=sid,
                                 scope=qstr(q, "scope", "all"),
-                                limit=min(API_MAX_LIMIT, qint(q, "limit", SEARCH_MAX, 1)))
-        return json_bytes(env(hits, total=len(hits), note=warn))
+                                limit=limit, src=src or None, stats=st,
+                                per_session=per, dfrom=dfrom, dto=dto)
+        meta = {"total": len(hits), "note": warn, "limit": limit,
+                "per_session": per, "scanned": st.get("scanned", 0)}
+        if dfrom:
+            meta["from"] = dfrom
+        if dto:
+            meta["to"] = dto
+        return json_bytes(env(hits, **meta))
 
     if path == "/api/find":
         sid = qstr(q, "sid") or None
@@ -7477,14 +8276,22 @@ def api_route(path, q):
                 STORE.by_id(sid)
             except KeyError:
                 return json_bytes({"ok": False, "error": "unknown session: " + sid}, 404)
-        with CALC_LOCK:
+        src = "" if sid else (qstr(q, "src") or "")
+        dfrom = "" if sid else _norm_date(qstr(q, "from", ""))
+        dto = "" if sid else _norm_date(qstr(q, "to", ""))
+        with SEARCH_LOCK:
             rows, warn, nsessions, ms = find_blocks(
-                qstr(q, "q"), sid=sid, refresh=qstr(q, "refresh") == "1")
+                qstr(q, "q"), sid=sid, refresh=qstr(q, "refresh") == "1",
+                src=src or None, dfrom=dfrom, dto=dto)
         off = qint(q, "offset")
         lim = min(API_MAX_LIMIT, qint(q, "limit", FIND_MAX_BLOCKS, 1))
         resp = paged(rows[off:off + lim], len(rows), off, lim, "/api/find", q)
         resp["meta"].update({"scan_ms": ms, "sessions": nsessions, "note": warn,
                              "total_hits": sum(r["count"] for r in rows)})
+        if dfrom:
+            resp["meta"]["from"] = dfrom
+        if dto:
+            resp["meta"]["to"] = dto
         return json_bytes(resp)
 
     if path == "/api/tools":
@@ -7695,8 +8502,10 @@ ROUTE_SPEC = [
       "逐块 / 逐调用排行：每行一个块或一次调用，可按种类 / 模型与时间筛选，按 token / 次数 / 乘积排序",
       "/rank?what=block&sort=product&k=tool_result"),
     H(r"^/api$", lambda q, m: v_api_doc(q), "GET /api", "API 文档", "/api"),
-    H(r"^/search$", lambda q, m: v_search(q), "GET /search?q=&scope=", "全文搜索（跨会话）", "/search?q=token"),
-    H(r"^/find$", lambda q, m: v_find(q), "GET /find?q=&p=", "按块精确检索（跨会话）", "/find?q=token"),
+    H(r"^/search$", lambda q, m: v_search(q), "GET /search?q=&scope=&limit=&per=&from=&to=",
+      "全文搜索（跨会话；支持总数上限 / 单会话配额 / mtime 时间范围）", "/search?q=token"),
+    H(r"^/find$", lambda q, m: v_find(q), "GET /find?q=&from=&to=&p=",
+      "按块精确检索（跨会话；支持 mtime 时间范围）", "/find?q=token"),
     H(r"^/tools$", lambda q, m: v_tools(q), "GET /tools?tool=&view=&q=&p=", "工具与命令聚合（跨会话）", "/tools"),
     H(r"^/s/([0-9A-Za-z_-]+)/search$", lambda q, m: v_search(q, m.group(1)),
       "GET /s/<sid>/search?q=", "会话内全文搜索", "/s/{sid}/search?q=token"),
@@ -7737,8 +8546,12 @@ ROUTE_SPEC = [
     A("/api/s/<sid>/blocks/<idx>/users?offset=&limit=", "哪些调用带上了这个块", "/api/s/{sid}/blocks/0/users?limit=3"),
     A("/api/s/<sid>/outputs/<seq>?seg=&offset=&limit=", "输出全文（分段 + 分片）", "/api/s/{sid}/outputs/1?seg=0&limit=100"),
     A("/api/s/<sid>/turns/<n>", "某一轮的全部调用", "/api/s/{sid}/turns/1"),
-    A("/api/search?q=&sid=&scope=&limit=", "全文搜索，返回片段与跳转链接（块结果带 part）", "/api/search?q=token&limit=3"),
-    A("/api/find?q=&sid=&offset=&limit=", "按块精确检索：命中块、命中数、命中分片", "/api/find?q=token&limit=3"),
+    A("/api/search?q=&sid=&scope=&limit=&per=&from=&to=&src=",
+      "全文搜索，返回片段与跳转链接（块结果带 part；默认 limit=80 / per=4，支持按会话 mtime 筛时间范围）",
+      "/api/search?q=token&limit=3"),
+    A("/api/find?q=&sid=&from=&to=&src=&offset=&limit=",
+      "按块精确检索：命中块、命中数、命中分片（支持按会话 mtime 筛时间范围）",
+      "/api/find?q=token&limit=3"),
     A("/api/s/<sid>/blocks/<idx>/find?q=&offset=&limit=", "单块内全部命中位置与所在分片", "/api/s/{sid}/blocks/0/find?q=token&limit=3"),
     A("/api/tools?sid=&view=&tool=&offset=&limit=", "工具聚合 / Shell 程序频次，带 tool 时下钻", "/api/tools?limit=3"),
     A("/api/s/<sid>/trend?g=&offset=&limit=", "逐调用上下文演化与相邻 delta", "/api/s/{sid}/trend?limit=3"),
@@ -7836,12 +8649,13 @@ class Handler(BaseHTTPRequestHandler):
             self.rfile.read(min(n, 65536))
         self.close_connection = True
 
-    def _reply(self, status, ctype, payload, headers=()):
+    def _reply(self, status, ctype, payload, headers=(), cache_control="no-store"):
         try:
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(payload)))
-            self.send_header("Cache-Control", "no-store")
+            if cache_control:
+                self.send_header("Cache-Control", cache_control)
             for key, value in headers:
                 self.send_header(key, value)
             if getattr(self, "_set_cookie", False):
@@ -7907,6 +8721,21 @@ class Handler(BaseHTTPRequestHandler):
             self._reply(200, "text/plain; charset=utf-8", b"ok",
                         ((SOURCE_HEADER, SOURCE_DIGEST),) if SOURCE_DIGEST else ())
             return
+        if path.startswith("/static/"):
+            asset = _STATIC_CSS_FILES.get(path)
+            if asset is None:
+                self._reply(404, "text/plain; charset=utf-8", b"not found")
+                return
+            raw_css, etag = asset
+            if (self.headers.get("If-None-Match") or "").strip() == etag:
+                self._reply(304, "text/css; charset=utf-8", b"",
+                            (("ETag", etag),),
+                            cache_control="public, max-age=31536000, immutable")
+                return
+            self._reply(200, "text/css; charset=utf-8", raw_css,
+                        (("ETag", etag),),
+                        cache_control="public, max-age=31536000, immutable")
+            return
         if getattr(self, "_set_cookie", False) and "token" in q and not path.startswith(("/api/", "/health")):
             clean_q = {k: v for k, v in q.items() if k != "token"}
             clean_qs = ("?" + urlencode(clean_q, doseq=True)) if clean_q else ""
@@ -7926,14 +8755,27 @@ class Handler(BaseHTTPRequestHandler):
         public_view = (scoped_detail or path.startswith("/api/")
                        or path in ("/search", "/find", "/tools", "/rank", "/stats"))
         scope = PUBLIC_VIEW.set({"rules": rules, "display": {}}) if public_view else None
+        standalone = (not path.startswith("/api/")) and qstr(q, "standalone") == "1"
+        inline_tok = INLINE_CSS.set(True) if standalone else None
         stream = None
         try:
             try:
-                if path in ("/update-toggle", "/check") and not self._same_origin_ok():
-                    # 这两个端点会改进程状态 / 触发外联，必须挡住跨站 GET：
+                if path in ("/update-toggle", "/perf-toggle", "/check") and not self._same_origin_ok():
+                    # 这几个端点会改进程状态 / 触发外联，必须挡住跨站 GET：
                     # <img src="http://127.0.0.1:8765/update-toggle?on=1"> 就能让
-                    # 任意网页静默开启自动更新（本项目默认承诺不联网）。
+                    # 任意网页静默修改进程偏好。
                     self._reply(403, "text/plain; charset=utf-8", b"forbidden")
+                    return
+                if path == "/perf-toggle":
+                    # 标题栏性能优化开关：切换同源静态 CSS 强缓存 vs 单文件内联模式。
+                    global PERF_OPT
+                    PERF_OPT = (q.get("on") or [""])[0] == "1"
+                    print("性能优化已%s" % ("开启" if PERF_OPT else "关闭"))
+                    self.send_response(303)
+                    self.send_header("Location", self._safe_referer() or "/")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
                     return
                 if path == "/update-toggle":
                     # 标题栏开关：只切进程内 auto 标志，开启时顺手查一次。
@@ -8029,7 +8871,7 @@ class Handler(BaseHTTPRequestHandler):
                         """
                         sid = m.group(1) if m.groups() else ""
                         if not (sid and not getattr(self, "_head_only", False)
-                                and path.startswith("/s/")):
+                                and not standalone and path.startswith("/s/")):
                             return fn(q, m), None
                         first = stream_head(sid, path)
                         if first is None:
@@ -8038,36 +8880,114 @@ class Handler(BaseHTTPRequestHandler):
                         return None, (first, lambda: gated_tail(fn, q, m,
                                                                 len(first.encode("utf-8"))))
 
+                    def _search_stream_hint(p_path, qp):
+                        """跨会话 /search 与 /find：冷索引或缓存未命中时立即先发加载动画，翻页/命中缓存走同步直出。"""
+                        is_find = (p_path == "/find" or qstr(qp, "mode", "text") == "blocks")
+                        title = "块检索" if is_find else "全文搜索"
+                        if not STORE.is_index_ready():
+                            return title, "正在建立会话索引，完成后自动开始检索"
+                        term = qstr(qp, "q").strip()
+                        if len(term) < 2 or len(term) > 200:
+                            return None
+                        limit, per, dfrom, dto = _parse_search_opts(qp)
+                        if dfrom and dto and dfrom > dto:
+                            return None
+                        src = qstr(qp, "src")
+                        now = time.time()
+                        base = STORE._index
+                        if is_find:
+                            if qstr(qp, "refresh") != "1":
+                                fk = (term, "", src)
+                                k = fk if (not dfrom and not dto) else (term, "", src, dfrom, dto)
+                                ent = FIND_CACHE.get(k) or (FIND_CACHE.get(fk) if k != fk else None)
+                                if ent is not None and now - ent["ts"] < FIND_CACHE_TTL:
+                                    return None
+                            rng = (" · %s 至 %s" % (dfrom or "起", dto or "今")) if (dfrom or dto) else ""
+                            return title, ('正在按块检索 <b class="k">%s</b><br>'
+                                           '扫描上下文块并定位分片%s，完成后自动呈现' %
+                                           (esc(term[:28]), esc(rng)))
+                        scope_v = qstr(qp, "scope", "all")
+                        if scope_v not in ("all", "blocks", "outputs", "turns"):
+                            return None
+                        k = _search_cache_key(term, scope_v, "", src, limit, per, dfrom, dto)
+                        hit = SEARCH_CACHE.get(k)
+                        if hit is not None and hit[0] is base and now - hit[1] < FIND_CACHE_TTL:
+                            return None
+                        rng = (" · %s 至 %s" % (dfrom or "起", dto or "今")) if (dfrom or dto) else ""
+                        return title, ('正在搜索 <b class="k">%s</b><br>'
+                                       '按最近活跃顺序扫描会话%s，完成后自动呈现' %
+                                       (esc(term[:28]), esc(rng)))
+
+                    def _deep_stream_hint(p_path, qp):
+                        """统计/排行/工具页：未就绪、刷新或大库冷排序未命中时先发骨架。"""
+                        _titles = {"/stats": "全局统计", "/rank": "筛选与排序", "/tools": "工具与命令"}
+                        _needs = {"/stats": ("viz", "hm"), "/rank": (), "/tools": ()}
+                        t_name = _titles[p_path]
+                        if not STORE.is_deep_ready() or want_refresh:
+                            return (t_name, _needs[p_path],
+                                    "正在准备全库统计与明细索引<br>首次启动后台建库中，完成后自动呈现")
+                        idx = STORE._index
+                        n_ss = len(idx) if idx is not None else 0
+                        if p_path == "/rank" and n_ss >= 50:
+                            what = qstr(qp, "what", "block")
+                            if what not in RANK_WHAT:
+                                what = "block"
+                            sorts = RANK_SORT[what]
+                            sk = qstr(qp, "sort", sorts[0])
+                            if sk not in sorts:
+                                sk = sorts[0]
+                            ord_ = "asc" if qstr(qp, "order", "") == "asc" else "desc"
+                            rc = _RANK_CACHE.get((what, n_ss))
+                            rs = _RANK_SORTED.get((what, sk, ord_))
+                            if rc is None or rc[0] is not idx or rs is None or rs[0] is not rc[1]:
+                                return (t_name, (),
+                                        "正在构建全库排行索引<br>首次排序后将常驻缓存，翻页与筛选即时响应")
+                        elif p_path == "/stats" and n_ss >= 80:
+                            src = qstr(qp, "src")
+                            gh = _GS_CACHE.get(src)
+                            if (gh is None or gh[0] is not idx) and any(not s.get("digest") for s in idx):
+                                return (t_name, ("viz", "hm"),
+                                        "正在汇总全库统计数据<br>完成后自动呈现")
+                        elif p_path == "/tools" and n_ss >= 100:
+                            src = qstr(qp, "src")
+                            th = TOOL_CACHE.get("|" + src)
+                            if th is None or th[1] is not idx or time.time() - th[0] >= TOOL_CACHE_TTL:
+                                return (t_name, (),
+                                        "正在聚合全库工具与命令数据<br>完成后自动呈现")
+                        return None
+
                     head_only = getattr(self, "_head_only", False)
+                    no_stream = head_only or standalone
                     want_refresh = qstr(q, "refresh") == "1"
                     if path == "/":
                         # 首页：冷启动或显式刷新时先发加载动画，索引就绪后再从 <header> 补全。
-                        if not head_only and (not STORE.is_index_ready() or want_refresh):
+                        if not no_stream and (not STORE.is_index_ready() or want_refresh):
                             out, stream = _boot_stream(
                                 "会话索引", [("索引", "")],
                                 "正在建立会话索引<br>首次启动或刷新需扫描本地记录，完成后自动呈现",
-                                lambda: v_index(q, can_manage=self._privacy_manager()))
+                                lambda: v_index(q, can_manage=self._privacy_manager()),
+                                need=("index", "viz"))
                         else:
                             out = v_index(q, can_manage=self._privacy_manager())
-                    elif not head_only and path in ("/stats", "/rank", "/tools") and (
-                            not STORE.is_deep_ready() or want_refresh):
-                        # 统计 / 排行 / 工具页依赖全量索引：冷启动期间立即唤醒 deep 线程，
-                        # 先推加载动画（<10ms 首字节），绝不白屏干等。
-                        FIRST_HOME.set()
-                        _titles = {"/stats": "全局统计", "/rank": "筛选与排序", "/tools": "工具与命令"}
-                        _t = _titles[path]
-                        out, stream = _boot_stream(
-                            _t, [("索引", "/"), (_t, "")],
-                            "正在准备全库统计与明细索引<br>首次启动后台建库中，完成后自动呈现",
-                            lambda fn=found[0], m=found[1]: fn(q, m),
-                            need=_STREAM_NEED)
-                    elif not head_only and path in ("/search", "/find") and not STORE.is_index_ready():
-                        _t = "全文搜索" if path == "/search" else "块检索"
-                        out, stream = _boot_stream(
-                            _t, [("索引", "/"), (_t, "")],
-                            "正在建立会话索引，完成后自动开始检索",
-                            lambda fn=found[0], m=found[1]: fn(q, m),
-                            need=_STREAM_NEED)
+                    elif not no_stream and path in ("/stats", "/rank", "/tools"):
+                        dh = _deep_stream_hint(path, q)
+                        if dh is not None:
+                            FIRST_HOME.set()
+                            out, stream = _boot_stream(
+                                dh[0], [("索引", "/"), (dh[0], "")], dh[2],
+                                lambda fn=found[0], m=found[1]: fn(q, m),
+                                need=dh[1])
+                        else:
+                            out = found[0](q, found[1])
+                    elif not no_stream and path in ("/search", "/find"):
+                        sh = _search_stream_hint(path, q)
+                        if sh is not None:
+                            out, stream = _boot_stream(
+                                sh[0], [("索引", "/"), (sh[0], "")], sh[1],
+                                lambda fn=found[0], m=found[1]: fn(q, m),
+                                need=())
+                        else:
+                            out = found[0](q, found[1])
                     elif scoped_detail:
                         # 仅统计入口可看完整摘要，实际读取详情仍须通过公开索引。
                         summary = STORE.by_id(found[1].group(1), all_sessions=True)
@@ -8077,9 +8997,20 @@ class Handler(BaseHTTPRequestHandler):
                                 out = 404, "text/html; charset=utf-8", out.encode("utf-8")
                         else:
                             out, stream = _detail(found[0], found[1])
+                    elif (not no_stream and path.startswith("/s/")
+                          and not STORE.is_index_ready()
+                          and found[1].groups()
+                          and SID_RE.fullmatch(found[1].group(1))
+                          and (STORE._index is None
+                               or STORE.peek_by_id(found[1].group(1)) is not None)):
+                        # 60s 索引 TTL 过期或冷启动直达详情页：先推骨架，避免同步重扫干等。
+                        out, stream = _boot_stream(
+                            "会话详情", [("索引", "/"), ("加载中", "")],
+                            "正在刷新会话索引并加载详情<br>完成后自动呈现",
+                            lambda fn=found[0], m=found[1]: fn(q, m),
+                            need=_detail_stream_need(path))
                     else:
-                        # 会话详情是唯一会现解析的页面（首页只读索引，检索走行级），
-                        # 大会话冷态要 0.2~1.5s，先发页眉和骨架再补正文。
+                        # 会话详情（本地与外部源大会话）冷态自动先发页眉和骨架再补正文。
                         out, stream = _detail(found[0], found[1])
                     if stream is not None:
                         # 正文稍后由 _reply_stream 补发，这里只定状态码与类型。
@@ -8120,8 +9051,15 @@ class Handler(BaseHTTPRequestHandler):
             if stream is not None:
                 self._reply_stream(status, ctype, stream[0], stream[1])
             else:
-                self._reply(status, ctype, payload)
+                extra_hdrs = (
+                    (("Content-Disposition", 'attachment; filename="token-trace.html"'),)
+                    if (standalone and qstr(q, "download") == "1"
+                        and status == 200 and ctype.startswith("text/html"))
+                    else ())
+                self._reply(status, ctype, payload, headers=extra_hdrs)
         finally:
+            if inline_tok is not None:
+                INLINE_CSS.reset(inline_tok)
             if scope is not None:
                 PUBLIC_VIEW.reset(scope)
         if path == "/" and status == 200 and self.command == "GET":
@@ -8434,6 +9372,9 @@ def main():
                 warm_one(s)
         return failed
 
+    if MONITOR_URL:
+        threading.Thread(target=_probe_monitor, args=(MONITOR_URL,),
+                         name="monitor-boot", daemon=True).start()
     if a.warm:
         t0 = time.time()
         sessions = load_index(light_first=False)

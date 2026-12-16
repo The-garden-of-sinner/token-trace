@@ -1924,16 +1924,25 @@ def _scan_sources(changed, force, light=False):
     no_rows = bool(os.environ.get("TRACE_NO_ROWS"))
 
     ext_cached = None
+    ext_light_reuse = None
     if not force and ext_sig is not None:
         if (_EXT_DEEP_CACHE["sig"] == ext_sig
                 and _EXT_DEEP_CACHE["no_rows"] == no_rows
                 and _EXT_DEEP_CACHE["out"] is not None):
             ext_cached = _EXT_DEEP_CACHE["out"]
-        elif light and bridge is not None and bridge._CACHE.get("sig") == ext_sig:
-            ext_cached = bridge._CACHE.get("out")
+        elif (bridge is not None and bridge._CACHE.get("sig") == ext_sig
+              and bridge._CACHE.get("out") is not None):
+            if light:
+                ext_cached = bridge._CACHE.get("out")
+            else:
+                # light 阶段刚扫完的外部源摘要（签名完全一致）：deep 阶段直接复用，
+                # 省掉第 2 遍重扫外部源，只需在进程池里补算 digest / rows。
+                # 浅拷贝每个条目，避免并发改写主线程仍持有的轻索引视图。
+                ext_light_reuse = [dict(s) for s in bridge._CACHE["out"]]
     if ext_sig == ():
         # 无任何外部源文件：复用同一个空列表单例，保持 scan_all() 的 `is ext` 缓存命中语义
         ext_cached = _EMPTY_EXT
+        ext_light_reuse = None
         if not light:
             _EXT_DEEP_CACHE.update(sig=ext_sig, no_rows=no_rows, out=ext_cached)
 
@@ -1941,12 +1950,20 @@ def _scan_sources(changed, force, light=False):
     if not changed and not need_ext:
         return ext_cached, None
 
-    def save(flat, sigs):
+    def save_one(path, summary):
+        if summary is None:
+            _SCAN_FILES.pop(path, None)
+        else:
+            sig = sigs.get(path)
+            if sig is not None:
+                _SCAN_FILES[path] = sig, summary
+
+    def save(flat, sigs_map):
         for path, summary in flat:
             if summary is None:
                 _SCAN_FILES.pop(path, None)
             else:
-                sig = sigs.get(path)
+                sig = sigs_map.get(path)
                 if sig is not None:
                     _SCAN_FILES[path] = sig, summary
 
@@ -1964,7 +1981,17 @@ def _scan_sources(changed, force, light=False):
     codex_files = []
     codex_sizes = {}
     agy_files = []
-    if need_ext and bridge is not None:
+    reuse_ext_bytes = 0
+    if ext_light_reuse is not None:
+        for s in ext_light_reuse:
+            sz = s.get("source_bytes") or 0
+            if not sz and s.get("file"):
+                try:
+                    sz = os.path.getsize(s["file"])
+                except OSError:
+                    sz = 0
+            reuse_ext_bytes += sz
+    elif need_ext and bridge is not None:
         try:
             codex_files = bridge.files_of("codex") or []
         except Exception:
@@ -1980,20 +2007,24 @@ def _scan_sources(changed, force, light=False):
             agy_files = []
     total_local_bytes = sum(size for _, (_, size) in changed)
     total_codex_bytes = sum(codex_sizes.values())
-    total_bytes = total_local_bytes + total_codex_bytes
+    total_bytes = total_local_bytes + total_codex_bytes + reuse_ext_bytes
     # 轻量路径单核已达 ~200 MB/s，小库启进程池反而多出 spawn 开销；
     # 仅在总语料足够大时启用并行（Windows 上 spawn 较重，阈值稍高一档）。
     min_mb = (96 if os.name == "nt" else 64) if light else (32 if os.name == "nt" else 24)
     big_enough = total_bytes >= min_mb * 1024 * 1024
-    has_multi_tasks = (len(paths) + len(codex_files) + len(agy_files) + (2 if need_ext and ext_sig else 0)) >= 4
+    ext_task_cnt = (len(ext_light_reuse) if ext_light_reuse is not None
+                    else (len(codex_files) + len(agy_files) + (2 if need_ext and ext_sig else 0)))
+    has_multi_tasks = (len(paths) + ext_task_cnt) >= 4
     use_pool = (big_enough and has_multi_tasks) or (
         not light and need_ext and ext_sig and len(ext_sig) >= 4
-        and (total_codex_bytes >= 16 * 1024 * 1024 or total_local_bytes >= 16 * 1024 * 1024))
+        and (total_codex_bytes >= 16 * 1024 * 1024
+             or reuse_ext_bytes >= 16 * 1024 * 1024
+             or total_local_bytes >= 16 * 1024 * 1024))
     if _can_spawn_pool() and use_pool:
         try:
             import multiprocessing
-            from concurrent.futures import ProcessPoolExecutor
-            est_tasks = len(paths) + (len(codex_files) + len(agy_files) + 2 if need_ext else 0)
+            from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+            est_tasks = len(paths) + (ext_task_cnt if need_ext else 0)
             cpu = _cpu_workers()
             # Windows 上 spawn 单个进程约 150~250ms，16~24 核桌面机封顶 8 worker；
             # 同时按数据量缩放 worker 数，避免中等语料白启 8 个进程。
@@ -2002,25 +2033,43 @@ def _scan_sources(changed, force, light=False):
             workers = min(cap, cpu, max(2, est_tasks), by_size)
             if workers > 1 and not multiprocessing.current_process().daemon:
                 with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) as pool:
-                    split_agy = need_ext and len(agy_files) >= 6
-                    f_exts = ([pool.submit(_scan_one_source, n) for n in _EXT_SOURCES
-                               if n != "codex" and not (split_agy and n == "antigravity")]
-                              if need_ext else [])
+                    dig_futs = []
+                    f_exts = []
                     f_agy_batch = []
-                    if split_agy:
-                        for i in range(0, len(agy_files), 4):
-                            chunk = [("antigravity", p) for p in agy_files[i:i + 4]]
-                            f_agy_batch.append(pool.submit(_scan_ext_chunk, chunk))
-                    # LPT 调度：大文件排最前单独派发，避免尾部慢任务；<512 KB 小文件按 8 个打包减少 IPC 往返
                     f_codex_single, f_codex_batch = [], []
-                    if need_ext and codex_files:
-                        cx_order = sorted(codex_files, key=lambda p: -codex_sizes.get(p, 0))
-                        cx_big = [p for p in cx_order if codex_sizes.get(p, 0) >= 512 * 1024]
-                        cx_small = [p for p in cx_order if codex_sizes.get(p, 0) < 512 * 1024]
-                        f_codex_single = [pool.submit(_scan_ext_file, ("codex", p)) for p in cx_big]
-                        for i in range(0, len(cx_small), 8):
-                            chunk = [("codex", p) for p in cx_small[i:i + 8]]
-                            f_codex_batch.append(pool.submit(_scan_ext_chunk, chunk))
+                    if ext_light_reuse is not None:
+                        external = ext_light_reuse
+                        # 外部源摘要已在 light 阶段拿到：立即按大到小派发 digest 任务，
+                        # 与本地 WorkBuddy 全量扫描真正并行，省去第 2 遍外部重扫。
+                        def _ext_weight(s):
+                            sz = s.get("source_bytes") or 0
+                            if not sz and s.get("file"):
+                                try:
+                                    sz = os.path.getsize(s["file"])
+                                except OSError:
+                                    sz = 0
+                            return sz or (s.get("calls") or 0) * 4096
+
+                        for s in sorted(external, key=lambda x: -_ext_weight(x)):
+                            if not s.get("digest"):
+                                dig_futs.append(pool.submit(_ext_digest_worker, s))
+                    elif need_ext:
+                        split_agy = len(agy_files) >= 6
+                        f_exts = [pool.submit(_scan_one_source, n) for n in _EXT_SOURCES
+                                  if n != "codex" and not (split_agy and n == "antigravity")]
+                        if split_agy:
+                            for i in range(0, len(agy_files), 4):
+                                chunk = [("antigravity", p) for p in agy_files[i:i + 4]]
+                                f_agy_batch.append(pool.submit(_scan_ext_chunk, chunk))
+                        # LPT 调度：大文件排最前单独派发，避免尾部慢任务；<512 KB 小文件按 8 个打包减少 IPC 往返
+                        if codex_files:
+                            cx_order = sorted(codex_files, key=lambda p: -codex_sizes.get(p, 0))
+                            cx_big = [p for p in cx_order if codex_sizes.get(p, 0) >= 512 * 1024]
+                            cx_small = [p for p in cx_order if codex_sizes.get(p, 0) < 512 * 1024]
+                            f_codex_single = [pool.submit(_scan_ext_file, ("codex", p)) for p in cx_big]
+                            for i in range(0, len(cx_small), 8):
+                                chunk = [("codex", p) for p in cx_small[i:i + 8]]
+                                f_codex_batch.append(pool.submit(_scan_ext_chunk, chunk))
                     order = sorted(paths, key=lambda p: -sigs[p][1])
                     wb_big = [p for p in order if sigs[p][1] >= 512 * 1024]
                     wb_small = [p for p in order if sigs[p][1] < 512 * 1024]
@@ -2029,11 +2078,10 @@ def _scan_sources(changed, force, light=False):
                         futs_batch = [pool.submit(_scan_light_chunk, wb_small[i:i + 8])
                                       for i in range(0, len(wb_small), 8)]
                     else:
-                        futs_single = [(p, pool.submit(_scan_existing, p)) for p in wb_big]
-                        futs_batch = [pool.submit(_scan_chunk, wb_small[i:i + 8])
-                                      for i in range(0, len(wb_small), 8)]
-                    dig_futs = []
-                    if need_ext:
+                        fut_single_map = {pool.submit(_scan_existing, p): p for p in wb_big}
+                        fut_batch_set = {pool.submit(_scan_chunk, wb_small[i:i + 8])
+                                         for i in range(0, len(wb_small), 8)}
+                    if need_ext and ext_light_reuse is None:
                         external = []
                         if (f_codex_single or f_codex_batch) and bridge is not None:
                             items = []
@@ -2041,10 +2089,12 @@ def _scan_sources(changed, force, light=False):
                                 it = f.result()
                                 if it[1]:
                                     items.append(it)
+                            f_codex_single.clear()
                             for f in f_codex_batch:
                                 for it in f.result():
                                     if it[1]:
                                         items.append(it)
+                            f_codex_batch.clear()
                             part = bridge.merge_files("codex", items)
                             external.extend(part)
                             if not light:
@@ -2059,6 +2109,7 @@ def _scan_sources(changed, force, light=False):
                                 for it in f.result():
                                     if it[1]:
                                         agy_items.append(it)
+                            f_agy_batch.clear()
                             part = bridge.merge_files("antigravity", agy_items)
                             external.extend(part)
                             if not light:
@@ -2070,6 +2121,7 @@ def _scan_sources(changed, force, light=False):
                             if not light:
                                 part_order = sorted(part, key=lambda s: -(s.get("calls") or 0))
                                 dig_futs.extend(pool.submit(_ext_digest_worker, s) for s in part_order)
+                        f_exts.clear()
                     if light:
                         local = []
                         for f in futs_single:
@@ -2081,25 +2133,35 @@ def _scan_sources(changed, force, light=False):
                                 if s:
                                     local.append(s)
                     else:
-                        by_path = {}
-                        for p, f in futs_single:
-                            by_path[p] = f.result()
-                        for f in futs_batch:
-                            for p, s in f.result():
-                                by_path[p] = s
-                        save([(p, by_path.get(p)) for p in paths], sigs)
+                        # 流式回收每个已完成 future：用 wait(FIRST_COMPLETED) 分批取出并解除引用，
+                        # 反序列化后立刻入表并释放已完成 Future，避免在内存中同时保留双份结果。
+                        pending_local = set(fut_single_map) | fut_batch_set
+                        fut_batch_set.clear()
+                        while pending_local:
+                            done_local, pending_local = wait(
+                                pending_local, return_when=FIRST_COMPLETED)
+                            for f in done_local:
+                                p = fut_single_map.pop(f, None)
+                                if p is not None:
+                                    save_one(p, f.result())
+                                else:
+                                    for p2, s2 in f.result():
+                                        save_one(p2, s2)
                     if dig_futs:
-                        got = {}
-                        for f in dig_futs:
-                            sid, d, rows = f.result()
-                            if d:
-                                got[sid] = (d, rows)
-                        for s in external:
-                            pair = got.get(s.get("id"))
-                            if pair:
-                                s["digest"] = pair[0]
-                                if pair[1]:
-                                    s["rows_b"], s["rows_c"], s["uses"] = pair[1]
+                        ext_by_id = {s.get("id"): s for s in external}
+                        pending_dig = set(dig_futs)
+                        dig_futs.clear()
+                        while pending_dig:
+                            done_dig, pending_dig = wait(
+                                pending_dig, return_when=FIRST_COMPLETED)
+                            for f in done_dig:
+                                sid, d, rows = f.result()
+                                if d:
+                                    s = ext_by_id.get(sid)
+                                    if s is not None:
+                                        s["digest"] = d
+                                        if rows:
+                                            s["rows_b"], s["rows_c"], s["uses"] = rows
                     if need_ext:
                         remember_ext(external)
                 return external, local
@@ -2112,7 +2174,7 @@ def _scan_sources(changed, force, light=False):
         return external, local
     save([(p, _scan_existing(p)) for p in paths], sigs)
     if need_ext:
-        external = _external_summaries(force)
+        external = ext_light_reuse if ext_light_reuse is not None else _external_summaries(force)
         _attach_ext_digests(external)
         remember_ext(external)
     return external, None

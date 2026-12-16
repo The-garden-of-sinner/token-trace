@@ -209,7 +209,7 @@ by_model = df.groupby("model").agg(
 | 单会话 | `/api/s/<sid>`、`.../calls`、`.../calls/<seq>`、`.../turns/<n>`、`.../trend`、`.../compact` |
 | 上下文块 | `/api/s/<sid>/calls/<seq>/context`、`.../blocks/<idx>`、`.../blocks/<idx>/users`、`.../blocks/<idx>/find` |
 | 输出 | `/api/s/<sid>/outputs/<seq>` |
-| 检索 | `/api/search`、`/api/find` |
+| 检索 | `/api/search`（支持 `limit` 默认 80 / `per` 单会话上限默认 4、`0` 不限 / `from`、`to` 按会话 `mtime` 筛选 / `src`）、`/api/find`（支持 `from`、`to`、`src`） |
 
 `call_brief()` 返回的 `model` 是**全库统一展示名**：早期版本直接用客户端原始写法，同一模型
 会出现三种大小写；没有模型名的调用返回空串而不是 `"?"`。按 `model` 分组不会裂成多份。

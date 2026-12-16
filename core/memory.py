@@ -196,6 +196,8 @@ def trim():
     if libc is None:
         return False
     try:
+        import gc
+        gc.collect()
         return bool(libc.malloc_trim(0))
     except (AttributeError, OSError):
         return False
