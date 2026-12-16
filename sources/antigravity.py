@@ -663,6 +663,54 @@ def _summary(path, r, mtime):
     }
 
 
+def search_blocks_early(db_path, term, max_rows, hit_fn):
+    """Antigravity SQLite 的流式早停块检索：只读 steps，跳过 gen_metadata 与 transcript。"""
+    if not db_path or not term or not os.path.isfile(db_path):
+        return "fallback", None
+    try:
+        con = sqlite3.connect("file:%s?mode=ro" % db_path, uri=True, timeout=3)
+    except sqlite3.Error:
+        return "fallback", None
+    try:
+        rows = []
+        may_have_turn = False
+        blk_idx = 0
+        for _idx, st, payload in con.execute(
+                "select idx, step_type, step_payload from steps "
+                "where step_type in (14,15,132) order by idx"):
+            pl = bytes(payload or b"")
+            if st == 14:
+                txt = _step_text(pl, 19, 2)
+                kind, label = "user", "用户输入"
+            elif st == 15:
+                txt = _step_text(pl, 20, 3)
+                kind, label = "assistant", "助手回复"
+            else:
+                name, args = _tool(pl)
+                txt = args or name
+                kind, label = "tool_call", "工具参数 · %s" % (name or "工具")
+            if not txt:
+                continue
+            cur_idx = blk_idx
+            blk_idx += 1
+            mpos, _ = hit_fn(txt, term, 1)
+            if mpos:
+                if st == 14:
+                    may_have_turn = True
+                rows.append((cur_idx, kind, label, len(txt), txt, mpos[0]))
+                if max_rows and len(rows) >= max_rows:
+                    return "full", rows
+        if not rows:
+            return "empty", []
+        if not may_have_turn:
+            return "complete", rows
+        return "done", rows
+    except sqlite3.Error:
+        return "fallback", None
+    finally:
+        con.close()
+
+
 def scan_one(path, home=None):
     """子进程单文件扫描：解析单个 Antigravity 会话库并返回摘要字典（可 pickle）。"""
     try:

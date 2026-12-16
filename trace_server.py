@@ -42,6 +42,7 @@ sys.dont_write_bytecode = True
 os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from core.desktop import SOURCE_HEADER, source_digest
+from core import bloom as bloom_mod
 from core import memory as mem
 
 # Linux 桌面用启动时的源码快照识别旧进程。Windows 单文件版的模块在内存中。
@@ -87,7 +88,8 @@ API_MAX_LIMIT = 500    # /api/ 单次返回条数上限
 # /api/sessions 与 /api/s/<sid> 共用：索引里挂的 digest / rows_b / rows_c / uses
 # 都是进程内对象（BlockRows/CallRows），json_bytes 的 default=str 会把它们序列化成
 # "<gen_trace.BlockRows object at 0x...>"，既污染 JSON 契约又泄露内存地址。
-_PUBLIC_SESSION_SKIP = frozenset(("path", "digest", "rows_b", "rows_c", "uses"))
+_PUBLIC_SESSION_SKIP = frozenset(("path", "digest", "rows_b", "rows_c", "uses",
+                                    "file", "bloom", "bloom_scope"))
 MAX_CHARS = 10_000_000  # 块/输出全文的字符 offset 上限，与 limit 同一量级
 # 同机 WorkBuddy 用量监视（workbuddy-token-monitor --web）的地址。
 # 不去猜它装在哪，只在 /api/ping 有应答时给一个跳转入口，避免页面上出现死链。
@@ -2281,6 +2283,53 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None,
 
     no_linescan = bool(os.environ.get("TRACE_NO_LINESCAN")
                        or os.environ.get("TRACE_NO_PREFILTER"))
+    bchecks = () if os.environ.get("TRACE_NO_PREFILTER") else bloom_mod.query_checks(q)
+
+    def _bloom_may_hit(s, sc):
+        if not bchecks:
+            return True
+        blm = s.get("bloom")
+        if not blm:
+            return True
+        if sc in ("blocks", "turns") or s.get("bloom_scope") == "all":
+            return bloom_mod.may_contain(blm, bchecks)
+        return True
+
+    def _ext_early(s, want):
+        """对 Codex JSONL 与 Antigravity SQLite 执行流式早停块检索，免去整份解析。"""
+        if sid or no_linescan or scope not in ("all", "blocks"):
+            return "fallback", None
+        path = s.get("path") or ""
+        fhint = s.get("file") or ""
+        if path.startswith("codex://") and fhint and ext_spec is not None:
+            try:
+                from sources import codex as _codex
+                return _codex.search_blocks_early(
+                    fhint, q, ext_spec[0], ext_spec[1], want, _hit_positions)
+            except Exception:
+                return "fallback", None
+        if path.startswith("antigravity://") and fhint:
+            try:
+                from sources import antigravity as _agy
+                return _agy.search_blocks_early(fhint, q, want, _hit_positions)
+            except Exception:
+                return "fallback", None
+        return "fallback", None
+
+    def _append_ext_rows(s, ext_rows):
+        qenc_loc = urlencode({"q": q})
+        for cur_idx, btype, label, chars, txt, st_pos in ext_rows:
+            lo = max(0, st_pos - 60)
+            hi = min(len(txt), st_pos + len(q) + 90)
+            part = st_pos // PART_CHARS
+            hits.append({"kind": "block", "sid": s["id"], "ws": s["ws"],
+                         "idx": cur_idx, "label": label, "btype": btype,
+                         "chars": chars, "pos": st_pos, "part": part,
+                         "snippet": txt[lo:hi],
+                         "href": "/s/%s/b/%d?part=%d&%s" % (s["id"], cur_idx, part, qenc_loc)})
+            if len(hits) >= limit:
+                return True
+        return False
 
     def scan(s):
         n_scan[0] += 1
@@ -2288,9 +2337,18 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None,
         in_cache = s["id"] in STORE._cache
         skip_prefilter = False
         if not in_cache:
+            if not _bloom_may_hit(s, scope):
+                return False
             if "://" in path:
                 if ext_spec is not None and _block_rows_ext(s, q, ext_spec[0], ext_spec[1], rx) == []:
                     return False
+                rem = limit - len(hits)
+                want = min(cap, rem) if cap else rem
+                st_e, rows_e = _ext_early(s, want)
+                if st_e == "empty":
+                    return False
+                if st_e in ("full", "complete") or (st_e == "done" and scope == "blocks"):
+                    return _append_ext_rows(s, rows_e)
             elif local_spec is not None and path:
                 if (not sid and scope == "all" and not no_linescan):
                     # _search_session 先扫 blocks，收满 cap/limit 就直接退出，不进 outputs/turns；
@@ -2336,6 +2394,9 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None,
                 if scan(s):
                     truncated = True
                     break
+                continue
+            if not _bloom_may_hit(s, "blocks"):
+                n_scan[0] += 1
                 continue
             rem = limit - len(hits)
             want = min(cap, rem) if cap else rem
@@ -2647,9 +2708,13 @@ def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto=""):
         needles, fold = spec if spec is not None else (None, False)
         cached_targets = []
         uncached_targets = []
+        bchecks = () if os.environ.get("TRACE_NO_PREFILTER") else bloom_mod.query_checks(term)
         for s in targets:
             if s["id"] in STORE._cache or not s.get("path"):
                 cached_targets.append(s)
+            elif bchecks and s.get("bloom") and not bloom_mod.may_contain(s["bloom"], bchecks):
+                # 4 KB 会话级 3-gram/2-gram Bloom 确定不含该词：直接跳过，零 I/O（覆盖 SQLite / .zst）
+                continue
             else:
                 uncached_targets.append(s)
         for s in cached_targets:

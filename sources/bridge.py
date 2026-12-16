@@ -129,9 +129,9 @@ def handles(path):
     return isinstance(path, str) and path.startswith(_PREFIX)
 
 
-def build(path, file_hint=None, tokens=True, lean=False):
+def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
     if path.startswith("codex://"):
-        ctx, calls, meta, _ = codex.build(path, file_hint=file_hint, tokens=tokens, lean=lean)
+        ctx, calls, meta, _ = codex.build(path, file_hint=file_hint, tokens=tokens, lean=lean, bloom=bloom)
     elif path.startswith("zcode://"):
         con = zcode.connect()
         try:

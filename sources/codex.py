@@ -130,7 +130,7 @@ def _text(pl):
     return "".join(out)
 
 
-def parse(path, keep_ctx=True, tokens=True, lean=False):
+def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
     """解析单个 rollout，返回会话摘要 + ctx + calls，字段与 gen_trace 对齐。
 
     keep_ctx=False 供 scan() 用：只数块、只留少量 user 文本做标题，不构造
@@ -313,6 +313,8 @@ def parse(path, keep_ctx=True, tokens=True, lean=False):
                               "injected": ("系统提示", "")}[k]
                 if k == "user" and len(head) < 8 and not _CODEX_TAG_RE.match(txt.lstrip()):
                     head.append({"k": "user", "t": txt})
+                if bloom is not None:
+                    bloom.add(txt)
                 ctx.append({"k": k, "l": kind_label[0], "n": len(txt), "t": "" if lean else txt,
                             "c": str(pl.get("name") or "")[:120], "ts": _ms(d.get("timestamp")),
                             "e": _est(txt) if tokens else 0, "src": "codex"})
@@ -526,7 +528,7 @@ def merge_parsed(items):
     return out
 
 
-def build(path, file_hint=None, tokens=True, lean=False):
+def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
     """伪路径 codex://<sid> → (ctx, calls, meta, turns)。
 
     同一 sid 的多个分片里取 calls 最多的那份：块级详情必须与 calls 同源，
@@ -540,7 +542,7 @@ def build(path, file_hint=None, tokens=True, lean=False):
     if file_hint and os.path.isfile(file_hint):
         seen.add(file_hint)
         try:
-            r = parse(file_hint, tokens=tokens, lean=lean)
+            r = parse(file_hint, tokens=tokens, lean=lean, bloom=bloom)
             if r["sid"] == sid:
                 best = r
         except Exception:
@@ -557,7 +559,7 @@ def build(path, file_hint=None, tokens=True, lean=False):
         for p in cand:
             seen.add(p)
             try:
-                r = parse(p, tokens=tokens, lean=lean)
+                r = parse(p, tokens=tokens, lean=lean, bloom=bloom)
             except Exception:
                 continue
             if r["sid"] == sid and (best is None or len(r["calls"]) > len(best["calls"])):
@@ -581,7 +583,7 @@ def build(path, file_hint=None, tokens=True, lean=False):
                 matched.append(p)
         for p in matched:
             try:
-                r = parse(p, tokens=tokens, lean=lean)
+                r = parse(p, tokens=tokens, lean=lean, bloom=bloom)
             except Exception:
                 continue
             if r["sid"] == sid and (best is None or len(r["calls"]) > len(best["calls"])):
@@ -599,6 +601,119 @@ def build(path, file_hint=None, tokens=True, lean=False):
         meta = {"aiTitle": r["title"], "_compactions": [], "_skipped_lines": r["bad"]}
         return r["ctx"], cs, meta, turns
     raise KeyError("codex session not found: " + sid)
+
+
+def search_blocks_early(file_path, term, needles, fold, max_rows, hit_fn):
+    """Codex 非压缩 JSONL 的单趟 mmap 早停块检索。
+
+    未命中行只用头 512 字节计数块号（跳过 json.loads）；命中行精确解码并校验，
+    收满 max_rows 即刻返回，且 Codex 无 outputs（out=[]），无 user 命中时直接 complete。
+    """
+    if (not file_path or file_path.endswith((".zst", ".zstd"))
+            or not needles or not term or not os.path.isfile(file_path)):
+        return "fallback", None
+    import mmap as _mmap
+    try:
+        with open(file_path, "rb") as fh:
+            size = os.fstat(fh.fileno()).st_size
+            if not size:
+                return "empty", []
+            mm = _mmap.mmap(fh.fileno(), 0, access=_mmap.ACCESS_READ)
+            try:
+                rows = []
+                any_byte_hit = False
+                may_have_turn = False
+                blk_idx = 0
+                pos = 0
+                while pos < size:
+                    nl = mm.find(b"\n", pos)
+                    end = nl if nl >= 0 else size
+                    if end == pos or (mm[pos] in (13, 32, 9) and not mm[pos:end].strip()):
+                        pos = end + 1
+                        continue
+                    hb = mm[pos:pos + 512 if end - pos > 512 else end]
+                    p_off = hb.find(b'"payload"')
+                    fast_cnt = None
+                    if p_off > 0:
+                        tm = _FAST_TYPE_RX.search(hb, 0, p_off)
+                        if tm is not None:
+                            top_t = tm.group(1)
+                            if top_t != b"response_item":
+                                fast_cnt = 0
+                            else:
+                                pm = _FAST_TYPE_RX.search(hb, p_off)
+                                if pm is not None and hb.count(b"{", p_off, pm.start()) == 1:
+                                    fast_cnt = 1 if pm.group(1) in _RESPONSE_BLOCK_TYPES else 0
+                    if fast_cnt == 0:
+                        pos = end + 1
+                        continue
+                    raw_b = mm[pos:end]
+                    hay = raw_b.lower() if fold else raw_b
+                    line_hit = any(n in hay for n in needles)
+                    if not line_hit:
+                        if fast_cnt == 1:
+                            blk_idx += 1
+                            pos = end + 1
+                            continue
+                    else:
+                        any_byte_hit = True
+                    try:
+                        d = json.loads(raw_b)
+                    except UnicodeDecodeError:
+                        try:
+                            d = json.loads(raw_b.decode("utf-8", "replace"))
+                        except (ValueError, RecursionError):
+                            pos = end + 1
+                            continue
+                    except (ValueError, RecursionError):
+                        pos = end + 1
+                        continue
+                    if not isinstance(d, dict) or d.get("type") != "response_item":
+                        pos = end + 1
+                        continue
+                    pl = d.get("payload") or {}
+                    pt = pl.get("type") if isinstance(pl, dict) else None
+                    k = _BLOCK_KIND.get(pt)
+                    if pt == "message":
+                        role = pl.get("role") or "assistant"
+                        k = {"user": "user", "assistant": "assistant"}.get(role, "injected")
+                    if not k:
+                        pos = end + 1
+                        continue
+                    cur_idx = blk_idx
+                    blk_idx += 1
+                    if not line_hit:
+                        pos = end + 1
+                        continue
+                    txt = _text(pl) if pt == "message" else (
+                        pl.get("arguments") or pl.get("input") or "")
+                    if pt in ("function_call_output", "custom_tool_call_output"):
+                        txt = pl.get("output") or ""
+                    if not isinstance(txt, str):
+                        txt = json.dumps(txt, ensure_ascii=False)
+                    if k == "user" and _CODEX_TAG_RE.match(txt.lstrip()):
+                        k = "injected"
+                    if k == "user":
+                        may_have_turn = True
+                    mpos, _ = hit_fn(txt, term, 1)
+                    if mpos:
+                        label = {"user": "用户输入", "assistant": "助手回复",
+                                 "tool_call": "工具参数 · %s" % (pl.get("name") or ""),
+                                 "tool_result": "工具返回 · %s" % (pl.get("name") or ""),
+                                 "injected": "系统提示"}[k]
+                        rows.append((cur_idx, k, label, len(txt), txt, mpos[0]))
+                        if max_rows and len(rows) >= max_rows:
+                            return "full", rows
+                    pos = end + 1
+                if not any_byte_hit:
+                    return "empty", []
+                if not may_have_turn:
+                    return "complete", rows
+                return "done", rows
+            finally:
+                mm.close()
+    except (OSError, ValueError):
+        return "fallback", None
 
 
 if __name__ == "__main__":

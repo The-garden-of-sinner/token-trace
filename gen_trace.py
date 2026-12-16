@@ -21,10 +21,12 @@ from collections import Counter
 import pricing      # 刊例价估算：会话级成本按各模型输入占比分摊 hit/pout
 
 try:
+    from core.bloom import BloomBuilder
     from core.text import _ms, est_tokens, day_key, _CJK_RE
 except ImportError:
     import sys
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from core.bloom import BloomBuilder
     from core.text import _ms, est_tokens, day_key, _CJK_RE
 
 SR = re.compile(r"<system-reminder[^>]*>(.*?)</system-reminder>", re.S)
@@ -563,7 +565,7 @@ def _rows_lean(path, stats=None):
                 stats["skipped"] += 1
 
 
-def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file_hint=None):
+def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file_hint=None, bloom=None):
     """返回 (ctx, calls, meta, turns)。
 
     path 支持伪路径 codex:// / zcode:// / dsh:// / antigravity://<sid>，交给 sources.bridge 解析；
@@ -596,7 +598,19 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
     if isinstance(path, str) and path.startswith(
             ("codex://", "zcode://", "dsh://", "antigravity://")):
         from sources import bridge
-        ctx, calls, meta, turns = bridge.build(path, file_hint=file_hint, tokens=tokens, lean=lean)
+        ctx, calls, meta, turns = bridge.build(
+            path, file_hint=file_hint, tokens=tokens, lean=lean, bloom=bloom)
+        if bloom is not None:
+            for b in ctx:
+                if b["t"]:
+                    bloom.add(b["t"])
+            for c in calls:
+                for o in c.get("out") or ():
+                    if o.get("text"):
+                        bloom.add(o["text"])
+            for t in turns:
+                if t.get("q"):
+                    bloom.add(t["q"])
         if not full:
             for b in ctx:
                 b["t"] = clip(b["t"])
@@ -637,6 +651,8 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
         # lean 时正文留空：统计派生只用 n/k/e，背正文纯属浪费。命令摘要留前
         # 120 字——/rank 的块行要回显 `$ 命令`，全删就只剩空列。
         is_shell = lean and cmd and any(x in label for x in SHELL_TOOLS)
+        if bloom is not None and text:
+            bloom.add(text)
         ctx.append({"k": kind, "l": label, "n": len(text),
                     "t": "" if lean else keep(text),
                     "c": (cmd[:120] if lean else cmd) if cmd else "",
@@ -738,6 +754,8 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
                    "n": 0, "inj": sum(len(x) for x in inj),
                    "kind": kind, "disp": user_disp(kind, raw, plain)}
             turns.append(cur)
+            if bloom is not None and cur["q"]:
+                bloom.add(cur["q"])
             if plain:
                 push("user", "压缩摘要" if prov.get("isCompacted") else "你的输入", plain)
             for x in inj:
@@ -1720,20 +1738,23 @@ def session_rows(ctx, calls, uses=None):
 
 
 def scan_file(f):
-    """读一个会话 jsonl，返回索引摘要 + 全库统计摘要。
+    """读一个会话 jsonl，返回索引摘要 + 全库统计摘要 + 4 KB Bloom 过滤器。
 
     走 build(lean=True, scan=True)：一次遍历同时产出「索引要的字段」与「统计要的
     块 / 调用信息」，正文留空（lean），所以峰值内存只有几十 KB/会话。
     原先这里是独立的一遍轻量扫描（只解 rawUsage 那几行），和预热里的 build 各跑
     一遍全量 json.loads —— 本机 11.0 s + 21.8 s，合并后只跑一遍。
     """
-    ctx, calls, meta, turns = build(f, full=True, lean=True, scan=True)
+    bb = BloomBuilder()
+    ctx, calls, meta, turns = build(f, full=True, lean=True, scan=True, bloom=bb)
     s = meta["_scan"]
     s["path"] = f
     s["id"] = os.path.basename(f)[:-6]
     uses = _block_uses(calls, len(ctx))
     # ws / 标题由调用方从 db 补齐，这里先留空（见 scan_all）
     s["digest"] = session_summary(ctx, calls, meta, turns, s["id"], "", uses=uses)
+    s["bloom"] = bb.finish()
+    s["bloom_scope"] = "blocks"
     if not os.environ.get("TRACE_NO_ROWS"):
         # /rank 的块行 / 调用行。关掉可省约 40 MB 常驻，代价是那三个页面
         # 退回全库现解析（本机 20 s 级）。只在扫描 worker 里算，不必回主进程重算。
@@ -1847,24 +1868,26 @@ def _scan_light_chunk(paths):
 
 
 def _ext_digest_worker(s):
-    """子进程：给一个外部源会话算 /stats 摘要 + /rank 行，返回 (sid, digest, rows)。
+    """子进程：给一个外部源会话算 /stats 摘要 + /rank 行 + 4 KB Bloom，返回 (sid, digest, rows, bloom)。
 
     外部源（Codex / AGY / ZCode）没有「索引扫描」这一步，摘要只能靠完整解析。
     放在索引扫描的同一个进程池里跑，启动时一次做完，后台就不必再有一个
     「外部源预热」跟在后面（实测那一段 13.4 s，且期间打开 /stats 要等它）。
-    失败返回 (sid, None, None)：单个坏会话只让它自己缺摘要，不影响整轮索引。
+    失败返回 (sid, None, None, None)：单个坏会话只让它自己缺摘要，不影响整轮索引。
     """
     sid = s.get("id") or ""
     try:
+        bb = BloomBuilder()
         ctx, calls, meta, turns = build(
-            s.get("path") or "", full=True, lean=True, file_hint=s.get("file"))
+            s.get("path") or "", full=True, lean=True, file_hint=s.get("file"), bloom=bb)
         uses = _block_uses(calls, len(ctx))
         rows = None if os.environ.get("TRACE_NO_ROWS") else session_rows(ctx, calls, uses=uses)
         return (sid,
                 session_summary(ctx, calls, meta, turns, sid, s.get("ws") or "", uses=uses),
-                rows)
+                rows,
+                bb.finish())
     except Exception:
-        return sid, None, None
+        return sid, None, None, None
 
 
 def _scan_chunk(paths):
@@ -1895,15 +1918,18 @@ def _scan_light_file(path):
 
 
 def _attach_ext_digests(external):
-    """串行路径下为外部源会话补齐 digest / rows，避免退回串行后三页失速。"""
+    """串行路径下为外部源会话补齐 digest / rows / bloom，避免退回串行后三页失速。"""
     for s in external:
         if s.get("digest"):
             continue
-        _sid, d, rows = _ext_digest_worker(s)
+        _sid, d, rows, blm = _ext_digest_worker(s)
         if d:
             s["digest"] = d
             if rows:
                 s["rows_b"], s["rows_c"], s["uses"] = rows
+            if blm:
+                s["bloom"] = blm
+                s["bloom_scope"] = "all"
 
 
 _EMPTY_EXT = []
@@ -2155,13 +2181,16 @@ def _scan_sources(changed, force, light=False):
                             done_dig, pending_dig = wait(
                                 pending_dig, return_when=FIRST_COMPLETED)
                             for f in done_dig:
-                                sid, d, rows = f.result()
+                                sid, d, rows, blm = f.result()
                                 if d:
                                     s = ext_by_id.get(sid)
                                     if s is not None:
                                         s["digest"] = d
                                         if rows:
                                             s["rows_b"], s["rows_c"], s["uses"] = rows
+                                        if blm:
+                                            s["bloom"] = blm
+                                            s["bloom_scope"] = "all"
                     if need_ext:
                         remember_ext(external)
                 return external, local
@@ -2620,6 +2649,10 @@ def summarize_sessions(stats, meta, meta_ok):
             "rows_b": s.get("rows_b"),
             "rows_c": s.get("rows_c"),
             "uses": s.get("uses"),
+            # 外部源主文件路径与 4 KB Bloom 过滤器（API 输出由 _PUBLIC_SESSION_SKIP 剥离）
+            "file": s.get("file"),
+            "bloom": s.get("bloom"),
+            "bloom_scope": s.get("bloom_scope"),
         }
         if sid in idx_by_sid:
             out[idx_by_sid[sid]] = entry

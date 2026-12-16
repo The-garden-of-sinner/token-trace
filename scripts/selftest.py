@@ -2683,6 +2683,22 @@ def main():
                       "输出详情页支持 ?raw=1 纯文本与 ?q= 关键词高亮及跳片")
             else:
                 check(st_oraw == 200, "输出详情页支持 ?raw=1 纯文本")
+        # 9) 4 KB 会话级 Bloom 过滤器（零写盘 / 零假阴性 / 不泄露到 API）+ 外部源早停
+        from core import bloom as _blm
+        _ss_deep = T.STORE.sessions()
+        check(all(isinstance(x.get("bloom"), bytes) and len(x["bloom"]) == _blm.BLOOM_BYTES
+                  for x in _ss_deep),
+              "深索引为全部会话构建 4 KB 3-gram/2-gram Bloom 过滤器（%d 个会话）" % len(_ss_deep))
+        _api_ss = json.loads(get("/api/sessions")[1])["data"]
+        check(all("bloom" not in x and "bloom_scope" not in x and "file" not in x for x in _api_ss),
+              "/api/sessions 剥离 bloom / bloom_scope / file 内部字段")
+        _bb = _blm.BloomBuilder()
+        _bb.add("TokenTrace_Search 性能分析工具 2026")
+        _bf = _bb.finish()
+        check(_blm.may_contain(_bf, _blm.query_checks("trace_search"))
+              and _blm.may_contain(_bf, _blm.query_checks("性能"))
+              and not _blm.may_contain(_bf, _blm.query_checks("unlikely_xyz987")),
+              "Bloom 过滤器支持 ASCII 3-gram / 中文 2-gram 零假阴性判定并剪枝无关词")
         st_stop, b_stop = get("/shutdown", method="POST")
         check(st_stop == 200 and "已停止".encode("utf-8") in b_stop,
               "页面「停止服务」POST 返回停止回执并关停进程")
