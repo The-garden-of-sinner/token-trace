@@ -73,7 +73,7 @@ tar 成员与 gzip 容器头的 `mtime` 都固定为 0（`GzipFile(..., mtime=0)
 当前版本 **v2.1.18**（版本号写在 `scripts/VERSION`，去掉 `-exp` 后 GitHub Release 会进入 `/releases/latest`）：
 
 - **v2.1.18（2026-12-17）检索与索引全面优化**：
-  - **检索**：4 KB Bloom 预筛、行级分块早停、Codex/AGY 早停块检索、`/find` 行缓存透传；检索总数 100 条、单会话配额与分页；冷启搜索 `trace` 4.2s→0.57s、`性能` 4.4s→0.93s、`token` 0.68s→0.39s；`/find` 首访约 5.6–5.8 s。
+  - **检索**：4 KB Bloom 预筛、行级分块早停、Codex/AGY 早停块检索、`/find` 行缓存透传；检索默认 80 条（`limit` 可调至 500）、单会话默认 4 条（`per` 可调，`0` 不限）与分页；冷启搜索 `trace` 4.2s→0.57s、`性能` 4.4s→0.93s、`token` 0.68s→0.39s；`/find` 首访约 5.6–5.8 s。
   - **静态资源与骨架**：CSS 拆分同源强缓存 `/static/*.css`，流式响应先出 60 fps 动效骨架再补正文；首页约 68 KB。
   - **索引与内存**：light 阶段外部源摘要复用到 deep；新增可选 `--cache-db` SQLite 持久化缓存与 `/perf` 设置页（默认关闭零写盘）；默认不再构建本地 Bloom / 常驻后台池，deep 18.6→13.5 s，稳态内存约 148 MB。
   - **修复与自检**：修复 9 处前端交互、API 契约与并发锁问题；隔离 `--cache-db` 自检的外部源目录与父进程枚举；自检 469 项全过；单文件 `TokenTrace.bat` 内嵌模块补齐 `core/bloom.py`、`core/index_cache.py`（17 个模块）。

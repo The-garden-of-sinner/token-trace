@@ -54,8 +54,8 @@
 
 ## 磁盘与内存
 
-**运行期零写盘。** 源数据只走只读 `open()` 与 `sqlite3 mode=ro`，页面经 socket 直接返回；
-写操作只发生在静态模式生成 `trace/`（约 45 MB）时。启动前设 `sys.dont_write_bytecode = True`，
+**默认运行期零写盘。** 源数据只走只读 `open()` 与 `sqlite3 mode=ro`，页面经 socket 直接返回；
+写操作只发生在静态模式生成 `trace/`（约 45 MB）时；开启可选 `--cache-db` 后仅额外写指定的 SQLite 缓存文件（默认关闭）。启动前设 `sys.dont_write_bytecode = True`，
 避免 Python 写出 `__pycache__/*.pyc`（实测 141 KB）。
 
 > RSS 是进程真正驻留在物理内存里的页，Linux 读 `/proc/<pid>/status` 的 `VmRSS`；

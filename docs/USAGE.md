@@ -16,8 +16,8 @@
 | `/` | 会话索引；`?sort=mtime\|credit\|calls`、`?ws=`、`?src=`、`?refresh=1` |
 | `/stats` | 跨会话聚合、最贵 20 次调用、最大 20 个块、**成本最高的 20 个块**（≈ 估算 token × 被携带次数）、冷启动断点；`?src=` 只看单个平台 |
 | `/rank?what=&sort=&order=&k=&cx=&from=&to=&p=&cal=&calfield=` | **筛选与排序**：逐块 / 逐调用排行，每一行就是一个上下文块或一次调用本身，不做会话 / 日期聚合；`what=block\|call`，块按 `sort=token\|count\|product`（块 token / 被携带次数 / 乘积），调用按 `sort=token\|in\|out`（合计 / 输入 / 输出）；`order=asc` 切正序（缺省即降序，非法值回落降序），正序时用量为 0 的对象排在末尾；`k=` 按种类（块类型 / 模型）筛选，**支持逗号分隔多选**（如 `k=tool_result,user`，下拉里逐项点选 / 取消，是并集不是交集）；`from=`/`to=` 按本地日期闭区间筛选，可任意组合。`what=block` 时默认排除「压缩摘要」块，`cx=1` 才纳入。`cal=YYYY-MM` / `calfield=from\|to` 只控制自绘日历显示哪个月、哪个弹层保持展开，**不参与筛选** |
-| `/search?q=&scope=&mode=&src=` | 全文搜索；`scope=blocks\|outputs\|turns\|all`；`mode=blocks` 由服务端转交按块检索；会话内为 `/s/<sid>/search` |
-| `/find?q=&p=` | **按块精确检索**（跨会话）；`/s/<sid>/find?q=` 为会话内；也可从搜索框切「按块匹配」进入 |
+| `/search?q=&scope=&mode=&src=&limit=&per=&from=&to=` | 全文搜索；`scope=blocks\|outputs\|turns\|all`；`mode=blocks` 由服务端转交按块检索；`limit` 默认 80（上限 500）、`per` 单会话默认 4（`0` 不限）、`from`/`to` 按会话 `mtime` 日期闭区间；会话内为 `/s/<sid>/search` |
+| `/find?q=&p=&from=&to=` | **按块精确检索**（跨会话）；`from`/`to` 按会话 `mtime` 日期闭区间；`/s/<sid>/find?q=` 为会话内；也可从搜索框切「按块匹配」进入 |
 | `/tools?tool=&view=&q=&p=&src=` | **工具与命令聚合**；`view=tools\|progs` 切换，`tool=` 下钻到该工具全部调用；会话内为 `/s/<sid>/tools` |
 | `/s/<sid>/trend?g=&mode=&p=` | **上下文趋势**；`g=call\|turn` 粒度，`mode=total\|delta` 累计组成 / 净变化 |
 | `/s/<sid>/map?k=&n=` | **上下文块地图**；`k=` 按块类型聚焦（`user` / `injected` / `tool_result` / `tool_call` / `assistant`），`n=4..48` 控制铺砖数，默认 24 |
@@ -27,6 +27,7 @@
 | `/s/<sid>/c/<seq>?state=&p=` | 单次调用的上下文块清单；`state=all\|hit\|miss\|part` |
 | `/s/<sid>/b/<idx>?part=&q=&ref=` | 块全文分片；`raw=1` 纯文本，`q=` 高亮命中并列出命中片 |
 | `/s/<sid>/o/<seq>?seg=&part=` | 该次调用的输出（思考 / 回答）分片 |
+| `/perf` | **更多性能选项与可选磁盘缓存设置**：同源静态 CSS 强缓存与离屏延迟渲染开关、SQLite 持久化索引缓存（路径 / 落盘粒度 / 更新模式）、同步与清空缓存；仅本机回环地址可改，默认关闭且严格零写盘 |
 | `/api` | API 文档页 |
 
 ![全局统计](demo-stats.png)
@@ -115,7 +116,9 @@ curl -s "http://127.0.0.1:8765/api/s/<sid>/compact"
 | `--no-update-check` | `TRACE_NO_UPDATE_CHECK=1` | 关 | 永久禁用更新检查；页眉开关只对本次进程生效 |
 | `--cache` | — | `0`（自适应） | LRU 保留几个已解析会话；0 = 按会话数与设备内存自适应（见下行） |
 | `--cache-mb` | `TRACE_CACHE_MB` | `0`（自动探测） | 会话全文缓存的内存预算上限（MB）。低内存机器调小它更安全，代价是全库检索（`/stats`、`/find`）变慢；调大它能把全部会话驻留，全库请求稳定在亚秒级 |
+| `--cache-db` | `TRACE_INDEX_CACHE` | 关 | 可选 SQLite 持久化索引缓存（会话摘要、行前缀、n-gram 倒排表）；`--cache-db` 不带路径或 `TRACE_INDEX_CACHE=1` 时写系统缓存目录，也可给目录或文件路径；默认关闭、严格零写盘；写入位置受护栏限制，禁止项目源码目录与会话数据目录 |
 | `--warm` | — | 关 | 启动时预解析会话（换更快的首次搜索）。只预解析 WorkBuddy 主源、且在缓存预算内的那些（按 `mtime` 取最近的），不会把 LRU 洗一遍 |
+| 界面渲染优化开关 | `TRACE_NO_PERF_OPT=1` | — | 关掉静态 CSS 强缓存与离屏延迟渲染（退回单文件内联样式，适合保存离线单页）；与 `/perf` 设置页及页眉「性能优化」开关联动 |
 | 行级检索开关 | `TRACE_NO_LINESCAN=1` | — | 关掉「只解码命中行」的路径，退回整份解析（结果不变，只影响耗时），用于对照排查 |
 | 堆裁剪开关 | `TRACE_NO_TRIM=1` | — | 关掉清空缓存后的 `malloc_trim`（仅 Linux 生效），用于对照 RSS |
 | 外部源预热 | `TRACE_WARM_LOCAL=1` | — | 只预热 WorkBuddy 主源，外部源按需解析：常驻 −75 MB，代价是外部会话首开 +40 ms。注意：外部源摘要现在随索引扫描完成，这个开关不再影响 `/stats` |
@@ -138,9 +141,10 @@ Windows 的 `start.ps1` 对应参数是 `-Port` / `-NoBrowser` / `-Token`（别�
 | 常量 | 值 | 含义 |
 | --- | --- | --- |
 | `PAGE_TURNS` / `PAGE_CALLS` / `PAGE_BLOCKS` | 20 / 40 / 40 | 各列表每页条数 |
-| `PAGE_SESSIONS` | 32 | 首页会话列表每页条数（多平台接入后单页基数变大，40 条会贴到 96 KB 硬闸） |
+| `PAGE_SESSIONS` | 32 | 首页会话列表每页条数（多平台接入后单页基数变大，40 条会明显增大单页体积） |
 | `PART_CHARS` | 12 000 | 全文每片字数 |
-| `SEARCH_MAX` / `API_MAX_LIMIT` | 80 / 500 | 搜索与 API 单次返回上限 |
+| `SEARCH_MAX` / `API_MAX_LIMIT` | 80 / 500 | 搜索默认返回上限 / API 单次返回上限（`limit` 可调） |
+| `SEARCH_PAGE` / `SEARCH_PER_SESSION` | 50 / 4 | 每页命中数 / 单会话默认最多条数（`per` 可调，`0` 不限） |
 | `FIND_MAX_BLOCKS` | 40 | 块检索结果每页块数 |
 | `FIND_MAX_HITS` / `FIND_MAX_PARTS` | 500 / 60 | 单块最多记录多少处命中 / 导航最多列多少片 |
 | `FIND_CACHE_MAX` / `FIND_CACHE_TTL` | 8 / 60 s | 检索结果缓存条数与有效期 |

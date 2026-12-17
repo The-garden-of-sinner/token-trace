@@ -9,7 +9,7 @@
 | 层 | 职责 | 刻意不做 |
 | --- | --- | --- |
 | 数据源 | `sources/` 下每平台一个模块：WorkBuddy（`projects/**/*.jsonl` + `workbuddy.db`）、Codex（`~/.codex/sessions/**/rollout-*.jsonl[.zst]`）、ZCode（`~/.zcode/cli/db/db.sqlite` + model-io 补充源）、DeepSeek Harness（`~/.dsh/sessions/**/session.v4.jsonl.zstd` 事件流）、Antigravity（`~/.gemini/antigravity/conversations/*.db` 的 protobuf 遥测），全部只读；`bridge.py` 把五个源归一成同一套 `ctx[]` / `calls[]` | 不写回、不复制一份数据、不建中间库 |
-| 数据层 | `build(path, full=True)` 重建块序列；`Store` 按会话数自适应常驻 + 前缀和派生索引 | 不建倒排索引、不落盘 |
+| 数据层 | `build(path, full=True)` 重建块序列；`Store` 按会话数自适应常驻 + 前缀和派生索引 | 默认不建倒排索引、不落盘；可选 `--cache-db` 仅写独立缓存文件 |
 | 计算层 | `call_state` / `call_outline` / `block_users` / `search` / `trend_rows` 等，O(1) 或二分 | 不把整段上下文展开到页面 |
 | 渲染 / API 层 | 每请求只产出一屏 HTML 或一条 `{ok, data, meta}` JSON；CSS 按页注入 | 不一次性注入大 JSON、不截断全文 |
 
@@ -17,8 +17,9 @@
 
 ## 实现要点
 
-四层都在 `trace_server.py` 一个文件里；`gen_trace.py` 只提供解析原语（`build`、
-`scan_all`、`brief`、`cmd_html`、`seg_user`），两个模式共用同一套口径。
+四层主体在 `trace_server.py`，解析原语在 `gen_trace.py`（`build`、`scan_all`、`brief`、
+`cmd_html`、`seg_user`），通用能力在 `core/`（`text` / `privacy` / `desktop` / `memory` /
+`bloom` / `index_cache`），五个平台在 `sources/`；两个模式共用同一套口径。
 
 架构图的源文件是 `docs/architecture.mmd`，改完导出 `docs/architecture.svg`（README 引用的是 SVG）。
 
@@ -31,7 +32,8 @@ token（按 `providerData.model` 分组，展示名取全库得票最多的写�
 模型环与所有 token 统计照常可用。
 `Store.get(sid)` 第一次访问某会话时调 `build(path, full=True)`，最大会话解析 0.69 s；
 `_derive()` 一次算好 `pref[]` 累积字数前缀和、`ctxns[]` 每次调用前的块数、
-`by_turn` 归属、冷启动断点与全量 KPI。**不建倒排索引、不落盘、不改源文件。**
+`by_turn` 归属、冷启动断点与全量 KPI。默认**不建倒排索引、不落盘、不改源文件**；
+可选 `--cache-db` 只写独立 SQLite 缓存文件，仍不改源文件。
 服务启动后另起后台线程预热会话（`warm_pick` + `do_warm`：本地主进程串行、外部源交 3 个 spawn worker，派生与摘要压缩都在 worker 里做，两边重叠）。**预热默认只产摘要**：`Store._digest()` 把派生结果压成约 1 KB 的 `/stats` 摘要，ctx / calls 当场丢弃，于是 `/stats` 不必把全库全文塞进 LRU（常驻 77 MB，旧行为 392 MB），详情页则按需解析并用 chunked 骨架兜住等待。`TRACE_WARM_FULL=1` 回退旧行为；`TRACE_WARM_LOCAL=1` 只预热主源；`TRACE_NO_WARM_BG=1` 完全关掉预热。
 
 **冷启动分两段**：请求驱动的首次访问先跑 `gen_trace.scan_light()` 建「轻索引」——只对首页需要的行类型（`function_call` / `message` / `ai-title` / `session-meta` / `credit-usage`）做 `json.loads`，跳过 `function_call_result`（55.6% 字节）/ `reasoning` / `file-history-snapshot`；首页立即用这份索引渲染。随后后台线程等首屏 HTML 发出（`FIRST_HOME`）再跑全量 `scan_all(force=True)`，补齐 `digest` / `rows_b` / `rows_c` 并 swap，`/stats`、`/rank`、`/tools` 等在 `_deep_ev` 上等全量。逐行累加只有一份实现（`_scan_acc`），所以两段口径不可能漂：357 个会话逐字段 0 差异，首页 HTML 逐字节相同。`TRACE_NO_LIGHT_INDEX=1` 关掉这条快路径。
@@ -81,6 +83,8 @@ token（按 `providerData.model` 分组，展示名取全库得票最多的写�
 | 统一检索 | `search_box()` 用 `radio + label` 分段开关（无 `id`、无脚本、同页可复用），固定 form action，`v_search()` 按 `mode` 分流到 `v_find()` | 零 JS、零新增路由；分页仍直连 `/find` |
 | 按需 CSS（续） | `CSS_FOLD` / `CSS_NAV` / `CSS_INDEX` 分别按 `hitfold` / `navgrid` / `ovgrid` 注入 | 只有用到的页面才带对应图表样式 |
 | 降级 | 渐变色标不被老浏览器识别时回落纯色轨道（柱高与链接不变）；`prefers-reduced-motion` 关动效；数据不足显示统一空态 | 信息不丢，静态预览仍可读 |
+| 静态资源与流式骨架 | `PERF_OPT`（默认开，`TRACE_NO_PERF_OPT=1` 或 `/perf` 关闭）把 CSS 拆成同源强缓存 `/static/base-*.css` 与 `mod-*.css`；流式页面先 flush 60 fps CSS 骨架再补正文 | 首页约 68 KB；详情页 46 MB 会话首字节降至毫秒级 |
+| 检索预筛与可选磁盘缓存 | 会话级 4 KB Bloom 预筛 + 行级分块早停；`core/index_cache.py` 提供可选 `--cache-db`（`TRACE_INDEX_CACHE`）SQLite 持久化缓存：摘要、行前缀与 n-gram 倒排表；默认关闭零写盘，`/perf` 页管理路径、粒度与更新模式 | 冷启搜索 `trace` 0.57 s / `性能` 0.93 s / `token` 0.39 s |
 | 详情页流式 | 详情页是唯一会现解析的页面：`page()` 在页眉与正文之间留 `<!--ttbody-->`，Handler 用 HTTP/1.1 chunked 先发 head + 页眉 + 骨架并 flush，解析完再补正文；骨架 `opacity:0` + `animation-delay:140ms`，60 ms 内的会话看不到它 | 46 MB 会话首字节 8.7 s → 2~25 ms；2 MB 以下与缓存命中仍走整页；解析加进程级串行闸门，避免多页并发各自慢 3.7 倍 |
 
 静态模式（`gen_trace.py`）保留自己那套内联样式，继续作为浅色离线兜底，
