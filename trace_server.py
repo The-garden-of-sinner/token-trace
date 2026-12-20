@@ -4705,58 +4705,129 @@ def _safe_local_target(path, qs=""):
 
 
 CSS_PERF = """
-.perf-msg{padding:10px 14px;border-radius:9px;margin:0 0 16px;font-size:13px;line-height:1.6;border:1px solid var(--border)}
+.perf-msg{display:flex;align-items:flex-start;gap:9px;padding:11px 14px;border-radius:10px;margin:0 0 16px;font-size:13px;line-height:1.55;border:1px solid var(--border)}
+.perf-msg svg{flex:none;margin-top:2px}
 .perf-msg.ok{background:var(--ok-bg);color:var(--ok-fg);border-color:var(--rule)}
 .perf-msg.err{background:var(--neg-bg);color:var(--neg);border-color:var(--neg2)}
 .perf-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 0 18px}
-@media(max-width:760px){.perf-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
-.perf-kpi{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:11px 13px}
-.perf-kpi .kl{font-size:11px;color:var(--faint);margin-bottom:4px}
-.perf-kpi .kv{font-size:15px;font-weight:600;color:var(--fg);font-variant-numeric:tabular-nums;word-break:break-word}
-.perf-kpi .ks{font-size:11px;color:var(--muted);margin-top:3px}
-.perf-card{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:18px 20px;margin:0 0 16px;box-shadow:var(--shadow)}
-.perf-card h2{margin:0 0 10px;font-size:15px;font-weight:600;color:var(--fg)}
-.perf-desc{margin:0 0 14px;font-size:12.5px;color:var(--muted);line-height:1.65}
-.perf-row{margin:0 0 14px;padding:12px 14px;background:var(--panel);border:1px solid var(--line2);border-radius:9px}
-.perf-row:last-of-type{margin-bottom:0}
-.perf-chk{display:flex;align-items:flex-start;gap:10px;cursor:pointer;font-size:13.5px;line-height:1.55;color:var(--fg)}
-.perf-chk input{margin-top:3px;accent-color:var(--accent);width:15px;height:15px;flex:none}
-.perf-chk small{display:block;font-size:12px;color:var(--muted);margin-top:2px;font-weight:400}
-.perf-lab{display:block;font-size:12.5px;font-weight:600;color:var(--fg);margin:0 0 6px}
-.perf-input{width:100%;padding:8px 11px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--fg);
+@media(max-width:780px){.perf-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.perf-kpi{background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:12px 14px;display:flex;flex-direction:column;gap:4px}
+.perf-kpi-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.perf-kpi .kl{font-size:11.5px;color:var(--faint);font-weight:500}
+.perf-kpi .ki{width:24px;height:24px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;
+ background:var(--track);color:var(--muted);flex:none}
+.perf-kpi.is-ok .ki{background:var(--ok-bg);color:var(--ok-fg)}
+.perf-kpi.is-accent .ki{background:var(--accent-bg);color:var(--accent-d)}
+.perf-kpi .kv{font-size:15px;font-weight:600;color:var(--fg);font-variant-numeric:tabular-nums;word-break:break-word;line-height:1.3}
+.perf-kpi .ks{font-size:11.5px;color:var(--muted);line-height:1.45}
+.perf-form{margin:0}
+.perf-sec{background:var(--panel2);border:1px solid var(--line);border-radius:13px;margin:0 0 16px;box-shadow:var(--shadow);overflow:hidden}
+.perf-sec-mem{border-top:3px solid var(--ok-fg)}
+.perf-sec-disk{border-top:3px solid var(--accent)}
+.perf-sec-hd{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+ padding:14px 18px;background:var(--panel);border-bottom:1px solid var(--line2)}
+.perf-sec-title{display:flex;align-items:center;gap:10px;min-width:0}
+.perf-ic{width:32px;height:32px;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;flex:none;
+ background:var(--track);color:var(--muted)}
+.perf-sec-mem .perf-ic{background:var(--ok-bg);color:var(--ok-fg)}
+.perf-sec-disk .perf-ic{background:var(--accent-bg);color:var(--accent-d)}
+.perf-sec-hd h2{margin:0;font-size:15px;font-weight:600;color:var(--fg);line-height:1.3}
+.perf-sec-sub{font-size:12px;color:var(--muted);margin-top:2px;line-height:1.45}
+.perf-sec-bd{padding:16px 18px}
+.perf-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:500;white-space:nowrap}
+.perf-pill.ok{background:var(--ok-bg);color:var(--ok-fg)}
+.perf-pill.disk{background:var(--accent-bg);color:var(--accent-fg)}
+.perf-pill.off{background:var(--track);color:var(--muted)}
+.perf-toggle-row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:13px 15px;
+ background:var(--panel);border:1px solid var(--line2);border-radius:10px;cursor:pointer;
+ transition:border-color .16s var(--ease),background-color .16s var(--ease)}
+.perf-toggle-row:hover{border-color:var(--accent)}
+.perf-toggle-copy{min-width:0;flex:1}
+.perf-toggle-copy b{display:inline-flex;align-items:center;gap:7px;font-size:13.5px;color:var(--fg);line-height:1.4}
+.perf-toggle-copy small{display:block;font-size:12px;color:var(--muted);margin-top:3px;line-height:1.55}
+.perf-sw{position:relative;flex:none;display:inline-flex;align-items:center}
+.perf-sw input{position:absolute;opacity:0;width:38px;height:22px;margin:0;cursor:pointer}
+.perf-sw-track{position:relative;display:inline-block;width:38px;height:22px;border-radius:6px;
+ background:var(--track);border:1px solid var(--border);box-shadow:inset 0 1px 2px rgba(0,0,0,.07);
+ transition:background-color .2s var(--ease),border-color .2s var(--ease)}
+.perf-sw-track i{position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:4px;
+ background:var(--sw-knob);border:1px solid var(--border);box-shadow:0 1px 2px rgba(0,0,0,.14);
+ transition:transform .2s var(--ease),border-color .2s var(--ease)}
+.perf-sw-track i::after{content:"";position:absolute;left:50%;top:3px;bottom:3px;width:2px;
+ transform:translateX(-50%);border-radius:1px;background:var(--faint);transition:background-color .2s var(--ease)}
+.perf-sw input:checked+.perf-sw-track{background:var(--accent);border-color:var(--accent)}
+.perf-sw input:checked+.perf-sw-track i{transform:translateX(16px);border-color:transparent}
+.perf-sw input:checked+.perf-sw-track i::after{background:var(--sw-bar-on)}
+.perf-sw input:focus-visible+.perf-sw-track{box-shadow:0 0 0 3px var(--accent-bg)}
+.perf-sw input:disabled+.perf-sw-track{opacity:.5;cursor:not-allowed}
+.perf-builtin{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}
+@media(max-width:720px){.perf-builtin{grid-template-columns:1fr}}
+.perf-bi{display:flex;align-items:flex-start;gap:9px;padding:10px 12px;border-radius:9px;
+ background:var(--bg);border:1px dashed var(--line)}
+.perf-bi svg{flex:none;color:var(--ok-fg);margin-top:2px}
+.perf-bi b{display:block;font-size:12.5px;color:var(--fg);line-height:1.35}
+.perf-bi span{display:block;font-size:11.5px;color:var(--muted);margin-top:2px;line-height:1.5}
+.perf-disk-sub{margin-top:14px;padding:14px 0 0 16px;border-left:2px solid var(--line);display:flex;flex-direction:column;gap:16px;
+ transition:opacity .18s var(--ease)}
+.perf-sec-disk:has(#cache-enabled:not(:checked)) .perf-disk-sub{opacity:.62}
+.perf-sec-disk:has(#cache-enabled:not(:checked)) .perf-disk-sub:hover,
+.perf-sec-disk:has(#cache-enabled:not(:checked)) .perf-disk-sub:focus-within{opacity:1}
+.perf-step-hd{display:flex;align-items:center;gap:8px;margin:0 0 8px}
+.perf-step-n{width:20px;height:20px;border-radius:6px;background:var(--track);color:var(--muted);
+ font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex:none;
+ font-variant-numeric:tabular-nums}
+.perf-lab{display:block;font-size:13px;font-weight:600;color:var(--fg);margin:0}
+.perf-input{width:100%;padding:9px 12px;border-radius:8px;border:1px solid var(--border);background:var(--bg);color:var(--fg);
  font:13px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .perf-input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-bg)}
-.perf-hint{font-size:11.5px;color:var(--faint);margin-top:6px;line-height:1.6}
+.perf-hint{font-size:11.5px;color:var(--faint);margin-top:6px;line-height:1.55}
 .perf-hint code{font-family:ui-monospace,monospace;font-size:11px;background:var(--track);color:var(--accent-d);padding:0 4px;border-radius:3px}
-.perf-radios{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:6px}
-@media(max-width:780px){.perf-radios{grid-template-columns:1fr}}
-.perf-radio{display:flex;align-items:flex-start;gap:8px;padding:10px 12px;border:1px solid var(--border);border-radius:9px;
- background:var(--bg);cursor:pointer;font-size:12.5px;line-height:1.55;color:var(--fg);transition:border-color .16s var(--ease)}
-.perf-radio:hover{border-color:var(--accent)}
-.perf-radio input{margin-top:3px;accent-color:var(--accent);flex:none}
-.perf-radio b{display:block;font-size:13px;margin-bottom:2px}
-.perf-radio span{display:block;font-size:11.5px;color:var(--muted)}
-.perf-subchks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:8px}
-@media(max-width:780px){.perf-subchks{grid-template-columns:1fr}}
-.perf-subchk{display:flex;align-items:flex-start;gap:8px;padding:10px 12px;border:1px solid var(--line);border-radius:9px;
- background:var(--bg);cursor:pointer;font-size:12.5px;line-height:1.5;color:var(--fg)}
-.perf-subchk input{margin-top:3px;accent-color:var(--accent);flex:none}
-.perf-subchk b{display:block;font-size:12.5px;margin-bottom:2px}
-.perf-subchk span{display:block;font-size:11.5px;color:var(--muted)}
-.perf-acts{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:16px}
+.perf-radios,.perf-subchks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+@media(max-width:780px){.perf-radios,.perf-subchks{grid-template-columns:1fr}}
+.perf-radio,.perf-subchk{display:flex;align-items:flex-start;gap:9px;padding:11px 12px;border:1px solid var(--border);
+ border-radius:10px;background:var(--bg);cursor:pointer;font-size:12.5px;line-height:1.5;color:var(--fg);
+ transition:border-color .16s var(--ease),background-color .16s var(--ease),box-shadow .16s var(--ease)}
+.perf-radio:hover,.perf-subchk:hover{border-color:var(--accent)}
+.perf-radio:has(input:checked),.perf-subchk:has(input:checked){border-color:var(--accent);background:var(--accent-bg)}
+.perf-radio input,.perf-subchk input{margin-top:3px;accent-color:var(--accent);flex:none}
+.perf-opt-body{min-width:0;flex:1}
+.perf-opt-top{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:3px}
+.perf-radio b,.perf-subchk b{font-size:13px;color:var(--fg);line-height:1.35}
+.perf-radio span,.perf-subchk span{display:block;font-size:11.5px;color:var(--muted);line-height:1.5}
+.perf-meta{display:inline-block;margin-top:6px;padding:1px 6px;border-radius:5px;background:var(--panel);
+ border:1px solid var(--line2);font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+.perf-savebar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;
+ padding:13px 18px;background:var(--panel);border:1px solid var(--line);border-radius:12px;margin:0 0 18px}
+.perf-acts{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
 .perf-acts form{display:inline;margin:0}
+.perf-save-note{font-size:12px;color:var(--faint)}
+.perf-split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:14px;margin:0 0 16px}
+@media(max-width:820px){.perf-split{grid-template-columns:1fr}}
+.perf-card{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin:0 0 16px;box-shadow:var(--shadow)}
+.perf-split .perf-card{margin:0;display:flex;flex-direction:column;justify-content:space-between}
+.perf-card-hd{display:flex;align-items:center;gap:8px;margin:0 0 8px}
+.perf-card-hd svg{color:var(--accent-d);flex:none}
+.perf-card h2{margin:0;font-size:14.5px;font-weight:600;color:var(--fg)}
+.perf-desc{margin:0 0 12px;font-size:12.5px;color:var(--muted);line-height:1.6}
 .perf-btn-danger{border-color:var(--neg2);color:var(--neg)}
 .perf-btn-danger:hover{background:var(--neg);color:#fff;border-color:var(--neg)}
-.perf-tbl{width:100%;border-collapse:collapse;font-size:12.5px;line-height:1.6}
-.perf-tbl th,.perf-tbl td{padding:9px 10px;border-bottom:1px solid var(--line2);text-align:left;vertical-align:top}
-.perf-tbl th{font-size:11.5px;font-weight:600;color:var(--muted);background:var(--panel)}
+.perf-tbl-wrap{overflow-x:auto;border:1px solid var(--line2);border-radius:10px}
+.perf-tbl{width:100%;border-collapse:collapse;font-size:12.5px;line-height:1.55}
+.perf-tbl th,.perf-tbl td{padding:9px 11px;border-bottom:1px solid var(--line2);text-align:left;vertical-align:top}
+.perf-tbl th{font-size:11.5px;font-weight:600;color:var(--muted);background:var(--panel);white-space:nowrap}
 .perf-tbl tr:last-child td{border-bottom:none}
+.perf-tbl .grp td{background:var(--panel);font-size:11.5px;font-weight:600;color:var(--muted);padding:6px 11px;letter-spacing:.02em}
 .perf-tag{display:inline-block;padding:1px 7px;border-radius:999px;font-size:11px;white-space:nowrap}
 .perf-tag.on{background:var(--ok-bg);color:var(--ok-fg)}
 .perf-tag.off{background:var(--track);color:var(--muted)}
 .perf-tag.warn{background:var(--warn-bg);color:var(--warn-fg)}
-.perf-cmd{margin:10px 0 0;padding:10px 12px;border-radius:8px;background:var(--panel);border:1px solid var(--line2);
+.perf-cmd{margin:8px 0 0;padding:10px 12px;border-radius:8px;background:var(--panel);border:1px solid var(--line2);
  font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--fg);overflow-x:auto}
+.perf-tips{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}
+@media(max-width:720px){.perf-tips{grid-template-columns:1fr}}
+.perf-tip{padding:9px 12px;border-radius:8px;background:var(--panel);border:1px solid var(--line2);
+ font-size:12px;color:var(--muted);line-height:1.55}
+.perf-tip b{color:var(--fg)}
 """
 
 _COMPOSED_CSS_CACHE = {}
@@ -8717,115 +8788,175 @@ def v_perf(q, can_manage=True):
     sessions = STORE.sessions(light_ok=True)
     n_sess = len(sessions)
 
+    # 轻量线性图标（与页眉设置菜单同一套 1.6px 笔触风格）
+    ic_zap = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>'
+    ic_db = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>'
+    ic_shield = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>'
+    ic_layers = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>'
+    ic_disk = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>'
+    ic_wrench = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>'
+    ic_term = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>'
+    ic_scale = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>'
+    ic_ok = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>'
+    ic_err = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>'
+
     banner = ""
     err_code = qstr(q, "err")
     if err_code:
-        banner = '<div class="perf-msg err">%s</div>' % esc(
-            _PERF_ERR_MSG.get(err_code, "性能设置保存失败，请检查路径与权限后重试。"))
+        banner = '<div class="perf-msg err">%s<span>%s</span></div>' % (
+            ic_err, esc(_PERF_ERR_MSG.get(err_code, "设置保存失败，请检查路径和权限后重试。")))
     elif qstr(q, "saved") == "1":
-        banner = ('<div class="perf-msg ok">性能设置已应用到当前运行进程。'
-                  '如已开启磁盘缓存且想立刻写入全库索引，可点下方「立即同步当前全库到缓存」；'
-                  '如需下次启动自动沿用，可参考文末启动参数。</div>')
+        banner = ('<div class="perf-msg ok">%s<span>设置已应用到当前进程。'
+                  '若已开启磁盘缓存并希望马上落盘，请点下方「立即同步当前全库到缓存」。</span></div>' % ic_ok)
     elif qstr(q, "synced") == "1":
-        banner = ('<div class="perf-msg ok">已完成全库同步：本地摘要 %d 条、倒排会话 %d 个、'
-                  '行前缀 %d 个，当前缓存文件 %.1f KB。</div>'
-                  % (st.get("local_cached", 0), st.get("ngram_sessions", 0),
+        banner = ('<div class="perf-msg ok">%s<span>全库同步完成：已写入本地摘要 %d 条、关键词索引 %d 个、'
+                  '行位置 %d 个，缓存文件 %.1f KB。</span></div>'
+                  % (ic_ok, st.get("local_cached", 0), st.get("ngram_sessions", 0),
                      st.get("line_prefixes", 0), st.get("size_kb", 0.0)))
     elif qstr(q, "cleared") == "1":
-        banner = ('<div class="perf-msg ok">已关闭磁盘缓存并清理磁盘缓存文件，'
-                  '当前已恢复严格零写盘模式（会话源文件与内存数据均不受影响）。</div>')
+        banner = ('<div class="perf-msg ok">%s<span>已关闭并删除磁盘缓存，恢复为纯内存零写盘模式'
+                  '（原始会话记录不受影响）。</span></div>' % ic_ok)
 
     if st["enabled"]:
         cache_state = "已开启 · %s" % _PERF_MODE_LABEL.get(mode, mode)
-        cache_sub = ("运行期严格零写盘（mode=ro）" if mode == "readonly"
-                     else "仅写下方指定缓存文件，不碰源文件")
+        cache_sub = ("只读复用（不写入磁盘）" if mode == "readonly"
+                     else "仅写入指定 SQLite 文件")
         cached_val = "%d / %d / %d" % (
             st.get("local_cached", 0), st.get("ngram_sessions", 0), st.get("line_prefixes", 0))
-        cached_sub = "本地摘要 / 倒排会话 / 行前缀（总会话 %d）" % n_sess
+        cached_sub = "摘要 / 倒排 / 行位置（共 %d 会话）" % n_sess
+        disk_cls = " is-accent"
     else:
-        cache_state = "已关闭（默认）"
-        cache_sub = "严格零写盘 · 纯内存运行"
-        cached_val = "0（纯内存）"
-        cached_sub = "当前索引 %d 个会话，4 KB Bloom 已启用" % n_sess
+        cache_state = "默认关闭"
+        cache_sub = "纯内存运行 · 严格零写盘"
+        cached_val = "%d 会话（纯内存）" % n_sess
+        cached_sub = "已启用 4 KB 预筛与增量更新"
+        disk_cls = ""
     size_val = ("%.1f KB" % st.get("size_kb", 0.0)
                 if st.get("file_exists") else "0 KB")
-    size_sub = ("磁盘已存在缓存文件" if st.get("file_exists") else "尚未生成缓存文件")
+    size_sub = ("磁盘上存在缓存文件" if st.get("file_exists") else "未写入任何缓存文件")
 
     kpis = (
         '<div class="perf-kpis">'
-        '<div class="perf-kpi"><div class="kl">界面渲染优化</div>'
+        '<div class="perf-kpi%s"><div class="perf-kpi-top"><span class="kl">界面渲染加速</span><span class="ki">%s</span></div>'
         '<div class="kv">%s</div><div class="ks">%s</div></div>'
-        '<div class="perf-kpi"><div class="kl">磁盘索引缓存</div>'
+        '<div class="perf-kpi%s"><div class="perf-kpi-top"><span class="kl">磁盘索引缓存</span><span class="ki">%s</span></div>'
         '<div class="kv">%s</div><div class="ks">%s</div></div>'
-        '<div class="perf-kpi"><div class="kl">已落盘覆盖</div>'
+        '<div class="perf-kpi"><div class="perf-kpi-top"><span class="kl">索引覆盖</span><span class="ki">%s</span></div>'
         '<div class="kv">%s</div><div class="ks">%s</div></div>'
-        '<div class="perf-kpi"><div class="kl">缓存磁盘占用</div>'
+        '<div class="perf-kpi"><div class="perf-kpi-top"><span class="kl">缓存占用</span><span class="ki">%s</span></div>'
         '<div class="kv">%s</div><div class="ks">%s</div></div>'
         '</div>'
-        % ("已开启" if PERF_OPT else "已关闭",
-           "同源静态 CSS + 离屏延迟渲染" if PERF_OPT else "单文件内联（适合离线保存）",
-           esc(cache_state), esc(cache_sub),
-           esc(cached_val), esc(cached_sub),
-           esc(size_val), esc(size_sub))
+        % (" is-ok" if PERF_OPT else "", ic_zap,
+           "已开启" if PERF_OPT else "已关闭",
+           "浏览器缓存样式 + 按需绘制（零写盘）" if PERF_OPT else "单文件内联 HTML（适合离线保存）",
+           disk_cls, ic_db, esc(cache_state), esc(cache_sub),
+           ic_layers, esc(cached_val), esc(cached_sub),
+           ic_disk, esc(size_val), esc(size_sub))
     )
 
     dis = "" if can_manage else " disabled"
     ro_note = ("" if can_manage else
-               '<div class="note">为保护本机文件系统安全，性能与磁盘缓存路径设置仅允许从本机回环地址（<code>127.0.0.1</code> / <code>localhost</code>）修改。</div>')
+               '<div class="note">为保护本机文件系统，性能与缓存路径仅允许从本机地址（<code>127.0.0.1</code> / <code>localhost</code>）修改。</div>')
 
     def _chk(val):
         return " checked" if val else ""
 
-    form_card = (
-        '<div class="perf-card">'
-        '<h2>运行参数与磁盘缓存配置</h2>'
-        '<p class="perf-desc">磁盘持久化缓存<b>默认关闭</b>，保持纯内存、零写盘运行。'
-        '当你的历史会话数量较多（如 200+ 会话 / 数百 MB）且频繁重启服务或频繁全文检索时，'
-        '可按需开启下方选项，用可控的本地缓存空间换取重启与检索的数量级提速。</p>'
-        '<form method="post" action="/perf">'
-        '<div class="perf-row">'
-        '<label class="perf-chk">'
-        '<input type="checkbox" name="perf_opt" value="1"%s%s>'
-        '<span><b>启用同源静态 CSS 强缓存与离屏延迟渲染</b>'
-        '<small>与页眉设置菜单中的「性能优化」开关联动。默认开启；跨页零重传样式并降低长列表重排，零写盘。如需保存单文件离线 HTML 可直接从设置菜单导出或关闭此项。</small>'
-        '</span></label></div>'
-        '<div class="perf-row">'
-        '<label class="perf-chk">'
-        '<input type="checkbox" name="cache_enabled" value="1"%s%s>'
-        '<span><b>启用可选 SQLite 持久化索引缓存（默认关闭）</b>'
-        '<small>只写下方指定的单个 SQLite 缓存文件（含 WAL 临时文件），绝不修改任何会话源文件或项目目录；随时可关闭并删除，零数据损失。</small>'
-        '</span></label></div>'
-        '<div class="perf-row">'
-        '<label class="perf-lab" for="cache-path">缓存目录或 SQLite 文件路径</label>'
-        '<input class="perf-input" id="cache-path" name="cache_path" type="text" value="%s" placeholder="%s"%s>'
-        '<div class="perf-hint">填写目录路径会自动在其下创建 <code>index.sqlite</code>，留空使用系统默认缓存目录：'
-        '<code>%s</code>。安全护栏自动禁止写入项目源码目录与 <code>~/.workbuddy</code> / <code>~/.codex</code> 等只读会话数据目录。</div>'
+    form_sections = (
+        '<form class="perf-form" method="post" action="/perf">'
+        # 分区 1：不写盘的内存与界面优化
+        '<section class="perf-sec perf-sec-mem">'
+        '<div class="perf-sec-hd">'
+        '<div class="perf-sec-title"><span class="perf-ic">%s</span>'
+        '<div><h2>纯内存与界面优化</h2>'
+        '<div class="perf-sec-sub">不向磁盘写任何文件，默认开启，进程退出即释放。</div></div></div>'
+        '<span class="perf-pill ok">零写盘 · 默认开启</span>'
         '</div>'
-        '<div class="perf-row">'
-        '<div class="perf-lab">落盘更新模式</div>'
+        '<div class="perf-sec-bd">'
+        '<label class="perf-toggle-row">'
+        '<div class="perf-toggle-copy">'
+        '<b>界面渲染加速 <span class="perf-tag on">零写盘</span></b>'
+        '<small>与页眉「性能优化」联动：样式表由浏览器本地复用，长列表滚动时按需绘制。需要离线保存单页 HTML 时可在设置菜单单次导出或关闭此项。</small>'
+        '</div>'
+        '<span class="perf-sw"><input type="checkbox" name="perf_opt" value="1"%s%s><span class="perf-sw-track"><i></i></span></span>'
+        '</label>'
+        '<div class="perf-builtin">'
+        '<div class="perf-bi">%s<div><b>内置 · 4 KB 关键词预筛（始终开启）</b>'
+        '<span>跨会话搜索时先用位图排除无关历史，减少不必要的解压与读取。</span></div></div>'
+        '<div class="perf-bi">%s<div><b>内置 · 活跃会话增量更新（始终开启）</b>'
+        '<span>有会话持续写入时，只重扫变动的那一两个文件，避免整库重新索引。</span></div></div>'
+        '</div>'
+        '</div></section>'
+
+        # 分区 2：可选落盘的 SQLite 持久化缓存
+        '<section class="perf-sec perf-sec-disk">'
+        '<div class="perf-sec-hd">'
+        '<div class="perf-sec-title"><span class="perf-ic">%s</span>'
+        '<div><h2>可选磁盘索引缓存（SQLite）</h2>'
+        '<div class="perf-sec-sub">历史超过 200 个会话或频繁重启、检索时按需开启；仅写单个缓存库，绝不改动源文件。</div></div></div>'
+        '<span class="perf-pill %s">%s</span>'
+        '</div>'
+        '<div class="perf-sec-bd">'
+        '<label class="perf-toggle-row" for="cache-enabled">'
+        '<div class="perf-toggle-copy">'
+        '<b>启用磁盘索引缓存 <span class="perf-tag %s">%s</span></b>'
+        '<small>将扫描结果保存在下方指定的缓存文件中，重启后免全量解析。随时可关闭并删除，零数据损失。</small>'
+        '</div>'
+        '<span class="perf-sw"><input id="cache-enabled" type="checkbox" name="cache_enabled" value="1"%s%s><span class="perf-sw-track"><i></i></span></span>'
+        '</label>'
+        '<div class="perf-disk-sub">'
+
+        '<div><div class="perf-step-hd"><span class="perf-step-n">1</span>'
+        '<label class="perf-lab" for="cache-path">缓存存放位置</label></div>'
+        '<input class="perf-input" id="cache-path" name="cache_path" type="text" value="%s" placeholder="%s"%s>'
+        '<div class="perf-hint">填写目录会自动创建 <code>index.sqlite</code>，留空用默认位置 <code>%s</code>。'
+        '系统会自动拦截源码目录和会话数据目录，防止误写。</div></div>'
+
+        '<div><div class="perf-step-hd"><span class="perf-step-n">2</span>'
+        '<div class="perf-lab">写入时机</div></div>'
         '<div class="perf-radios">'
         '<label class="perf-radio"><input type="radio" name="update_mode" value="auto"%s%s>'
-        '<div><b>自动增量（推荐）</b><span>每次深扫、刷新或首次计算行前缀时，按文件 <code>(mtime, size)</code> 仅增量写入变更会话，未变会话零写入。</span></div></label>'
+        '<div class="perf-opt-body"><div class="perf-opt-top"><b>自动增量（推荐）</b></div>'
+        '<span>只把新变动的会话写入缓存，未变历史不重复写盘。</span></div></label>'
         '<label class="perf-radio"><input type="radio" name="update_mode" value="lazy"%s%s>'
-        '<div><b>仅手动 / 显式刷新更新</b><span>日常浏览只读缓存不写盘；仅在首页点击刷新或点击下方「立即同步」时落盘，写盘次数最少、最省 SSD 擦写。</span></div></label>'
+        '<div class="perf-opt-body"><div class="perf-opt-top"><b>仅手动 / 显式刷新更新</b></div>'
+        '<span>日常浏览只读不写，仅点刷新或「立即同步」时落盘，最省 SSD。</span></div></label>'
         '<label class="perf-radio"><input type="radio" name="update_mode" value="readonly"%s%s>'
-        '<div><b>严格只读复用</b><span>以 SQLite <code>mode=ro</code> 只读打开已有缓存，运行期严格零写盘（<code>write_files=false</code>）；需先生成过缓存文件。</span></div></label>'
+        '<div class="perf-opt-body"><div class="perf-opt-top"><b>严格只读复用</b></div>'
+        '<span>以只读模式打开已有缓存，运行期绝对零写盘（需先生成缓存）。</span></div></label>'
         '</div></div>'
-        '<div class="perf-row">'
-        '<div class="perf-lab">落盘内容粒度（可按需勾选，平衡速度与磁盘空间）</div>'
+
+        '<div><div class="perf-step-hd"><span class="perf-step-n">3</span>'
+        '<div class="perf-lab">缓存内容（按需勾选）</div></div>'
         '<div class="perf-subchks">'
         '<label class="perf-subchk"><input type="checkbox" name="save_index" value="1"%s%s>'
-        '<div><b>会话索引与统计摘要</b><span>缓存本地/外部会话摘要、Bloom 位图与排行明细行；重启冷启动跳过全量 JSONL 解析。</span></div></label>'
+        '<div class="perf-opt-body"><div class="perf-opt-top"><b>会话摘要与统计</b></div>'
+        '<span>保存会话标题、统计与排行明细，重启后跳过全量解析。</span>'
+        '<span class="perf-meta">冷启动快 5–15× · ~3–12 MB</span></div></label>'
         '<label class="perf-subchk"><input type="checkbox" name="save_lines" value="1"%s%s>'
-        '<div><b>行号 → 块号前缀表</b><span>缓存物理行偏移前缀，重启后首次 <code>/search</code> 与 <code>/find</code> 无需再扫整库行偏移。</span></div></label>'
+        '<div class="perf-opt-body"><div class="perf-opt-top"><b>行位置索引</b></div>'
+        '<span>记录对话块在文件中的位置，重启后首次搜索免全盘预扫。</span>'
+        '<span class="perf-meta">仅存偏移数字 · ~1–3 MB</span></div></label>'
         '<label class="perf-subchk"><input type="checkbox" name="save_ngrams" value="1"%s%s>'
-        '<div><b>n-gram 精确倒排表</b><span>英文 3-gram + 中文 2-gram 压缩倒排表，冷检索直接定位候选会话；仅存 32 位短切片哈希，<b>不存原文</b>。</span></div></label>'
+        '<div class="perf-opt-body"><div class="perf-opt-top"><b>关键词快速索引</b></div>'
+        '<span>用 2–3 字短词哈希定位候选会话，大幅提速跨会话搜索；<b>不存原文</b>。</span>'
+        '<span class="perf-meta">检索快 5–20× · ~6–18 MB</span></div></label>'
         '</div></div>'
+
+        '</div></div></section>'
+
+        '<div class="perf-savebar">'
         '<div class="perf-acts">'
         '<button class="btn on" type="submit"%s>保存并应用</button>'
         '<a class="btn" href="/">返回会话索引</a>'
-        '</div></form></div>'
-        % (_chk(PERF_OPT), dis,
+        '</div>'
+        '<span class="perf-save-note">仅对当前运行进程生效，不向项目目录写配置文件</span>'
+        '</div></form>'
+        % (ic_zap, _chk(PERF_OPT), dis, ic_shield, ic_shield,
+           ic_db,
+           "disk" if st["enabled"] else "off",
+           "已开启 · 会写缓存文件" if st["enabled"] else "默认关闭 · 可选落盘",
+           "on" if st["enabled"] else "off",
+           "已开启" if st["enabled"] else "默认关闭",
            _chk(st["enabled"]), dis,
            esc_attr(cur_path), esc_attr(def_path), dis, esc(def_path),
            _chk(mode == "auto"), dis,
@@ -8840,68 +8971,73 @@ def v_perf(q, can_manage=True):
     sync_dis = "" if (can_manage and _IC.writes_enabled()) else " disabled"
     clear_dis = "" if (can_manage and (st["enabled"] or st.get("file_exists"))) else " disabled"
     cli_path = cur_path if cur_path != def_path else ""
-    cli_hint = ("python3 trace_server.py --cache-db%s\n# 或通过环境变量开启：\nTRACE_INDEX_CACHE=%s python3 trace_server.py"
+    cli_hint = ("python3 trace_server.py --cache-db%s\n# 或通过环境变量：\nTRACE_INDEX_CACHE=%s python3 trace_server.py"
                 % ((" " + cli_path) if cli_path else "",
                    cli_path if cli_path else "1"))
-    maint_card = (
+    maint_split = (
+        '<div class="perf-split">'
         '<div class="perf-card">'
-        '<h2>缓存维护与开机沿用</h2>'
-        '<p class="perf-desc">页面中的参数调整仅对当前进程生效，不会向项目目录写配置文件。'
-        '开启缓存后可立即执行一次全库同步，把已在内存里的会话摘要、行前缀与倒排表写入缓存；'
-        '不需要时随时一键清理，即可恢复零写盘状态。</p>'
+        '<div><div class="perf-card-hd">%s<h2>缓存维护</h2></div>'
+        '<p class="perf-desc">开启磁盘缓存后，可立即把内存索引同步落盘；不再需要时一键删除即可恢复零写盘。</p></div>'
         '<div class="perf-acts">'
         '<form method="post" action="/perf/sync">'
         '<button class="btn" type="submit"%s>立即同步当前全库到缓存</button></form>'
         '<form method="post" action="/perf/clear">'
         '<button class="btn perf-btn-danger" type="submit"%s>关闭并删除缓存文件</button></form>'
-        '</div>'
-        '<div class="perf-hint">如需下次重启服务时默认带上持久化缓存，可使用以下命令启动：</div>'
+        '</div></div>'
+        '<div class="perf-card">'
+        '<div><div class="perf-card-hd">%s<h2>下次启动自动沿用</h2></div>'
+        '<p class="perf-desc">页面设置不写项目配置。若希望重启服务时默认启用磁盘缓存，加上以下参数启动：</p></div>'
         '<pre class="perf-cmd">%s</pre>'
-        '</div>'
-        % (sync_dis, clear_dis, esc(cli_hint))
+        '</div></div>'
+        % (ic_wrench, sync_dis, clear_dis, ic_term, esc(cli_hint))
     )
 
     tradeoff_card = (
         '<div class="perf-card">'
-        '<h2>性能收益与写盘代价说明</h2>'
-        '<p class="perf-desc">以下量级基于约 300 个会话 / ~500 MB 历史记录在普通 8 核笔记本上的实测趋势，供按需权衡：</p>'
-        '<table class="perf-tbl"><thead><tr>'
-        '<th>优化项</th><th>默认状态</th><th>预期性能收益</th><th>写盘与空间代价</th><th>隐私与安全边界</th>'
+        '<div class="perf-card-hd">%s<h2>性能收益与写盘代价说明</h2></div>'
+        '<p class="perf-desc">参考量级：约 300 个会话 / 500 MB 历史记录在常规 8 核设备上的实测表现。</p>'
+        '<div class="perf-tbl-wrap"><table class="perf-tbl"><thead><tr>'
+        '<th>项目</th><th>默认状态</th><th>主要收益</th><th>写盘与空间</th><th>数据边界</th>'
         '</tr></thead><tbody>'
-        '<tr><td><b>静态 CSS 强缓存 + 离屏延迟渲染</b></td>'
+        '<tr class="grp"><td colspan="5">零写盘优化（纯内存与浏览器，不写本地文件）</td></tr>'
+        '<tr><td><b>界面渲染加速</b></td>'
         '<td><span class="perf-tag on">默认开启</span></td>'
-        '<td>跨页零重传样式，大列表首帧布局与滚动更轻快，适合低配机器</td>'
-        '<td><b>零写盘</b>（仅浏览器内存缓存）</td>'
-        '<td>不落盘；需导出独立单文件 HTML 时关闭即可</td></tr>'
-        '<tr><td><b>会话级 4 KB Bloom + 分块早停检索</b></td>'
+        '<td>样式跨页复用，长列表首帧与滚动更流畅</td>'
+        '<td><b>零写盘</b></td>'
+        '<td>仅浏览器缓存；导出离线单页 HTML 时不受影响</td></tr>'
+        '<tr><td><b>4 KB 关键词预筛 + 增量更新</b></td>'
         '<td><span class="perf-tag on">始终开启</span></td>'
-        '<td>无命中/低命中跨会话检索提速 <b>3–10×</b>，跳过大量无关 JSONL / 外部源读取</td>'
-        '<td><b>零写盘</b>（纯进程内存约 1–2 MB）</td>'
-        '<td>不落盘，进程退出即释放</td></tr>'
-        '<tr><td><b>磁盘缓存：会话索引摘要</b><br><code>save_index</code></td>'
+        '<td>无命中搜索快 <b>3–10×</b>；活跃会话写入只重扫变动文件</td>'
+        '<td><b>零写盘</b>（内存约 1–2 MB）</td>'
+        '<td>纯内存运行，进程退出即释放</td></tr>'
+        '<tr class="grp"><td colspan="5">可选磁盘缓存（仅写单个 SQLite 文件，随时可删）</td></tr>'
+        '<tr><td><b>会话摘要与统计</b> <code>save_index</code></td>'
         '<td><span class="perf-tag off">默认关闭</span></td>'
-        '<td>进程重启冷启动索引提速 <b>5–15×</b>（~10 s → 0.5–1.5 s），跳过全量解析</td>'
-        '<td>首次写入约 <b>3–12 MB</b>；后续增量仅写变更会话（几十 KB）</td>'
-        '<td>仅写用户指定缓存库；删文件零损失，不改任何源文件</td></tr>'
-        '<tr><td><b>磁盘缓存：行前缀表</b><br><code>save_lines</code></td>'
+        '<td>重启冷启动快 <b>5–15×</b>（约 10 s → 0.5–1.5 s）</td>'
+        '<td>首次 <b>3–12 MB</b>；后续仅写变动会话</td>'
+        '<td>不碰任何源文件，删掉即恢复零写盘</td></tr>'
+        '<tr><td><b>行位置索引</b> <code>save_lines</code></td>'
         '<td><span class="perf-tag off">默认关闭</span></td>'
-        '<td>跳过重启后整库 ~500 MB 物理行偏移预扫，首次检索即刻就绪</td>'
-        '<td>额外占用约 <b>1–3 MB</b>；仅追加过内容的会话触发增量更新</td>'
-        '<td>仅存字节偏移与块号整数，不含任何对话文本</td></tr>'
-        '<tr><td><b>磁盘缓存：n-gram 倒排表</b><br><code>save_ngrams</code></td>'
+        '<td>重启后首次搜索免全盘预扫行偏移</td>'
+        '<td>额外 <b>1–3 MB</b></td>'
+        '<td>仅存字节偏移与块号数字，不含对话内容</td></tr>'
+        '<tr><td><b>关键词快速索引</b> <code>save_ngrams</code></td>'
         '<td><span class="perf-tag off">默认关闭</span></td>'
-        '<td>跨会话全文检索提速 <b>5–20×</b>（秒级降至几十~百毫秒），冷/热查询均可受益</td>'
-        '<td>首次同步多耗约 <b>4–10 s</b>；额外占约 <b>6–18 MB</b> 磁盘（按会话总字数浮动）</td>'
-        '<td>压缩 posting-BLOB 仅存 2–3 字短切片 32 位哈希与会话编号，<b>不落盘原文</b>；隐私屏蔽会话自动剔除</td></tr>'
-        '</tbody></table>'
-        '<div class="perf-hint">提示：若担心 SSD 频繁写入，可选择「<b>仅手动 / 显式刷新更新</b>」模式，'
-        '同步一次后日常浏览零写盘；若只需要加速冷启动、不在乎全文检索耗时，可只勾选「会话索引与统计摘要」并取消「n-gram 精确倒排表」以把缓存体积压在几 MB 内。</div>'
-        '</div>'
+        '<td>跨会话全文搜索快 <b>5–20×</b>（秒级降至百毫秒内）</td>'
+        '<td>首次多耗 <b>4–10 s</b>；额外 <b>6–18 MB</b></td>'
+        '<td>仅存短词 32 位哈希，<b>不存原文</b>；隐私会话自动剔除</td></tr>'
+        '</tbody></table></div>'
+        '<div class="perf-tips">'
+        '<div class="perf-tip"><b>想最省 SSD 擦写：</b>选「<b>仅手动 / 显式刷新更新</b>」，同步一次后日常浏览零写盘。</div>'
+        '<div class="perf-tip"><b>只关心重启快、想省空间：</b>仅勾选「会话摘要与统计」，取消「关键词快速索引」，缓存可压在几 MB 内。</div>'
+        '</div></div>'
+        % ic_scale
     )
 
-    body = banner + ro_note + kpis + form_card + maint_card + tradeoff_card
+    body = banner + ro_note + kpis + form_sections + maint_split + tradeoff_card
     return page("更多性能选项", [("索引", "/"), ("更多性能选项", "")], body,
-                sub="默认零写盘、纯内存运行 · 按需配置可选磁盘索引缓存路径、更新模式与落盘粒度",
+                sub="零写盘内存优化默认开启 · 磁盘缓存默认关闭，按需启用",
                 need=("perf",))
 
 

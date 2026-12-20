@@ -150,12 +150,12 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
     pending = []          # 当前这次调用之后出现的工具名，等下次 usage 落账
     bad = 0
 
-    def _try_skip_head(hb):
+    def _try_skip_head(hb, has_token_count=None):
         p = hb.find(b'"payload"')
         if p <= 0:
             return False
         tm = _FAST_TYPE_RX.search(hb, 0, p)
-        if tm is None:
+        if tm is None or hb.count(b"{", 0, tm.start()) != 1:
             return False
         top_t = tm.group(1)
         if top_t not in _USED_TOP_TYPES:
@@ -163,22 +163,25 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
             # 以前整行 json.loads 后丢弃（实测占约 0.7 s 串行时间）。
             return True
         if top_t == b"event_msg":
+            # 本文件已有逐次 token_usage_record 时，event_msg 唯一消费的
+            # token_count 累积量会在 _normalize_calls 被整体丢弃，全量零解析跳过。
+            if has_fresh[0]:
+                return True
             pm = _FAST_TYPE_RX.search(hb, p)
             if pm is None:
                 return False
             pt = pm.group(1)
             if pt == b"token_count":
-                # 本文件已有逐次 token_usage_record 时，token_count 累积量在
-                # _normalize_calls 被整体丢弃（老格式才做差分），直接跳过不解析。
-                return has_fresh[0]
+                return False
             # 无论 keep_ctx 真假，event_msg 其余类型（exec_command_end /
             # agent_reasoning / agent_message / item_completed 等）都零拷贝跳过。
-            # 原来的 `count("{")==1` 只覆盖 payload 的 type 在最前的情况；head 512
-            # 字节里完全没有 token_count 字样时，不可能是 token_count 事件。
-            if (hb.count(b"{", p, pm.start()) == 1
-                    or b'"token_count"' not in hb):
+            # 若 payload.type 不在最前（大括号嵌套 > 1），必须确认整行不含
+            # "token_count" 而非只看 512 B 前缀，避免误跳长 payload 的老格式用量。
+            if hb.count(b"{", p, pm.start()) == 1:
                 return True
-            return False
+            if has_token_count is None:
+                return b'"token_count"' not in hb
+            return not has_token_count()
         if top_t == b"response_item":
             pm = _FAST_TYPE_RX.search(hb, p)
             if pm is not None and hb.count(b"{", p, pm.start()) == 1:
@@ -235,7 +238,11 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
                             while e > pos and mm[e - 1] in (13, 32, 9):
                                 e -= 1
                             if e > pos and mm[e - 1] == 125:
-                                if _try_skip_head(mm[pos:pos + 512 if end - pos > 512 else end]):
+                                is_long = end - pos > 512
+                                hb = mm[pos:pos + 512] if is_long else mm[pos:end]
+                                if _try_skip_head(
+                                        hb,
+                                        (lambda: mm.find(b'"token_count"', pos, end) >= 0) if is_long else None):
                                     pos = end + 1
                                     continue
                             raw_b = mm[pos:end]
@@ -255,7 +262,10 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
                     return
         for raw in _raw_lines(path):
             if raw.endswith((b"}\n", b"}\r\n", b"}")):
-                if _try_skip_head(raw[:512]):
+                is_long = len(raw) > 512
+                if _try_skip_head(
+                        raw[:512] if is_long else raw,
+                        (lambda: b'"token_count"' in raw) if is_long else None):
                     continue
             try:
                 row = json.loads(raw)

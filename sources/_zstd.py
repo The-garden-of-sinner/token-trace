@@ -48,10 +48,13 @@ class _DecState(object):
         self.lib = lib
 
     def __del__(self):
-        try:
-            self.lib.ZSTD_freeDStream(self.ds)
-        except Exception:
-            pass
+        ds = self.ds
+        if ds:
+            self.ds = None
+            try:
+                self.lib.ZSTD_freeDStream(ds)
+            except Exception:
+                pass
 
 
 _NAMES = ("libzstd.so.1", "libzstd.so", "libzstd.dylib", "libzstd.dll", "zstd.dll")
@@ -142,7 +145,8 @@ def _bind(lib):
             if lib.ZSTD_isError(rc):
                 raise RuntimeError("zstd 解码失败（输入可能被截断）")
             if ob.pos:
-                out.append(buf.raw[:ob.pos])
+                out.append(buf.raw if ob.pos == _CHUNK
+                           else ctypes.string_at(buf, ob.pos))
             elif inb.pos == prev_in:
                 break       # 无输入进展也无输出：输入被截断，保留已解部分
         return b"".join(out)

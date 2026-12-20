@@ -320,6 +320,90 @@ def test_session_data():
               and skip_brief["calls"][0]["pin"] == 7 and skip_brief["bad"] == 0
               and skip_brief["title"] == skip_full["title"],
               "Codex 零解析跳过未使用的顶层事件（world_state/compacted）与已有逐次用量后的 token_count")
+        # 回归测试：长 payload（>512 B）内嵌 "type" 且外层 "type":"token_count" 在 512 B 之后时不可误跳，
+        # 以及 "payload" 之前含嵌套 "type" 对象时不可误跳顶层 token_usage_record。
+        edge_rollout = Path(tmp) / "rollout-edge.jsonl"
+        edge_rollout.write_text("\n".join([
+            json.dumps({"type": "session_meta", "timestamp": "2026-03-01T00:00:00.000Z",
+                        "payload": {"session_id": "sid-edge-tc", "cwd": "/tmp"}}),
+            json.dumps({"timestamp": "2026-03-01T00:00:01.000Z", "type": "event_msg",
+                        "payload": {"rate_limits": {"type": "primary_window", "pad": "x" * 520},
+                                    "info": {"total_token_usage": {"input_tokens": 1234, "output_tokens": 56}},
+                                    "type": "token_count"}}),
+        ]), encoding="utf-8")
+        edge_b, edge_f = [codex.parse(str(edge_rollout), keep_ctx=k) for k in (False, True)]
+        check(len(edge_b["calls"]) == len(edge_f["calls"]) == 1 and edge_f["calls"][0]["pin"] == 1234,
+              "Codex 长 event_msg 中超过 512 B 的老格式 token_count 不被快路径误跳")
+        edge_top = Path(tmp) / "rollout-edge-top.jsonl"
+        edge_top.write_text("\n".join([
+            json.dumps({"type": "session_meta", "timestamp": "2026-03-01T00:00:00.000Z",
+                        "payload": {"session_id": "sid-edge-top", "cwd": "/tmp"}}),
+            json.dumps({"meta": {"type": "envelope_v2"}, "type": "token_usage_record",
+                        "timestamp": "2026-03-01T00:00:02.000Z",
+                        "payload": {"usage": {"input_tokens": 432, "output_tokens": 21}}}),
+        ]), encoding="utf-8")
+        top_b, top_f = [codex.parse(str(edge_top), keep_ctx=k) for k in (False, True)]
+        check(len(top_b["calls"]) == len(top_f["calls"]) == 1 and top_f["calls"][0]["pin"] == 432,
+              "Codex 顶层 payload 前出现嵌套 type 对象时不误跳 token_usage_record")
+        # 活跃外部会话增量刷新：仅 1 个 Codex 文件追加写入时，其余未变文件不重扫、其余会话不重算 digest
+        inc_cx = Path(tmp) / "inc_codex" / "sessions" / "2026" / "03" / "01"
+        inc_cx.mkdir(parents=True)
+        inc_f1 = inc_cx / "rollout-inc-1.jsonl"
+        inc_f2 = inc_cx / "rollout-inc-2.jsonl"
+        for f_p, sid_v, tok_v in ((inc_f1, "inc-s1", 111), (inc_f2, "inc-s2", 222)):
+            f_p.write_text("\n".join([
+                json.dumps({"type": "session_meta", "timestamp": "2026-03-01T00:00:00.000Z",
+                            "payload": {"session_id": sid_v, "cwd": "/tmp"}}),
+                json.dumps({"type": "response_item", "timestamp": "2026-03-01T00:00:01.000Z",
+                            "payload": {"type": "message", "role": "user", "content": "hi " + sid_v}}),
+                json.dumps({"type": "token_usage_record", "timestamp": "2026-03-01T00:00:02.000Z",
+                            "payload": {"usage": {"input_tokens": tok_v, "output_tokens": 10}}}),
+            ]) + "\n", encoding="utf-8")
+        from sources import bridge as _br_inc
+        old_cx_home = codex.CODEX_HOME
+        saved_inc = (dict(T.G._EXT_DEEP_CACHE), dict(T.G._EXT_CODEX_FILES),
+                     dict(T.G._EXT_DIGEST_CACHE), dict(_br_inc._CACHE))
+        try:
+            codex.CODEX_HOME = str(Path(tmp) / "inc_codex")
+            T.G._EXT_DEEP_CACHE.update(sig=None, no_rows=None, out=None)
+            T.G._EXT_CODEX_FILES.clear()
+            T.G._EXT_DIGEST_CACHE.clear()
+            _br_inc._CACHE.update(sig=None, out=[])
+            ext1, _ = T.G._scan_sources([], force=False, light=False)
+            with inc_f2.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"type": "token_usage_record", "timestamp": "2026-03-01T00:00:03.000Z",
+                                     "payload": {"usage": {"input_tokens": 333, "output_tokens": 12}}}) + "\n")
+            parsed_paths, digested_sids = [], []
+            orig_parse_one = codex.parse_one
+            orig_dig = T.G._ext_digest_worker
+            def _spy_parse_one(p):
+                parsed_paths.append(p)
+                return orig_parse_one(p)
+            def _spy_dig(s):
+                digested_sids.append(s.get("id"))
+                return orig_dig(s)
+            with patch.object(codex, "parse_one", side_effect=_spy_parse_one), \
+                 patch.object(T.G, "_ext_digest_worker", side_effect=_spy_dig):
+                ext2, _ = T.G._scan_sources([], force=False, light=False)
+            by_id2 = {s["id"]: s for s in ext2}
+            check(len(ext1) == 2 and len(ext2) == 2
+                  and parsed_paths == [str(inc_f2)]
+                  and digested_sids == ["codex-inc-s2"]
+                  and by_id2["codex-inc-s1"]["pin"] == 111
+                  and by_id2["codex-inc-s2"]["pin"] == 555
+                  and bool(by_id2["codex-inc-s1"].get("digest"))
+                  and bool(by_id2["codex-inc-s2"].get("digest")),
+                  "活跃 Codex 会话追加写入时仅增量重扫并重算该 1 个文件与会话，未变历史零重扫")
+        finally:
+            codex.CODEX_HOME = old_cx_home
+            T.G._EXT_DEEP_CACHE.clear()
+            T.G._EXT_DEEP_CACHE.update(saved_inc[0])
+            T.G._EXT_CODEX_FILES.clear()
+            T.G._EXT_CODEX_FILES.update(saved_inc[1])
+            T.G._EXT_DIGEST_CACHE.clear()
+            T.G._EXT_DIGEST_CACHE.update(saved_inc[2])
+            _br_inc._CACHE.clear()
+            _br_inc._CACHE.update(saved_inc[3])
         entry = dict(id="sample", ws="fixture", path=str(path), mtime=0)
         store = T.Store()
         with patch.object(T.G, "scan_all", side_effect=[[entry], []]):
@@ -1863,8 +1947,9 @@ def main():
         check(T.STORE.auto, "默认走自适应容量（auto=True）")
         check(plan.get("cap", 0) >= T.CACHE_MIN,
               "自动容量不低于下限（cap=%s, CACHE_MIN=%d）" % (plan.get("cap"), T.CACHE_MIN))
-        check(plan.get("cap", 0) <= total_sessions + 8,
-              "自动容量不超过「会话数 + 8」（%s <= %d）" % (plan.get("cap"), total_sessions + 8))
+        cap_upper = max(T.CACHE_MIN, total_sessions + 8)
+        check(plan.get("cap", 0) <= cap_upper,
+              "自动容量不超过 max(CACHE_MIN, 会话数 + 8)（%s <= %d）" % (plan.get("cap"), cap_upper))
         check(T.STORE.cap == plan.get("cap"),
               "运行期 cap 与规划一致（%d）" % T.STORE.cap)
         budget = plan.get("budget_mb")
@@ -2794,13 +2879,21 @@ def main():
               and _blm.may_contain(_bf_raw, _blm.query_checks("性能"))
               and not _blm.may_contain(_bf, _blm.query_checks(_rare_miss)),
               "Bloom 过滤器支持 ASCII 3-gram / 中文 2-gram 及 \\uXXXX 转义零假阴性判定并剪枝无关词")
-        # 超大会话饱和封顶：4 KB 位图 ~10 万 gram 已近全满，继续枚举百万级 3-gram 无意义
+        # 超大会话饱和封顶（双闸门）：中等代码/重复串（唯一 gram 远未饱和）保持精确过滤，
+        # 只有超过唯一 gram 上限或百万级原始发射量保护上限时才落定全 1 位图（零假阴性）。
+        _bb_med = _blm.BloomBuilder()
+        _bb_med.add(" ".join("var_session_%05d_handler_%04x" % (i, i * 7) for i in range(6000)))
+        _bf_med = _bb_med.finish()
+        check(_bf_med != b"\xff" * _blm.BLOOM_BYTES
+              and _blm.may_contain(_bf_med, _blm.query_checks("var_session_00042"))
+              and not _blm.may_contain(_bf_med, _blm.query_checks("zzqqkkmm")),
+              "Bloom 统计唯一 gram 上限，常规中等代码会话（raw_cnt>10 万但位图未满）不被提前全 1 化")
         _bb_big = _blm.BloomBuilder()
-        _bb_big.add("abcdefghij" * 20000)
+        _bb_big.add("abcdefghij" * 50000)
         _bf_big = _bb_big.finish()
         check(_bf_big == b"\xff" * _blm.BLOOM_BYTES
               and _blm.may_contain(_bf_big, _blm.query_checks("anything")),
-              "Bloom 超过 gram 上限时按饱和全 1 位图落定（零假阴性，不再枚举百万级 3-gram）")
+              "Bloom 超过饱和/保护上限时按全 1 位图落定（零假阴性，不再枚举百万级 3-gram）")
         _bb_keep = _blm.BloomBuilder(keep_grams=True)
         _bb_keep.add("alpha beta gamma")
         _bb_keep.finish()
@@ -2920,9 +3013,10 @@ def main():
         st_pf, b_pf = get("/perf")
         pf_txt = b_pf.decode("utf-8", "replace")
         check(st_pf == 200 and "性能收益与写盘代价说明" in pf_txt
+              and "纯内存与界面优化" in pf_txt and "可选磁盘索引缓存" in pf_txt
               and "默认关闭" in pf_txt and "仅手动 / 显式刷新更新" in pf_txt
               and "严格只读复用" in pf_txt and "<script" not in pf_txt.lower(),
-              "GET /perf 返回 200 零脚本设置页，展示默认关闭状态、更新模式与收益/写盘代价对照表")
+              "GET /perf 返回 200 零脚本设置页，分区展示零写盘与可选落盘选项、更新模式与代价对照表")
         st_pf403, _, _ = _post_form("/perf", {"perf_opt": "1"},
                                     headers={"Origin": "https://evil.example"})
         check(st_pf403 == 403, "POST /perf 拦截跨站请求（403）")

@@ -25,8 +25,7 @@
 
 **数据层：一次解析，全文常驻。** `Store.sessions()` 常驻会话索引（60 秒或
 `/?refresh=1` 失效），从 `workbuddy.db` 补 `cwd` / 标题，从 jsonl 补统计与按模型拆分的输入
-token（按 `providerData.model` 分组，展示名取全库得票最多的写法）。索引按**文件**做增量缓存：
-每个 jsonl 以 `(mtime_ns, size)` 为签名，未变动的会话直接复用上次摘要，只重读正在追加的那个文件；
+token（按 `providerData.model` 分组，展示名取全库得票最多的写法）。索引按**文件 / 源**做增量缓存：本地 WorkBuddy 每个 jsonl 以 `(mtime_ns, size)` 为签名，外部源（Codex / Antigravity 逐文件、DSH / ZCode 逐源、并附外部会话级 digest 缓存）同样只重扫变动的那一两个文件与对应会话，未变历史直接复用，活跃会话持续追加写入在 60 秒 TTL 到期后也不再触发整库重扫；
 全库签名未变时返回同一个索引列表对象，`rank_rows` / `rank_sorted` 等下游缓存继续命中。
 实测 35 个会话全量 2.5 s，数据未变时刷新 7.7 ms、单文件变更 15 ms。db 不可读时只影响标题 / 工作区的兜底，
 模型环与所有 token 统计照常可用。
@@ -84,7 +83,7 @@ token（按 `providerData.model` 分组，展示名取全库得票最多的写�
 | 按需 CSS（续） | `CSS_FOLD` / `CSS_NAV` / `CSS_INDEX` 分别按 `hitfold` / `navgrid` / `ovgrid` 注入 | 只有用到的页面才带对应图表样式 |
 | 降级 | 渐变色标不被老浏览器识别时回落纯色轨道（柱高与链接不变）；`prefers-reduced-motion` 关动效；数据不足显示统一空态 | 信息不丢，静态预览仍可读 |
 | 静态资源与流式骨架 | `PERF_OPT`（默认开，`TRACE_NO_PERF_OPT=1` 或 `/perf` 关闭）把 CSS 拆成同源强缓存 `/static/base-*.css` 与 `mod-*.css`；流式页面先 flush 60 fps CSS 骨架再补正文 | 首页约 68 KB；详情页 46 MB 会话首字节降至毫秒级 |
-| 检索预筛与可选磁盘缓存 | 会话级 4 KB Bloom 预筛 + 行级分块早停；`core/index_cache.py` 提供可选 `--cache-db`（`TRACE_INDEX_CACHE`）SQLite 持久化缓存：摘要、行前缀与 n-gram 倒排表；默认关闭零写盘，`/perf` 页管理路径、粒度与更新模式 | 冷启搜索 `trace` 0.57 s / `性能` 0.93 s / `token` 0.39 s |
+| 检索预筛与可选磁盘缓存 | 会话级 4 KB Bloom 预筛（50,000 唯一 gram 上限 + 400,000 发射量预估双闸门，零假阴性）+ 行级分块早停；`core/index_cache.py` 提供可选 `--cache-db`（`TRACE_INDEX_CACHE`）SQLite 持久化缓存：摘要、行前缀与 n-gram 倒排表；默认关闭零写盘，`/perf` 页分区管理零写盘与可选落盘设置 | 冷启搜索 `trace` 0.57 s / `性能` 0.93 s / `token` 0.39 s |
 | 详情页流式 | 详情页是唯一会现解析的页面：`page()` 在页眉与正文之间留 `<!--ttbody-->`，Handler 用 HTTP/1.1 chunked 先发 head + 页眉 + 骨架并 flush，解析完再补正文；骨架 `opacity:0` + `animation-delay:140ms`，60 ms 内的会话看不到它 | 46 MB 会话首字节 8.7 s → 2~25 ms；2 MB 以下与缓存命中仍走整页；解析加进程级串行闸门，避免多页并发各自慢 3.7 倍 |
 
 静态模式（`gen_trace.py`）保留自己那套内联样式，继续作为浅色离线兜底，

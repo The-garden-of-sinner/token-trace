@@ -24,31 +24,48 @@ _CACHE = {"sig": None, "out": []}
 _PREFIX = ("codex://", "zcode://", "dsh://", "antigravity://")
 
 
-def _sig():
-    """文件集合 + 各文件签名。sqlite 走 WAL，-wal 也必须进签名。"""
-    parts = []
+def source_sigs():
+    """按平台返回各外部源的文件签名列表，供逐文件 / 逐源增量刷新复用。"""
+    cx = []
     for f in codex.session_files():
         try:
             st = os.stat(f)
         except OSError:
             continue
-        parts.append((f, st.st_mtime_ns, st.st_size))
+        cx.append((f, (st.st_mtime_ns, st.st_size)))
+    ds = []
     for f in dsh.session_files():
         try:
             st = os.stat(f)
         except OSError:
             continue
-        parts.append((f, st.st_mtime_ns, st.st_size))
+        ds.append((f, (st.st_mtime_ns, st.st_size)))
     # 与 Antigravity 会话缓存共用签名，transcript 单独追加也能刷新外层索引。
-    for f in antigravity.session_files():
-        parts.append((f, antigravity.session_signature(f)))
+    ag = [(f, antigravity.session_signature(f)) for f in antigravity.session_files()]
+    zc = []
     zp = zcode.db_path()
     for suf in ("", "-wal"):
         try:
             st = os.stat(zp + suf)
         except OSError:
             continue
-        parts.append((zp + suf, st.st_mtime_ns, st.st_size))
+        zc.append((zp + suf, (st.st_mtime_ns, st.st_size)))
+    return {"codex": cx, "dsh": ds, "antigravity": ag, "zcode": zc}
+
+
+def _sig(by_src=None):
+    """文件集合 + 各文件签名。sqlite 走 WAL，-wal 也必须进签名。"""
+    if by_src is None:
+        by_src = source_sigs()
+    parts = []
+    for f, fsig in by_src.get("codex", ()):
+        parts.append((f, fsig[0], fsig[1]))
+    for f, fsig in by_src.get("dsh", ()):
+        parts.append((f, fsig[0], fsig[1]))
+    for f, asig in by_src.get("antigravity", ()):
+        parts.append((f, asig))
+    for f, fsig in by_src.get("zcode", ()):
+        parts.append((f, fsig[0], fsig[1]))
     return tuple(parts)
 
 
