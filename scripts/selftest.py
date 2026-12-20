@@ -2774,6 +2774,18 @@ def main():
               and _blm.may_contain(_bf_raw, _blm.query_checks("性能"))
               and not _blm.may_contain(_bf, _blm.query_checks(_rare_miss)),
               "Bloom 过滤器支持 ASCII 3-gram / 中文 2-gram 及 \\uXXXX 转义零假阴性判定并剪枝无关词")
+        # 超大会话饱和封顶：4 KB 位图 ~10 万 gram 已近全满，继续枚举百万级 3-gram 无意义
+        _bb_big = _blm.BloomBuilder()
+        _bb_big.add("abcdefghij" * 20000)
+        _bf_big = _bb_big.finish()
+        check(_bf_big == b"\xff" * _blm.BLOOM_BYTES
+              and _blm.may_contain(_bf_big, _blm.query_checks("anything")),
+              "Bloom 超过 gram 上限时按饱和全 1 位图落定（零假阴性，不再枚举百万级 3-gram）")
+        _bb_keep = _blm.BloomBuilder(keep_grams=True)
+        _bb_keep.add("alpha beta gamma")
+        _bb_keep.finish()
+        check(len(_bb_keep.grams_u32()) > 0,
+              "keep_grams 启用时不走饱和封顶，保留精确 gram 集合")
         # 10) 可选持久化 SQLite 索引缓存 + posting-BLOB n-gram 倒排表（在隔离临时库验证，不受本机活跃会话追加写与 base64 干扰）
         from core import index_cache as _IC
         check(not _IC.enabled() and json.loads(get("/api/health")[1])["data"]["index_cache"]["enabled"] is False,

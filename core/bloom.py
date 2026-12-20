@@ -35,15 +35,28 @@ for _c in range(256):
         _T256[_c] = 32
 _T256 = bytes(_T256)
 
+# 饱和上限：4 KB = 32768 bit，每个 gram 置 2 位；约 10 万个 gram 已把位图填到 99.8%
+# 以上，与全 1 位图等价（过滤能力为零）。超过上限直接按饱和处理（返回全 1），
+# 语义仍是「may_contain 恒为 True」，零假阴性不变，只是该会话不参与预筛。
+# 超大会话（几百 MB 的 Codex rollout）曾为此生成 3200 万个 3-gram，耗时 29 s。
+GRAM_CAP = 100_000
 
-def _hashes_from_tokens(seen_b):
-    """把已去重的原始 UTF-8 token 集合提取为去重后的 uint32 crc32 gram 集合。"""
+
+def _hashes_from_tokens(seen_b, cap=None):
+    """把已去重的原始 UTF-8 token 集合提取为去重后的 uint32 crc32 gram 集合。
+
+    `cap` 非空时，累计生成的 gram 数超过 cap 立即返回 None（调用方按饱和位图处理）。
+    启用倒排表（keep_grams）时必须传 None，保证 gram 集合精确。"""
     g_raw = set()
     cjk_tokens = []
+    cnt = 0
     for tok in seen_b:
         if tok.isascii():
             n = len(tok)
             if n >= 3:
+                cnt += n - 2
+                if cap is not None and cnt > cap:
+                    return None
                 for i in range(n - 2):
                     g_raw.add(tok[i:i + 3])
         else:
@@ -53,9 +66,15 @@ def _hashes_from_tokens(seen_b):
         for run in set(_RUN_RE.findall(text_u)):
             if ord(run[0]) < 128:
                 raw = run.encode("ascii")
+                cnt += len(raw) - 2
+                if cap is not None and cnt > cap:
+                    return None
                 for i in range(len(raw) - 2):
                     g_raw.add(raw[i:i + 3])
             else:
+                cnt += len(run) - 1
+                if cap is not None and cnt > cap:
+                    return None
                 for i in range(len(run) - 1):
                     g_raw.add(run[i:i + 2].encode("utf-8"))
     crc = zlib.crc32
@@ -111,8 +130,13 @@ class BloomBuilder(object):
         if self._bloom is not None:
             return
         self._flush()
-        u32 = _hashes_from_tokens(self._seen_b)
+        u32 = _hashes_from_tokens(
+            self._seen_b, cap=None if self._keep_grams else GRAM_CAP)
         self._seen_b.clear()
+        if u32 is None:                 # 饱和：全 1 位图，零假阴性不变
+            self._bloom = b"\xff" * BLOOM_BYTES
+            self._u32 = None
+            return
         self._bloom = _bloom_from_u32(u32)
         if self._keep_grams:
             self._u32 = u32
@@ -160,7 +184,10 @@ def bloom_from_raw_bytes(raw_bytes, keep_grams=False):
                 pass
         if extra:
             seen_b.update(" ".join(extra).encode("utf-8", "ignore").translate(_T256).split())
-    u32 = _hashes_from_tokens(seen_b)
+    u32 = _hashes_from_tokens(seen_b, cap=None if keep_grams else GRAM_CAP)
+    if u32 is None:                     # 饱和：全 1 位图（keep_grams 时不走这里）
+        bf = b"\xff" * BLOOM_BYTES
+        return (bf, pack_u32(())) if keep_grams else bf
     bf = _bloom_from_u32(u32)
     if keep_grams:
         return bf, pack_u32(u32)
