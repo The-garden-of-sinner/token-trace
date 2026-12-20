@@ -22,9 +22,35 @@
 - **检索与聚合**：全库全文搜索、块检索、按工具与 shell 程序的聚合下钻、逐块 / 逐调用排行
 - **概览图表**：平台输入 token 环、近三个月月历热力图、上下文五类构成与净变化、块面积地图
 - **取数**：18 个 JSON 端点，统一 `{ok, data, meta}`；跨会话宽表含 `credit` / `cost` / `is_sub`
+- **页眉设置菜单**：右上角并排展示当前版本号徽章与可展开的齿轮「设置」入口（纯 CSS `<details>`，零脚本），将性能优化（静态 CSS 强缓存开关与 `/perf` 磁盘缓存设置）、自动/手动检查更新（支持代理不通时自动绕过失效代理经镜像查更新）、当前页离线 HTML 一键导出、重新扫描本地会话、GitHub Issue 使用反馈与服务停止集中排布，开关采用有竖柄的方块风格
 - **隐私模式**可在首页为会话或工作区一键开启。隐私会话仅展示网页统计，详情和 JSON API 均屏蔽。关闭时需输入你在本机终端设置的密码。[设置密码与使用说明](docs/USAGE.md#隐私模式)
 
 更多细节参阅 [docs/FEATURES.md](docs/FEATURES.md)。
+
+### 亮点场景：跨 Agent 平台无缝交接
+
+日常开发常在多个 AI 编程工具之间切换——例如先用 **Antigravity** 完成一轮方案调研、排障或代码修改，随后希望切到 **WorkBuddy**（或 Codex / ZCode / DSH）继续推进，但手工复制大段历史既繁琐又容易丢失工具输出与上下文细节。
+
+借助 `token-trace` 统一归一后的本地只读 JSON API，只需让接手工作的 Agent 直接查询另一个 Agent 的会话轨迹，即可完成跨平台交接。例如直接对 WorkBuddy 说：
+
+> “调一下本机 `http://127.0.0.1:8765` 的 token-trace API，帮我查一下 Antigravity 里关于 XXX 任务的会话进展、修改文件和遗留问题，然后接着往下做。”
+
+接手 Agent 按需调用 3 步接口即可拿到精确上下文（无需把整段历史全量灌进提示词）：
+
+```bash
+# 1. 按关键词与来源平台定位目标会话（src 可选 workbuddy / codex / zcode / dsh / antigravity）
+curl "http://127.0.0.1:8765/api/search?q=订单索引&src=antigravity"
+
+# 2. 读取该会话的逐轮摘要与调用明细，快速掌握做了什么、改了哪些文件
+curl "http://127.0.0.1:8765/api/s/<sid>"
+curl "http://127.0.0.1:8765/api/s/<sid>/turns/1"
+
+# 3. 仅针对关键块或模型输出拉取原文，避免无效上下文撑爆新会话
+curl "http://127.0.0.1:8765/api/s/<sid>/outputs/<seq>?seg=0"
+curl "http://127.0.0.1:8765/api/s/<sid>/blocks/<idx>?full=1"
+```
+
+全程走本机回环地址只读访问，无需云端中转；若某些工作区或会话已开启**隐私模式**，它们会自动从所有 JSON API 中屏蔽，不会在跨平台交接时被其他 Agent 读到。
 
 ### 支持的数据源
 
@@ -97,10 +123,7 @@ token-trace                     # 起服务并自动打开浏览器
 装好后也可以从应用菜单点「Token 轨迹」。`dpkg` 不联网拉第三方包；`token-trace stop` 停止、`token-trace status` 查状态、
 `TRACE_PORT=9000 token-trace` 换端口。
 
-> **访问不了 GitHub** 时，给下载 URL 加一个镜像前缀即可，例如
-> `https://ghfast.top/https://github.com/.../token-trace_${V}_all.deb`；装好后若想在页面里
-> 直接检查 / 下载更新，用 `TRACE_MIRROR=https://ghfast.top token-trace` 启动，检查与下载
-> 都走镜像。镜像由第三方提供，只改变下载来源，`SHA256SUMS` 校验照做。
+> **访问不了 GitHub 或本地代理失效**时，页面里的「检查更新」与「下载到本地」已内置自动绕过失效代理并回退到公共镜像（`ghfast.top` / `gh-proxy.com`）；如需指定自定义镜像，可用 `TRACE_MIRROR=https://ghfast.top token-trace` 启动。手动下载安装包时也可给下载 URL 加上镜像前缀，例如 `https://ghfast.top/https://github.com/.../token-trace_${V}_all.deb`。镜像由第三方提供，只改变下载来源，`SHA256SUMS` 校验照做。
 
 **Windows**
 

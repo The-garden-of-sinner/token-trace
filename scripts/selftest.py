@@ -749,6 +749,7 @@ def main():
             scan = body.replace(b"http://127.0.0.1", b"loopback") \
                        .replace(b"http://localhost", b"loopback") \
                        .replace(T.RELEASES_URL.encode(), b"releases") \
+                       .replace(T.ISSUES_URL.encode(), b"issues") \
                        .replace(T.ZHIHU_URL.encode(), b"zhihu") \
                        .replace(T.GITHUB_URL.encode(), b"github")
             scan_link = RE_LOCAL_CSS.sub(b"", scan)
@@ -999,10 +1000,19 @@ def main():
         wb_session["models"] = wb_models
         wb_overview = T.index_overview([wb_session], focus="workbuddy")
         wb_svg = re.search(r'<svg class="donut".*?</svg>', wb_overview).group()
-        check(wb_svg.count("<circle ") == 1 and wb_svg.count("<path ") == 6
-              and "stroke-dasharray" not in wb_svg and "其他 3 个模型" in wb_overview
-              and "45.9%" in wb_overview and "0.4%" in wb_overview,
-              "WorkBuddy 的六段模型环使用开放圆弧，保留小比例尾段及真实图例")
+        check(wb_svg.count("<circle ") == 1 and wb_svg.count("<path ") == 5
+              and "stroke-dasharray" not in wb_svg and "其他 4 个模型" in wb_overview
+              and "45.9%" in wb_overview and "1.6%" in wb_overview,
+              "模型数超 5 时合并尾部为「其他 N 个模型」，图例固定 <=5 行且保留真实占比")
+        wb_five = {"m1": 5000, "m2": 3000, "m3": 1500, "m4": 450, "m5": 50}
+        s_five = _plat("wb-five", "workbuddy", sum(wb_five.values()), today)
+        s_five["models"] = wb_five
+        ov_five = T.index_overview([s_five], focus="workbuddy")
+        check("其他" not in ov_five and "m5" in ov_five,
+              "模型数 <=5 时全部直接展示，不无谓折出「其他 1 个模型」")
+        check(T.kpi_cols(15) == 5
+              and 'grid-column:span 2' in T.kpi([("k%d" % i, str(i)) for i in range(17)]),
+              "KPI 网格对齐：15 项排 5×3，17 项尾格自动跨 2 列不留空洞")
 
         print("== 全库画像：月历热力图（连续色） ==")
         check("<polyline" not in ov and "<svg class=\"spark\"" not in ov,
@@ -1126,26 +1136,37 @@ def main():
                   < quiet.index('href="/update-toggle?on=1">确定开启</a>')
                   and ".upd-acts .btn{font-size:12px;padding:6px 16px;" in css,
                   "确认层按钮分层：取消在前，实心主按钮「确定开启」在右")
-            check(quiet.count('class="upd-sep"') == 2
-                  and quiet.index('class="perf-ctl"') < quiet.index('class="upd-sep"')
-                  and quiet.index('class="upd-sep"') < quiet.index('class="upd-cur"')
-                  and quiet.index('class="upd-cur"') < quiet.index('class="upd-ver"')
+            check('<details class="cfg">' in quiet
+                  and 'class="hd-ver"' in quiet
+                  and ('>v%s</span>' % T.APP_VERSION) in quiet
+                  and quiet.index('class="hd-ver"') < quiet.index('<details class="cfg">')
+                  and 'class="cfg-btn"' in quiet
+                  and 'class="cfg-gear"' in quiet
+                  and 'class="cfg-pop"' in quiet
+                  and quiet.index('class="cfg-item perf-ctl"') < quiet.index('href="/perf"')
+                  and quiet.index('href="/perf"') < quiet.index('自动检查更新')
+                  and quiet.index('自动检查更新') < quiet.index('class="upd-ver"')
                   and 'class="upd-cur" title="当前运行的版本">当前版本 '
                       '<code>v%s</code></span>' % T.APP_VERSION in quiet
+                  and T.ISSUES_URL in quiet and ">使用反馈</span>" in quiet
+                  and 'standalone=1&amp;download=1' in quiet
+                  and ">导出当前页离线 HTML</span>" in quiet
+                  and ">重新扫描本地会话</span>" in quiet
+                  and T.RELEASES_URL in quiet and ">更新日志与发布页</span>" in quiet
                   and ".upd-cur code{background:var(--track);color:var(--accent-d);"
                       "padding:0 4px; border:1px solid var(--upd-bd);"
                       "border-radius:2px}" in css
                   and ">检查更新</a>" in quiet,
-                  "胶囊分三区两线：性能优化 | 自动 | 当前版本 + 检查更新，版本号是灰底细边框的 markdown 行内代码小块")
-            check(".upd-ver{display:inline-flex;align-items:center;padding:1px 10px; "
+                  "页眉收纳为齿轮设置菜单（<details class=cfg>）：含性能、更新、离线导出、重扫与 GitHub Issue 反馈")
+            check(".upd-ver{display:inline-flex;align-items:center;flex:none;padding:3px 10px; "
                   "border:1px solid var(--upd-bd);border-radius:6px;background:var(--track); " in css
                   and ".upd-ver:hover{background:var(--accent);color:var(--bg);"
                       "border-color:var(--accent)}" in css
-                  and ".updbox{display:inline-flex;align-items:center;gap:10px;font-size:12px; "
-                       "padding:3px 12px;border:1px solid var(--upd-bd);border-radius:9px; " in css
-                  and "--upd-bg:#E8EEE8;--upd-bd:#C9D6CB;" in css
-                  and "--upd-bg:#2A3731;--upd-bd:#41524A;" in css,
-                  "检查更新按钮与版本号统一灰底 + 细边框一族，胶囊压窄（3px 上下 + 9px 圆角）+ 莫兰迪双主题底")
+                  and ".sw-tg{position:relative;display:inline-block;flex:none;width:36px;height:20px;border-radius:5px;" in css
+                  and ".sw-tg i::after{" in css
+                  and "--upd-bg:#E8EEE8;--upd-bd:#C9D6CB;--sw-knob:#fff;--sw-bar-on:#2E7D74;" in css
+                  and "--upd-bg:#2A3731;--upd-bd:#41524A;--sw-knob:#E4E6E8;--sw-bar-on:#1E5550;" in css,
+                  "开关采用有竖柄的方块风格（双主题配色），齿轮菜单与检查更新按钮沿用莫兰迪色系")
             check('class="foot-brand"' in quiet
                   and '<b>token-trace</b><i>v%s</i>' % T.APP_VERSION in quiet
                   and ".foot-brand{display:inline-flex;align-items:center;gap:9px;"
@@ -1170,10 +1191,11 @@ def main():
                   and ("当前 v%s" % T.APP_VERSION) in upd,
                   "查到更新时出一条提示，带当前版本与 release 链接")
             check('class="upd-ver upd-new"' in upd
+                  and 'class="cfg-dot"' in upd
                   and '<a class="upd-ver upd-new" href="#upd-result"' in upd
                   and ">有可用更新 v9.9.9</a>" in upd
                   and ">打开 Release ↗</a>" in upd,
-                  "发现新版本时按钮变成「有可用更新」，点击就地弹结果浮窗")
+                  "发现新版本时齿轮按钮亮提示点，菜单内按钮变成「有可用更新」，点击就地弹结果浮窗")
             check("<script" not in upd, "更新提示不引入任何脚本")
             T.UPDATE.update(latest=T.APP_VERSION)
             check(not T.update_newer()
@@ -1193,6 +1215,43 @@ def main():
                   "关闭态点开关才走确认层")
             check(not T.check_update() and T.UPDATE["state"] == "off",
                   "关掉后 check_update 直接返回，不产生任何网络请求")
+            # 代理不通 / api.github.com 失败时，自动绕过代理通过镜像 releases.atom 查到新版本
+            class _FakeResp(object):
+                def __init__(self, url, body):
+                    self._url = url
+                    self._body = body.encode("utf-8")
+                def geturl(self):
+                    return self._url
+                def read(self, n=-1):
+                    return self._body if n < 0 else self._body[:n]
+                def __enter__(self):
+                    return self
+                def __exit__(self, *a):
+                    return False
+
+            seen_calls = []
+            def _fake_open(req, timeout=5.0, direct=False):
+                u = req.full_url
+                seen_calls.append((u, direct))
+                if "api.github.com" in u:
+                    raise urllib.error.URLError("proxy connection refused")
+                if "ghfast.top" in u and u.endswith("releases.atom"):
+                    return _FakeResp(u, '<feed><link href="https://github.com/%s/releases/tag/v9.8.7"/></feed>' % T.REPO_SLUG)
+                raise urllib.error.URLError("unreachable")
+
+            with patch.object(T, "_open_url", side_effect=_fake_open), \
+                 patch.object(T, "MIRROR", ""):
+                ok_m = T.check_update(timeout=3.0, force=True)
+            check(ok_m and T.UPDATE["state"] == "ok" and T.UPDATE["latest"] == "9.8.7"
+                  and T.UPDATE["via"] == "ghfast.top"
+                  and T.UPDATE["url"] == "https://github.com/%s/releases/tag/v9.8.7" % T.REPO_SLUG
+                  and any("ghfast.top" in u and d is True for u, d in seen_calls),
+                  "代理/GitHub 不通时自动绕过失效代理经镜像查到新版本，且发布页链接固定指向官方 github.com")
+            check("经镜像 ghfast.top 获取" in T.page("索引", [("索引", "")], "<p>x</p>"),
+                  "经镜像查到更新时浮窗标明来源镜像")
+            check(T._parse_release_tag("<html>no version here</html>") == ""
+                  and T._parse_release_tag("/releases/tag/v2.1.19") == "v2.1.19",
+                  "镜像响应严格校验版本标签，拒绝异常页面内容")
             was_off = T.UPDATE_OFF
             try:
                 T.UPDATE_OFF = True
@@ -2822,9 +2881,10 @@ def main():
                 return e.code, dict(e.headers), e.read()
 
         check('href="/perf"' in h_on_txt and "更多性能选项" in h_on_txt
-              and h_on_txt.index('class="perf-ctl"') < h_on_txt.index('href="/perf"')
-              and h_on_txt.index('href="/perf"') < h_on_txt.index('class="upd-sep"'),
-              "页眉「性能优化」开关下方提供「更多性能选项」(/perf) 入口")
+              and h_on_txt.index('class="cfg-pop"') < h_on_txt.index('class="cfg-item perf-ctl"')
+              and h_on_txt.index('class="cfg-item perf-ctl"') < h_on_txt.index('href="/perf"')
+              and h_on_txt.index('href="/perf"') < h_on_txt.index('版本与更新'),
+              "设置菜单的「性能优化」分组内提供「更多性能选项」(/perf) 入口")
         st_pf, b_pf = get("/perf")
         pf_txt = b_pf.decode("utf-8", "replace")
         check(st_pf == 200 and "性能收益与写盘代价说明" in pf_txt

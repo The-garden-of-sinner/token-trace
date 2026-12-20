@@ -154,6 +154,7 @@ def _read_version():
 APP_VERSION = _read_version()
 REPO_SLUG = "The-garden-of-sinner/token-trace"
 RELEASES_URL = "https://github.com/%s/releases" % REPO_SLUG
+ISSUES_URL = "https://github.com/%s/issues" % REPO_SLUG
 # 页脚署名：知乎「晋之谶」+ GitHub 账号主页，都是纯导航链接，不加载任何资源
 ZHIHU_URL = "https://www.zhihu.com/people/ke-duo-li-nuo-ta-se-ni-ou-li-si"
 GITHUB_URL = "https://github.com/The-garden-of-sinner"
@@ -164,7 +165,7 @@ GITHUB_URL = "https://github.com/The-garden-of-sinner"
 # 用户在本次进程里手动开启才查；--no-update-check 则是永久强制禁用。
 UPDATE_OFF = bool(os.environ.get("TRACE_NO_UPDATE_CHECK"))
 UPDATE = {"state": "off", "latest": "", "url": "", "at": 0.0, "error": "",
-          "auto": False}
+          "auto": False, "via": ""}
 UPDATE_LOCK = threading.Lock()
 
 # 性能优化开关（默认开启）：启用同源静态 CSS 强缓存（/static/*.css，immutable）
@@ -220,42 +221,6 @@ def update_newer():
     return bool(cur and latest and latest > cur)
 
 
-def check_update(timeout=5.0, force=False):
-    """查一次 GitHub 最新 release，结果只写内存。
-
-    这是本项目**唯一**的主动外联：只在启动时跑一次，之后仅当用户手动点「检查更新」
-    或开启自动更新时才查；`TRACE_NO_UPDATE_CHECK=1` 或 `--no-update-check` 可整个关掉。
-    任何失败都静默（state=error），绝不让网络问题影响页面加载或启动速度。
-    """
-    if UPDATE_OFF or (not force and not UPDATE.get("auto", False)):
-        return False
-    with UPDATE_LOCK:
-        UPDATE["state"] = "checking"
-    url = "https://api.github.com/repos/%s/releases/latest" % REPO_SLUG
-    req = urllib.request.Request(url, headers={
-        "User-Agent": "token-trace/%s" % APP_VERSION,
-        "Accept": "application/vnd.github+json",
-    })
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            d = json.load(r)
-        tag = (d.get("tag_name") or "").strip()
-        page = (d.get("html_url") or "").strip()
-        if not page.startswith("https://"):
-            page = ""                 # 非 https 不吃：渲染成 <a href> 后可能带协议注入
-        if not tag:
-            raise ValueError("release 里没有 tag_name")
-    except Exception as e:      # 断网 / 代理 / 限流 / 解析失败，一律不吵
-        with UPDATE_LOCK:
-            UPDATE.update(state="error", at=time.time(),
-                          error="%s: %s" % (type(e).__name__, str(e)[:120]))
-        return False
-    with UPDATE_LOCK:
-        UPDATE.update(state="ok", latest=tag.lstrip("vV"), at=time.time(),
-                      url=page or RELEASES_URL, error="")
-    return True
-
-
 # 可选 L2：只下载 + 校验，不执行安装。目录与镜像都可由环境变量覆盖：
 #   TRACE_DOWNLOAD_DIR  下载保存位置（默认 ~/Downloads/token-trace-updates）
 #   TRACE_MIRROR        GitHub 加速前缀，如 https://ghfast.top
@@ -263,21 +228,177 @@ DOWNLOAD_DIR = (os.environ.get("TRACE_DOWNLOAD_DIR")
                 or os.path.join(os.path.expanduser("~"), "Downloads",
                                 "token-trace-updates"))
 MIRROR = (os.environ.get("TRACE_MIRROR") or "").strip()
+DEFAULT_MIRRORS = ("https://ghfast.top", "https://gh-proxy.com")
 DOWNLOAD_LIMIT = 16 * 1024 * 1024
+_RELEASE_TAG_RE = re.compile(
+    r"/releases/tag/(v?\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z.]+)?)"
+)
 
 
-def _mirror_url(url):
-    return (MIRROR.rstrip("/") + "/" + url) if MIRROR else url
+def _mirror_url(url, mirror=None):
+    m = (MIRROR if mirror is None else mirror).strip()
+    return (m.rstrip("/") + "/" + url) if m else url
 
 
-def _fetch(url, timeout=40, limit=DOWNLOAD_LIMIT):
+def _mirror_candidates():
+    """可用镜像列表：用户显式 TRACE_MIRROR 优先，其次内置公共镜像（去重）。"""
+    out = []
+    for m in ((MIRROR,) if MIRROR else ()) + DEFAULT_MIRRORS:
+        u = (m or "").strip().rstrip("/")
+        if u.startswith(("https://", "http://")) and u not in out:
+            out.append(u)
+    return out
+
+
+def _open_url(req, timeout=5.0, direct=False):
+    """发起 HTTP 请求；direct=True 时绕过系统代理，避免失效本地代理拖死直连/国内镜像。"""
+    if direct:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        return opener.open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def _parse_release_tag(text):
+    """从 releases.atom 或 releases/latest 页面/跳转 URL 中提取首个合法版本 tag。"""
+    for m in _RELEASE_TAG_RE.finditer(text or ""):
+        tag = m.group(1)
+        if _ver_key(tag) is not None:
+            return tag
+    return ""
+
+
+def _check_github_api(timeout, direct=False):
+    url = "https://api.github.com/repos/%s/releases/latest" % REPO_SLUG
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "token-trace/%s" % APP_VERSION,
+        "Accept": "application/vnd.github+json",
+    })
+    with _open_url(req, timeout=timeout, direct=direct) as r:
+        d = json.load(r)
+    tag = (d.get("tag_name") or "").strip()
+    page = (d.get("html_url") or "").strip()
+    if not page.startswith("https://"):
+        page = ""                 # 非 https 不吃：渲染成 <a href> 后可能带协议注入
+    if not tag or _ver_key(tag) is None:
+        raise ValueError("release 里没有合法 tag_name")
+    return tag, page or ("https://github.com/%s/releases/tag/%s" % (REPO_SLUG, tag))
+
+
+def _check_via_mirror(mirror, timeout, direct=True):
+    """经 GitHub 镜像读取 releases.atom / releases/latest 提取最新版本号。
+
+    只提取通过 _ver_key 校验的 tag，发布页链接固定拼回官方 github.com，不信任镜像任意跳转。
+    """
+    hdrs = {"User-Agent": "token-trace/%s" % APP_VERSION}
+    last_err = None
+    for suffix in ("releases.atom", "releases/latest"):
+        raw_url = "https://github.com/%s/%s" % (REPO_SLUG, suffix)
+        req = urllib.request.Request(_mirror_url(raw_url, mirror), headers=hdrs)
+        try:
+            with _open_url(req, timeout=timeout, direct=direct) as r:
+                final_url = r.geturl() or ""
+                tag = _parse_release_tag(final_url)
+                if not tag:
+                    body = r.read(65536).decode("utf-8", "replace")
+                    tag = _parse_release_tag(body)
+            if tag:
+                page = "https://github.com/%s/releases/tag/%s" % (REPO_SLUG, tag)
+                return tag, page
+            last_err = ValueError("镜像未返回有效版本标签")
+        except Exception as e:
+            last_err = e
+    raise last_err or ValueError("镜像检查失败")
+
+
+def check_update(timeout=5.0, force=False):
+    """查一次 GitHub 最新 release，结果只写内存。
+
+    这是本项目**唯一**的主动外联：只在启动时跑一次，之后仅当用户手动点「检查更新」
+    或开启自动更新时才查；`TRACE_NO_UPDATE_CHECK=1` 或 `--no-update-check` 可整个关掉。
+    支持代理不通/直连受阻时自动绕过失效代理并回退到 GitHub 镜像（优先 TRACE_MIRROR），
+    任何失败都静默（state=error），绝不让网络问题影响页面加载或启动速度。
+    """
+    if UPDATE_OFF or (not force and not UPDATE.get("auto", False)):
+        return False
+    with UPDATE_LOCK:
+        UPDATE["state"] = "checking"
+    budget = max(float(timeout), 6.0) if force else float(timeout)
+    deadline = time.monotonic() + budget
+    has_proxy = bool(urllib.request.getproxies())
+
+    attempts = []
+    if MIRROR:
+        # 显式指定 TRACE_MIRROR 时优先走镜像（先绕开失效代理，再试默认代理），再兜底官方 API
+        for m in _mirror_candidates():
+            host = urlsplit(m).netloc or m
+            attempts.append((host, lambda t, _m=m: _check_via_mirror(_m, t, direct=True)))
+            if has_proxy:
+                attempts.append((host, lambda t, _m=m: _check_via_mirror(_m, t, direct=False)))
+        attempts.append(("", lambda t: _check_github_api(t, direct=False)))
+    else:
+        attempts.append(("", lambda t: _check_github_api(t, direct=False)))
+        if has_proxy:
+            attempts.append(("", lambda t: _check_github_api(t, direct=True)))
+        for m in _mirror_candidates():
+            host = urlsplit(m).netloc or m
+            attempts.append((host, lambda t, _m=m: _check_via_mirror(_m, t, direct=True)))
+            if has_proxy:
+                attempts.append((host, lambda t, _m=m: _check_via_mirror(_m, t, direct=False)))
+
+    last_err = None
+    for via, fn in attempts:
+        rem = deadline - time.monotonic()
+        if rem <= 0.25:
+            break
+        step_t = min(rem, 3.0 if not via else 2.5)
+        try:
+            tag, page = fn(step_t)
+            with UPDATE_LOCK:
+                UPDATE.update(state="ok", latest=tag.lstrip("vV"), at=time.time(),
+                              url=page or RELEASES_URL, error="", via=via)
+            return True
+        except Exception as e:
+            last_err = e
+    with UPDATE_LOCK:
+        UPDATE.update(state="error", at=time.time(), via="",
+                      error="%s: %s" % (type(last_err).__name__ if last_err else "Error",
+                                        str(last_err or "timeout")[:120]))
+    return False
+
+
+def _fetch(url, timeout=40, limit=DOWNLOAD_LIMIT, direct=False):
     req = urllib.request.Request(url, headers={
         "User-Agent": "token-trace/%s" % APP_VERSION})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with _open_url(req, timeout=timeout, direct=direct) as r:
         data = r.read(limit + 1)
     if len(data) > limit:
         raise ValueError("文件超过 %d MB 上限" % (limit // 1024 // 1024))
     return data
+
+
+def _fetch_release_asset(raw_url, timeout=40):
+    """下载发布资产：支持直连与镜像回退（含绕过失效代理），仍由调用方做 SHA256 校验。"""
+    has_proxy = bool(urllib.request.getproxies())
+    plan = []
+    if MIRROR:
+        for m in _mirror_candidates():
+            plan.append((_mirror_url(raw_url, m), True))
+            if has_proxy:
+                plan.append((_mirror_url(raw_url, m), False))
+        plan.append((raw_url, False))
+    else:
+        plan.append((raw_url, False))
+        if has_proxy:
+            plan.append((raw_url, True))
+        for m in _mirror_candidates():
+            plan.append((_mirror_url(raw_url, m), True))
+    last_err = None
+    for target, direct in plan:
+        try:
+            return _fetch(target, timeout=timeout, direct=direct)
+        except Exception as e:
+            last_err = e
+    raise last_err or ValueError("下载失败")
 
 
 def download_update(timeout=40):
@@ -295,9 +416,9 @@ def download_update(timeout=40):
              else "token-trace_%s_all.deb" % ver)
     base = "https://github.com/%s/releases/download/v%s/" % (REPO_SLUG, ver)
     try:
-        sums = _fetch(_mirror_url(base + "SHA256SUMS"), timeout).decode(
+        sums = _fetch_release_asset(base + "SHA256SUMS", timeout).decode(
             "utf-8", "replace")
-        blob = _fetch(_mirror_url(base + asset), timeout)
+        blob = _fetch_release_asset(base + asset, timeout)
     except Exception as e:
         return False, "%s: %s" % (type(e).__name__, str(e)[:140])
     want = ""
@@ -374,14 +495,17 @@ def update_result_modal():
     elif UPDATE.get("state") == "error":
         eyebrow = "更新检查"
         title = "检查未完成"
-        msg = "暂时无法连接 GitHub（%s）。" % esc(UPDATE.get("error", "网络连接异常"))
+        msg = ("暂时无法连接 GitHub 与镜像站（%s）。也可通过 "
+               "<code>TRACE_MIRROR=https://ghfast.top</code> 指定自定义镜像后重试。"
+               % esc(UPDATE.get("error", "网络连接异常")))
         acts = ('<a class="btn" href="#">关闭</a>'
                 '<a class="btn on" href="/check">重新检查</a>')
     elif update_newer():
         eyebrow = "更新检查"
         title = "有可用更新 v%s" % esc(UPDATE.get("latest"))
-        msg = ("当前运行版本 v%s，前往发布页查看更新说明与安装包。"
-               % esc(APP_VERSION))
+        via = ("（经镜像 %s 获取）" % esc(UPDATE.get("via")) if UPDATE.get("via") else "")
+        msg = ("当前运行版本 v%s，前往发布页查看更新说明与安装包%s。"
+               % (esc(APP_VERSION), via))
         acts = ('<a class="btn" href="#">知道了</a>'
                 '<a class="btn" href="/download">下载到本地</a>'
                 '<a class="btn on" href="%s" target="_blank" rel="noopener">'
@@ -389,7 +513,8 @@ def update_result_modal():
     else:
         eyebrow = "更新检查"
         title = "已是最新版本"
-        msg = "当前运行版本 v%s，无需更新。" % esc(APP_VERSION)
+        via = ("（经镜像 %s 核对）" % esc(UPDATE.get("via")) if UPDATE.get("via") else "")
+        msg = "当前运行版本 v%s，无需更新%s。" % (esc(APP_VERSION), via)
         acts = '<a class="btn" href="#">知道了</a>'
     return ('<div class="upd-result" id="upd-result">'
             '<a class="upd-scrim" href="#" aria-label="关闭检查结果"></a>'
@@ -430,30 +555,74 @@ def stop_control():
         '</div></div></div>')
 
 
-def update_tools():
-    """标题栏右侧的更新控件：自动检查开关 + 检查更新入口 + 结果浮窗，纯 CSS 零脚本。
+# 离线导出链接保留的安全查询参数白名单，避免把未知或注入参数回显进页面。
+_EXPORT_KEYS = (
+    "src", "ws", "sort", "order", "view", "p", "p1", "what", "k",
+    "from", "to", "q", "scope", "limit", "per", "tool", "g", "mode",
+    "state", "part", "seg", "cx", "n", "model", "raw",
+)
 
-    - 开启态点一下即关；关闭态点一下弹确认层，确认后才打开。
-    - 确认层靠 `#upd-confirm`、检查结果靠 `#upd-result` 的 :target 显隐
-      （不用 dialog.showModal()），取消链接指向 `#` 即收起；全程无脚本。
-    - 检查更新走 /check，查完 303 回原页带 #upd-result；有新版本时按钮
-      直接改成「有可用更新 vX」并指向同一浮窗。本机不下载、不安装。
+
+def _export_href():
+    """构造「导出当前页离线 HTML」同源链接，保留当前页面路径与合法筛选条件。"""
+    cur = CURRENT_URL.get()
+    if not cur:
+        return "/?standalone=1&download=1"
+    sep = "&" if "?" in cur else "?"
+    return cur + sep + "standalone=1&download=1"
+
+
+def update_tools():
+    """标题栏右侧的设置齿轮菜单：性能优化、更新管理、离线导出与反馈入口，纯 CSS 零脚本。
+
+    - 收起态仅占一枚紧凑的「⚙ 设置」按钮，大幅释放页眉空间；发现新版本时在按钮角标
+      点亮圆点提示。
+    - 展开靠原生 <details class="cfg">，外部点击由 summary::before 固定透明遮罩承接，
+      点空白处或再次点按钮均可收起；零脚本、全浏览器可用。
+    - 开启自动检查确认层（#upd-confirm）与检查结果浮窗（#upd-result）放在 details 外层，
+      z-index 高于设置面板，点击即盖在上方；取消链接指向 `#` 即收起。
     """
+    has_new = update_newer()
+    ic_zap = (
+        '<svg class="cfg-ic" width="15" height="15" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
+        'stroke-linejoin="round" aria-hidden="true">'
+        '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>'
+    )
+    ic_auto = (
+        '<svg class="cfg-ic" width="15" height="15" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
+        'stroke-linejoin="round" aria-hidden="true">'
+        '<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>'
+    )
+    ic_chk = (
+        '<svg class="cfg-ic" width="15" height="15" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
+        'stroke-linejoin="round" aria-hidden="true">'
+        '<circle cx="12" cy="12" r="9"/><polyline points="16 12 12 8 8 12"/>'
+        '<line x1="12" y1="16" x2="12" y2="8"/></svg>'
+    )
     if UPDATE_OFF:
-        sw = ('<span class="sw sw-dis" role="switch" aria-checked="false" '
-              'title="启动时已用 --no-update-check 禁用自动检查">'
-              '<span class="sw-t">自动检查更新</span>'
-              '<span class="sw-tg"><i></i></span></span>')
+        auto_row = (
+            '<span class="cfg-item sw sw-dis" role="switch" aria-checked="false" '
+            'title="启动时已用 --no-update-check 禁用自动检查">'
+            '%s<span class="cfg-meta"><span class="sw-t">自动检查更新</span>'
+            '<span class="cfg-sub">已通过 --no-update-check 禁用</span></span>'
+            '<span class="sw-tg" aria-hidden="true"><i></i></span></span>' % ic_auto)
     elif UPDATE.get("auto", False):
-        sw = ('<a class="sw on" role="switch" aria-checked="true" '
-              'href="/update-toggle?on=0" title="点击关闭自动检查更新">'
-              '<span class="sw-t">自动检查更新</span>'
-              '<span class="sw-tg"><i></i></span></a>')
+        auto_row = (
+            '<a class="cfg-item sw on" role="switch" aria-checked="true" '
+            'href="/update-toggle?on=0" title="点击关闭自动检查更新">'
+            '%s<span class="cfg-meta"><span class="sw-t">自动检查更新</span>'
+            '<span class="cfg-sub">启动时比对版本 · 不上传本地数据</span></span>'
+            '<span class="sw-tg" aria-hidden="true"><i></i></span></a>' % ic_auto)
     else:
-        sw = ('<a class="sw" role="switch" aria-checked="false" '
-              'href="#upd-confirm" title="点击开启自动检查更新">'
-              '<span class="sw-t">自动检查更新</span>'
-              '<span class="sw-tg"><i></i></span></a>')
+        auto_row = (
+            '<a class="cfg-item sw" role="switch" aria-checked="false" '
+            'href="#upd-confirm" title="点击开启自动检查更新">'
+            '%s<span class="cfg-meta"><span class="sw-t">自动检查更新</span>'
+            '<span class="cfg-sub">启动时比对版本 · 不上传本地数据</span></span>'
+            '<span class="sw-tg" aria-hidden="true"><i></i></span></a>' % ic_auto)
     modal = (
         '<div class="upd-modal" id="upd-confirm">'
         '<a class="upd-scrim" href="#" aria-label="关闭确认框"></a>'
@@ -468,42 +637,171 @@ def update_tools():
         '<a class="btn" href="#">取消</a>'
         '<a class="btn on" href="/update-toggle?on=1">确定开启</a>'
         '</div></div></div>')
-    perf_dot = '<i class="perf-dot" aria-hidden="true"></i>' if _IC.enabled() else ""
-    perf_sw = (
-        '<span class="perf-ctl">'
+
+    ic_on = _IC.enabled()
+    perf_next = "0" if PERF_OPT else "1"
+    perf_row = (
+        '<div class="cfg-item perf-ctl">%s'
+        '<span class="cfg-meta">'
         '<span class="perf-main">'
-        '<a class="sw%s" role="switch" aria-checked="%s" '
-        'href="/perf-toggle?on=%s" aria-describedby="perf-tip">'
-        '<span class="sw-t">性能优化</span>'
-        '<span class="sw-tg"><i></i></span></a>'
+        '<a class="sw-link" href="/perf-toggle?on=%s">性能优化</a>'
         '<span class="tip-wrap" tabindex="0" aria-label="性能优化说明">'
         '<span class="tip-ic" aria-hidden="true">i</span>'
         '<span class="tip-pop" id="perf-tip" role="tooltip">'
         '默认开启，使用同源静态 CSS 强缓存与 <code>content-visibility</code> 离屏延迟渲染技术以进一步优化性能开销，'
-        '推荐低配电脑开启；如需保存静态 HTML，请关闭此选项并刷新界面。'
+        '推荐低配电脑开启；如需保存静态 HTML，可直接使用下方「导出当前页离线 HTML」，或关闭此选项后刷新保存。'
         '如需配置可选的本机磁盘索引缓存，可点下方「更多性能选项」。'
         '</span></span></span>'
-        '<a class="perf-more%s" href="/perf" title="设置可选磁盘索引缓存路径、更新模式并查看收益与写盘代价">'
-        '%s更多性能选项</a></span>'
-        % (" on" if PERF_OPT else "",
+        '<span class="cfg-sub">静态 CSS 强缓存 · 离屏延迟渲染</span>'
+        '</span>'
+        '<a class="sw%s" role="switch" aria-checked="%s" aria-label="性能优化" '
+        'href="/perf-toggle?on=%s" aria-describedby="perf-tip">'
+        '<span class="sw-tg" aria-hidden="true"><i></i></span></a></div>'
+        % (ic_zap,
+           perf_next,
+           " on" if PERF_OPT else "",
            "true" if PERF_OPT else "false",
-           "0" if PERF_OPT else "1",
-           " on" if _IC.enabled() else "",
-           perf_dot)
+           perf_next)
     )
-    # 内部区隔：性能优化 | 自动检查更新 | 版本区（当前版本 + 检查更新）。
-    sep = '<i class="upd-sep" aria-hidden="true"></i>'
-    if update_newer():
-        ver = ('<a class="upd-ver upd-new" href="#upd-result" '
-               'title="发现新版本 v%s，点击查看更新详情与发布页">有可用更新 v%s</a>'
-               % (esc(UPDATE.get("latest")), esc(UPDATE.get("latest"))))
+    ic_sliders = (
+        '<svg class="cfg-ic" width="15" height="15" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
+        'stroke-linejoin="round" aria-hidden="true">'
+        '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/>'
+        '<line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/>'
+        '<line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/>'
+        '<line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/>'
+        '<line x1="17" y1="16" x2="23" y2="16"/></svg>'
+    )
+    perf_tag = ('<span class="cfg-tag on"><i class="perf-dot" aria-hidden="true"></i>已启用</span>'
+                if ic_on else '')
+    perf_more = (
+        '<a class="cfg-link perf-more%s" href="/perf" '
+        'title="设置可选磁盘索引缓存路径、更新模式并查看收益与写盘代价">'
+        '%s<span class="cfg-meta"><span class="cfg-name">更多性能选项</span>'
+        '<span class="cfg-sub">可选 SQLite 磁盘缓存与更新策略</span></span>'
+        '<span class="cfg-tail">%s<span class="cfg-ar" aria-hidden="true">›</span></span></a>'
+        % (" on" if ic_on else "", ic_sliders, perf_tag)
+    )
+
+    if has_new:
+        ver_btn = ('<a class="upd-ver upd-new" href="#upd-result" '
+                   'title="发现新版本 v%s，点击查看更新详情与发布页">有可用更新 v%s</a>'
+                   % (esc(UPDATE.get("latest")), esc(UPDATE.get("latest"))))
+        ver_sub = "发现新版本 v%s，点击查看详情" % esc(UPDATE.get("latest"))
     else:
-        ver = ('<a class="upd-ver" href="/check" '
-               'title="主动比对版本：检查后在本页弹出结果浮窗">检查更新</a>')
+        ver_btn = ('<a class="upd-ver" href="/check" '
+                   'title="主动比对版本：检查后在本页弹出结果浮窗">检查更新</a>')
+        if UPDATE_OFF:
+            ver_sub = "已禁用联网版本比对"
+        elif UPDATE.get("state") == "error":
+            ver_sub = "上次检查未完成，可点击重试"
+        else:
+            ver_sub = "主动比对 GitHub 最新发布"
+    manual_row = (
+        '<div class="cfg-item cfg-upd">%s'
+        '<span class="cfg-meta"><span class="cfg-name">手动检查更新</span>'
+        '<span class="cfg-sub">%s</span></span>%s</div>'
+        % (ic_chk, ver_sub, ver_btn)
+    )
+
+    ic_dl = (
+        '<svg class="cfg-ic" width="14" height="14" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
+        'stroke-linejoin="round" aria-hidden="true">'
+        '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>'
+        '<polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>'
+    )
+    ic_rf = (
+        '<svg class="cfg-ic" width="14" height="14" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
+        'stroke-linejoin="round" aria-hidden="true">'
+        '<polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/>'
+        '<path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>'
+    )
+    ic_fb = (
+        '<svg class="cfg-ic" width="14" height="14" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
+        'stroke-linejoin="round" aria-hidden="true">'
+        '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>'
+    )
+    ic_rel = (
+        '<svg class="cfg-ic" width="14" height="14" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
+        'stroke-linejoin="round" aria-hidden="true">'
+        '<path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/>'
+        '<line x1="7" y1="7" x2="7.01" y2="7"/></svg>'
+    )
+    ic_gear = (
+        '<svg class="cfg-gear" width="15" height="15" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
+        'stroke-linejoin="round" aria-hidden="true">'
+        '<circle cx="12" cy="12" r="3"/>'
+        '<path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06'
+        'a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09'
+        'a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83'
+        'l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09'
+        'a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83'
+        'l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09'
+        'a1.65 1.65 0 0 0 1 1.51h.09a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83'
+        'l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09'
+        'a1.65 1.65 0 0 0-1.51 1z"/></svg>'
+    )
+
+    tools_sec = (
+        '<div class="cfg-sec">'
+        '<div class="cfg-lab">帮助与工具</div>'
+        '<a class="cfg-link cfg-row" href="%s" '
+        'title="将当前页面打包为单文件离线 HTML 下载，不改动全局性能设置">'
+        '%s<span class="cfg-name">导出当前页离线 HTML</span>'
+        '<span class="cfg-tail">↓</span></a>'
+        '<a class="cfg-link cfg-row" href="/?refresh=1" '
+        'title="重新扫描本机各平台会话目录并刷新索引">'
+        '%s<span class="cfg-name">重新扫描本地会话</span>'
+        '<span class="cfg-tail">↻</span></a>'
+        '<a class="cfg-link cfg-row" href="%s" target="_blank" rel="noopener" '
+        'title="前往 GitHub Issues 提交问题反馈或功能建议">'
+        '%s<span class="cfg-name">使用反馈</span>'
+        '<span class="cfg-tail">Issue ↗</span></a>'
+        '<a class="cfg-link cfg-row" href="%s" target="_blank" rel="noopener" '
+        'title="查看各版本更新日志与安装包">'
+        '%s<span class="cfg-name">更新日志与发布页</span>'
+        '<span class="cfg-tail">Release ↗</span></a>'
+        '</div>'
+        % (esc_attr(_export_href()), ic_dl, ic_rf,
+           esc(ISSUES_URL), ic_fb,
+           esc(RELEASES_URL), ic_rel)
+    )
+
     cur = ('<span class="upd-cur" title="当前运行的版本">当前版本 '
            '<code>v%s</code></span>' % esc(APP_VERSION))
-    return ('<div class="updbox">%s%s%s%s%s%s%s%s</div>'
-            % (perf_sw, sep, sw, sep, cur, ver, modal, update_result_modal()))
+    ver_pill = ('<span class="hd-ver" title="当前运行版本 v%s">v%s</span>'
+                % (esc(APP_VERSION), esc(APP_VERSION)))
+    btn_dot = '<i class="cfg-dot" aria-hidden="true"></i>' if has_new else ''
+    btn_title = ("设置 · 发现新版本 v%s（当前 v%s）" % (esc(UPDATE.get("latest")), esc(APP_VERSION))
+                 if has_new else "设置 · 当前版本 v%s" % esc(APP_VERSION))
+    btn_aria = "设置（有可用更新）" if has_new else "设置"
+
+    menu = (
+        '<details class="cfg">'
+        '<summary class="cfg-btn%s" aria-label="%s" title="%s">'
+        '%s<span class="cfg-btn-t">设置</span>%s</summary>'
+        '<div class="cfg-pop" role="region" aria-label="设置菜单">'
+        '<div class="cfg-hd"><span class="cfg-title">设置</span>%s</div>'
+        '<div class="cfg-sec"><div class="cfg-lab">性能优化</div>%s%s</div>'
+        '<div class="cfg-sec"><div class="cfg-lab">版本与更新</div>%s%s</div>'
+        '%s'
+        '<div class="cfg-ft">'
+        '<a class="cfg-ft-a" href="/api">API 文档</a>'
+        '<a class="cfg-ft-a cfg-danger" href="#stop-confirm" title="停止本机服务，释放内存">停止服务</a>'
+        '</div></div></details>'
+        % (" has-new" if has_new else "", btn_aria, btn_title,
+           ic_gear, btn_dot, cur,
+           perf_row, perf_more,
+           auto_row, manual_row,
+           tools_sec)
+    )
+    return '<div class="updbox">%s%s%s%s</div>' % (ver_pill, menu, modal, update_result_modal())
 
 
 def esc(s):
@@ -601,6 +899,7 @@ def trim_heap():
 
 PUBLIC_VIEW = ContextVar("public_view", default=None)
 INLINE_CSS = ContextVar("inline_css", default=False)
+CURRENT_URL = ContextVar("current_url", default="")
 
 
 class Store(object):
@@ -3196,8 +3495,8 @@ color-scheme:light;
 --part-bg:#ECEEF2;--part-fg:#59627A;--mark:#F2DFA0;
 --p0:#1FA39A;--p1:#EF9F27;--p2:#3B82D6;
 --p3:#8A63D2;--p4:#D26A9B;
-/* 更新胶囊专用莫兰迪灰绿：跟纯白主背景拉开，又比数据色低一档 */
---upd-bg:#E8EEE8;--upd-bd:#C9D6CB;
+/* 设置入口专用莫兰迪灰绿与方块开关手柄色：跟纯白主背景拉开，又比数据色低一档 */
+--upd-bg:#E8EEE8;--upd-bd:#C9D6CB;--sw-knob:#fff;--sw-bar-on:#2E7D74;
 --shadow:0 1px 2px #0000000a,0 2px 8px #00000008;
 /* 交互缓动：起步利落、收尾缓，hover / 点击反馈共用这条曲线 */
 --ease:cubic-bezier(.22,.68,.24,1);
@@ -3260,29 +3559,93 @@ h1{grid-column:1;grid-row:2;font-size:19px;font-weight:500;margin:0;line-height:
  .platbar{margin:4px 0 0 0}
  .crumb{margin-bottom:0}
 }
-/* 更新控件做成一枚独立的胶囊：字号比面包屑大、淡底 + 细边框 + 轻阴影，
-   和周围的纯文字板块拉开层次。内部统一成一种中灰，靠字重/底色区分层级。 */
-.updbox{display:inline-flex;align-items:center;gap:10px;font-size:12px;
- padding:3px 12px;border:1px solid var(--upd-bd);border-radius:9px;
- background:var(--upd-bg);box-shadow:var(--shadow);color:var(--muted);
+/* 页眉右上角版本徽章与设置齿轮入口：收起时并排展示当前版本号与「⚙ 设置」按钮 */
+.updbox{display:inline-flex;align-items:center;gap:8px;
  grid-column:2;grid-row:1 / span 2;justify-self:end;align-self:start}
-.sw{display:inline-flex;align-items:center;gap:7px;color:var(--muted);
- text-decoration:none;white-space:nowrap}
-.sw:hover{color:var(--accent)}
-.sw-tg{position:relative;width:30px;height:17px;border-radius:999px;
+.hd-ver{display:inline-flex;align-items:center;height:32px;padding:0 9px;
+ border:1px solid var(--line);border-radius:9px;background:var(--panel2);
+ color:var(--muted);font:11.5px ui-monospace,SFMono-Regular,Consolas,monospace;
+ font-variant-numeric:tabular-nums;white-space:nowrap;letter-spacing:.01em}
+.cfg{position:relative;display:inline-block}
+.cfg-btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 11px 0 9px;
+ border:1px solid var(--upd-bd);border-radius:9px;background:var(--upd-bg);
+ box-shadow:var(--shadow);color:var(--fg);font-size:12px;font-weight:500;line-height:1;
+ cursor:pointer;user-select:none;list-style:none;
+ transition:border-color .2s var(--ease),background-color .2s var(--ease),color .2s var(--ease)}
+.cfg-btn::-webkit-details-marker{display:none}
+.cfg-gear{flex:none;color:var(--accent-d);transition:transform .28s var(--ease),color .2s var(--ease)}
+.cfg:not([open])>.cfg-btn:hover{border-color:var(--accent);color:var(--accent-d)}
+.cfg:not([open])>.cfg-btn:hover .cfg-gear{transform:rotate(36deg)}
+.cfg[open]>.cfg-btn{border-color:var(--accent);background:var(--accent-bg);color:var(--accent-fg)}
+.cfg[open]>.cfg-btn .cfg-gear{transform:rotate(60deg);color:var(--accent)}
+.cfg[open]>.cfg-btn::before{content:"";position:fixed;inset:0;z-index:24;cursor:default}
+.cfg-dot{width:6px;height:6px;border-radius:50%;background:var(--accent);
+ box-shadow:0 0 0 2px var(--upd-bg);flex:none}
+.cfg[open] .cfg-dot{box-shadow:0 0 0 2px var(--accent-bg)}
+.cfg-pop{position:absolute;top:calc(100% + 8px);right:0;z-index:25;width:324px;
+ max-width:calc(100vw - 32px);background:var(--panel2);border:1px solid var(--border);
+ border-radius:14px;box-shadow:0 16px 40px rgba(0,0,0,.16),0 2px 8px rgba(0,0,0,.08);
+ color:var(--fg);overflow:visible}
+@keyframes cfgIn{from{opacity:0;transform:translateY(-6px) scale(.985)}to{opacity:1;transform:none}}
+.cfg[open] .cfg-pop{animation:cfgIn .2s var(--ease) both}
+.cfg-hd{display:flex;align-items:center;justify-content:space-between;gap:10px;
+ padding:11px 14px 10px;background:var(--panel);border-bottom:1px solid var(--line);
+ border-radius:13px 13px 0 0}
+.cfg-title{font-size:13px;font-weight:600;color:var(--fg);letter-spacing:.01em}
+.cfg-sec{padding:9px 8px 8px}
+.cfg-sec+.cfg-sec{border-top:1px solid var(--line2)}
+.cfg-lab{padding:0 8px 5px;font-size:10.5px;font-weight:600;letter-spacing:.06em;color:var(--faint)}
+.cfg-item{display:flex;align-items:center;gap:9px;
+ padding:7px 8px;border-radius:9px;color:var(--fg);text-decoration:none;
+ transition:background-color .16s var(--ease),color .16s var(--ease)}
+.cfg-item:hover{background:var(--track)}
+.cfg-item:hover>.cfg-ic{color:var(--accent-d)}
+.cfg-meta{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.cfg-name,.sw-t,.sw-link{font-size:12.5px;font-weight:500;color:var(--fg);line-height:1.35}
+.sw-link{text-decoration:none;transition:color .16s var(--ease)}
+.sw-link:hover{color:var(--accent-d)}
+.cfg-sub{font-size:11px;color:var(--faint);line-height:1.35}
+.cfg-link{display:flex;align-items:center;gap:9px;padding:7px 8px;border-radius:9px;
+ text-decoration:none;color:var(--fg);
+ transition:background-color .16s var(--ease),color .16s var(--ease)}
+.cfg-link:hover{background:var(--track);color:var(--accent-d)}
+.cfg-link:hover .cfg-name,.cfg-link:hover .cfg-ic,.cfg-link:hover .cfg-ar{color:var(--accent-d)}
+.cfg-row{padding:6px 8px}
+.cfg-row .cfg-name{font-size:12px;font-weight:450}
+.cfg-ic{flex:none;color:var(--faint);transition:color .16s var(--ease)}
+.cfg-tail{margin-left:auto;flex:none;display:inline-flex;align-items:center;gap:5px;
+ font-size:11px;color:var(--faint);white-space:nowrap}
+.cfg-ar{font-size:15px;line-height:1;color:var(--dim);transition:color .16s var(--ease)}
+.cfg-tag{display:inline-flex;align-items:center;gap:4px;padding:1px 7px;border-radius:999px;
+ font-size:10.5px;font-weight:500;background:var(--accent-bg);color:var(--accent-fg)}
+.cfg-ft{display:flex;align-items:center;justify-content:space-between;gap:12px;
+ padding:8px 14px;background:var(--panel);border-top:1px solid var(--line);
+ border-radius:0 0 13px 13px;font-size:11.5px}
+.cfg-ft-a{color:var(--muted);text-decoration:none;transition:color .16s var(--ease)}
+.cfg-ft-a:hover{color:var(--accent-d)}
+.cfg-ft-a.cfg-danger:hover{color:var(--neg)}
+/* 开关：有竖柄的方块风格，轨道与滑块均用利落小圆角方块，滑块内置居中竖柄指示状态 */
+.sw{display:inline-flex;align-items:center;text-decoration:none;white-space:nowrap}
+.cfg-item.sw{display:flex;white-space:normal}
+.sw:hover .sw-t{color:var(--accent-d)}
+.sw:not(.sw-dis):hover .sw-tg{border-color:var(--accent)}
+.sw-tg{position:relative;display:inline-block;flex:none;width:36px;height:20px;border-radius:5px;
  background:var(--track);border:1px solid var(--border);
+ box-shadow:inset 0 1px 2px rgba(0,0,0,.07);
  transition:background-color .2s var(--ease),border-color .2s var(--ease)}
-.sw-tg i{position:absolute;left:2px;top:2px;width:11px;height:11px;border-radius:50%;
- background:var(--faint);transition:transform .2s var(--ease),background-color .2s var(--ease)}
-.sw.on .sw-tg{background:var(--accent);border-color:var(--accent)}
-.sw.on .sw-tg i{transform:translateX(13px);background:var(--bg)}
+.sw-tg i{position:absolute;left:2px;top:2px;width:14px;height:14px;border-radius:3px;
+ background:var(--sw-knob);border:1px solid var(--border);
+ box-shadow:0 1px 2px rgba(0,0,0,.14);
+ transition:transform .2s var(--ease),background-color .2s var(--ease),border-color .2s var(--ease)}
+.sw-tg i::after{content:"";position:absolute;left:50%;top:2px;bottom:2px;width:2px;
+ transform:translateX(-50%);border-radius:1px;background:var(--faint);
+ transition:background-color .2s var(--ease)}
+.sw.on .sw-tg{background:var(--accent);border-color:var(--accent);box-shadow:inset 0 1px 2px rgba(0,0,0,.12)}
+.sw.on .sw-tg i{transform:translateX(16px);border-color:transparent;box-shadow:0 1px 3px rgba(0,0,0,.22)}
+.sw.on .sw-tg i::after{background:var(--sw-bar-on)}
 .sw-dis{cursor:not-allowed;opacity:.55}
-.perf-ctl{display:inline-flex;flex-direction:column;align-items:flex-start;gap:1px;line-height:1.2}
+.sw-dis:hover{background:transparent}
 .perf-main{display:inline-flex;align-items:center;gap:5px}
-.perf-more{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;color:var(--faint);
- text-decoration:none;white-space:nowrap;padding:1px 0 0 1px;transition:color .16s var(--ease)}
-.perf-more:hover{color:var(--accent);text-decoration:underline;text-underline-offset:2px}
-.perf-more.on{color:var(--accent-d);font-weight:500}
 .perf-dot{width:5px;height:5px;border-radius:50%;background:var(--accent);flex:none}
 .tip-wrap{position:relative;display:inline-flex;align-items:center;outline:none}
 .tip-ic{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;
@@ -3290,35 +3653,28 @@ h1{grid-column:1;grid-row:2;font-size:19px;font-weight:500;margin:0;line-height:
  font-size:10px;font-weight:600;line-height:1;cursor:help;user-select:none;
  transition:border-color .16s var(--ease),color .16s var(--ease),background-color .16s var(--ease)}
 .tip-wrap:hover .tip-ic,.tip-wrap:focus-within .tip-ic{border-color:var(--accent);color:var(--accent);background:var(--accent-bg)}
-.tip-pop{position:absolute;top:calc(100% + 9px);right:-12px;width:276px;max-width:min(286px,calc(100vw - 40px));
+.tip-pop{position:absolute;top:calc(100% + 9px);left:-92px;width:288px;max-width:calc(100vw - 56px);
  padding:10px 12px;border-radius:9px;background:var(--panel);border:1px solid var(--border);
- box-shadow:0 8px 24px rgba(0,0,0,.14);color:var(--muted);font-size:11.5px;line-height:1.65;
+ box-shadow:0 8px 24px rgba(0,0,0,.16);color:var(--muted);font-size:11.5px;line-height:1.65;
  white-space:normal;text-align:left;z-index:40;opacity:0;visibility:hidden;pointer-events:none;
  transform:translateY(-4px);transition:opacity .16s var(--ease),transform .16s var(--ease),visibility .16s}
-.tip-pop::before{content:"";position:absolute;top:-5px;right:15px;width:8px;height:8px;
+.tip-pop::before{content:"";position:absolute;top:-5px;left:95px;width:8px;height:8px;
  background:var(--panel);border-left:1px solid var(--border);border-top:1px solid var(--border);
  transform:rotate(45deg)}
 .tip-pop::after{content:"";position:absolute;top:-11px;left:0;right:0;height:12px}
 .tip-pop code{font-family:ui-monospace,monospace;font-size:11px;background:var(--track);
  color:var(--accent-d);padding:0 4px;border-radius:3px}
 .tip-wrap:hover .tip-pop,.tip-wrap:focus-within .tip-pop{opacity:1;visibility:visible;pointer-events:auto;transform:none}
-@media(max-width:960px){.updbox{flex-wrap:wrap;row-gap:5px;justify-content:flex-end}}
-@media(max-width:720px){.tip-pop{right:auto;left:50%;transform:translate(-50%,-4px)}
- .tip-pop::before{right:auto;left:50%;margin-left:-4px}
- .tip-wrap:hover .tip-pop,.tip-wrap:focus-within .tip-pop{transform:translateX(-50%)}}
-/* 只在「自动」与「手动」之间留这一道淡线，版本区内部靠间距，不再切第二刀 */
-.upd-sep{width:1px;height:13px;background:var(--upd-bd);display:inline-block;flex:none}
-/* 手动检查是版本区里唯一的可点药丸：跟版本号 code 块统一成「灰底 + 细边框」
-   一族（不用白底，免得在灰绿胶囊上跳出来），靠主色字 + hover 填实色表达可点。 */
-.upd-ver{display:inline-flex;align-items:center;padding:1px 10px;
+/* 手动检查更新药丸：跟版本号 code 块统一成灰底 + 细边框，有新版本时填实主色 */
+.upd-ver{display:inline-flex;align-items:center;flex:none;padding:3px 10px;
  border:1px solid var(--upd-bd);border-radius:6px;background:var(--track);
- color:var(--accent-d);text-decoration:none;white-space:nowrap;
+ color:var(--accent-d);font-size:11.5px;font-weight:500;text-decoration:none;white-space:nowrap;
  transition:background-color .2s var(--ease),color .2s var(--ease),
  border-color .2s var(--ease)}
 .upd-ver:hover{background:var(--accent);color:var(--bg);border-color:var(--accent)}
 .upd-ver.upd-new{background:var(--accent);color:var(--bg);border-color:var(--accent);font-weight:600}
-/* 当前版本只是版本区的状态说明，用最轻的一档，不跟药丸抢视线 */
-.upd-cur{color:var(--faint);font-variant-numeric:tabular-nums;white-space:nowrap}
+/* 当前版本只是设置顶栏的状态说明，用最轻的一档 */
+.upd-cur{font-size:11.5px;color:var(--faint);font-variant-numeric:tabular-nums;white-space:nowrap}
 /* 确认层：:target 显隐，遮罩与「取消」都是 href="#" 清掉 fragment 即收起，零脚本。
    遮罩单独成层（可点空白关闭），背景轻模糊；卡片只做一次轻微上浮，收尾克制。 */
 .upd-modal{display:none;position:fixed;inset:0;z-index:30;
@@ -3351,8 +3707,8 @@ h1{grid-column:1;grid-row:2;font-size:19px;font-weight:500;margin:0;line-height:
 .upd-acts .btn{font-size:12px;padding:6px 16px;border-radius:8px;
  min-width:78px;text-align:center}
 @media(prefers-reduced-motion:reduce){
- .sw-tg,.sw-tg i{transition:none}
- .upd-scrim,.upd-card{animation:none}}
+ .sw-tg,.sw-tg i,.sw-tg i::after,.cfg-gear{transition:none}
+ .cfg[open] .cfg-pop,.upd-scrim,.upd-card{animation:none}}
 .badge{display:inline-block;font-size:10.5px;color:var(--ok-fg);background:var(--ok-bg);border-radius:9px;padding:0 8px;line-height:17px;margin-left:8px;vertical-align:2px}
 h2{font-size:13px;font-weight:500;margin:24px 0 9px;padding-bottom:6px;border-bottom:1px solid var(--line);color:var(--fg)}
 h2 small{font-weight:400;color:var(--dim);font-size:11.5px;margin-left:8px}
@@ -3363,12 +3719,12 @@ h3{font-size:12.5px;font-weight:500;margin:18px 0 7px;color:var(--fg)}
    两位数的「会话」不会占掉和九位 token 一样的位置。 */
 .kpi{display:grid;grid-template-columns:var(--kcols,repeat(6,minmax(0,1fr)));gap:1px;
  background:var(--line2);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-bottom:16px}
-.kpi div{background:var(--panel2);padding:10px 14px;min-width:0}
+.kpi div{background:var(--panel2);padding:10px 14px;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:2px}
 .kpi b{display:block;font-size:18px;font-weight:550;line-height:1.35;letter-spacing:-.02em;
  font-variant-numeric:tabular-nums;white-space:nowrap}
 .kpi span{font-size:10.5px;letter-spacing:.04em;color:var(--muted);display:block;
  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-@media(max-width:980px){.kpi{grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}}
+@media(max-width:980px){.kpi{grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}.kpi .kpi-span{grid-column:auto!important}}
 @media(max-width:640px){.kpi{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .compose{display:flex;height:19px;border-radius:5px;overflow:hidden;background:var(--track);margin-bottom:6px}
 .compose i{display:block;height:100%;transform-origin:left center;animation:tt-bar .62s var(--ease-in) backwards}
@@ -3720,7 +4076,7 @@ color-scheme:dark;
 --part-bg:#262B35;--part-fg:#AAB6CC;--mark:#6B5417;
 --p0:#4FCFC2;--p1:#E0AE4B;--p2:#6BA9EE;
 --p3:#B292F0;--p4:#E88FB8;
---upd-bg:#2A3731;--upd-bd:#41524A;
+--upd-bg:#2A3731;--upd-bd:#41524A;--sw-knob:#E4E6E8;--sw-bar-on:#1E5550;
 --shadow:0 1px 2px #00000040,0 2px 8px #00000030
 }mark{color:#F5E6B8}}
 """
@@ -3733,7 +4089,9 @@ CSS_VIZ = """
    等高铺满（stretch）：早先用 align-items:start 让各自按内容定高，结果右栏
    换成 7 行日历后比左栏高出一截，上下边框错开，看着就是「没对齐」。 */
 .viz2{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:stretch;margin:0 0 16px}
-.viz2>.viz{margin-bottom:0;min-width:0}
+.viz2>.viz{margin-bottom:0;min-width:0;display:flex;flex-direction:column}
+.viz2 .donut-row{flex:1;align-items:center}
+.viz2 .hmw{flex:1;display:flex;flex-direction:column;justify-content:center;width:100%}
 /* 回退必须和定义同在 CSS_VIZ 里：CSS_INDEX 只在首页注入，/stats 页窄屏会漏。 */
 @media(max-width:900px){.viz2{grid-template-columns:1fr}}
 .viz-hd{display:flex;align-items:baseline;gap:9px;flex-wrap:wrap;margin:0 0 10px}
@@ -3778,6 +4136,7 @@ CSS_VIZ = """
 .donut-wrap .ctr span{font-size:10px;color:var(--faint)}
 .slice{flex:1;min-width:200px}
 .slice .sl{display:flex;align-items:center;gap:7px;padding:3px 0;font-size:11.5px;border-bottom:1px solid var(--line2)}
+.slice .sl:last-child{border-bottom:0}
 .slice .sl i{width:9px;height:9px;border-radius:2px;flex:none}
 .slice .sl .g{flex:1;color:var(--muted)}
 .slice .sl b{font-weight:500;font-variant-numeric:tabular-nums}
@@ -3976,24 +4335,26 @@ details.grp{animation:none}
 .hero .viz-hd b{font-size:12px;font-weight:600;letter-spacing:.02em}
 /* 三列按 0.9 / 1.3 / 0.95 分：中间那条折线一天一个点，66 天要画得开，
    平分三列时一天只有 4px，折线和悬停热区都会挤在一起 */
-.ovgrid{display:grid;grid-template-columns:.9fr 1.3fr .95fr;gap:0}
+.ovgrid{display:grid;grid-template-columns:.98fr 1.26fr .91fr;gap:0}
 .ovcell{min-width:0;padding:0 18px;border-right:1px solid var(--line2);display:flex;flex-direction:column}
 .ovcell:first-child{padding-left:0}
 .ovcell:last-child{border-right:0;padding-right:0}
-/* 从各列标题下方对齐。模型图例改变高度时，热力图和工作区树仍从同一位置开始。 */
+/* 三列内容区等高对齐：环图纵向居中，月历底栏与右侧工作区摘要卡片底边齐平 */
 .ovbody{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0}
 .ovt{display:flex;align-items:center;gap:6px;font-size:10.5px;font-weight:600;
  letter-spacing:.06em;color:var(--faint);margin-bottom:12px}
 .ovt:before{content:"";width:5px;height:5px;border-radius:50%;background:var(--accent);opacity:.75;flex:none}
-.ovgrid .donut-row{gap:10px}
+.ovgrid .donut-row{gap:10px;flex:1;align-items:center;flex-wrap:nowrap}
 .ovgrid .donut-wrap,.ovgrid .donut{width:84px;height:84px}
 .ovgrid .donut-arcs{animation-duration:var(--page-motion-duration);animation-delay:0s}
 .ovgrid .donut-wrap .ctr b{font-size:13px}
 .ovgrid .slice{min-width:0;flex:1}
-.ovgrid .sl{font-size:10.5px;padding:4px 0}
-.ovgrid .sl em{min-width:36px}
-/* 说明紧跟月历，不随相邻图例增减而移动。 */
-.ovaxis{display:flex;justify-content:space-between;font-size:10px;color:var(--faint);margin-top:2px}
+.ovgrid .sl{font-size:10.5px;padding:3.5px 0;gap:6px}
+.ovgrid .sl .g{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ovgrid .sl b{white-space:nowrap}
+.ovgrid .sl em{min-width:34px}
+/* 说明紧跟月历底部，与右侧摘要卡底边对齐 */
+.ovaxis{display:flex;justify-content:space-between;font-size:10px;color:var(--faint);margin-top:auto;padding-top:6px}
 .wsrow{display:grid;grid-template-columns:minmax(80px,1fr) 72px 28px;gap:7px;align-items:center;font-size:10.5px;padding:2px 0}
 .wsrow.top{font-weight:600;color:var(--fg);margin-top:3px}
 .wsrow.sub{color:var(--muted);padding-left:9px}
@@ -4004,10 +4365,14 @@ details.grp{animation:none}
 .wsn{text-align:right;color:var(--faint);font-variant-numeric:tabular-nums}
 /* 递归关系收起时是三行树状摘要：parent 目录 → 工作区 → 会话，逐层右移，
    展开才铺开完整递归树；箭头旋转与 hover 沿用全站缓动。 */
+.wsfold{flex:1;display:flex;flex-direction:column}
 .wsfold>summary{list-style:none;cursor:pointer;display:flex;align-items:flex-start;gap:8px;
- padding:8px 11px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);
+ padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);
  font-size:10.5px;color:var(--muted);
  transition:border-color .28s var(--ease),background-color .28s var(--ease),color .28s var(--ease)}
+.wsfold:not([open])>summary{flex:1;align-items:stretch}
+.wsfold:not([open]) .wsmain{display:flex;flex-direction:column}
+.wsfold:not([open]) .wsdist{margin-top:auto}
 .wsfold>summary::-webkit-details-marker{display:none}
 .wsfold>summary:before{content:"";flex:none;width:0;height:0;margin-top:4px;
  border-left:5px solid var(--faint);
@@ -4814,6 +5179,8 @@ def kpi_cols(n):
         return 7
     if n % 6 == 0:
         return 6
+    if n % 5 == 0:
+        return 5
     if n % 4 == 0:
         return 4
     return min(6, n)
@@ -4835,18 +5202,26 @@ def _text_px(s, fs):
     return w
 
 
-def kpi_weights(items, cols, fs=18, pad=32):
+def kpi_weights(items, cols, fs=18, pad=32, last_span=1):
     """按内容宽度给每列一个 fr 权重，替代「每格一样宽」。
 
     「会话 11」只要 60 px，而「177,353,380 token」要 160 px；等分的结果就是
     左边一片空白、右边数字贴着边框。这里以每列最宽的那格为基准，加一个
     固定底盘（保证短格不贴边），再压到 2.6 倍以内（避免一个长数字吃掉半行）。
-    同一列的多行取最大值，所以 12 项 6 列的两行也仍然对齐。
+    同一列的多行取最大值，所以 12 项 6 列的两行也仍然对齐；末尾跨多列的宽格按跨度均摊。
     """
     need = [0.0] * cols
+    last_i = len(items) - 1
     for i, (k, v) in enumerate(items):
         n = max(_text_px(str(v), fs), _text_px(str(k), 10.5)) + pad
-        need[i % cols] = max(need[i % cols], n)
+        if i == last_i and last_span > 1:
+            per = n / float(last_span)
+            start = i % cols
+            for s in range(last_span):
+                if start + s < cols:
+                    need[start + s] = max(need[start + s], per)
+        else:
+            need[i % cols] = max(need[i % cols], n)
     raw = [n + 46.0 for n in need]
     lo = min(raw) or 1.0
     return " ".join("minmax(0,%.2ffr)" % min(r / lo, 2.6) for r in raw)
@@ -4854,18 +5229,23 @@ def kpi_weights(items, cols, fs=18, pad=32):
 
 def kpi(items, fs=18, pad=32, animate_values=False):
     """KPI 数字带。fs/pad 由调用方按版面给：首页 hero 用 21px 字号、18px 内边距。"""
-    cols = kpi_cols(len(items))
+    n = len(items)
+    cols = kpi_cols(n)
+    rem = n % cols if n > cols else 0
+    last_span = (cols - rem + 1) if rem else 1
     cells = []
-    for label, value in items:
+    for idx, (label, value) in enumerate(items):
         attrs = ""
         if animate_values:
             # 按指标和值匹配快照。数值变化时，旧值和新值各自进出。
             metric = "累计积分" if label == "积分·WorkBuddy" else label
             key = hashlib.sha256(("%s\0%s" % (metric, value)).encode("utf-8")).hexdigest()[:12]
             attrs = ' class="kpi-value" style="--metric-name:stat-%s"' % key
-        cells.append('<div><b%s>%s</b><span>%s</span></div>' %
-                     (attrs, esc(value), esc(label)))
-    return ('<div class="kpi" style="--kcols:%s">' % kpi_weights(items, cols, fs, pad)
+        span_attr = (' class="kpi-span" style="grid-column:span %d"' % last_span
+                     if (idx == n - 1 and last_span > 1) else '')
+        cells.append('<div%s><b%s>%s</b><span>%s</span></div>' %
+                     (span_attr, attrs, esc(value), esc(label)))
+    return ('<div class="kpi" style="--kcols:%s">' % kpi_weights(items, cols, fs, pad, last_span)
             + "".join(cells) + '</div>')
 
 
@@ -5456,9 +5836,9 @@ def _platform_charts(ss, total, raw_total):
     segments, legend = [], []
     for (_key, name, color, val), frac, vfrac in zip(segs, fracs, vis):
         segments.append((vfrac, color))
-        legend.append('<div class="sl"><i style="background:%s"></i>'
+        legend.append('<div class="sl" title="%s"><i style="background:%s"></i>'
                       '<span class="g">%s</span><b>%s</b><em>%.1f%%</em></div>' %
-                      (color, esc(name), kh(val), frac))
+                      (esc(name), color, esc(name), kh(val), frac))
     donut = _donut_svg(segments, "按平台的输入 token 构成")
 
     # 2) 按时间：近 3 个自然月的月历方块，格子涂的是**全平台合计**，气泡里
@@ -5571,12 +5951,16 @@ def _model_charts(ss, total, raw_total, focus=""):
     if residual > 0:
         by_model["未知模型"] += residual
     models = sorted(by_model.items(), key=lambda x: -x[1])
-    big = [(nm, v) for nm, v in models if v / total * 100.0 >= 1.0][:5]
-    if len(big) < len(models):
+    # 环图与旁边 3 个月月历同高（约 136px），图例控制在 5 行以内视觉最整齐：
+    # 不超过 5 个模型直接全列，不再把单个模型折成「其他 1 个模型」；
+    # 超过 5 个时保留占比最高的最多 4 个（且 >=1%，至少保留第 1 个），其余合并进「其他 N 个模型」。
+    max_rows = 5
+    if len(models) > max_rows:
+        big = [(nm, v) for nm, v in models if v / total * 100.0 >= 1.0][:max_rows - 1]
+        if not big:
+            big = models[:1]
         rest = models[len(big):]
         models = big + [("其他 %d 个模型" % len(rest), sum(v for _, v in rest))]
-    else:
-        models = big
     usable = bool(by_model) and not (len(by_model) == 1 and "未知模型" in by_model)
     colors = ("var(--p0)", "var(--p1)", "var(--p2)", "var(--p3)",
               "var(--p4)", "var(--accent)")
@@ -5585,9 +5969,9 @@ def _model_charts(ss, total, raw_total, focus=""):
         frac = val / total * 100.0
         color = colors[i % len(colors)]
         segments.append((frac, color))
-        legend.append('<div class="sl"><i style="background:%s"></i>'
+        legend.append('<div class="sl" title="%s"><i style="background:%s"></i>'
                       '<span class="g">%s</span><b>%s</b><em>%.1f%%</em></div>' %
-                      (color, esc(cut(name, 20)), kh(val), frac))
+                      (esc(name), color, esc(cut(name, 20)), kh(val), frac))
     donut = _donut_svg(segments, "按模型的输入 token 构成")
 
     # 按时间：与「全部」视图同一套月历（近 3 个自然月），格子用该平台的颜色，
@@ -7347,8 +7731,8 @@ def v_stats(q):
                ([("累计积分", "%.2f" % st["credit"]),
                  ("积分/万未命中", "%.3f" % st["unit_miss"])] if st["credit"] > 0 else []) +
                [("按刊例估算", "¥%.2f" % st["cost"]),
-                ("成本构成", split_txt),
-                ("估算/万未命中", "¥%.3f" % st["unit_cost_miss"])])
+                ("估算/万未命中", "¥%.3f" % st["unit_cost_miss"]),
+                ("成本构成", split_txt)])
     scope = PUBLIC_VIEW.get()
     if scope is not None:
         full = STORE.sessions(all_sessions=True)
@@ -8403,7 +8787,7 @@ def v_perf(q, can_manage=True):
         '<label class="perf-chk">'
         '<input type="checkbox" name="perf_opt" value="1"%s%s>'
         '<span><b>启用同源静态 CSS 强缓存与离屏延迟渲染</b>'
-        '<small>与页眉「性能优化」开关联动。默认开启；跨页零重传样式并降低长列表重排，零写盘。如需保存单文件离线 HTML 请关闭。</small>'
+        '<small>与页眉设置菜单中的「性能优化」开关联动。默认开启；跨页零重传样式并降低长列表重排，零写盘。如需保存单文件离线 HTML 可直接从设置菜单导出或关闭此项。</small>'
         '</span></label></div>'
         '<div class="perf-row">'
         '<label class="perf-chk">'
@@ -9423,6 +9807,12 @@ class Handler(BaseHTTPRequestHandler):
         scope = PUBLIC_VIEW.set({"rules": rules, "display": {}}) if public_view else None
         standalone = (not path.startswith("/api/")) and qstr(q, "standalone") == "1"
         inline_tok = INLINE_CSS.set(True) if standalone else None
+        url_tok = None
+        if not path.startswith("/api/") and path.startswith("/"):
+            safe_q = [(k, v[0]) for k, v in q.items()
+                      if k in _EXPORT_KEYS and v and v[0]]
+            cur_u = path + (("?" + urlencode(safe_q)) if safe_q else "")
+            url_tok = CURRENT_URL.set(cur_u)
         stream = None
         try:
             try:
@@ -9741,6 +10131,8 @@ class Handler(BaseHTTPRequestHandler):
                     else ())
                 self._reply(status, ctype, payload, headers=extra_hdrs)
         finally:
+            if url_tok is not None:
+                CURRENT_URL.reset(url_tok)
             if inline_tok is not None:
                 INLINE_CSS.reset(inline_tok)
             if scope is not None:

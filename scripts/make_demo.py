@@ -776,6 +776,32 @@ def _zstd_frames(chunks):
     except Exception:
         pass
     try:
+        import ctypes
+        import ctypes.util
+        lib_name = ctypes.util.find_library("zstd") or "libzstd.so.1"
+        lib = ctypes.CDLL(lib_name)
+        lib.ZSTD_compressBound.argtypes = [ctypes.c_size_t]
+        lib.ZSTD_compressBound.restype = ctypes.c_size_t
+        lib.ZSTD_compress.argtypes = [
+            ctypes.c_void_p, ctypes.c_size_t,
+            ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int,
+        ]
+        lib.ZSTD_compress.restype = ctypes.c_size_t
+        lib.ZSTD_isError.argtypes = [ctypes.c_size_t]
+        lib.ZSTD_isError.restype = ctypes.c_uint
+        out = []
+        for c in chunks:
+            raw = c.encode()
+            cap = lib.ZSTD_compressBound(len(raw))
+            buf = ctypes.create_string_buffer(cap)
+            n = lib.ZSTD_compress(buf, cap, raw, len(raw), 3)
+            if lib.ZSTD_isError(n):
+                raise RuntimeError("zstd compress error")
+            out.append(buf.raw[:n])
+        return b"".join(out)
+    except Exception:
+        pass
+    try:
         import subprocess
         return b"".join(subprocess.run(["zstd", "-q", "-c"], input=c.encode(),
                                        stdout=subprocess.PIPE, check=True).stdout
