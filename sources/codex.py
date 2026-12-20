@@ -66,6 +66,11 @@ _RESPONSE_BLOCK_TYPES = frozenset((
     b"message", b"function_call", b"custom_tool_call",
     b"function_call_output", b"custom_tool_call_output",
 ))
+# parse() 只消费这五类顶层事件；world_state / compacted 等其它类型直接零解析跳过
+_USED_TOP_TYPES = frozenset((
+    b"session_meta", b"turn_context", b"token_usage_record",
+    b"response_item", b"event_msg",
+))
 
 
 def _day(ms):
@@ -141,6 +146,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
     meta, model = {}, ""
     ctx, calls, head = [], [], []
     nblocks = 0
+    has_fresh = [False]   # 已出现逐次 token_usage_record → token_count 累积量会被整体丢弃
     pending = []          # 当前这次调用之后出现的工具名，等下次 usage 落账
     bad = 0
 
@@ -152,12 +158,25 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
         if tm is None:
             return False
         top_t = tm.group(1)
+        if top_t not in _USED_TOP_TYPES:
+            # world_state / compacted 等 parse() 不消费的顶层类型：直接跳过，
+            # 以前整行 json.loads 后丢弃（实测占约 0.7 s 串行时间）。
+            return True
         if top_t == b"event_msg":
             pm = _FAST_TYPE_RX.search(hb, p)
-            # 无论 keep_ctx 真假，event_msg 都只消费 token_count；其余 exec_command_end /
-            # agent_reasoning / agent_message 等在全量与轻量路径均直接零拷贝跳过。
-            if (pm is not None and pm.group(1) != b"token_count"
-                    and hb.count(b"{", p, pm.start()) == 1):
+            if pm is None:
+                return False
+            pt = pm.group(1)
+            if pt == b"token_count":
+                # 本文件已有逐次 token_usage_record 时，token_count 累积量在
+                # _normalize_calls 被整体丢弃（老格式才做差分），直接跳过不解析。
+                return has_fresh[0]
+            # 无论 keep_ctx 真假，event_msg 其余类型（exec_command_end /
+            # agent_reasoning / agent_message / item_completed 等）都零拷贝跳过。
+            # 原来的 `count("{")==1` 只覆盖 payload 的 type 在最前的情况；head 512
+            # 字节里完全没有 token_count 字样时，不可能是 token_count 事件。
+            if (hb.count(b"{", p, pm.start()) == 1
+                    or b'"token_count"' not in hb):
                 return True
             return False
         if top_t == b"response_item":
@@ -270,6 +289,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
         if t == "token_usage_record":
             # Codex 的行序是「assistant message → function_call → usage 记录」，
             # 也就是 usage 前紧邻的那批 function_call 属于**本次**调用，不是上一次。
+            has_fresh[0] = True
             u = pl.get("usage") or {}
             calls.append({"pin": u.get("input_tokens") or 0,
                           "hit": u.get("cached_input_tokens") or 0,

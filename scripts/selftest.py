@@ -300,6 +300,26 @@ def test_session_data():
         check(brief["bad"] == full["bad"] == 2 and brief["calls"] == full["calls"]
               and brief["title"] == full["title"] == "first second" and brief["calls"][0]["ctxN"] == 1,
               "Codex 摘要与详情保留 JSON 字符串内的分隔符，跳过单条过深或非对象的记录")
+        skip_rollout = Path(tmp) / "rollout-skip.jsonl"
+        skip_lines = [
+            json.dumps({"type": "session_meta", "timestamp": "2026-03-01T00:00:00.000Z",
+                        "payload": {"session_id": "sid-skip", "cwd": "/tmp"}}),
+            json.dumps({"type": "world_state", "payload": {"full": True, "state": {"k": 1}}}),
+            json.dumps({"type": "compacted", "payload": {"message": "x"}}),
+            json.dumps({"type": "event_msg", "payload": {"item": {"a": 1}, "type": "item_completed"}}),
+            json.dumps({"type": "event_msg", "payload": {"type": "token_count",
+                        "info": {"total_token_usage": {"input_tokens": 5, "output_tokens": 1}}}}),
+            json.dumps({"type": "token_usage_record", "timestamp": "2026-03-01T00:00:01.000Z",
+                        "payload": {"usage": {"input_tokens": 7, "output_tokens": 2}}}),
+            json.dumps({"type": "event_msg", "payload": {"type": "token_count",
+                        "info": {"total_token_usage": {"input_tokens": 99, "output_tokens": 9}}}}),
+        ]
+        skip_rollout.write_text("\n".join(skip_lines), encoding="utf-8")
+        skip_brief, skip_full = [codex.parse(str(skip_rollout), keep_ctx=keep) for keep in (False, True)]
+        check(skip_brief["calls"] == skip_full["calls"] and len(skip_brief["calls"]) == 1
+              and skip_brief["calls"][0]["pin"] == 7 and skip_brief["bad"] == 0
+              and skip_brief["title"] == skip_full["title"],
+              "Codex 零解析跳过未使用的顶层事件（world_state/compacted）与已有逐次用量后的 token_count")
         entry = dict(id="sample", ws="fixture", path=str(path), mtime=0)
         store = T.Store()
         with patch.object(T.G, "scan_all", side_effect=[[entry], []]):
