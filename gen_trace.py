@@ -79,14 +79,34 @@ def data_dir():
     return base
 
 
+def iter_jsonl_with_stat():
+    """用 os.scandir 递归列出全部本地会话 jsonl 及其 stat（Windows 复用 FindNextFileW 零二次 stat）。"""
+    root = str(data_dir() / "projects")
+    out = []
+    stack = [root]
+    while stack:
+        cur = stack.pop()
+        try:
+            it = os.scandir(cur)
+        except OSError:
+            continue
+        with it:
+            for e in it:
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        stack.append(e.path)
+                    elif e.name.endswith(".jsonl") and e.is_file():
+                        out.append((e.path, e.stat()))
+                except OSError:
+                    continue
+    out.sort(key=lambda x: x[0])
+    return out
+
+
 def iter_jsonl():
-    """递归列出全部会话 jsonl。用 Path.rglob，跨平台且不受路径分隔符影响。"""
-    root = data_dir() / "projects"
-    if not root.is_dir():
-        return
-    for f in sorted(root.rglob("*.jsonl")):
-        if f.is_file():
-            yield str(f)
+    """递归列出全部会话 jsonl（跨平台，按路径有序）。"""
+    for path, _st in iter_jsonl_with_stat():
+        yield path
 
 
 def db_uri(db):
@@ -1494,9 +1514,11 @@ _EXT_DEEP_CACHE = {"sig": None, "no_rows": None, "out": None}
 # 当本机有活跃 Codex / Antigravity / DSH 会话持续追加写入时，60 s TTL 到期后
 # 不再整包作废重扫全部 1,000+ 历史文件与 400+ 会话摘要，而是只重扫变更的那一两个文件。
 _EXT_CODEX_FILES = {}   # path -> ((mtime_ns, size), parsed_dict)
+_EXT_CODEX_MERGED = {}  # sid -> (group_sig, merged_summary_dict)
 _EXT_AGY_FILES = {}     # path -> (agy_sig, summary_dict)
 _EXT_SRC_CACHE = {}     # "dsh"|"zcode" -> (src_sig_tuple, [summary_dict, ...])
 _EXT_DIGEST_CACHE = {}  # sid -> (digest_key, digest, rows, bloom, grams)
+_WB_META_CACHE = {"key": None, "meta": {}, "meta_ok": False, "meta_sig": ()}
 
 
 class SessionIndex(list):
@@ -2033,6 +2055,7 @@ def _scan_sources(changed, force, light=False):
 
     if force:
         _EXT_CODEX_FILES.clear()
+        _EXT_CODEX_MERGED.clear()
         _EXT_AGY_FILES.clear()
         _EXT_SRC_CACHE.clear()
         _EXT_DIGEST_CACHE.clear()
@@ -2146,19 +2169,38 @@ def _scan_sources(changed, force, light=False):
     agy_changed = []
     dirty_whole_srcs = []
     reuse_ext_bytes = 0
+    def _ext_file_size(s):
+        sz = s.get("source_bytes") or 0
+        if sz:
+            return sz
+        f = s.get("file")
+        if not f:
+            return 0
+        src = s.get("src") or ""
+        if src == "codex":
+            fs = sig_maps["codex"].get(f)
+            if fs is not None:
+                return fs[1]
+        elif src == "dsh":
+            fs = sig_maps["dsh"].get(f)
+            if fs is not None:
+                return fs[1]
+        elif src == "antigravity":
+            asig = sig_maps["antigravity"].get(f)
+            if asig and asig[0] is not None:
+                return asig[0][1]
+        try:
+            return os.path.getsize(f)
+        except OSError:
+            return 0
+
     if ext_light_reuse is not None:
         for s in ext_light_reuse:
             dkey = _ext_digest_key(s, sig_maps, no_rows, keep_g)
             hit = _EXT_DIGEST_CACHE.get(s.get("id") or "") if dkey is not None else None
             if hit is not None and hit[0] == dkey:
                 continue
-            sz = s.get("source_bytes") or 0
-            if not sz and s.get("file"):
-                try:
-                    sz = os.path.getsize(s["file"])
-                except OSError:
-                    sz = 0
-            reuse_ext_bytes += sz
+            reuse_ext_bytes += _ext_file_size(s)
     elif need_ext and bridge is not None:
         live_cx = set(sig_maps["codex"])
         for old_p in list(_EXT_CODEX_FILES):
@@ -2215,12 +2257,51 @@ def _scan_sources(changed, force, light=False):
             fsig = sig_maps["codex"].get(p)
             if r is not None and fsig is not None:
                 _EXT_CODEX_FILES[p] = (fsig, r)
-        all_items = []
-        for p, _fsig in codex_sigs:
+        groups = {}
+        sid_order = []
+        for p, fsig in codex_sigs:
             hit = _EXT_CODEX_FILES.get(p)
-            if hit is not None and hit[1] is not None:
-                all_items.append((p, hit[1]))
-        return bridge.merge_files("codex", all_items) if all_items else []
+            if hit is None or hit[1] is None:
+                continue
+            r = hit[1]
+            sid = r["sid"]
+            g = groups.get(sid)
+            if g is None:
+                g = []
+                groups[sid] = g
+                sid_order.append(sid)
+            g.append((p, fsig, r))
+        # 清理已消失的 sid 缓存，防止长期运行堆积
+        for old_sid in list(_EXT_CODEX_MERGED):
+            if old_sid not in groups:
+                _EXT_CODEX_MERGED.pop(old_sid, None)
+        out_cx = []
+        dirty_items = []
+        dirty_mtimes = {}
+        dirty_sigs = {}
+        dirty_slots = {}
+        for sid in sid_order:
+            members = groups[sid]
+            gsig = tuple((p, fsig) for p, fsig, _ in members)
+            mhit = _EXT_CODEX_MERGED.get(sid)
+            if mhit is not None and mhit[0] == gsig:
+                out_cx.append(dict(mhit[1]))
+            else:
+                dirty_slots[sid] = len(out_cx)
+                out_cx.append(None)
+                dirty_sigs[sid] = gsig
+                for p, fsig, r in members:
+                    dirty_items.append((p, r))
+                    dirty_mtimes[p] = fsig[0] / 1e9
+        if dirty_items:
+            merged_list = bridge.merge_files("codex", dirty_items, mtime_map=dirty_mtimes)
+            for summ in merged_list:
+                raw_sid = summ["id"][6:] if summ["id"].startswith("codex-") else summ["id"]
+                slot = dirty_slots.get(raw_sid)
+                if slot is not None:
+                    _EXT_CODEX_MERGED[raw_sid] = (dirty_sigs[raw_sid], summ)
+                    out_cx[slot] = dict(summ)
+        return [s for s in out_cx if s is not None]
 
     def _assemble_agy(new_items):
         for p, s in new_items:
@@ -2282,13 +2363,7 @@ def _scan_sources(changed, force, light=False):
                         # 外部源摘要已在 light 阶段拿到：立即按大到小派发未命中缓存的 digest 任务，
                         # 与本地 WorkBuddy 全量扫描真正并行，省去第 2 遍外部重扫。
                         def _ext_weight(s):
-                            sz = s.get("source_bytes") or 0
-                            if not sz and s.get("file"):
-                                try:
-                                    sz = os.path.getsize(s["file"])
-                                except OSError:
-                                    sz = 0
-                            return sz or (s.get("calls") or 0) * 4096
+                            return _ext_file_size(s) or (s.get("calls") or 0) * 4096
 
                         _submit_digests(external, _ext_weight)
                     elif need_ext:
@@ -2877,32 +2952,51 @@ def scan_all(force=False, light=False):
     重建列表对象（即使数据未变），从而让下游缓存确定性地失效。
     """
     db = data_dir() / "workbuddy.db"
-    meta = {}
-    meta_ok = True
-    try:
-        con = sqlite3.connect(db_uri(db), uri=True)
+    db_str = str(db)
+    db_key = None
+    if not force:
         try:
-            for r in con.execute("select id, cwd, title, custom_title, model from sessions"):
-                meta[r[0]] = {"cwd": r[1] or "", "title": r[3] or r[2] or "", "model": r[4] or ""}
-        finally:
-            con.close()
-    except Exception as e:
-        meta_ok = False
-        print("token-trace: 读取 %s 失败：%s: %s（标题/工作区退回路径兜底；"
-              "模型名与统计来自 jsonl，不受影响）"
-              % (db, type(e).__name__, e), file=sys.stderr)
+            st_db = os.stat(db_str)
+            try:
+                st_wal = os.stat(db_str + "-wal")
+                wal_sig = (st_wal.st_mtime_ns, st_wal.st_size)
+            except OSError:
+                wal_sig = None
+            db_key = (db_str, (st_db.st_mtime_ns, st_db.st_size), wal_sig)
+        except OSError:
+            db_key = None
+    if db_key is not None and _WB_META_CACHE["key"] == db_key and _WB_META_CACHE["meta_ok"]:
+        meta = _WB_META_CACHE["meta"]
+        meta_ok = True
+        meta_sig = _WB_META_CACHE["meta_sig"]
+    else:
+        meta = {}
+        meta_ok = True
+        try:
+            con = sqlite3.connect(db_uri(db), uri=True)
+            try:
+                for r in con.execute("select id, cwd, title, custom_title, model from sessions"):
+                    meta[r[0]] = {"cwd": r[1] or "", "title": r[3] or r[2] or "", "model": r[4] or ""}
+            finally:
+                con.close()
+        except Exception as e:
+            meta_ok = False
+            print("token-trace: 读取 %s 失败：%s: %s（标题/工作区退回路径兜底；"
+                  "模型名与统计来自 jsonl，不受影响）"
+                  % (db, type(e).__name__, e), file=sys.stderr)
+        # db 元数据也进签名：WAL 模式下标题变更不一定改主库 mtime，用内容签名兜底。
+        meta_sig = tuple(sorted((k, v["cwd"], v["title"], v["model"])
+                                for k, v in meta.items()))
+        if meta_ok and db_key is not None:
+            _WB_META_CACHE.update(key=db_key, meta=meta, meta_ok=True, meta_sig=meta_sig)
+        elif not meta_ok:
+            _WB_META_CACHE.update(key=None, meta={}, meta_ok=False, meta_sig=())
 
-    files = list(iter_jsonl())
-    # db 元数据也进签名：WAL 模式下标题变更不一定改主库 mtime，用内容签名兜底。
-    meta_sig = tuple(sorted((k, v["cwd"], v["title"], v["model"])
-                            for k, v in meta.items()))
+    file_entries = iter_jsonl_with_stat()
+    files = [f for f, _ in file_entries]
     file_stats = {}
     changed = []
-    for f in files:
-        try:
-            st = os.stat(f)
-        except OSError:
-            continue
+    for f, st in file_entries:
         fsig = (st.st_mtime_ns, st.st_size)
         file_stats[f] = st
         hit = _SCAN_FILES.get(f)
@@ -3012,14 +3106,42 @@ def summarize_sessions(stats, meta, meta_ok):
                   file=sys.stderr)
         seen[sid] = f
         info = meta.get(sid, {})
+        ws = (info.get("cwd") or s.get("ws") or
+              os.path.basename(os.path.dirname(f)).replace("-", "/"))
+        # 全库统一展示名：一遍直接构造 named / dm_named，省去先深拷贝原始 dict 再整份丢弃。
+        named = {}
+        for key, token in s["models"].items():
+            name = best.get(key, key)
+            named[name] = named.get(name, 0) + token
+        if named:
+            model_name = max(named, key=named.get)
+        else:
+            raw_m = info.get("model") or ""
+            model_name = best.get(canon_model(raw_m), raw_m)
+        dm_named = {}
+        for d, mm in (s.get("day_models") or {}).items():
+            dnm = {}
+            for key, token in mm.items():
+                name = best.get(key, key)
+                dnm[name] = dnm.get(name, 0) + token
+            if dnm:
+                dm_named[d] = dnm
+        dig = s.get("digest")
+        if dig:
+            # 工作区直到这一步才由 db / 路径推出来，摘要及其嵌套的 cold / top_calls
+            # 列表项里的 ws 一并回填，否则 /stats 最贵调用与冷启动表的工作区列全为空。
+            dig["ws"] = ws
+            for item in dig.get("cold") or ():
+                item["ws"] = ws
+            for item in dig.get("top_calls") or ():
+                item["ws"] = ws
         entry = {
             "path": f, "id": sid,
-            "ws": info.get("cwd") or s.get("ws") or
-                  os.path.basename(os.path.dirname(f)).replace("-", "/"),
+            "ws": ws,
             "src": s.get("src") or "workbuddy",
             "title": info.get("title") or s["ai"] or "(无标题)",
-            "model": info.get("model") or "",   # 循环后按全库统一结果重算
-            "models": dict(s["models"]),        # 暂存分组键，循环后统一换展示名
+            "model": model_name,
+            "models": named,
             "agent": s["agent"],
             "is_sub": s["is_sub"],
             "root": s["root"],
@@ -3029,7 +3151,7 @@ def summarize_sessions(stats, meta, meta_ok):
             "mtime": s["mtime"],
             "source_bytes": s.get("source_bytes", 0),
             "days": dict(s["days"]),            # YYYY-MM-DD -> [输入 token, 调用数]
-            "day_models": {d: dict(mm) for d, mm in (s.get("day_models") or {}).items()},
+            "day_models": dm_named,
             "turns": s["turns"], "calls": s["calls"], "credit": s["credit"],
             "pin": s["pin"], "pout": s["pout"],
             "hit": s["hit"], "miss": s["miss"], "rate": s["rate"],
@@ -3037,7 +3159,7 @@ def summarize_sessions(stats, meta, meta_ok):
             "meta_ok": meta_ok,
             # 全库统计摘要（/stats 只读这个，不再为此把每个会话的 ctx 拉进内存）。
             # 外部源解析器还没算摘要时就是 None，/stats 会退回现算。
-            "digest": s.get("digest"),
+            "digest": dig,
             # /rank 用的块 / 调用行（不背正文）。以前 /rank 逐个 STORE.get
             # 全库重解（23.7 s / 437 MB），现在回退到「索引里没行」的旧会话才现解。
             "rows_b": s.get("rows_b"),
@@ -3048,47 +3170,12 @@ def summarize_sessions(stats, meta, meta_ok):
             "bloom": s.get("bloom"),
             "bloom_scope": s.get("bloom_scope"),
         }
+        entry["cost"] = session_cost(entry)
         if sid in idx_by_sid:
             out[idx_by_sid[sid]] = entry
         else:
             idx_by_sid[sid] = len(out)
             out.append(entry)
-    # 全库统一展示名：同一底层模型在所有会话、首页构成环、会话列表里都只
-    # 出现一次，且统一用得票最多的官方写法。不同分组键若展示名相同（老数据
-    # 缺 model 时按显示名分组），在这里自然合并。
-    for s in out:
-        dig = s.get("digest")
-        if dig:
-            # 工作区直到这一步才由 db / 路径推出来，摘要及其嵌套的 cold / top_calls
-            # 列表项里的 ws 一并回填，否则 /stats 最贵调用与冷启动表的工作区列全为空。
-            ws = s["ws"]
-            dig["ws"] = ws
-            for item in dig.get("cold") or ():
-                item["ws"] = ws
-            for item in dig.get("top_calls") or ():
-                item["ws"] = ws
-        named = {}
-        for key, token in s["models"].items():
-            name = best.get(key, key)
-            named[name] = named.get(name, 0) + token
-        s["models"] = named
-        if named:
-            s["model"] = max(named, key=named.get)
-        else:
-            # 没有模型名记录的会话退回 db 的 model，也统一到同一套展示名，
-            # 否则会话列表里会混进一个小写 ID，看起来又像「多了一个模型」。
-            s["model"] = best.get(canon_model(s["model"]), s["model"] or "")
-        dm_named = {}
-        for d, mm in s["day_models"].items():
-            dnm = {}
-            for key, token in mm.items():
-                name = best.get(key, key)
-                dnm[name] = dnm.get(name, 0) + token
-            if dnm:
-                dm_named[d] = dnm
-        s["day_models"] = dm_named
-    for s in out:
-        s["cost"] = session_cost(s)
     out.sort(key=lambda x: (x["ws"], -x["mtime"]))
     return out
 

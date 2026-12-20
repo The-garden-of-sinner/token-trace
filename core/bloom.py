@@ -53,40 +53,57 @@ def _hashes_from_tokens(seen_b, cap=None, raw_cap=None):
     `cap`（唯一 gram 上限）或 `raw_cap`（原始发射量保护上限）非空且超限时立即返回 None，
     调用方按全 1 饱和位图处理（may_contain 恒为 True，零假阴性不变）。
     启用倒排表（keep_grams）时两者都必须传 None，保证 gram 集合精确。"""
+    g_raw = set()
+    cjk_tokens = []
+    raw_cnt = 0
     if raw_cap is not None:
-        est = 0
+        # 单趟分离 ASCII / 非 ASCII 并预估原始 3-gram 发射量：超限可在 ~1 ms 内零切片退出，
+        # 未超限时主循环免去重复 isascii() 与 raw_cap 判断。
+        ascii_tokens = []
         for tok in seen_b:
             if tok.isascii():
                 n = len(tok)
                 if n >= 3:
-                    est += n - 2
-                    if est > raw_cap:
+                    raw_cnt += n - 2
+                    if raw_cnt > raw_cap:
                         return None
-    g_raw = set()
-    cjk_tokens = []
-    raw_cnt = 0
-    for tok in seen_b:
-        if tok.isascii():
-            n = len(tok)
-            if n >= 3:
-                span = n - 2
-                raw_cnt += span
-                if raw_cap is not None and raw_cnt > raw_cap:
-                    return None
-                if cap is not None and span > 4096:
-                    for base in range(0, span, 4096):
-                        end = base + 4096 if base + 4096 < span else span
-                        for i in range(base, end):
-                            g_raw.add(tok[i:i + 3])
-                        if len(g_raw) > cap:
-                            return None
-                else:
-                    for i in range(span):
+                    ascii_tokens.append(tok)
+            else:
+                cjk_tokens.append(tok)
+        for tok in ascii_tokens:
+            span = len(tok) - 2
+            if cap is not None and span > 4096:
+                for base in range(0, span, 4096):
+                    end = base + 4096 if base + 4096 < span else span
+                    for i in range(base, end):
                         g_raw.add(tok[i:i + 3])
-                    if cap is not None and len(g_raw) > cap:
+                    if len(g_raw) > cap:
                         return None
-        else:
-            cjk_tokens.append(tok)
+            else:
+                for i in range(span):
+                    g_raw.add(tok[i:i + 3])
+                if cap is not None and len(g_raw) > cap:
+                    return None
+    else:
+        for tok in seen_b:
+            if tok.isascii():
+                n = len(tok)
+                if n >= 3:
+                    span = n - 2
+                    if cap is not None and span > 4096:
+                        for base in range(0, span, 4096):
+                            end = base + 4096 if base + 4096 < span else span
+                            for i in range(base, end):
+                                g_raw.add(tok[i:i + 3])
+                            if len(g_raw) > cap:
+                                return None
+                    else:
+                        for i in range(span):
+                            g_raw.add(tok[i:i + 3])
+                        if cap is not None and len(g_raw) > cap:
+                            return None
+            else:
+                cjk_tokens.append(tok)
     if cjk_tokens:
         text_u = b" ".join(cjk_tokens).decode("utf-8", "ignore")
         for run in set(_RUN_RE.findall(text_u)):

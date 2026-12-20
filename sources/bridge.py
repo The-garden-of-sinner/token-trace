@@ -26,22 +26,9 @@ _PREFIX = ("codex://", "zcode://", "dsh://", "antigravity://")
 
 def source_sigs():
     """按平台返回各外部源的文件签名列表，供逐文件 / 逐源增量刷新复用。"""
-    cx = []
-    for f in codex.session_files():
-        try:
-            st = os.stat(f)
-        except OSError:
-            continue
-        cx.append((f, (st.st_mtime_ns, st.st_size)))
-    ds = []
-    for f in dsh.session_files():
-        try:
-            st = os.stat(f)
-        except OSError:
-            continue
-        ds.append((f, (st.st_mtime_ns, st.st_size)))
-    # 与 Antigravity 会话缓存共用签名，transcript 单独追加也能刷新外层索引。
-    ag = [(f, antigravity.session_signature(f)) for f in antigravity.session_files()]
+    cx = codex.session_file_sigs()
+    ds = dsh.session_file_sigs()
+    ag = antigravity.session_file_sigs()
     zc = []
     zp = zcode.db_path()
     for suf in ("", "-wal"):
@@ -91,10 +78,10 @@ def scan_one_file(name, path):
     raise ValueError("source %s has no per-file scan" % name)
 
 
-def merge_files(name, items):
+def merge_files(name, items, mtime_map=None):
     """把逐文件结果合并成会话摘要列表（与 scan_source 同口径）。"""
     if name == "codex":
-        return codex.merge_parsed(items)
+        return codex.merge_parsed(items, mtime_map=mtime_map)
     if name == "antigravity":
         return [s for _, s in items if s]
     return []

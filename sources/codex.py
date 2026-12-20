@@ -92,9 +92,55 @@ def _raw_lines(path):
                 yield line
 
 
+def session_file_sigs(home=None):
+    """用 os.scandir 遍历 sessions/YYYY/MM/DD/rollout-*.jsonl[.zst]，直接复用 DirEntry.stat()。"""
+    root = os.path.join(home or CODEX_HOME, "sessions")
+    out = []
+    try:
+        y_it = os.scandir(root)
+    except OSError:
+        return out
+    with y_it:
+        for ye in y_it:
+            try:
+                if not ye.is_dir():
+                    continue
+                m_it = os.scandir(ye.path)
+            except OSError:
+                continue
+            with m_it:
+                for me in m_it:
+                    try:
+                        if not me.is_dir():
+                            continue
+                        d_it = os.scandir(me.path)
+                    except OSError:
+                        continue
+                    with d_it:
+                        for de in d_it:
+                            try:
+                                if not de.is_dir():
+                                    continue
+                                f_it = os.scandir(de.path)
+                            except OSError:
+                                continue
+                            with f_it:
+                                for fe in f_it:
+                                    name = fe.name
+                                    if not (name.startswith("rollout-")
+                                            and name.endswith((".jsonl", ".jsonl.zst"))):
+                                        continue
+                                    try:
+                                        st = fe.stat()
+                                    except OSError:
+                                        continue
+                                    out.append((fe.path, (st.st_mtime_ns, st.st_size)))
+    out.sort(key=lambda x: x[0])
+    return out
+
+
 def session_files(home=None):
-    pat = os.path.join(home or CODEX_HOME, "sessions", "*", "*", "*", "rollout-*")
-    return sorted(f for f in glob.glob(pat) if f.endswith((".jsonl", ".jsonl.zst")))
+    return [p for p, _ in session_file_sigs(home)]
 
 
 def rows(path):
@@ -498,14 +544,17 @@ def parse_one(path):
     return path, parse(path, keep_ctx=False)
 
 
-def merge_parsed(items):
+def merge_parsed(items, mtime_map=None):
     """把 [(path, parse 结果)] 按 sid 汇总成会话摘要（scan 的纯后半段）。"""
     groups = collections.OrderedDict()
     for p, r in items:
-        try:
-            mt = os.path.getmtime(p)
-        except OSError:
-            mt = 0
+        if mtime_map is not None and p in mtime_map:
+            mt = mtime_map[p]
+        else:
+            try:
+                mt = os.path.getmtime(p)
+            except OSError:
+                mt = 0
         g = groups.get(r["sid"])
         if g is None:
             groups[r["sid"]] = {"r": r, "parts": [r["calls"]],

@@ -52,10 +52,43 @@ _WANT = ('"session"', '"assistant/message"', '"user/message"', '"turn/start"',
 _PARSED = {}
 
 
+def session_file_sigs(home=None):
+    """用 os.scandir 遍历 sessions/<ws>/session-*/session.v4.jsonl.zstd 并复用 stat。"""
+    root = os.path.join(home or DSH_HOME, "sessions")
+    out = []
+    try:
+        ws_it = os.scandir(root)
+    except OSError:
+        return out
+    with ws_it:
+        for we in ws_it:
+            try:
+                if not we.is_dir():
+                    continue
+                s_it = os.scandir(we.path)
+            except OSError:
+                continue
+            with s_it:
+                for se in s_it:
+                    if not se.name.startswith("session-"):
+                        continue
+                    try:
+                        if not se.is_dir():
+                            continue
+                    except OSError:
+                        continue
+                    p = os.path.join(se.path, SESSION_FILE)
+                    try:
+                        st = os.stat(p)
+                    except OSError:
+                        continue
+                    out.append((p, (st.st_mtime_ns, st.st_size)))
+    out.sort(key=lambda x: x[0])
+    return out
+
+
 def session_files(home=None):
-    base = home or DSH_HOME
-    pat = os.path.join(base, "sessions", "*", "session-*", SESSION_FILE)
-    return sorted(glob.glob(pat))
+    return [p for p, _ in session_file_sigs(home)]
 
 
 def rows(path):

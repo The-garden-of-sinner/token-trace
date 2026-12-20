@@ -49,8 +49,66 @@ _PREFIX = "antigravity://"
 _PARSED = {}          # path -> ((mtime_ns, size), 轻量结果)
 
 
+def session_file_sigs(home=None):
+    """一次 os.scandir 收集 conversations/*.db 与 *-wal 及 annotations/*.pbtxt 签名，大幅减少 stat 系统调用。"""
+    base = home or AG_HOME
+    conv_dir = os.path.join(base, "conversations")
+    dbs = []
+    wals = {}
+    try:
+        c_it = os.scandir(conv_dir)
+    except OSError:
+        return []
+    with c_it:
+        for e in c_it:
+            name = e.name
+            if name.endswith(".db"):
+                try:
+                    st = e.stat()
+                except OSError:
+                    continue
+                dbs.append((e.path, name[:-3], (st.st_mtime_ns, st.st_size)))
+            elif name.endswith(".db-wal"):
+                try:
+                    st = e.stat()
+                except OSError:
+                    continue
+                wals[name[:-7]] = (st.st_mtime_ns, st.st_size)
+    if not dbs:
+        return []
+    annots = {}
+    ann_dir = os.path.join(base, "annotations")
+    try:
+        with os.scandir(ann_dir) as a_it:
+            for e in a_it:
+                if e.name.endswith(".pbtxt"):
+                    try:
+                        st = e.stat()
+                    except OSError:
+                        continue
+                    annots[e.name[:-6]] = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        pass
+    dbs.sort(key=lambda x: x[0])
+    out = []
+    for p, sid, db_sig in dbs:
+        tr_sig = _file_sig(_transcript_path(sid, home))
+        out.append((p, (db_sig, wals.get(sid), tr_sig, annots.get(sid))))
+    return out
+
+
 def session_files(home=None):
-    return sorted(glob.glob(os.path.join(home or AG_HOME, "conversations", "*.db")))
+    conv_dir = os.path.join(home or AG_HOME, "conversations")
+    out = []
+    try:
+        with os.scandir(conv_dir) as it:
+            for e in it:
+                if e.name.endswith(".db"):
+                    out.append(e.path)
+    except OSError:
+        return []
+    out.sort()
+    return out
 
 
 # ---------------------------------------------------------------- protobuf

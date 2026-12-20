@@ -362,48 +362,58 @@ def test_session_data():
         from sources import bridge as _br_inc
         old_cx_home = codex.CODEX_HOME
         saved_inc = (dict(T.G._EXT_DEEP_CACHE), dict(T.G._EXT_CODEX_FILES),
-                     dict(T.G._EXT_DIGEST_CACHE), dict(_br_inc._CACHE))
+                     dict(T.G._EXT_CODEX_MERGED), dict(T.G._EXT_DIGEST_CACHE),
+                     dict(_br_inc._CACHE))
         try:
             codex.CODEX_HOME = str(Path(tmp) / "inc_codex")
             T.G._EXT_DEEP_CACHE.update(sig=None, no_rows=None, out=None)
             T.G._EXT_CODEX_FILES.clear()
+            T.G._EXT_CODEX_MERGED.clear()
             T.G._EXT_DIGEST_CACHE.clear()
             _br_inc._CACHE.update(sig=None, out=[])
             ext1, _ = T.G._scan_sources([], force=False, light=False)
             with inc_f2.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps({"type": "token_usage_record", "timestamp": "2026-03-01T00:00:03.000Z",
                                      "payload": {"usage": {"input_tokens": 333, "output_tokens": 12}}}) + "\n")
-            parsed_paths, digested_sids = [], []
+            parsed_paths, merged_paths, digested_sids = [], [], []
             orig_parse_one = codex.parse_one
+            orig_merge = codex.merge_parsed
             orig_dig = T.G._ext_digest_worker
             def _spy_parse_one(p):
                 parsed_paths.append(p)
                 return orig_parse_one(p)
+            def _spy_merge(items, mtime_map=None):
+                merged_paths.extend(p for p, _ in items)
+                return orig_merge(items, mtime_map=mtime_map)
             def _spy_dig(s):
                 digested_sids.append(s.get("id"))
                 return orig_dig(s)
             with patch.object(codex, "parse_one", side_effect=_spy_parse_one), \
+                 patch.object(codex, "merge_parsed", side_effect=_spy_merge), \
                  patch.object(T.G, "_ext_digest_worker", side_effect=_spy_dig):
                 ext2, _ = T.G._scan_sources([], force=False, light=False)
             by_id2 = {s["id"]: s for s in ext2}
             check(len(ext1) == 2 and len(ext2) == 2
                   and parsed_paths == [str(inc_f2)]
+                  and merged_paths == [str(inc_f2)]
                   and digested_sids == ["codex-inc-s2"]
                   and by_id2["codex-inc-s1"]["pin"] == 111
                   and by_id2["codex-inc-s2"]["pin"] == 555
                   and bool(by_id2["codex-inc-s1"].get("digest"))
                   and bool(by_id2["codex-inc-s2"].get("digest")),
-                  "活跃 Codex 会话追加写入时仅增量重扫并重算该 1 个文件与会话，未变历史零重扫")
+                  "活跃 Codex 会话追加写入时仅增量重扫、重合并并重算该 1 个文件与会话，未变历史零重扫")
         finally:
             codex.CODEX_HOME = old_cx_home
             T.G._EXT_DEEP_CACHE.clear()
             T.G._EXT_DEEP_CACHE.update(saved_inc[0])
             T.G._EXT_CODEX_FILES.clear()
             T.G._EXT_CODEX_FILES.update(saved_inc[1])
+            T.G._EXT_CODEX_MERGED.clear()
+            T.G._EXT_CODEX_MERGED.update(saved_inc[2])
             T.G._EXT_DIGEST_CACHE.clear()
-            T.G._EXT_DIGEST_CACHE.update(saved_inc[2])
+            T.G._EXT_DIGEST_CACHE.update(saved_inc[3])
             _br_inc._CACHE.clear()
-            _br_inc._CACHE.update(saved_inc[3])
+            _br_inc._CACHE.update(saved_inc[4])
         entry = dict(id="sample", ws="fixture", path=str(path), mtime=0)
         store = T.Store()
         with patch.object(T.G, "scan_all", side_effect=[[entry], []]):
