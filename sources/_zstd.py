@@ -13,6 +13,7 @@ import ctypes.util
 import os
 import shutil
 import subprocess
+import threading
 
 
 class _In(ctypes.Structure):
@@ -23,6 +24,34 @@ class _In(ctypes.Structure):
 class _Out(ctypes.Structure):
     _fields_ = [("dst", ctypes.c_void_p), ("size", ctypes.c_size_t),
                 ("pos", ctypes.c_size_t)]
+
+
+_CHUNK = 1 << 16
+_TL = threading.local()          # 每线程复用的解压器与输出缓冲（见 _DecState）
+
+
+class _DecState(object):
+    """单线程可复用的 libzstd 解压器 + 64 KB 输出缓冲。
+
+    每次调用重新 `ZSTD_initDStream` 即可解新输入（含多帧），线程退出时释放 DStream。
+    复用省掉每文件 create/free DStream 与 create_string_buffer 的分配清零。
+    """
+    __slots__ = ("ds", "buf", "ob", "lib")
+
+    def __init__(self, lib):
+        ds = lib.ZSTD_createDStream()
+        if not ds:
+            raise RuntimeError("ZSTD_createDStream 返回空")
+        self.ds = ds
+        self.buf = ctypes.create_string_buffer(_CHUNK)
+        self.ob = _Out(ctypes.cast(self.buf, ctypes.c_void_p), _CHUNK, 0)
+        self.lib = lib
+
+    def __del__(self):
+        try:
+            self.lib.ZSTD_freeDStream(self.ds)
+        except Exception:
+            pass
 
 
 _NAMES = ("libzstd.so.1", "libzstd.so", "libzstd.dylib", "libzstd.dll", "zstd.dll")
@@ -86,37 +115,37 @@ def _bind(lib):
     lib.ZSTD_isError.restype = ctypes.c_uint
 
     def dec(raw):
-        ds = lib.ZSTD_createDStream()
-        if not ds:
-            raise RuntimeError("ZSTD_createDStream 返回空")
-        try:
-            rc = lib.ZSTD_initDStream(ds)
+        if type(raw) is not bytes:
+            raw = bytes(raw)
+        st = getattr(_TL, "st", None)
+        if st is None or st.lib is not lib:
+            st = _DecState(lib)
+            _TL.st = st
+        ds, buf, ob = st.ds, st.buf, st.ob
+        rc = lib.ZSTD_initDStream(ds)
+        if lib.ZSTD_isError(rc):
+            raise RuntimeError("ZSTD_initDStream 失败")
+        # c_char_p 直接指向 bytes 内部缓冲（长度单独传），不再整份复制一遍输入；
+        # 局部变量 src 保证解码期间缓冲存活。
+        src = ctypes.c_char_p(raw)
+        inb = _In(ctypes.cast(src, ctypes.c_void_p).value, len(raw), 0)
+        out = []
+        rc = 0
+        # 输入吃完不等于输出吃完：ZSTD_decompressStream 可能在 inb 耗尽时仍
+        # 返回 rc > 0（解码器内部还有未取出数据）。只判 inb.pos < inb.size
+        # 会在文件尾部静默丢数据。
+        while inb.pos < inb.size or rc > 0:
+            prev_in = inb.pos
+            ob.pos = 0
+            rc = lib.ZSTD_decompressStream(ds, ctypes.byref(ob),
+                                           ctypes.byref(inb))
             if lib.ZSTD_isError(rc):
-                raise RuntimeError("ZSTD_initDStream 失败")
-            src = ctypes.create_string_buffer(bytes(raw), len(raw))
-            inb = _In(ctypes.cast(src, ctypes.c_void_p), len(raw), 0)
-            chunk, out = 1 << 16, []
-            # 缓冲提到循环外：大文件不再每轮在 C 堆新分配并清零 64 KB。
-            buf = ctypes.create_string_buffer(chunk)
-            ob = _Out(ctypes.cast(buf, ctypes.c_void_p), chunk, 0)
-            rc = 0
-            # 输入吃完不等于输出吃完：ZSTD_decompressStream 可能在 inb 耗尽时仍
-            # 返回 rc > 0（解码器内部还有未取出数据）。只判 inb.pos < inb.size
-            # 会在文件尾部静默丢数据。
-            while inb.pos < inb.size or rc > 0:
-                prev_in = inb.pos
-                ob.pos = 0
-                rc = lib.ZSTD_decompressStream(ds, ctypes.byref(ob),
-                                               ctypes.byref(inb))
-                if lib.ZSTD_isError(rc):
-                    raise RuntimeError("zstd 解码失败（输入可能被截断）")
-                if ob.pos:
-                    out.append(buf.raw[:ob.pos])
-                elif inb.pos == prev_in:
-                    break       # 无输入进展也无输出：输入被截断，保留已解部分
-            return b"".join(out)
-        finally:
-            lib.ZSTD_freeDStream(ds)
+                raise RuntimeError("zstd 解码失败（输入可能被截断）")
+            if ob.pos:
+                out.append(buf.raw[:ob.pos])
+            elif inb.pos == prev_in:
+                break       # 无输入进展也无输出：输入被截断，保留已解部分
+        return b"".join(out)
 
     return dec
 
