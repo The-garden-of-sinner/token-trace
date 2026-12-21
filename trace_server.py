@@ -3717,6 +3717,9 @@ color-scheme:light;
 --page-motion-ease:ease-in-out
 }
 *{box-sizing:border-box}
+/* 固定预留滚动条槽位：短平台（如仅 1–2 条会话的 ZCode/Codex）与长平台（全部/WorkBuddy）
+   切换或首屏解析时，居中容器 .wrap 不再因滚动条显隐左右横跳 7–8px。 */
+html{scrollbar-gutter:stable}
 body{margin:0;padding:0 0 84px;font:14px/1.65 system-ui,-apple-system,"Noto Sans CJK SC",sans-serif;color:var(--fg);background:var(--bg)}
 /* 全局兜底：提示条 / 折叠内容等内联 <a> 原先落回浏览器默认亮蓝，
    统一为近墨灰 + 淡色细下划线；下面各组件再用更高特异性覆盖。 */
@@ -5233,10 +5236,18 @@ def page(title, crumbs, body, sub="", extra_head="", need=(), topbar="", with_mo
     index_overview() 返回空串，.ovgrid 不出现，而 .hero / .toolbar 照常渲染，
     整页就会裸样式。这类边界由调用方显式声明，探测继续兜住其余页面。
     """
+    # rel="expect" 放在 <title> 之前（离线导出 standalone=1 时省略）：
+    # 1) 整页直出时（如切平台），让支持跨文档视图过渡的浏览器等完整正文解析到 #tt-ready
+    #    再触发首帧与 pagereveal，彻底消除大页（全部 / WorkBuddy 约 80 KB）在 32 KB 首包处
+    #    半截绘制、导致搜索框 / 工具条白闪重绘的问题；
+    # 2) 流式骨架页（boot_page_head / page_head_block）不走 page()，而 page_from_header()
+    #    从 </title> 之后截取样式与正文，因此不会干扰冷启动骨架 0ms 立即显形。
+    expect_tag = ('' if INLINE_CSS.get()
+                  else '<link rel="expect" blocking="render" href="#tt-ready">')
     head = ('<!DOCTYPE html><html lang="zh-CN"><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            '<title>%s · Token 轨迹</title>%s' %
-            (esc(title), _css_head_tags(need, body, with_motion)))
+            '%s<title>%s · Token 轨迹</title>%s' %
+            (expect_tag, esc(title), _css_head_tags(need, body, with_motion)))
     back = back_link(crumbs)
     h1 = '<h1>%s</h1>' % esc(title)
     # 更新控件独占页眉顶行的右上角（面包屑在左），平台切换留在标题行右侧；
@@ -5248,6 +5259,7 @@ def page(title, crumbs, body, sub="", extra_head="", need=(), topbar="", with_mo
     doc = (head + sprite + '<header><div class="wrap">' + top + hd +
            '</div></header>' + PAGE_SPLIT + '<div class="wrap">' +
            update_banner() + extra_head + body +
+           '<span id="tt-ready" hidden></span>' +
            '<footer><span>本页 HTML @@KB@@ KB</span>' +
            '<span>只读本地数据 · 服务端渲染</span>' +
            back_link(crumbs, footer=True) +

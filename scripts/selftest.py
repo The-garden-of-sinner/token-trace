@@ -849,10 +849,12 @@ def main():
         print("== HTML 路由（状态码 / 体积 / 零脚本）==")
         # 零脚本按严格口径：除了 <script>，还要没有内联事件、javascript: URL、
         # 外链资源与非同源 <link>（避免靠 CDN 偷偷引入脚本或样式）；
-        # 仅放行「性能优化」开启时的同源内容哈希样式表 /static/*.css。
+        # 仅放行「性能优化」开启时的同源内容哈希样式表 /static/*.css 与纯页内锚点 rel="expect"。
         RE_EVENT = re.compile(rb"<[^>]+\son[a-z]+\s*=", re.I)
         RE_EXT = re.compile(rb"""(?:src|href)\s*=\s*["'](?:https?:)?//""", re.I)
-        RE_LOCAL_CSS = re.compile(rb'<link\s+rel="stylesheet"\s+href="/static/[a-z0-9_-]+\.css">', re.I)
+        RE_LOCAL_CSS = re.compile(
+            rb'<link\s+(?:rel="stylesheet"\s+href="/static/[a-z0-9_-]+\.css"'
+            rb'|rel="expect"\s+blocking="render"\s+href="#[a-z0-9_-]+")>', re.I)
         RE_LINK = re.compile(rb"<link\b", re.I)
         for r in html_items:
             path = r["sample"].replace("{sid}", sid)
@@ -1170,6 +1172,7 @@ def main():
               and ".donut-arcs{animation:tt-ring-sweep" in T.CSS_VIZ,
               "开放弧段共用一次扫圈动画，无描边虚线粘连线风险，轨道独立显示")
         check(":root{view-transition-name:none}" in T.CSS
+              and "html{scrollbar-gutter:stable}" in T.CSS
               and "::view-transition-old(trace-overview){animation:tt-overview-out .16s" in T.CSS
               and "::view-transition-new(trace-overview){animation:tt-overview-in .34s .06s" in T.CSS
               and "::view-transition-old(.metric-value):only-child{animation:tt-value-out .14s" in T.CSS
@@ -1183,7 +1186,17 @@ def main():
               and "dmask" not in T.CSS_INDEX
               and "animation-trigger:" not in T.CSS_INDEX
               and "::view-transition-new(root)" not in T.CSS,
-              "跨文档视图过渡旧 KPI 140ms 快退防残影、每条 session-row/subtree 离屏跳过绘制、过渡期跳过环图逐帧重绘")
+              "跨文档视图过渡旧 KPI 140ms 快退防残影、固定滚动条槽位、每条 session-row/subtree 离屏跳过绘制、过渡期跳过环图逐帧重绘")
+        boot_h = T.boot_page_head("会话索引", [("索引", "")], "加载中")
+        stream_h = T.page_head_block("会话详情", [("索引", "/"), ("详情", "")], "加载中")
+        from_hd = T.page_from_header(index)
+        check('<link rel="expect" blocking="render" href="#tt-ready">' in index
+              and index.index('rel="expect"') < index.index("</title>")
+              and '<span id="tt-ready" hidden></span><footer>' in index
+              and 'rel="expect"' not in boot_h
+              and 'rel="expect"' not in stream_h
+              and 'rel="expect"' not in from_hd,
+              "整页声明 rel=expect 渲染阻塞锚点防大页半截绘制闪屏，且不进入流式加载骨架")
         before_values = T.kpi([("会话", "200"), ("工作区", "28"), ("积分·WorkBuddy", "62.6")],
                               animate_values=True)
         next_values = T.kpi([("会话", "199"), ("工作区", "28"), ("累计积分", "62.6")],
@@ -2816,11 +2829,11 @@ def main():
         h_off_txt = b_h_off.decode("utf-8", "replace")
         st_pon, _, _ = get_noredirect("/perf-toggle?on=1", headers={"Referer": BASE + "/"})
         check(st_p403 == 403 and st_poff == 303 and hd_poff.get("Location") == "/stats"
-              and st_h_off == 200 and "<link " not in h_off_txt and "<style>" in h_off_txt
+              and st_h_off == 200 and '<link rel="stylesheet"' not in h_off_txt and "<style>" in h_off_txt
               and "content-visibility:visible" in h_off_txt
               and 'href="/perf-toggle?on=1"' in h_off_txt and len(b_h_off) > len(b_h_on) + 25000
               and st_pon == 303,
-              "性能优化开关受同源保护：关闭后退回全量内联单文件 HTML（零 <link> 且恢复可见渲染），重开恢复瘦身")
+              "性能优化开关受同源保护：关闭后退回全量内联单文件 HTML（零外链样式表且恢复可见渲染），重开恢复瘦身")
         st_sa, hd_sa, b_sa = get_noredirect("/?standalone=1&download=1")
         sa_txt = b_sa.decode("utf-8", "replace")
         st_h_after, b_h_after = get("/")
