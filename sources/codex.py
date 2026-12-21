@@ -181,6 +181,9 @@ def _text(pl):
     return "".join(out)
 
 
+_JDEC = json.JSONDecoder().decode
+
+
 def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
     """解析单个 rollout，返回会话摘要 + ctx + calls，字段与 gen_trace 对齐。
 
@@ -261,6 +264,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
         return False
 
     def _iter_records():
+        jdec = _JDEC
         if not path.endswith(".zst"):
             import mmap as _mmap
             with open(path, "rb") as fh:
@@ -293,14 +297,19 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
                                     continue
                             raw_b = mm[pos:end]
                             try:
-                                row = json.loads(raw_b)
+                                row = jdec(raw_b.decode("utf-8"))
                             except UnicodeDecodeError:
                                 try:
-                                    row = json.loads(raw_b.decode("utf-8", "replace"))
+                                    row = jdec(raw_b.decode("utf-8", "replace"))
                                 except (ValueError, RecursionError):
                                     row = None
                             except (ValueError, RecursionError):
                                 row = None
+                                if raw_b.startswith(b"\xef\xbb\xbf"):
+                                    try:
+                                        row = jdec(raw_b[3:].decode("utf-8", "replace"))
+                                    except (ValueError, RecursionError):
+                                        pass
                             yield row if isinstance(row, dict) else {"_bad": 1}
                             pos = end + 1
                     finally:
@@ -314,14 +323,19 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
                         (lambda: b'"token_count"' in raw) if is_long else None):
                     continue
             try:
-                row = json.loads(raw)
+                row = jdec(raw.decode("utf-8"))
             except UnicodeDecodeError:
                 try:
-                    row = json.loads(raw.decode("utf-8", "replace"))
+                    row = jdec(raw.decode("utf-8", "replace"))
                 except (ValueError, RecursionError):
                     row = None
             except (ValueError, RecursionError):
                 row = None
+                if raw.startswith(b"\xef\xbb\xbf"):
+                    try:
+                        row = jdec(raw[3:].decode("utf-8", "replace"))
+                    except (ValueError, RecursionError):
+                        pass
             yield row if isinstance(row, dict) else {"_bad": 1}
 
     for d in _iter_records():

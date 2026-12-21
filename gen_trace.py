@@ -133,8 +133,10 @@ def _rows(path, stats=None):
             line = line.strip()
             if not line:
                 continue
+            if line.startswith("\ufeff"):
+                line = line[1:]
             try:
-                row = json.loads(line)
+                row = _JDEC(line)
             except (ValueError, UnicodeError):
                 row = None
             if isinstance(row, dict):
@@ -323,6 +325,22 @@ _LIGHT_TYPES = frozenset((b"function_call", b"message", b"ai-title", b"session-m
 # （type 在 ~120 B 处），固件 / 手写样本可能把 type 放行首且带空格，因此统一用正则在头 400 B 定位。
 _TYPE_RX = re.compile(rb'"type"\s*:\s*"([a-z_-]+)"')
 _RAW_DECODER = json.JSONDecoder()
+_JDEC = _RAW_DECODER.decode
+
+
+def _loads_bytes(raw_b):
+    """直接 UTF-8 decode + JSONDecoder.decode，跳过 json.loads(bytes) 的 detect_encoding 开销。"""
+    if raw_b.startswith(b"\xef\xbb\xbf"):
+        raw_b = raw_b[3:]
+    try:
+        return _JDEC(raw_b.decode("utf-8"))
+    except UnicodeDecodeError:
+        try:
+            return _JDEC(raw_b.decode("utf-8", "replace"))
+        except (ValueError, UnicodeError):
+            return None
+    except (ValueError, UnicodeError):
+        return None
 _LINE_END_BRACE = (b"}\n", b"}\r\n", b"}")
 _HEAVY_RX = re.compile(rb',\s*"(?:arguments|content|rawContent|output|snapshot)"\s*:')
 _LEAN_SKIP_TYPES = frozenset((b"reasoning", b"file-history-snapshot"))
@@ -510,12 +528,7 @@ def scan_light(path):
                                 _acc(sc, d)
                                 pos = end + 1
                                 continue
-                    try:
-                        d = json.loads(mm[pos:end])
-                    except Exception:
-                        bad += 1
-                        pos = end + 1
-                        continue
+                    d = _loads_bytes(mm[pos:end])
                     if isinstance(d, dict):
                         _acc(sc, d)
                     else:
@@ -538,11 +551,7 @@ def scan_light(path):
                     if d is not None:
                         _acc(sc, d)
                         continue
-            try:
-                d = json.loads(raw)
-            except Exception:
-                bad += 1
-                continue
+            d = _loads_bytes(raw)
             if isinstance(d, dict):
                 _acc(sc, d)
             else:
@@ -575,15 +584,7 @@ def _rows_lean(path, stats=None):
                             if d is not None:
                                 yield ln, d
                                 continue
-            try:
-                row = json.loads(raw)
-            except UnicodeDecodeError:
-                try:
-                    row = json.loads(raw.decode("utf-8", "replace"))
-                except (ValueError, UnicodeError):
-                    row = None
-            except (ValueError, UnicodeError):
-                row = None
+            row = _loads_bytes(raw)
             if isinstance(row, dict):
                 yield ln, row
             elif stats is not None:
@@ -732,23 +733,25 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
             out_buf = []
             args = d.get("arguments")
             if isinstance(args, str) and args.strip():
-                # 只解码一次：原先 brief() 内部解一次、json.dumps(json.loads())
-                # 又解一次，等于把本机 130 MB 的 arguments 解码两三遍。
-                try:
-                    parsed = json.loads(args)
-                except Exception:
-                    parsed = None
-                if d.get("callId"):
-                    # 存**完整**命令摘要：/tools 的程序归因要在管道尾部取程序名
-                    # （`... | sort` 被截到 120 字就丢掉后面），截断只发生在
-                    # push() 写块时（lean 下 c 存前 120 字）。
-                    call_cmd[d["callId"]] = (brief(parsed) if parsed is not None
-                                             else args.strip().replace("\n", " "))
-                if parsed is not None:
+                # 零重排热路径：与 Codex / DSH 同口径，保留原始紧凑 JSON 字符串，不再对
+                # 130 MB 工具参数做 json.dumps(indent=1) 重排（省掉 14%–17% 总耗时，且
+                # 字符数更贴近真实发送给模型的上下文体积）。仅在需要 call_cmd 摘要或含
+                # \uXXXX 转义时解码一次，确保中文检索与 /tools 程序归因不丢信息。
+                cid = d.get("callId")
+                has_uesc = "\\u" in args
+                if cid or has_uesc:
                     try:
-                        args = json.dumps(parsed, ensure_ascii=False, indent=1)
+                        parsed = _JDEC(args)
                     except Exception:
-                        pass
+                        parsed = None
+                    if cid:
+                        call_cmd[cid] = (brief(parsed) if parsed is not None
+                                         else args.strip().replace("\n", " "))
+                    if has_uesc and parsed is not None:
+                        try:
+                            args = json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
+                        except Exception:
+                            pass
                 push("tool_call", f"调用 {d.get('name','')} 的参数", args)
         elif t == "reasoning":
             if not lean:

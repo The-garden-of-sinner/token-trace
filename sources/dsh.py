@@ -43,10 +43,10 @@ except ImportError:
 DSH_HOME = os.environ.get("DSH_HOME", os.path.expanduser("~/.dsh"))
 SESSION_FILE = "session.v4.jsonl.zstd"
 
-# 需要的事件类型。其余行（request/header 等）体积最大且这里用不上，先按字节子串跳过；
+# 需要的事件类型（高频事件放最前减少子串扫描次数）。
 # keep_ctx=False 时连 tool/result 与多余 user/message 也在字节层直接计块跳过，零 json.loads。
-_WANT = ('"session"', '"assistant/message"', '"user/message"', '"turn/start"',
-         '"session/title"', '"tool/call"', '"tool/result"')
+_WANT = ('"tool/result"', '"assistant/message"', '"tool/call"', '"turn/start"',
+         '"user/message"', '"session"', '"session/title"')
 _WANT_B = tuple(k.encode("ascii") for k in _WANT)
 _DSH_USED_TYPES = frozenset((
     b"session", b"assistant/message", b"user/message", b"turn/start",
@@ -54,6 +54,7 @@ _DSH_USED_TYPES = frozenset((
 ))
 _DSH_TYPE_RX = re.compile(rb'"type"\s*:\s*"([^"]+)"')
 _DSH_NAME_RX = re.compile(rb'"(?:name|tool)"\s*:\s*"([^"\\]+)"')
+_JDEC = json.JSONDecoder().decode
 
 # path → ((mtime_ns, size), 轻量结果)，只在文件变动时重新解压
 _PARSED = {}
@@ -108,23 +109,43 @@ def _read_raw(path):
     return raw
 
 
+def _parse_json_bytes(line):
+    if line.startswith(b"\xef\xbb\xbf"):
+        line = line[3:]
+    try:
+        return _JDEC(line.decode("utf-8"))
+    except Exception:
+        try:
+            return _JDEC(line.decode("utf-8", "replace"))
+        except Exception:
+            return {"_bad": 1}
+
+
 def rows(path):
     raw = _read_raw(path)
     want = _WANT_B
-    loads = json.loads
+    used = _DSH_USED_TYPES
+    type_rx = _DSH_TYPE_RX
     for raw_line in raw.splitlines():
         line = raw_line.strip()
         if not line:
             continue
-        if not any(k in line for k in want):
-            continue
-        try:
-            yield loads(line)
-        except Exception:
-            try:
-                yield loads(line.decode("utf-8", "replace"))
-            except Exception:
-                yield {"_bad": 1}
+        # 优先在头 256 字节判顶层 type，免去对大行做多轮全行子串扫描。
+        hb = line[:256] if len(line) > 256 else line
+        i = hb.find(b'"type":"')
+        if i >= 0 and hb.count(b"{", 0, i) == 1:
+            v0 = i + 8
+            v1 = hb.find(b'"', v0)
+            if v1 > v0 and hb[v0:v1] not in used:
+                continue
+        else:
+            tm = type_rx.search(hb)
+            if tm is not None and hb.count(b"{", 0, tm.start()) == 1:
+                if tm.group(1) not in used:
+                    continue
+            elif not any(k in line for k in want):
+                continue
+        yield _parse_json_bytes(line)
 
 
 def _text(content):
@@ -210,7 +231,6 @@ def parse(path, keep_ctx=True, tokens=True, lean=False):
         used = _DSH_USED_TYPES
         type_rx = _DSH_TYPE_RX
         name_rx = _DSH_NAME_RX
-        loads = json.loads
         for raw_line in raw.splitlines():
             line = raw_line.strip()
             if not line:
@@ -246,13 +266,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False):
                                     continue
             elif not any(k in line for k in want):
                 continue
-            try:
-                yield loads(line)
-            except Exception:
-                try:
-                    yield loads(line.decode("utf-8", "replace"))
-                except Exception:
-                    yield {"_bad": 1}
+            yield _parse_json_bytes(line)
 
     for d in _iter_events():
         if d.get("_bad"):
