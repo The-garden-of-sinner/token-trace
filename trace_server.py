@@ -24,6 +24,7 @@ import json
 import math
 import os
 import re
+import socket
 import sys
 import threading
 import time
@@ -111,6 +112,90 @@ PLATFORMS = (
 PLAT_NAME = dict((k, full) for k, full, _s, _c in PLATFORMS)
 PLAT_SHORT = dict((k, short) for k, _f, short, _c in PLATFORMS)
 PLAT_COLOR = dict((k, c) for k, _f, _s, c in PLATFORMS)
+# 平台徽章与切换栏共用的轻量 SVG 标识（参考各平台官方 logo 轮廓，单色跟随
+# currentColor，零外链图片）。完整 path 仅在页面内通过 <symbol> 精灵输出一次，
+# 每行徽章只引用 <use href="#tt-p-...">，把 Codex 等多贝塞尔路径重复开销降到 1/N。
+PLAT_DEFS_SVG = (
+    '<svg class="plat-defs" width="0" height="0" aria-hidden="true" '
+    'style="position:absolute;width:0;height:0;overflow:hidden"><defs>'
+    # WorkBuddy（腾讯）：官方歪头猫耳机器人头盔剪影 + 双斜胶囊眼（单色跟随 currentColor）
+    '<symbol id="tt-p-workbuddy" viewBox="0 0 346 330" fill="currentColor">'
+    '<path fill-rule="evenodd" clip-rule="evenodd" d="'
+    'M204.15 6.89352C206.896 4.43111 207.061 4.33611 209.074 4.21524C212.336 3.97692 215.324 5.54248 220.41 10.1729'
+    'C232.291 20.9692 248.834 43.1654 259.119 62.1205L263.093 69.4768L268.707 72.2672'
+    'C274.126 75.0055 283.015 80.6198 286.728 83.6308C288.407 85.0191 288.642 85.0483 290.388 84.3692'
+    'C298.267 81.3008 309.553 85.3675 319.508 94.9178C328.47 103.507 337.052 118.181 340.34 130.429'
+    'C340.82 132.4 341.458 136.638 341.69 139.794C342.44 150.876 338.886 159.726 332.042 163.733'
+    'C330.644 164.54 330.551 164.759 330.59 168.245C330.905 184.841 326.432 201.406 317.445 217.561'
+    'C307.301 235.7 289.238 254.464 264.791 272.142C251.663 281.695 220.604 299.792 206.561 306.145'
+    'C172.92 321.29 145.952 327.1 122.527 324.23C108.554 322.537 92.7397 317.083 83.3819 310.752'
+    'C80.9182 309.049 80.5286 308.944 78.6462 309.483C68.6285 312.36 55.5086 306.447 44.3628 294.075'
+    'C39.9174 289.129 32.743 276.986 30.417 270.488C25.0365 255.281 26.1061 241.558 33.273 233.363'
+    'C35.1245 231.252 35.1835 231.163 34.7791 227.614C34.1112 221.804 33.808 213.206 34.1131 207.656'
+    'L34.3541 202.472L26.5713 188.706C14.5194 167.262 6.8648 149.255 3.91152 135.497'
+    'C2.35249 127.954 2.44923 124.607 4.36401 122.131C5.52945 120.635 9.35191 119.087 13.9599 118.236'
+    'C25.5602 116.199 50.8596 118.043 79.0059 123.012L81.9295 123.517L88.3537 117.834'
+    'C99.0194 108.386 106.105 103.089 119.168 94.9439C132.783 86.4254 148.148 79.4181 165.452 73.8693'
+    'L171.004 72.09L174.054 64.0775C184.981 35.233 196.172 13.9675 204.15 6.89352Z'
+    'M112.625 154.702C100.275 161.832 94.0999 165.397 89.5627 169.393C71.1894 185.572 64.3228 211.198 72.145 234.396'
+    'C74.0767 240.125 77.642 246.3 84.7719 258.65C91.9018 270.999 95.4667 277.173 99.4619 281.711'
+    'C115.641 300.084 141.267 306.95 164.466 299.128C170.194 297.197 176.369 293.631 188.719 286.501'
+    'L259.76 245.486C272.109 238.356 278.284 234.791 282.821 230.796C301.194 214.617 308.061 188.99 300.239 165.792'
+    'C298.307 160.063 294.742 153.889 287.612 141.54C280.482 129.19 276.917 123.015 272.922 118.478'
+    'C256.743 100.104 231.116 93.2378 207.918 101.06C202.19 102.992 196.015 106.557 183.666 113.687'
+    'L112.625 154.702Z"/>'
+    '<rect x="119.473" y="204.341" width="28.0633" height="58.2852" rx="14.0316" transform="rotate(-30 119.473 204.341)"/>'
+    '<rect x="195.186" y="160.627" width="28.0633" height="58.2852" rx="14.0316" transform="rotate(-30 195.186 160.627)"/>'
+    '</symbol>'
+    # ZCode（Z.ai / 智谱）：粗斜体几何 Z + 左上/右下断开横杠
+    '<symbol id="tt-p-zcode" viewBox="0 0 16 16" fill="currentColor">'
+    '<path d="M2.1 2.8h5.8L6.5 4.9H2.1zm11.8 10.4H8.1l1.4-2.1h4.4zM11.1 2.8h2.8L4.9 13.2H2.1z"/>'
+    '</symbol>'
+    # Codex（OpenAI Codex）：官方圆润花瓣轮廓内嵌 >_ 终端提示符
+    '<symbol id="tt-p-codex" viewBox="0 0 24 24" fill="currentColor">'
+    '<path d="M9.064 3.344a4.578 4.578 0 012.285-.312c1 .115 1.891.54 2.673 1.275'
+    '.01.01.024.017.037.021a.09.09 0 00.043 0 4.55 4.55 0 013.046.275l.047.022'
+    '.116.057a4.581 4.581 0 012.188 2.399c.209.51.313 1.041.315 1.595a4.24 4.24 0 01-.134 1.223'
+    '.123.123 0 00.03.115c.594.607.988 1.33 1.183 2.17.289 1.425-.007 2.71-.887 3.854'
+    'l-.136.166a4.548 4.548 0 01-2.201 1.388.123.123 0 00-.081.076c-.191.551-.383 1.023-.74 1.494'
+    '-.9 1.187-2.222 1.846-3.711 1.838-1.187-.006-2.239-.44-3.157-1.302a.107.107 0 00-.105-.024'
+    'c-.388.125-.78.143-1.204.138a4.441 4.441 0 01-1.945-.466 4.544 4.544 0 01-1.61-1.335'
+    'c-.152-.202-.303-.392-.414-.617a5.81 5.81 0 01-.37-.961 4.582 4.582 0 01-.014-2.298'
+    '.124.124 0 00.006-.056.085.085 0 00-.027-.048 4.467 4.467 0 01-1.034-1.651'
+    ' 3.896 3.896 0 01-.251-1.192 5.189 5.189 0 01.141-1.6c.337-1.112.982-1.985 1.933-2.618'
+    '.212-.141.413-.251.601-.33.215-.089.43-.164.646-.227a.098.098 0 00.065-.066'
+    ' 4.51 4.51 0 01.829-1.615 4.535 4.535 0 011.837-1.388zm3.482 10.565a.637.637 0 000 1.272'
+    'h3.636a.637.637 0 100-1.272h-3.636zM8.462 9.23a.637.637 0 00-1.106.631l1.272 2.224'
+    '-1.266 2.136a.636.636 0 101.095.649l1.454-2.455a.636.636 0 00.005-.64L8.462 9.23z"/>'
+    '</symbol>'
+    # DeepSeek Harness：官方 DeepSeek 鲸鱼剪影（thesvg.org 24×24 标准路径）
+    '<symbol id="tt-p-dsh" viewBox="0 0 24 24" fill="currentColor">'
+    '<path d="M23.748 4.482c-.254-.124-.364.113-.512.234-.051.039-.094.09-.137.136'
+    '-.372.397-.806.657-1.373.626-.829-.046-1.537.214-2.163.848-.133-.782-.575-1.248-1.247-1.548'
+    '-.352-.156-.708-.311-.955-.65-.172-.241-.219-.51-.305-.774-.055-.16-.11-.323-.293-.35'
+    '-.2-.031-.278.136-.356.276-.313.572-.434 1.202-.422 1.84.027 1.436.633 2.58 1.838 3.393'
+    '.137.094.172.187.129.323-.082.28-.18.553-.266.833-.055.179-.137.218-.328.14'
+    'a5.5 5.5 0 0 1-1.737-1.179c-.857-.828-1.631-1.743-2.597-2.46a12 12 0 0 0-.689-.47'
+    'c-.985-.957.13-1.743.387-1.836.27-.098.094-.433-.778-.428-.872.003-1.67.295-2.687.685'
+    'a3 3 0 0 1-.465.136 9.6 9.6 0 0 0-2.883-.101c-1.885.21-3.39 1.1-4.497 2.622'
+    'C.082 8.776-.231 10.854.152 13.02c.403 2.284 1.568 4.175 3.36 5.653'
+    ' 1.857 1.533 3.997 2.284 6.438 2.14 1.482-.085 3.132-.284 4.994-1.86'
+    '.47.234.962.328 1.78.398.629.058 1.235-.031 1.705-.129.735-.155.684-.836.418-.961'
+    '-2.155-1.004-1.682-.595-2.112-.926 1.095-1.295 2.768-3.598 3.284-6.733'
+    '.05-.346.115-.834.108-1.114-.004-.171.035-.238.23-.257a4.2 4.2 0 0 0 1.545-.475'
+    'c1.397-.763 1.96-2.016 2.093-3.517.02-.23-.004-.467-.247-.588"/>'
+    '</symbol>'
+    # Antigravity（Google Antigravity）：无横杠、双脚外撇的漂浮拱形 A
+    '<symbol id="tt-p-antigravity" viewBox="0 0 16 16" fill="currentColor">'
+    '<path d="M2.6 13.1c2.1-1.3 2.7-10.2 5.4-10.2s3.3 8.9 5.4 10.2'
+    'c.6.4-.2 1.2-1.2.5-1.5-1-2.2-4.6-4.2-4.6s-2.7 3.6-4.2 4.6c-1 .7-1.8-.1-1.2-.5z"/>'
+    '</symbol>'
+    '</defs></svg>'
+)
+PLAT_ICON = {
+    k: '<svg class="plat-ic" aria-hidden="true"><use href="#tt-p-%s"/></svg>' % k
+    for k, _f, _s, _c in PLATFORMS
+}
 
 TYPES = {"user": "用户输入", "injected": "系统提示", "tool_result": "工具返回",
          "tool_call": "工具参数", "assistant": "助手回复"}
@@ -1128,6 +1213,19 @@ class Store(object):
         idx = self._index
         return idx is not None and self._deep and time.time() - self._index_at <= 60
 
+    def _public_view_locked(self, all_sessions=False):
+        """在已持 self.lock 的前提下返回当前视图对应的 (index, by_id)。"""
+        scope = PUBLIC_VIEW.get()
+        if not all_sessions and scope is not None:
+            rules = scope["rules"]
+            if self._public_base is not self._index or self._public_rules is not rules:
+                hidden = {s["id"] for s in self._index if rules.enabled(s)}
+                self._public_index = self._index.without(hidden) if hidden else self._index
+                self._public_by_id = {s["id"]: s for s in self._public_index}
+                self._public_base, self._public_rules = self._index, rules
+            return self._public_index, self._public_by_id
+        return self._index, self._by_id
+
     def sessions_snapshot(self, *, all_sessions=False):
         """非阻塞读取当前已加载的索引快照；冷启动尚未就绪时返回 None（不触发同步扫描）。"""
         with self.lock:
@@ -1135,16 +1233,20 @@ class Store(object):
                 return None
             if self.auto and not self.plan:
                 self._replan_cap()
-            scope = PUBLIC_VIEW.get()
-            if not all_sessions and scope is not None:
-                rules = scope["rules"]
-                if self._public_base is not self._index or self._public_rules is not rules:
-                    hidden = {s["id"] for s in self._index if rules.enabled(s)}
-                    self._public_index = self._index.without(hidden) if hidden else self._index
-                    self._public_by_id = {s["id"]: s for s in self._public_index}
-                    self._public_base, self._public_rules = self._index, rules
-                return self._public_index
-            return self._index
+            idx, _ = self._public_view_locked(all_sessions=all_sessions)
+            return idx
+
+    def health_snapshot(self):
+        """非阻塞原子读取 /api/health 所需的索引与缓存计数，避免冷启动或换代期竞态。"""
+        with self.lock:
+            if self._index is None:
+                return None, False, 0, 0, self.cap, dict(self.plan)
+            if self.auto and not self.plan:
+                self._replan_cap()
+            sessions, _ = self._public_view_locked(all_sessions=False)
+            cached = sum(1 for s in sessions if s["id"] in self._cache)
+            digested = sum(1 for s in sessions if s.get("digest") or s["id"] in self._digests)
+            return sessions, bool(self._deep), cached, digested, self.cap, dict(self.plan)
 
     def sessions(self, refresh=False, *, all_sessions=False, light_ok=False):
         if not refresh and not light_ok and not self._deep:
@@ -1215,26 +1317,25 @@ class Store(object):
                                     _IC.drop_sids(_priv_sids)
                         if refresh:
                             trim_heap()
+        if not refresh and not light_ok and not self._deep:
+            # 竞态兜底：若前面在等 _scan_lock 期间另一线程刚装入轻索引（_deep=False），
+            # 此时 still_need=False；必须在锁外等 deep-index 补完再返回，避免把轻索引
+            # 漏给 /api/stats、/api/analytics/calls、/api/tools 引发全库同步重解析。
+            FIRST_HOME.set()
+            self._deep_ev.wait(timeout=DEEP_WAIT_SEC)
         with self.lock:
             if self.auto and not self.plan and self._index is not None:
                 self._replan_cap()
-            scope = PUBLIC_VIEW.get()
-            if not all_sessions and scope is not None:
-                rules = scope["rules"]
-                if self._public_base is not self._index or self._public_rules is not rules:
-                    hidden = {s["id"] for s in self._index if rules.enabled(s)}
-                    self._public_index = self._index.without(hidden) if hidden else self._index
-                    self._public_by_id = {s["id"]: s for s in self._public_index}
-                    self._public_base, self._public_rules = self._index, rules
-                return self._public_index
-            return self._index
+            idx, _ = self._public_view_locked(all_sessions=all_sessions)
+            return idx
 
     def _start_deep(self, gen=None):
         """后台把轻索引升级成全量索引（补 digest / rows / 统计明细）。
 
         首页在轻索引上就是完整内容（卡片与图表字段逐项一致，本机实测 0 差异），
-        全量扫描只是给 /stats、/rank、/tools 补明细。它不进请求线程，也不持锁
-        扫描；完成后校验代际再 swap 并 trim。启动前若已有线程在跑，不重复启。
+        全量扫描只是给 /stats、/rank、/tools 补明细。它不进请求线程，也不持 self.lock
+        扫描，但通过 _scan_lock 与显式刷新串行化，避免并发改写 gen_trace 模块级缓存；
+        完成后校验代际再 swap 并 trim。启动前若已有线程在跑，不重复启。
         """
         t = self._deep_thread
         if t is not None and t.is_alive():
@@ -1244,10 +1345,30 @@ class Store(object):
         def run():
             # 先等首屏发出去或有深页需求立即唤醒，不抢首页的核。
             FIRST_HOME.wait(timeout=5.0)
+            idx = None
+            swapped = False
             try:
-                # force=False：light 阶段不写 _SCAN_FILES / _EXT_DEEP_CACHE，本地仍全量深扫，
-                # 但可复用 light 刚扫完的外部源摘要（bridge._CACHE），避免外部源被扫 3 遍。
-                idx = G.scan_all(force=False)
+                with self._scan_lock:
+                    with self.lock:
+                        if self._gen != expected_gen:
+                            return
+                    # force=False：light 阶段不写 _SCAN_FILES / _EXT_DEEP_CACHE，本地仍全量深扫，
+                    # 但可复用 light 刚扫完的外部源摘要（bridge._CACHE），避免外部源被扫 3 遍。
+                    idx = G.scan_all(force=False)
+                    with self.lock:
+                        # 若扫描期间已有显式刷新完成了全量更新，不再用旧快照覆盖
+                        if self._gen == expected_gen:
+                            self._index = idx
+                            self._by_id = {s["id"]: s for s in idx}
+                            for sid in self._cache.keys() - self._by_id.keys():
+                                del self._cache[sid]
+                            for sid in self._digests.keys() - self._by_id.keys():
+                                del self._digests[sid]
+                            self._index_at = time.time()
+                            self._deep = True
+                            self._public_base = None      # 强制重算公开索引
+                            _drop_derived_caches()        # 释放钉住旧轻索引的概览/API 缓存
+                            swapped = True
             except Exception:
                 # 全量失败不能把其他页面卡在 _deep_ev 上：置位后它们用轻索引
                 # 继续跑（缺 digest 的会话按旧路现算，只是慢）。
@@ -1255,26 +1376,15 @@ class Store(object):
                 with self.lock:
                     if self._gen == expected_gen:
                         self._deep = True
+            finally:
+                with self.lock:
+                    if self._gen == expected_gen or self._deep:
                         self._deep_ev.set()
-                return
-            with self.lock:
-                # 若扫描期间已有显式刷新完成了全量更新，不再用旧快照覆盖
-                if self._gen == expected_gen:
-                    self._index = idx
-                    self._by_id = {s["id"]: s for s in idx}
-                    for sid in self._cache.keys() - self._by_id.keys():
-                        del self._cache[sid]
-                    for sid in self._digests.keys() - self._by_id.keys():
-                        del self._digests[sid]
-                    self._index_at = time.time()
-                    self._deep = True
-                    self._public_base = None      # 强制重算公开索引
-                    _drop_derived_caches()        # 释放钉住旧轻索引的概览/API 缓存
-            self._deep_ev.set()
-            trim_heap()
-            if os.environ.get("TRACE_VERBOSE"):
-                sys.stderr.write("  全量索引就绪：%d 个会话，RSS %.1f MB\n"
-                                 % (len(idx), mem.rss_mb()))
+            if swapped:
+                trim_heap()
+                if os.environ.get("TRACE_VERBOSE"):
+                    sys.stderr.write("  全量索引就绪：%d 个会话，RSS %.1f MB\n"
+                                     % (len(idx), mem.rss_mb()))
 
         self._deep_thread = threading.Thread(target=run, name="deep-index", daemon=True)
         self._deep_thread.start()
@@ -1339,8 +1449,8 @@ class Store(object):
         # 锁外确保索引就绪（仅需轻索引），保持 _scan_lock -> self.lock 严格锁序。
         self.sessions(all_sessions=all_sessions, light_ok=True)
         with self.lock:
-            index = self._by_id if all_sessions or PUBLIC_VIEW.get() is None else self._public_by_id
-            return index[sid]
+            _, by_id_map = self._public_view_locked(all_sessions=all_sessions)
+            return by_id_map[sid]
 
     def get(self, sid):
         s = self.by_id(sid)
@@ -3447,7 +3557,8 @@ def tool_stats_cached(sid=None, refresh=False, src=None):
     key = (sid or "") + "|" + (src or "")
     now = time.time()
     with CALC_LOCK:
-        base = STORE.sessions()
+        # 单会话聚合只需轻索引即可定位，不必在冷启动时苦等全库 deep 扫描。
+        base = STORE.sessions(light_ok=bool(sid))
         if not refresh and key in TOOL_CACHE:
             ent = TOOL_CACHE[key]
             ts, index, fp, val = ent
@@ -3510,6 +3621,8 @@ CSS = """
 :root{
 /* 让仍由浏览器绘制的控件（滚动条等）跟随页面明暗；日期 / 下拉已改为自绘 */
 color-scheme:light;
+/* 沿用原有舒适的暖调莫兰迪配色：浅白呼吸底 + 暖石顶栏/面板 + 暖宣纸卡片 + 暖燕麦凹槽，
+   层次靠明度差与 10px 内嵌托盘间隔拉开，不再把顶栏和页面底做成同色灰。 */
 --bg:#fff;--fg:#2C2C2A;--panel:#F7F6F2;--panel2:#FAFAF7;--track:#F1EFE8;
 --line:#E3E1D9;--line2:#EDEBE3;--border:#D3D1C7;--muted:#5F5E5A;--faint:#888780;--dim:#B4B2A9;
 /* 主色是低饱和墨青，与五类数据色分开一档；文字链接用近墨灰，
@@ -3521,9 +3634,17 @@ color-scheme:light;
 --part-bg:#ECEEF2;--part-fg:#59627A;--mark:#F2DFA0;
 --p0:#1FA39A;--p1:#EF9F27;--p2:#3B82D6;
 --p3:#8A63D2;--p4:#D26A9B;
+/* 预计算各平台会话行与徽章莫兰迪配色，切平台时 0 次 color-mix 运行时重算 */
+--pw0-bg:#ECF4F1;--pw0-bd:#C0D6CE;--pw0-bar:#68BFB8;--pw0-hbg:#E1F0EC;--pw0-hbd:#87BEB4;--pt0-bg:#DEEFEB;--pt0-bd:#ACD0C7;--pt0-fg:#24766F;
+--pw1-bg:#F9F4E9;--pw1-bd:#E5D5B9;--pw1-bar:#F2BD6C;--pw1-hbg:#F9F0DF;--pw1-hbd:#DFBC84;--pt1-bg:#F9EEDC;--pt1-bd:#E6CFA7;--pt1-fg:#A57328;
+--pw2-bg:#EEF2F5;--pw2-bd:#C5D0D8;--pw2-bar:#7BA9E0;--pw2-hbg:#E4ECF3;--pw2-hbd:#93B0CD;--pt2-bg:#E1EAF3;--pt2-bd:#B4C6D8;--pt2-fg:#356195;
+--pw3-bg:#F3F0F5;--pw3-bd:#D3CAD8;--pw3-bar:#AF95DD;--pw3-hbg:#EDE9F3;--pw3-hbd:#B4A3CC;--pt3-bg:#EBE6F2;--pt3-bd:#CABED7;--pt3-fg:#664E92;
+--pw4-bg:#F7F1F1;--pw4-bd:#E0CCCE;--pw4-bar:#DF9AB9;--pw4-hbg:#F5E9EC;--pw4-hbd:#D3A6B5;--pt4-bg:#F5E7EB;--pt4-bd:#DEC0C8;--pt4-fg:#935270;
 /* 设置入口专用莫兰迪灰绿与方块开关手柄色：跟纯白主背景拉开，又比数据色低一档 */
 --upd-bg:#E8EEE8;--upd-bd:#C9D6CB;--sw-knob:#fff;--sw-bar-on:#2E7D74;
 --shadow:0 1px 2px #0000000a,0 2px 8px #00000008;
+/* 卡片投影：温和暖灰阴影，把莫兰迪托盘与卡片轻轻托起一层 */
+--shadow-card:0 1px 3px rgba(44,42,38,.05),0 6px 18px rgba(44,42,38,.055);
 /* 交互缓动：起步利落、收尾缓，hover / 点击反馈共用这条曲线 */
 --ease:cubic-bezier(.22,.68,.24,1);
 /* 入场缓动：交互曲线起步过猛（前 20% 就走完大半），用在 0.5s 的入场
@@ -3541,6 +3662,8 @@ a{color:var(--link);text-decoration-color:var(--rule);text-underline-offset:3px}
 a:hover{color:var(--link-h)}
 .wrap{max-width:1120px;margin:0 auto;padding:0 26px}
 header{background:var(--panel);border-bottom:1px solid var(--line);padding:16px 0 13px;margin-bottom:20px}
+header:has(.cfg[open]){position:relative;z-index:25}
+header:has(.upd-modal:target,.upd-result:target){position:relative;z-index:55}
 header .wrap{display:grid;grid-template-columns:1fr auto;column-gap:24px;align-items:start}
 .hd-top{display:contents}
 .hdrow{display:contents}
@@ -3548,7 +3671,7 @@ header .wrap{display:grid;grid-template-columns:1fr auto;column-gap:24px;align-i
 .crumb a{color:var(--link);text-decoration:none;text-underline-offset:3px}
 .crumb a:hover{color:var(--link-h);text-decoration:underline;text-decoration-color:var(--rule)}
 .crumb .sep{color:var(--dim);margin:0 6px}
-h1{grid-column:1;grid-row:2;font-size:19px;font-weight:500;margin:0;line-height:1.35}
+h1{grid-column:1;grid-row:2;font-size:20px;font-weight:550;letter-spacing:-.01em;margin:0;line-height:1.35}
 .hdrow h1{margin:0}
 .sub{grid-column:1;grid-row:3;color:var(--muted);font-size:12px;margin:3px 0 0 0;text-align:left;max-width:none}
 @media(max-width:720px){.sub{margin-left:0;text-align:left;max-width:none}}
@@ -3560,14 +3683,17 @@ h1{grid-column:1;grid-row:2;font-size:19px;font-weight:500;margin:0;line-height:
 .platbar .tb-lab{font-size:10.5px;letter-spacing:.06em;color:var(--faint)}
 .platbar .tb-seg{display:inline-flex;background:var(--track);border-radius:999px;padding:2px;
  flex-wrap:wrap;justify-content:flex-end}
-.platbar .tb-seg a,.platbar .tb-seg .off{padding:4px 10px 6px;border-radius:999px;font-size:10.5px;
+.platbar .tb-seg a,.platbar .tb-seg .off{display:inline-flex;align-items:center;gap:4px;padding:4px 10px 6px;border-radius:999px;font-size:10.5px;
  font-weight:500;color:var(--muted);white-space:nowrap}
+.platbar .plat-ic{width:11px;height:11px;flex:none;color:var(--pc,currentColor);opacity:.85}
+.platbar .tb-seg a.on .plat-ic{opacity:1}
+.platbar .tb-seg .off .plat-ic{color:currentColor;opacity:.7}
 .platbar .tb-seg a{position:relative;text-decoration:none;
  transition:background-color .28s var(--ease),color .28s var(--ease)}
 .platbar .tb-seg a:hover{color:var(--link-h)}
 .platbar .tb-seg a:active{background:var(--accent-bg);color:var(--accent-d)}
 .platbar .tb-seg a.on{background:transparent;color:var(--accent-d);font-weight:500;box-shadow:none}
-.plat-mark{position:absolute;inset:auto 9px 3px;height:2px;border-radius:2px;background:var(--accent);pointer-events:none}
+.plat-mark{position:absolute;inset:auto 9px 3px;height:2px;border-radius:2px;background:var(--pc,var(--accent));pointer-events:none}
 /* 平台多、其中两个全称偏长：常规宽度一律显示全称，只有很窄的视口才换短名，
    免得把「大标题 + 平台」这一栏挤成两行；hover 的 title 始终给全称。 */
 .platbar .pshort{display:none}
@@ -3593,6 +3719,7 @@ h1{grid-column:1;grid-row:2;font-size:19px;font-weight:500;margin:0;line-height:
  color:var(--muted);font:11.5px ui-monospace,SFMono-Regular,Consolas,monospace;
  font-variant-numeric:tabular-nums;white-space:nowrap;letter-spacing:.01em}
 .cfg{position:relative;display:inline-block}
+.cfg[open]{z-index:25}
 .cfg-btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 11px 0 9px;
  border:1px solid var(--upd-bd);border-radius:9px;background:var(--upd-bg);
  box-shadow:var(--shadow);color:var(--fg);font-size:12px;font-weight:500;line-height:1;
@@ -3744,10 +3871,20 @@ h3{font-size:12.5px;font-weight:500;margin:18px 0 7px;color:var(--fg)}
    列宽不用等分：由 kpi() 按每格「文字宽度估算」算出 fr 表（--kcols），
    两位数的「会话」不会占掉和九位 token 一样的位置。 */
 .kpi{display:grid;grid-template-columns:var(--kcols,repeat(6,minmax(0,1fr)));gap:1px;
- background:var(--line2);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-bottom:16px}
+ background:var(--line2);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-bottom:16px;box-shadow:var(--shadow-card)}
 .kpi div{background:var(--panel2);padding:10px 14px;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:2px}
 .kpi b{display:block;font-size:18px;font-weight:550;line-height:1.35;letter-spacing:-.02em;
  font-variant-numeric:tabular-nums;white-space:nowrap}
+/* 独立 KPI 带（如 /stats）切入时数字轻量上浮入场，带细微错峰；结束后释放合成层。 */
+@keyframes tt-kpi-in{from{opacity:.18;transform:translateY(8px)}to{opacity:1;transform:none}}
+.kpi b.kpi-value{animation:tt-kpi-in .46s var(--ease-in) backwards}
+.kpi>div:nth-child(2) b.kpi-value{animation-delay:.02s}
+.kpi>div:nth-child(3) b.kpi-value{animation-delay:.04s}
+.kpi>div:nth-child(4) b.kpi-value{animation-delay:.06s}
+.kpi>div:nth-child(5) b.kpi-value{animation-delay:.08s}
+.kpi>div:nth-child(6) b.kpi-value{animation-delay:.1s}
+.kpi>div:nth-child(n+7) b.kpi-value{animation-delay:.12s}
+.hero .kpi b.kpi-value{animation:none}
 .kpi span{font-size:10.5px;letter-spacing:.04em;color:var(--muted);display:block;
  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:980px){.kpi{grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}.kpi .kpi-span{grid-column:auto!important}}
@@ -3771,9 +3908,9 @@ form.searchbox{display:flex;flex-direction:row;align-items:center;gap:10px;
 form.searchbox input[type=text],form.searchbox input[type=password]{flex:1;min-width:220px;padding:11px 16px;
  border:1px solid transparent;border-radius:11px;font:13px inherit;
  background:var(--track);color:var(--fg);box-shadow:inset 0 1px 2px #0000000a;
- transition:border-color .28s var(--ease),background-color .28s var(--ease)}
+ transition:border-color .28s var(--ease),background-color .28s var(--ease),box-shadow .28s var(--ease)}
 form.searchbox input[type=text]::placeholder{color:var(--faint)}
-form.searchbox input[type=text]:focus,form.searchbox input[type=password]:focus{outline:none;border-color:var(--accent);background:var(--bg)}
+form.searchbox input[type=text]:focus,form.searchbox input[type=password]:focus{outline:none;border-color:var(--accent);background:var(--bg);box-shadow:0 0 0 3px var(--accent-bg)}
 form.searchbox select{appearance:none;-webkit-appearance:none;-moz-appearance:none;
  padding:6px 26px 6px 11px;border:1px solid transparent;border-radius:999px;
  background-color:var(--track);background-repeat:no-repeat;background-position:right 9px center;
@@ -3813,8 +3950,8 @@ form.searchbox select:focus{outline:none;border-color:var(--accent);color:var(--
  color:var(--muted);transition:background-color .28s var(--ease),color .28s var(--ease),box-shadow .28s var(--ease)}
 .modepick input:checked + span{background:var(--bg);color:var(--fg);font-weight:600;box-shadow:var(--shadow)}
 .modepick input:focus-visible + span{outline:2px solid var(--accent);outline-offset:2px}
-form.searchbox button{background:var(--accent);color:var(--bg);border:1px solid var(--accent);
- padding:10px 22px;border-radius:11px;font:12px inherit;font-weight:500}
+form.searchbox button{background:var(--accent);color:var(--panel2);border:1px solid var(--accent);
+ padding:10px 22px;border-radius:11px;font:12px inherit;font-weight:500;box-shadow:0 1px 2px rgba(44,42,38,.12),0 3px 10px color-mix(in srgb,var(--accent) 22%,transparent)}
 form.searchbox button:hover{background:var(--link-h);border-color:var(--link-h);color:var(--bg)}
 /* 自绘日期选择：原生 <input type=date> 的日历弹层由浏览器绘制，
    那圈直角黑边是浏览器 UI 层，color-scheme 只能改配色、改不掉边框。
@@ -3876,10 +4013,10 @@ button,.btn{display:inline-block;padding:6px 13px;border:1px solid var(--border)
 button:hover,.btn:hover{border-color:var(--accent);color:var(--link-h);background:var(--accent-bg)}
 .btn.on{background:var(--accent);color:var(--bg);border-color:var(--accent)}
 .tabs{display:flex;gap:6px;margin:14px 0;flex-wrap:wrap}
-.row{display:grid;grid-template-columns:var(--cols,1fr);align-items:center;gap:9px;padding:7px 11px;border:1px solid var(--line);border-radius:7px;margin-bottom:4px;background:var(--bg);color:var(--fg);font-size:12px;contain:layout style;content-visibility:auto;contain-intrinsic-size:auto 38px}
+.row{display:grid;grid-template-columns:var(--cols,1fr);align-items:center;gap:9px;padding:7px 11px;border:1px solid var(--line);border-radius:7px;margin-bottom:4px;background:var(--panel2);color:var(--fg);font-size:12px;contain:layout style;content-visibility:auto;contain-intrinsic-size:auto 38px}
 .row.srow{display:block;padding:9px 12px;content-visibility:auto;contain-intrinsic-size:auto 96px}
 @media(max-width:760px){.row{grid-template-columns:1fr auto!important;gap:6px;flex-wrap:wrap}.row .grow{grid-column:1/-1}}
-.row:hover{border-color:var(--accent);background:var(--panel);color:var(--fg)}
+.row:hover{border-color:var(--accent);background:var(--panel);color:var(--fg);box-shadow:var(--shadow)}
 .row .grow{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .row a,.row a:visited{color:var(--link);text-decoration:none;text-underline-offset:3px}
 .row a:hover{color:var(--link-h);text-decoration:underline;text-decoration-color:var(--rule)}
@@ -3920,9 +4057,18 @@ a:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid var
 .chip.kt{background:var(--warn-bg);color:var(--warn-fg)}
 .chip.kc{background:var(--part-bg);color:var(--part-fg)}
 .chip.ki,.chip.ko{background:var(--track);color:var(--muted)}
-/* 会话列表：子代理会话与其派生主会话 */
+/* 会话列表：子代理会话与其派生主会话；平台徽章自带线性 logo 与低饱和同系底色 */
 .chip.ks{background:var(--part-bg);color:var(--part-fg)}
 .chip.km{background:var(--accent-bg);color:var(--accent-fg)}
+.chip.plat-tag{display:inline-flex;align-items:center;gap:4px;padding:0 7px 0 5px;height:18px;
+ line-height:1;border-radius:999px;font-weight:500;letter-spacing:.01em;vertical-align:middle;
+ background:var(--pt-bg,var(--part-bg));border:1px solid var(--pt-bd,var(--line));color:var(--pt-fg,var(--part-fg))}
+.chip.plat-tag .plat-ic{width:11px;height:11px;flex:none;opacity:.92}
+[data-plat="workbuddy"]{--pc:var(--p0);--pt-bg:var(--pt0-bg);--pt-bd:var(--pt0-bd);--pt-fg:var(--pt0-fg)}
+[data-plat="zcode"]{--pc:var(--p1);--pt-bg:var(--pt1-bg);--pt-bd:var(--pt1-bd);--pt-fg:var(--pt1-fg)}
+[data-plat="codex"]{--pc:var(--p2);--pt-bg:var(--pt2-bg);--pt-bd:var(--pt2-bd);--pt-fg:var(--pt2-fg)}
+[data-plat="dsh"]{--pc:var(--p3);--pt-bg:var(--pt3-bg);--pt-bd:var(--pt3-bd);--pt-fg:var(--pt3-fg)}
+[data-plat="antigravity"]{--pc:var(--p4);--pt-bg:var(--pt4-bg);--pt-bd:var(--pt4-bd);--pt-fg:var(--pt4-fg)}
 /* 块类型标签：与全库画像图例 / 上下文趋势带共用 --p0..--p4，
    tool_result / injected / user / tool_call / assistant 各一色，深浅主题自动跟随。
    color-mix 只把 16% 的主色混进面板底色做背景，文字用 72% 主色混近墨色，
@@ -4011,11 +4157,12 @@ footer a:hover{color:var(--link-h)}
 .upd span{color:var(--muted)}
 .upd i{margin-left:auto;font-style:normal;color:var(--accent)}
 .upd:hover{background:var(--track)}
-details.grp{margin-bottom:9px;border:1px solid var(--line);border-radius:9px;overflow:hidden}
-details.grp>summary{padding:9px 13px;cursor:pointer;list-style:none;background:var(--panel2);font-size:12.5px}
+details.grp{margin-bottom:12px;border:1px solid var(--line);border-radius:11px;overflow:hidden;background:var(--panel2)}
+details.grp>summary{padding:10px 14px;cursor:pointer;list-style:none;background:var(--panel);border-bottom:1px solid var(--line2);font-size:12.5px;font-weight:500}
+details.grp:not([open])>summary{border-bottom-color:transparent}
 details.grp>summary::-webkit-details-marker{display:none}
 details.grp>summary small{color:var(--dim);font-weight:400;margin-left:8px}
-details.grp .in{padding:8px 11px 3px}
+details.grp .in{padding:9px 11px 5px}
 code{font:11.5px ui-monospace,monospace;background:var(--track);padding:1px 4px;border-radius:3px}
 /* 胶囊里的版本号走 markdown 行内代码那套：等宽字 + 灰底小块 + 1px 细边框。
    沿用全局 code 的 --track 灰底，收紧圆角与 padding 让它紧凑；描边用胶囊
@@ -4032,10 +4179,9 @@ code{font:11.5px ui-monospace,monospace;background:var(--track);padding:1px 4px;
  .plat-mark{view-transition-name:trace-platform}
  .ovgrid{view-transition-name:trace-overview}
  ::view-transition{pointer-events:none}
- ::view-transition-group(trace-overview){animation:none}
- ::view-transition-image-pair(trace-overview){overflow:clip}
- ::view-transition-old(trace-overview){animation:tt-overview-out var(--page-motion-duration) var(--page-motion-exit) both}
- ::view-transition-new(trace-overview){animation:tt-overview-in var(--page-motion-duration) var(--page-motion-ease) both}
+ ::view-transition-group(trace-overview){animation-duration:var(--page-motion-duration);animation-timing-function:var(--page-motion-ease)}
+ ::view-transition-old(trace-overview){animation:tt-overview-out var(--page-motion-duration) var(--page-motion-exit) both;mix-blend-mode:normal}
+ ::view-transition-new(trace-overview){animation:tt-overview-in var(--page-motion-duration) var(--page-motion-ease) both;mix-blend-mode:normal}
  ::view-transition-old(trace-overview):only-child{animation-duration:.24s}
  ::view-transition-group(trace-kpi){animation-duration:.24s;animation-timing-function:var(--ease)}
  :root:has(.hero)::view-transition-group(trace-kpi),::view-transition-group(trace-platform){
@@ -4044,22 +4190,27 @@ code{font:11.5px ui-monospace,monospace;background:var(--track);padding:1px 4px;
  ::view-transition-old(trace-platform){animation:none;opacity:0}
  ::view-transition-old(trace-platform):only-child{animation:tt-overview-out .24s var(--ease) both}
  ::view-transition-new(trace-platform){animation:none}
- :root:active-view-transition .hero{transition:none}
+ :root:active-view-transition .hero{transition:none;opacity:1;transform:none}
  @supports (view-transition-class:metric-value){
-  .hero .kpi{view-transition-name:none}
+  .hero .kpi,.kpi[data-anim="1"]{view-transition-name:none}
   .kpi-value{view-transition-name:var(--metric-name);view-transition-class:metric-value}
-  ::view-transition-group(.metric-value){animation:none}
-  ::view-transition-image-pair(.metric-value){overflow:clip}
-  ::view-transition-old(.metric-value){animation:none;opacity:0}
-  ::view-transition-new(.metric-value){animation:none}
+  ::view-transition-group(.metric-value){animation-duration:var(--page-motion-duration);animation-timing-function:var(--page-motion-ease)}
+  ::view-transition-old(.metric-value){animation:none;opacity:0;mix-blend-mode:normal}
+  ::view-transition-new(.metric-value){animation:none;opacity:1;mix-blend-mode:normal}
   ::view-transition-old(.metric-value):only-child{animation:tt-value-out var(--page-motion-duration) var(--page-motion-exit) both}
   ::view-transition-new(.metric-value):only-child{animation:tt-value-in var(--page-motion-duration) var(--page-motion-ease) both}
  }
+ /* 设置弹层 / 弹窗 / 下拉打开时撤销底部读数与图表的 view-transition-name，
+    避免切换页面或合成层提升时把 .kpi-value / .ovgrid 提到顶层穿透盖在菜单上。 */
+ :root:has(.cfg[open],.upd-modal:target,.upd-result:target,.pick[open],.datepick[open]) .kpi,
+ :root:has(.cfg[open],.upd-modal:target,.upd-result:target,.pick[open],.datepick[open]) .kpi-value,
+ :root:has(.cfg[open],.upd-modal:target,.upd-result:target,.pick[open],.datepick[open]) .plat-mark,
+ :root:has(.cfg[open],.upd-modal:target,.upd-result:target,.pick[open],.datepick[open]) .ovgrid{view-transition-name:none}
 }
 @keyframes tt-overview-out{from{opacity:1}to{opacity:0}}
-@keyframes tt-overview-in{from{opacity:0;transform:translateY(5px)}}
-@keyframes tt-value-out{from{opacity:1}to{opacity:0;transform:translateY(-45%)}}
-@keyframes tt-value-in{from{opacity:0;transform:translateY(45%)}}
+@keyframes tt-overview-in{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
+@keyframes tt-value-out{from{opacity:1;transform:none}to{opacity:0;transform:translateY(-35%)}}
+@keyframes tt-value-in{from{opacity:0;transform:translateY(35%)}to{opacity:1;transform:none}}
 /* 导航卡和详情分组错峰入场，结束后释放合成层。 */
 @keyframes tt-in{from{opacity:.78;transform:translateY(8px)}to{opacity:1;transform:none}}
 .navcard,details.grp{animation:tt-in .52s var(--ease-in) backwards}
@@ -4102,15 +4253,22 @@ color-scheme:dark;
 --part-bg:#262B35;--part-fg:#AAB6CC;--mark:#6B5417;
 --p0:#4FCFC2;--p1:#E0AE4B;--p2:#6BA9EE;
 --p3:#B292F0;--p4:#E88FB8;
+--pw0-bg:#243337;--pw0-bd:#39595C;--pw0-bar:#419E95;--pw0-hbg:#273E40;--pw0-hbd:#448583;--pt0-bg:#263A3D;--pt0-bd:#3B6264;--pt0-fg:#88D8D0;
+--pw1-bg:#31302C;--pw1-bd:#595242;--pw1-bar:#A98640;--pw1-hbg:#3D392E;--pw1-hbd:#8A7549;--pt1-bg:#39362D;--pt1-bd:#635942;--pt1-fg:#E2C387;
+--pw2-bg:#27303B;--pw2-bd:#3F5166;--pw2-bar:#5582B5;--pw2-hbg:#2B3847;--pw2-hbd:#527298;--pt2-bg:#2A3543;--pt2-bd:#435870;--pt2-fg:#99C0EC;
+--pw3-bg:#2D2E3B;--pw3-bd:#4F4C66;--pw3-bar:#8872B7;--pw3-hbg:#363447;--pw3-hbd:#746799;--pt3-bg:#333243;--pt3-bd:#575171;--pt3-fg:#C5B2ED;
+--pw4-bg:#322E36;--pw4-bd:#5B4B5A;--pw4-bar:#AF708E;--pw4-hbg:#3E343E;--pw4-hbd:#8E667E;--pt4-bg:#3A323C;--pt4-bd:#665061;--pt4-fg:#E6B0CA;
 --upd-bg:#2A3731;--upd-bd:#41524A;--sw-knob:#E4E6E8;--sw-bar-on:#1E5550;
---shadow:0 1px 2px #00000040,0 2px 8px #00000030
-}mark{color:#F5E6B8}}
+--shadow:0 1px 2px #00000040,0 2px 8px #00000030;
+--shadow-card:0 1px 2px #00000048,0 6px 18px #00000038
+}
+mark{color:#F5E6B8}}
 """
 
 # 图表样式按页面需要注入：列表 / 检索 / 全文页只带基础 CSS，
 # 不会为环形图、热力图或块地图的样式买单。判定只是一次子串扫描，微秒级。
 CSS_VIZ = """
-.viz{background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:12px 14px;margin:0 0 16px;box-shadow:var(--shadow)}
+.viz{background:linear-gradient(170deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:11px;padding:12px 14px;margin:0 0 16px;box-shadow:var(--shadow-card)}
 /* 全局统计页：两张各占整行、内容都挤在左边的卡片并排成左右两栏。
    等高铺满（stretch）：早先用 align-items:start 让各自按内容定高，结果右栏
    换成 7 行日历后比左栏高出一截，上下边框错开，看着就是「没对齐」。 */
@@ -4327,8 +4485,18 @@ details.grp{animation:none}
   transform var(--page-motion-duration) var(--page-motion-ease)
 }
 @starting-style{.hero,.session-list{opacity:.52;transform:translateY(5px)}}
-.session-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px;margin-bottom:4px;contain:layout style paint}
-.session-row>.row{margin:0}
+.session-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px;margin-bottom:5px;contain:layout style paint}
+.session-row>.row{margin:0;border-left-width:3px;
+ transition:border-color .16s var(--ease),background-color .16s var(--ease)}
+/* 不同平台的会话采用预计算的莫兰迪低饱和底色 + 左侧色条（零 color-mix 运行时开销） */
+.session-row[data-src="workbuddy"]{--pc:var(--p0);--pw-bg:var(--pw0-bg);--pw-bd:var(--pw0-bd);--pw-bar:var(--pw0-bar);--pw-hbg:var(--pw0-hbg);--pw-hbd:var(--pw0-hbd)}
+.session-row[data-src="zcode"]{--pc:var(--p1);--pw-bg:var(--pw1-bg);--pw-bd:var(--pw1-bd);--pw-bar:var(--pw1-bar);--pw-hbg:var(--pw1-hbg);--pw-hbd:var(--pw1-hbd)}
+.session-row[data-src="codex"]{--pc:var(--p2);--pw-bg:var(--pw2-bg);--pw-bd:var(--pw2-bd);--pw-bar:var(--pw2-bar);--pw-hbg:var(--pw2-hbg);--pw-hbd:var(--pw2-hbd)}
+.session-row[data-src="dsh"]{--pc:var(--p3);--pw-bg:var(--pw3-bg);--pw-bd:var(--pw3-bd);--pw-bar:var(--pw3-bar);--pw-hbg:var(--pw3-hbg);--pw-hbd:var(--pw3-hbd)}
+.session-row[data-src="antigravity"]{--pc:var(--p4);--pw-bg:var(--pw4-bg);--pw-bd:var(--pw4-bd);--pw-bar:var(--pw4-bar);--pw-hbg:var(--pw4-hbg);--pw-hbd:var(--pw4-hbd)}
+.session-row[data-src]>.row{background:var(--pw-bg,var(--panel2));border-color:var(--pw-bd,var(--line));border-left-color:var(--pw-bar,var(--border))}
+.session-row[data-src]>.row:hover{background:var(--pw-hbg,var(--panel));border-color:var(--pw-hbd,var(--accent));border-left-color:var(--pc);box-shadow:none}
+.session-row[data-src]>.row.subagent{border-left-style:dashed}
 .privacy-form{margin:0;align-self:center}
 .privacy-toggle{display:inline-flex;align-items:center;gap:5px;padding:4px 7px;border:1px solid var(--line);
  border-radius:6px;background:var(--bg);color:var(--muted);font:inherit;font-size:11px;cursor:pointer;white-space:nowrap}
@@ -4342,21 +4510,27 @@ details.grp{animation:none}
 .workspace-group>form{position:absolute;z-index:1;top:4px;right:8px}
 .workspace-group>details.grp>summary{padding-right:126px;overflow-wrap:anywhere}
 @media(max-width:480px){.session-row{grid-template-columns:minmax(0,1fr);gap:3px}.session-row>form{justify-self:end}}
-/* 首页概览：数字条与三列图表共用一块连续面板，圆角处裁切子元素。 */
-.hero{position:relative;background:linear-gradient(160deg,var(--panel2),var(--panel));
- border:1px solid var(--line);border-radius:14px;overflow:hidden;overflow:clip;margin:0 0 18px;box-shadow:var(--shadow)}
-.hero:before{content:"";position:absolute;left:0;right:0;top:0;height:2px;
- background:linear-gradient(90deg,var(--p0),var(--p1),var(--p2),var(--p3),var(--p4));opacity:.55}
-.hero .kpi{display:grid;grid-template-columns:var(--kcols,repeat(6,minmax(0,1fr)));gap:0;margin:0;
- background:transparent;border:0;border-bottom:1px solid var(--line);border-radius:0;
- padding:16px 4px 18px}
+/* 首页概览：暖燕麦外层托盘承托两块独立莫兰迪内卡——上层暖宣纸 KPI 数字带、
+   下层暖石全库画像，中间留出 10px 呼吸槽并各带细边框与柔影，彻底告别生硬直拼感。 */
+.hero{position:relative;background:var(--track);
+ border:1px solid var(--line);border-radius:16px;margin:0 0 20px;padding:10px;box-shadow:var(--shadow-card)}
+.hero:before{content:"";position:absolute;left:12px;right:12px;top:0;height:2px;border-radius:0 0 2px 2px;
+ background:linear-gradient(90deg,var(--p0),var(--p1),var(--p2),var(--p3),var(--p4));opacity:.65}
+.hero .kpi{display:grid;grid-template-columns:var(--kcols,repeat(6,minmax(0,1fr)));gap:0;margin:0 0 10px;
+ background:var(--panel2);border:1px solid var(--line);border-radius:11px;
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.75),0 1px 2px rgba(44,42,38,.045);padding:15px 4px 16px}
 .hero .kpi>div{background:transparent;border:0;border-right:1px solid var(--line2);
  border-radius:0;min-width:0;padding:2px 18px;box-shadow:none}
 .hero .kpi>div:last-child{border-right:0}
-.hero .kpi b{font-size:21px;font-weight:550;letter-spacing:-.025em;line-height:1.3;color:var(--fg)}
+.hero .kpi b{font-size:22px;font-weight:600;letter-spacing:-.025em;line-height:1.3;color:var(--fg)}
 .hero .kpi .kpi-value{width:max-content;max-width:100%}
 .hero .kpi span{font-size:10.5px;letter-spacing:.05em;color:var(--faint)}
-.hero .viz{background:transparent;border:0;border-radius:0;box-shadow:none;margin:0;padding:16px 18px 18px}
+.hero .viz{background:var(--panel);border:1px solid var(--line2);
+ border-radius:11px;box-shadow:inset 0 1px 0 rgba(255,255,255,.55);margin:0;padding:16px 18px 18px}
+@media(prefers-color-scheme:dark){
+ .hero{background:var(--panel)}
+ .hero .kpi{background:var(--panel2);border-color:var(--line);box-shadow:inset 0 1px 0 rgba(255,255,255,.04),0 1px 2px #00000040}
+ .hero .viz{background:var(--bg);border-color:var(--line2);box-shadow:none}}
 .hero .viz-hd{margin-bottom:14px}
 .hero .viz-hd b{font-size:12px;font-weight:600;letter-spacing:.02em}
 /* 三列按 0.9 / 1.3 / 0.95 分：中间那条折线一天一个点，66 天要画得开，
@@ -4472,13 +4646,13 @@ CSS_NAV = """
 /* 入口卡片：无边框、柔和渐变底，只靠左侧分类色细条区分，hover 时色条展开。 */
 .navgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:14px 0 10px}
 .navcard{position:relative;display:flex;flex-direction:column;gap:4px;padding:14px 16px 13px;
- border:0;border-radius:12px;background:linear-gradient(150deg,var(--panel),var(--panel2));
+ border:1px solid var(--line2);border-radius:12px;background:linear-gradient(150deg,var(--panel2),var(--panel));box-shadow:var(--shadow);
  text-decoration:none;color:var(--fg);overflow:hidden;
  transition:transform .3s var(--ease),box-shadow .3s var(--ease)}
 .navcard:before{content:"";position:absolute;left:0;top:0;bottom:0;width:2px;border-radius:2px;
  background:var(--nc,var(--accent));opacity:.85;transform:scaleY(.52);transform-origin:center;
  transition:transform .34s var(--ease),opacity .34s var(--ease)}
-.navcard:hover{transform:translateY(-2px);box-shadow:var(--shadow)}
+.navcard:hover{transform:translateY(-2px);box-shadow:var(--shadow-card);border-color:var(--line)}
 .navcard:hover:before{transform:scaleY(1);opacity:1}
 .navcard b{font-size:12px;font-weight:600;letter-spacing:.01em}
 .navcard span{font-size:10.5px;color:var(--muted);line-height:1.45}
@@ -4671,23 +4845,26 @@ PAGE_SPLIT = "<!--ttbody-->"
 # ④ 撤场用 0.14s 的 opacity→0 + visibility:hidden，动画结束即释放合成层，
 #    比 display:none 少一次硬切。
 BOOT_CSS = (
+    "@view-transition{navigation:none}"
     "#ttboot{position:fixed;inset:0;z-index:99;display:grid;place-items:center;"
-    "background:var(--bg);contain:strict;opacity:0;"
-    "animation:ttboot-in .18s var(--ease) .14s both}"
+    "font:14px/1.65 system-ui,-apple-system,\"Noto Sans CJK SC\",sans-serif;"
+    "background:var(--bg,#fff);color:var(--fg,#2C2C2A);contain:strict;opacity:0;"
+    "animation:ttboot-in .18s var(--ease,cubic-bezier(.22,.68,.24,1)) .14s both}"
     "#ttboot.now{opacity:1;animation:none}"
-    "#ttboot .bx{display:flex;flex-direction:column;gap:14px;align-items:center;"
+    "#ttboot .bx{box-sizing:border-box;display:flex;flex-direction:column;gap:14px;align-items:center;"
     "width:min(76vw,360px);padding:26px 28px;border-radius:12px;"
-    "background:var(--panel);border:1px solid var(--line);box-shadow:var(--shadow)}"
+    "background:var(--panel,#F7F6F2);border:1px solid var(--line,#E3E1D9);"
+    "box-shadow:var(--shadow,0 1px 2px #0000000a,0 2px 8px #00000008)}"
     "#ttboot .bd{display:flex;align-items:center;gap:8px;font-size:15px;"
-    "font-weight:600;letter-spacing:.01em;color:var(--fg)}"
-    "#ttboot .dot{width:8px;height:8px;border-radius:50%;background:var(--accent);"
-    "animation:ttboot-dot 1.2s var(--ease-in) infinite}"
+    "font-weight:600;letter-spacing:.01em;color:var(--fg,#2C2C2A)}"
+    "#ttboot .dot{width:8px;height:8px;border-radius:50%;background:var(--accent,#2E7D74);"
+    "animation:ttboot-dot 1.2s var(--ease-in,cubic-bezier(.4,0,.2,1)) infinite}"
     "#ttboot .bar{position:relative;width:100%;height:3px;border-radius:3px;"
-    "background:var(--track);overflow:hidden}"
-    "#ttboot .bar i{position:absolute;inset:0;background:var(--accent);"
-    "transform-origin:0 50%;animation:ttboot-run 1.1s var(--ease-in) infinite}"
-    "#ttboot .tx{font-size:12px;line-height:1.65;color:var(--muted);text-align:center}"
-    "#ttboot .k{font-family:ui-monospace,monospace;color:var(--fg)}"
+    "background:var(--track,#F1EFE8);overflow:hidden}"
+    "#ttboot .bar i{position:absolute;inset:0;background:var(--accent,#2E7D74);"
+    "transform-origin:0 50%;animation:ttboot-run 1.1s var(--ease-in,cubic-bezier(.4,0,.2,1)) infinite}"
+    "#ttboot .tx{font-size:12px;line-height:1.65;color:var(--muted,#5F5E5A);text-align:center}"
+    "#ttboot .k{font-family:ui-monospace,monospace;color:var(--fg,#2C2C2A)}"
     "@keyframes ttboot-in{from{opacity:0}to{opacity:1}}"
     "@keyframes ttboot-dot{0%,100%{opacity:.35;transform:scale(.85)}"
     "50%{opacity:1;transform:scale(1.15)}}"
@@ -4695,14 +4872,38 @@ BOOT_CSS = (
     "55%{transform:translateX(35%) scaleX(.55)}"
     "100%{transform:translateX(105%) scaleX(.25);opacity:.4}}"
     "@keyframes ttboot-out{to{opacity:0;visibility:hidden}}"
+    "@keyframes ttboot-done{from{transform:translateX(0) scaleX(.62);opacity:1}"
+    "to{transform:translateX(0) scaleX(1);opacity:1}}"
+    "@keyframes ttboot-bx-out{to{opacity:0;transform:translateY(-12px) scale(.97)}}"
+    "@keyframes ttboot-hd-in{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}"
+    "@keyframes ttboot-pg-in{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}"
+    "@media(prefers-color-scheme:dark){#ttboot{background:var(--bg,#15171A);color:var(--fg,#E4E6E8)}"
+    "#ttboot .bx{background:var(--panel,#1C1F23);border-color:var(--line,#33383F);"
+    "box-shadow:var(--shadow,0 1px 2px #00000040,0 2px 8px #00000030)}"
+    "#ttboot .bd,#ttboot .k{color:var(--fg,#E4E6E8)}#ttboot .tx{color:var(--muted,#A7ACB3)}"
+    "#ttboot .bar{background:var(--track,#262A30)}#ttboot .dot,#ttboot .bar i{background:var(--accent,#6FC2B4)}}"
     "@media(prefers-reduced-motion:reduce){#ttboot{animation:ttboot-in .12s both}"
     "#ttboot.now{animation:none;opacity:1}"
     "#ttboot .bar i{animation:none;transform:scaleX(.45)}"
     "#ttboot .dot{animation:none;opacity:1}}")
 
-# 撤场样式跟在正文末尾：正文已经解析并排好版，这一帧才撤骨架，看不见空白。
-BOOT_OFF = ('<style>#ttboot,#ttboot.now{animation:ttboot-out .14s var(--ease) forwards;'
-            'pointer-events:none}#ttboot .bar i,#ttboot .dot{animation:none}</style>')
+# 撤场样式跟在正文末尾：正文已经解析并排好版，这一帧才撤骨架。
+# 全屏冷启动（#ttboot.now）走三段衔接：进度条平滑冲顶 → 骨架卡片轻抬淡出 → 页眉与正文上浮显现；
+# 动画采用 backwards，结束后释放合成层，不影响下拉菜单与弹窗层叠。
+BOOT_OFF = (
+    '<style>'
+    '#ttboot{animation:ttboot-out .14s var(--ease,cubic-bezier(.22,.68,.24,1)) forwards;pointer-events:none}'
+    '#ttboot .bar i,#ttboot .dot{animation:none}'
+    '#ttboot.now{animation:ttboot-out .34s var(--ease,cubic-bezier(.22,.68,.24,1)) .1s forwards;pointer-events:none}'
+    '#ttboot.now .bar i{animation:ttboot-done .18s var(--ease,cubic-bezier(.22,.68,.24,1)) forwards}'
+    '#ttboot.now .dot{animation:none;opacity:1;transform:scale(1)}'
+    '#ttboot.now .bx{animation:ttboot-bx-out .28s var(--ease-in,cubic-bezier(.4,0,.2,1)) .08s forwards}'
+    '#ttboot.now~header{animation:ttboot-hd-in .38s var(--ease-in,cubic-bezier(.4,0,.2,1)) .12s backwards}'
+    '#ttboot.now~.wrap{animation:ttboot-pg-in .44s var(--ease-in,cubic-bezier(.4,0,.2,1)) .16s backwards}'
+    '@media(prefers-reduced-motion:reduce){#ttboot.now{animation:ttboot-out .12s forwards}'
+    '#ttboot.now .bar i,#ttboot.now .bx,#ttboot.now~header,#ttboot.now~.wrap{animation:none}}'
+    '</style>'
+)
 
 
 def boot_html(hint, immediate=False):
@@ -4737,7 +4938,7 @@ CSS_PERF = """
 .perf-msg.err{background:var(--neg-bg);color:var(--neg);border-color:var(--neg2)}
 .perf-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 0 18px}
 @media(max-width:780px){.perf-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
-.perf-kpi{background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:12px 14px;display:flex;flex-direction:column;gap:4px}
+.perf-kpi{background:var(--panel2);box-shadow:var(--shadow);border:1px solid var(--line);border-radius:11px;padding:12px 14px;display:flex;flex-direction:column;gap:4px}
 .perf-kpi-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .perf-kpi .kl{font-size:11.5px;color:var(--faint);font-weight:500}
 .perf-kpi .ki{width:24px;height:24px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;
@@ -4747,7 +4948,7 @@ CSS_PERF = """
 .perf-kpi .kv{font-size:15px;font-weight:600;color:var(--fg);font-variant-numeric:tabular-nums;word-break:break-word;line-height:1.3}
 .perf-kpi .ks{font-size:11.5px;color:var(--muted);line-height:1.45}
 .perf-form{margin:0}
-.perf-sec{background:var(--panel2);border:1px solid var(--line);border-radius:13px;margin:0 0 16px;box-shadow:var(--shadow);overflow:hidden}
+.perf-sec{background:var(--panel2);border:1px solid var(--line);border-radius:13px;margin:0 0 16px;box-shadow:var(--shadow-card);overflow:hidden}
 .perf-sec-mem{border-top:3px solid var(--ok-fg)}
 .perf-sec-disk{border-top:3px solid var(--accent)}
 .perf-sec-hd{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
@@ -4757,7 +4958,7 @@ CSS_PERF = """
  background:var(--track);color:var(--muted)}
 .perf-sec-mem .perf-ic{background:var(--ok-bg);color:var(--ok-fg)}
 .perf-sec-disk .perf-ic{background:var(--accent-bg);color:var(--accent-d)}
-.perf-sec-hd h2{margin:0;font-size:15px;font-weight:600;color:var(--fg);line-height:1.3}
+.perf-sec-hd h2{margin:0;padding:0;border:0;font-size:15px;font-weight:600;color:var(--fg);line-height:1.3}
 .perf-sec-sub{font-size:12px;color:var(--muted);margin-top:2px;line-height:1.45}
 .perf-sec-bd{padding:16px 18px}
 .perf-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:500;white-space:nowrap}
@@ -4793,11 +4994,15 @@ CSS_PERF = """
 .perf-bi svg{flex:none;color:var(--ok-fg);margin-top:2px}
 .perf-bi b{display:block;font-size:12.5px;color:var(--fg);line-height:1.35}
 .perf-bi span{display:block;font-size:11.5px;color:var(--muted);margin-top:2px;line-height:1.5}
-.perf-disk-sub{margin-top:14px;padding:14px 0 0 16px;border-left:2px solid var(--line);display:flex;flex-direction:column;gap:16px;
- transition:opacity .18s var(--ease)}
-.perf-sec-disk:has(#cache-enabled:not(:checked)) .perf-disk-sub{opacity:.62}
-.perf-sec-disk:has(#cache-enabled:not(:checked)) .perf-disk-sub:hover,
-.perf-sec-disk:has(#cache-enabled:not(:checked)) .perf-disk-sub:focus-within{opacity:1}
+.perf-disk-sub{margin-top:14px;padding:14px 0 0 16px;border-left:2px solid var(--accent);display:flex;flex-direction:column;gap:16px;
+ transition:border-color .18s var(--ease)}
+.perf-disk-sub>div{transition:opacity .18s var(--ease),filter .18s var(--ease)}
+/* 总开关关闭时，下方配置整体锁定为灰：不随 hover / 聚焦恢复，鼠标点不到也调不了；
+   勾选开关后由 :has 在同一页内即时解锁（零脚本），表单值仍随提交原样保留。 */
+.perf-sec-disk:has(#cache-enabled:not(:checked)) .perf-disk-sub{border-left-color:var(--line);cursor:not-allowed}
+.perf-sec-disk:has(#cache-enabled:not(:checked)) .perf-disk-sub>div{opacity:.42;filter:grayscale(1);pointer-events:none;user-select:none}
+.perf-sec-disk:has(#cache-enabled:not(:checked)) .perf-disk-sub::before{content:"开启上方「启用磁盘索引缓存」后才可配置以下选项";
+ display:block;margin:-4px 0 -6px;font-size:11.5px;color:var(--faint)}
 .perf-step-hd{display:flex;align-items:center;gap:8px;margin:0 0 8px}
 .perf-step-n{width:20px;height:20px;border-radius:6px;background:var(--track);color:var(--muted);
  font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex:none;
@@ -4823,17 +5028,17 @@ CSS_PERF = """
 .perf-meta{display:inline-block;margin-top:6px;padding:1px 6px;border-radius:5px;background:var(--panel);
  border:1px solid var(--line2);font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums}
 .perf-savebar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;
- padding:13px 18px;background:var(--panel);border:1px solid var(--line);border-radius:12px;margin:0 0 18px}
+ padding:13px 18px;background:var(--panel2);border:1px solid var(--line);border-radius:12px;margin:0 0 18px;box-shadow:var(--shadow)}
 .perf-acts{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
 .perf-acts form{display:inline;margin:0}
 .perf-save-note{font-size:12px;color:var(--faint)}
 .perf-split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:14px;margin:0 0 16px}
 @media(max-width:820px){.perf-split{grid-template-columns:1fr}}
-.perf-card{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin:0 0 16px;box-shadow:var(--shadow)}
+.perf-card{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin:0 0 16px;box-shadow:var(--shadow-card)}
 .perf-split .perf-card{margin:0;display:flex;flex-direction:column;justify-content:space-between}
 .perf-card-hd{display:flex;align-items:center;gap:8px;margin:0 0 8px}
 .perf-card-hd svg{color:var(--accent-d);flex:none}
-.perf-card h2{margin:0;font-size:14.5px;font-weight:600;color:var(--fg)}
+.perf-card h2{margin:0;padding:0;border:0;font-size:14.5px;font-weight:600;color:var(--fg)}
 .perf-desc{margin:0 0 12px;font-size:12.5px;color:var(--muted);line-height:1.6}
 .perf-btn-danger{border-color:var(--neg2);color:var(--neg)}
 .perf-btn-danger:hover{background:var(--neg);color:#fff;border-color:var(--neg)}
@@ -4962,7 +5167,8 @@ def page(title, crumbs, body, sub="", extra_head="", need=(), topbar="", with_mo
     top = '<div class="hd-top">%s%s</div>' % (crumb(crumbs), update_tools())
     hd = ('<div class="hdrow">%s%s</div>' % (h1, topbar) +
           ('<div class="sub sub-wide">%s</div>' % esc(sub) if sub else ''))
-    doc = (head + '<header><div class="wrap">' + top + hd +
+    sprite = PLAT_DEFS_SVG if ('tt-p-' in topbar or 'tt-p-' in body) else ''
+    doc = (head + sprite + '<header><div class="wrap">' + top + hd +
            '</div></header>' + PAGE_SPLIT + '<div class="wrap">' +
            update_banner() + extra_head + body +
            '<footer><span>本页 HTML @@KB@@ KB</span>' +
@@ -4994,16 +5200,16 @@ _STREAM_NEED = ("viz", "hm", "map", "chart", "fold", "nav")
 
 
 def boot_page_head(title, crumbs, hint, need=None, immediate=True):
-    """冷启动 / 刷新 / 检索页面的流式第一段：文档头 + 全屏加载动画，**不含 header**。
+    """冷启动 / 刷新 / 检索页面的流式第一段：文档头 + 自包含加载动画，**不含渲染阻塞 CSS 与 header**。
 
-    直接拼 <head>（不走整页 page()，避免为丢弃的页脚触发 monitor_link() 等额外工作），
-    按路由只带必需 CSS 模块，首字节 <5ms 落屏。
+    首段仅内联极小的自包含 BOOT_CSS（自带浅/深色回退），浏览器收到首包即可 0ms
+    绘出加载动画，无需等待 /static/*.css 往返与后端索引锁竞争；整页所需样式表随
+    page_from_header() 紧贴在 <header> 之前发出，样式就绪后再撤掉骨架，零闪烁。
     """
-    use_need = (("index",) + _STREAM_NEED) if need is None else need
     head = ('<!DOCTYPE html><html lang="zh-CN"><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            '<title>%s · Token 轨迹</title>%s' %
-            (esc(title), _css_head_tags(use_need, extra_inline=BOOT_CSS)))
+            '<title>%s · Token 轨迹</title><style>%s</style>' %
+            (esc(title), BOOT_CSS))
     return head + boot_html(hint, immediate=immediate)
 
 
@@ -5023,15 +5229,18 @@ def _fix_footer_kb(rest, head_bytes):
 
 
 def page_from_header(doc, head_bytes=0):
-    """流式第二段：从 <header> 起到底。
+    """流式第二段：页面样式标签（<link>/<style>）+ <header> 起到底。
 
     与 page_tail 的区别是分割点：详情页从 PAGE_SPLIT（页眉之后）切，全屏等待页从
-    <header> 切——首段根本没发页眉。页脚 KB 按「首段 + 本段」的真实字节重算。
+    <header> 切并补发 doc 头部生成的精确样式标签——首段不发外链 CSS 以保证加载动画
+    0ms 落屏，此处样式表位于 <header> 与 BOOT_OFF 之前，浏览器会先应用样式再撤场。
     """
     i = doc.find("<header>")
     if i < 0:
         return page_tail(doc, head_bytes)
-    rest = doc[i:]
+    t_end = doc.find("</title>", 0, i)
+    css_part = doc[t_end + 8:i] if t_end >= 0 else ""
+    rest = css_part + doc[i:]
     # 先插撤场样式再报口径：BOOT_OFF 也占真实字节，先算后插会少报 0.15~0.2 KB。
     if "</html>" in rest:
         rest = rest.replace("</html>", BOOT_OFF + "</html>", 1)
@@ -5342,7 +5551,8 @@ def kpi(items, fs=18, pad=32, animate_values=False):
                      if (idx == n - 1 and last_span > 1) else '')
         cells.append('<div%s><b%s>%s</b><span>%s</span></div>' %
                      (span_attr, attrs, esc(value), esc(label)))
-    return ('<div class="kpi" style="--kcols:%s">' % kpi_weights(items, cols, fs, pad, last_span)
+    kpi_attr = ' data-anim="1"' if animate_values else ''
+    return ('<div class="kpi"%s style="--kcols:%s">' % (kpi_attr, kpi_weights(items, cols, fs, pad, last_span))
             + "".join(cells) + '</div>')
 
 
@@ -5384,6 +5594,16 @@ def search_box(action, term="", mode="text", scope="all", placeholder="关键词
              "检索" if mode == "blocks" else "搜索"))
 
 
+def plat_badge(src, short=True):
+    """平台小徽章：统一渲染图标 + 名称，供会话行区分来源。"""
+    key = src if src in PLAT_NAME else "workbuddy"
+    full = PLAT_NAME.get(key, key)
+    label = PLAT_SHORT.get(key, key) if short else full
+    icon = PLAT_ICON.get(key, "")
+    return ('<span class="chip ks plat-tag" data-plat="%s" title="%s">%s<span>%s</span></span>'
+            % (esc_attr(key), esc_attr(full), icon, esc(label)))
+
+
 def plat_switch(ss_all, src, path, keep=()):
     """平台切换控件：本机没有该平台会话时置灰，不做死链。
 
@@ -5398,18 +5618,20 @@ def plat_switch(ss_all, src, path, keep=()):
         title = ("%s · %d 个会话" % (full, n) if k
                  else "全部平台 · %d 个会话" % n)
         # 宽屏给全称，窄屏由 CSS 换成短名；hover 的 title 始终是全称。
-        lab = ('<span class="pfull">%s</span><span class="pshort">%s</span>'
-               % (esc(full), esc(short)))
+        icon = PLAT_ICON.get(k, "")
+        pstyle = (' data-plat="%s"' % esc_attr(k)) if k else ""
+        lab = ('%s<span class="pfull">%s</span><span class="pshort">%s</span>'
+               % (icon, esc(full), esc(short)))
         if k and not have.get(k):
-            items.append('<span class="off" title="无 %s 会话记录">%s</span>'
-                         % (esc(full), lab))
+            items.append('<span class="off"%s title="无 %s 会话记录">%s</span>'
+                         % (pstyle, esc(full), lab))
             continue
         qs = ([("src", k)] if k else []) + [(kk, vv) for kk, vv in keep if vv]
         href = path + ("?" + urlencode(qs) if qs else "")
         active = src == k
         mark = '<span class="plat-mark" aria-hidden="true"></span>' if active else ""
-        items.append('<a class="%s" href="%s" title="%s"%s>%s%s</a>'
-                     % ("on" if active else "", esc(href), esc(title),
+        items.append('<a class="%s" href="%s"%s title="%s"%s>%s%s</a>'
+                     % ("on" if active else "", esc(href), pstyle, esc(title),
                         ' aria-current="page"' if active else "", lab, mark))
     return ('<div class="platbar"><span class="tb-lab">平台</span>'
             '<span class="tb-seg">%s</span></div>' % "".join(items))
@@ -5677,6 +5899,8 @@ def subagent_relations(ss):
         for rid in m.get("agent_reqs") or ():
             by_req.setdefault(rid, m)
     timed = [m for m in mains if m.get("agent_calls")]
+    timed_ts = None
+    timed_meta = None
     rel, unmatched = OrderedDict(), []
     for sub in subs:
         best = by_req.get(sub.get("root") or "")
@@ -5684,16 +5908,42 @@ def subagent_relations(ss):
             best = None
         if best is None and timed:
             ts = _ms(sub.get("first_ts"))      # 0 = 没有可用时间，不做就近匹配
-            delta = None
             if ts:
-                for m in timed:
-                    for at in m["agent_calls"]:
-                        at = _ms(at)
-                        if not at:
-                            continue
-                        d = abs(ts - at)
-                        if d <= SUBAGENT_WINDOW_MS and (delta is None or d < delta):
-                            best, delta = m, d
+                # 仅在确实出现未精确命中且带时间的子代理时才展开排序一次，
+                # 把 O(子代理数 × 总 Agent 调用数) 降到 O(log M)，避免「全部 ↔ WB」每次重算卡顿。
+                if timed_ts is None:
+                    flat = []
+                    for mi, m in enumerate(timed):
+                        for raw_at in m["agent_calls"]:
+                            at = _ms(raw_at)
+                            if at:
+                                flat.append((at, mi, m))
+                    flat.sort(key=lambda x: (x[0], x[1]))
+                    timed_ts = [x[0] for x in flat]
+                    timed_meta = [(x[1], x[2]) for x in flat]
+                if timed_ts:
+                    pos = bisect.bisect_left(timed_ts, ts)
+                    best_d = SUBAGENT_WINDOW_MS
+                    best_mi = None
+                    i = pos - 1
+                    while i >= 0:
+                        d = ts - timed_ts[i]
+                        if d > best_d:
+                            break
+                        mi, m = timed_meta[i]
+                        if d < best_d or best_mi is None or mi < best_mi:
+                            best, best_d, best_mi = m, d, mi
+                        i -= 1
+                    j = pos
+                    n_ts = len(timed_ts)
+                    while j < n_ts:
+                        d = timed_ts[j] - ts
+                        if d > best_d:
+                            break
+                        mi, m = timed_meta[j]
+                        if d < best_d or best_mi is None or mi < best_mi:
+                            best, best_d, best_mi = m, d, mi
+                        j += 1
         if best is None:
             unmatched.append(sub)
         else:
@@ -5833,11 +6083,16 @@ def _by_day_model(ss, canon_disp=None):
     """
     canon_disp = canon_disp or {}
 
+    norm_cache = {}
+
     def _norm(name):
+        hit = norm_cache.get(name)
+        if hit is not None:
+            return hit
         c = G.canon_model(name)
-        if not c:
-            return "未知模型"
-        return canon_disp.get(c, name)
+        res = "未知模型" if not c else canon_disp.get(c, name)
+        norm_cache[name] = res
+        return res
 
     out = {}
     for s in ss:
@@ -6593,32 +6848,35 @@ def v_index(q, can_manage=True):
         a[1] += s["credit"]
         a[2] += s.get("cost") or 0.0
 
+    has_multi_plat = any((s.get("src") or "workbuddy") != "workbuddy" for s in ss_all)
+
     def session_row(s, tag, rowcls, note="", branch=False, title=None):
         """会话列表一行；note 追加在第二行说明里，branch 画树状连接符。"""
         t = fmt_ts(s["mtime"], "%m-%d %H:%M", "")
         br = '<span class="branch">└</span>' if branch else ""
         label = title if title is not None and not rules.enabled(s) else ptitle[s["id"]]
         src = s.get("src") or "workbuddy"
+        plat_key = src if src in PLAT_NAME else "workbuddy"
         if src != "workbuddy":
             # 外部平台没有积分字段，用刊例价估算成本代替，避免整列显示 0.0 分
-            name = PLAT_SHORT.get(src, src)
             cost = s.get("cost")
             money = ("≈¥%.2f" % cost) if cost is not None else "—"
-            tag = ('<span class="chip ks" title="%s">%s</span>'
-                   % (esc(PLAT_NAME.get(src, src)), esc(name))) + tag
+            tag = plat_badge(plat_key) + tag
         else:
             money = "%.1f 分" % s["credit"]
+            if has_multi_plat:
+                tag = plat_badge("workbuddy") + tag
         control = (privacy_toggle(privacy_action, "session", s["id"], rules.enabled(s),
                                   inherits=s["id"] not in rules.sessions and s["ws"] in rules.workspaces)
                    if can_manage else "")
-        return ('<div class="session-row"><a class="%s" href="/s/%s" style="--cols:1fr 76px 90px 82px 82px 72px 68px">'
+        return ('<div class="session-row" data-src="%s"><a class="%s" href="/s/%s" style="--cols:1fr 76px 90px 82px 82px 72px 68px">'
                 '<span class="grow">%s%s<b style="font-weight:500">%s</b>'
                 '<span class="fine" style="display:block">%s · %s%s</span></span>'
                 '<span class="num">%d 轮</span><span class="num">%d 次调用</span>'
                 '<span class="num">输入 %s</span><span class="num">输出 %s</span>'
                 '<span class="num credit">%s</span>'
                 '<span class="num">%s</span></a>%s</div>' %
-                (rowcls, esc(s["id"]), br, tag, esc(label[:70]),
+                (esc_attr(plat_key), rowcls, esc(s["id"]), br, tag, esc(label[:70]),
                  esc(s["id"][:8]), esc(s["model"] or "?"), note,
                  s["turns"], s["calls"], kh(s["pin"]),
                  kh(s["pout"]), money, t, control))
@@ -7829,7 +8087,7 @@ def v_stats(q):
                  ("积分/万未命中", "%.3f" % st["unit_miss"])] if st["credit"] > 0 else []) +
                [("按刊例估算", "¥%.2f" % st["cost"]),
                 ("估算/万未命中", "¥%.3f" % st["unit_cost_miss"]),
-                ("成本构成", split_txt)])
+                ("成本构成", split_txt)], animate_values=True)
     scope = PUBLIC_VIEW.get()
     if scope is not None:
         full = STORE.sessions(all_sessions=True)
@@ -8840,21 +9098,21 @@ def v_perf(q, can_manage=True):
                   % (ic_ok, st.get("local_cached", 0), st.get("ngram_sessions", 0),
                      st.get("line_prefixes", 0), st.get("size_kb", 0.0)))
     elif qstr(q, "cleared") == "1":
-        banner = ('<div class="perf-msg ok">%s<span>已关闭并删除磁盘缓存，恢复为纯内存零写盘模式'
-                  '（原始会话记录不受影响）。</span></div>' % ic_ok)
+        banner = ('<div class="perf-msg ok">%s<span>已关闭并删除磁盘缓存，恢复为纯内存零写盘模式，'
+                  '原始会话记录不受影响。</span></div>' % ic_ok)
 
     if st["enabled"]:
         cache_state = "已开启 · %s" % _PERF_MODE_LABEL.get(mode, mode)
-        cache_sub = ("只读复用（不写入磁盘）" if mode == "readonly"
+        cache_sub = ("只读复用，不写入磁盘" if mode == "readonly"
                      else "仅写入指定 SQLite 文件")
         cached_val = "%d / %d / %d" % (
             st.get("local_cached", 0), st.get("ngram_sessions", 0), st.get("line_prefixes", 0))
-        cached_sub = "摘要 / 倒排 / 行位置（共 %d 会话）" % n_sess
+        cached_sub = "共 %d 个会话 · 摘要 / 倒排 / 行位置" % n_sess
         disk_cls = " is-accent"
     else:
         cache_state = "默认关闭"
         cache_sub = "纯内存运行 · 严格零写盘"
-        cached_val = "%d 会话（纯内存）" % n_sess
+        cached_val = "%d 个会话" % n_sess
         cached_sub = "已启用 4 KB 预筛与增量更新"
         disk_cls = ""
     size_val = ("%.1f KB" % st.get("size_kb", 0.0)
@@ -8874,7 +9132,7 @@ def v_perf(q, can_manage=True):
         '</div>'
         % (" is-ok" if PERF_OPT else "", ic_zap,
            "已开启" if PERF_OPT else "已关闭",
-           "浏览器缓存样式 + 按需绘制（零写盘）" if PERF_OPT else "单文件内联 HTML（适合离线保存）",
+           "浏览器缓存样式 · 按需绘制" if PERF_OPT else "单文件内联 HTML · 适合离线保存",
            disk_cls, ic_db, esc(cache_state), esc(cache_sub),
            ic_layers, esc(cached_val), esc(cached_sub),
            ic_disk, esc(size_val), esc(size_sub))
@@ -8882,7 +9140,7 @@ def v_perf(q, can_manage=True):
 
     dis = "" if can_manage else " disabled"
     ro_note = ("" if can_manage else
-               '<div class="note">为保护本机文件系统，性能与缓存路径仅允许从本机地址（<code>127.0.0.1</code> / <code>localhost</code>）修改。</div>')
+               '<div class="note">为保护本机文件系统，性能与缓存路径仅允许通过本机地址 <code>127.0.0.1</code> 或 <code>localhost</code> 修改。</div>')
 
     def _chk(val):
         return " checked" if val else ""
@@ -8900,15 +9158,15 @@ def v_perf(q, can_manage=True):
         '<div class="perf-sec-bd">'
         '<label class="perf-toggle-row">'
         '<div class="perf-toggle-copy">'
-        '<b>界面渲染加速 <span class="perf-tag on">零写盘</span></b>'
+        '<b>界面渲染加速</b>'
         '<small>与页眉「性能优化」联动：样式表由浏览器本地复用，长列表滚动时按需绘制。需要离线保存单页 HTML 时可在设置菜单单次导出或关闭此项。</small>'
         '</div>'
         '<span class="perf-sw"><input type="checkbox" name="perf_opt" value="1"%s%s><span class="perf-sw-track"><i></i></span></span>'
         '</label>'
         '<div class="perf-builtin">'
-        '<div class="perf-bi">%s<div><b>内置 · 4 KB 关键词预筛（始终开启）</b>'
+        '<div class="perf-bi">%s<div><b>4 KB 关键词预筛</b>'
         '<span>跨会话搜索时先用位图排除无关历史，减少不必要的解压与读取。</span></div></div>'
-        '<div class="perf-bi">%s<div><b>内置 · 活跃会话增量更新（始终开启）</b>'
+        '<div class="perf-bi">%s<div><b>活跃会话增量更新</b>'
         '<span>有会话持续写入时，只重扫变动的那一两个文件，避免整库重新索引。</span></div></div>'
         '</div>'
         '</div></section>'
@@ -8917,8 +9175,8 @@ def v_perf(q, can_manage=True):
         '<section class="perf-sec perf-sec-disk">'
         '<div class="perf-sec-hd">'
         '<div class="perf-sec-title"><span class="perf-ic">%s</span>'
-        '<div><h2>可选磁盘索引缓存（SQLite）</h2>'
-        '<div class="perf-sec-sub">历史超过 200 个会话或频繁重启、检索时按需开启；仅写单个缓存库，绝不改动源文件。</div></div></div>'
+        '<div><h2>可选磁盘索引缓存</h2>'
+        '<div class="perf-sec-sub">历史超过 200 个会话或频繁重启、检索时按需开启；仅写单个 SQLite 缓存库，绝不改动源文件。</div></div></div>'
         '<span class="perf-pill %s">%s</span>'
         '</div>'
         '<div class="perf-sec-bd">'
@@ -8941,18 +9199,18 @@ def v_perf(q, can_manage=True):
         '<div class="perf-lab">写入时机</div></div>'
         '<div class="perf-radios">'
         '<label class="perf-radio"><input type="radio" name="update_mode" value="auto"%s%s>'
-        '<div class="perf-opt-body"><div class="perf-opt-top"><b>自动增量（推荐）</b></div>'
+        '<div class="perf-opt-body"><div class="perf-opt-top"><b>自动增量</b><span class="perf-tag on">推荐</span></div>'
         '<span>只把新变动的会话写入缓存，未变历史不重复写盘。</span></div></label>'
         '<label class="perf-radio"><input type="radio" name="update_mode" value="lazy"%s%s>'
         '<div class="perf-opt-body"><div class="perf-opt-top"><b>仅手动 / 显式刷新更新</b></div>'
         '<span>日常浏览只读不写，仅点刷新或「立即同步」时落盘，最省 SSD。</span></div></label>'
         '<label class="perf-radio"><input type="radio" name="update_mode" value="readonly"%s%s>'
         '<div class="perf-opt-body"><div class="perf-opt-top"><b>严格只读复用</b></div>'
-        '<span>以只读模式打开已有缓存，运行期绝对零写盘（需先生成缓存）。</span></div></label>'
+        '<span>以只读模式打开已有缓存，运行期不写盘，需先生成缓存。</span></div></label>'
         '</div></div>'
 
         '<div><div class="perf-step-hd"><span class="perf-step-n">3</span>'
-        '<div class="perf-lab">缓存内容（按需勾选）</div></div>'
+        '<div class="perf-lab">缓存内容</div></div>'
         '<div class="perf-subchks">'
         '<label class="perf-subchk"><input type="checkbox" name="save_index" value="1"%s%s>'
         '<div class="perf-opt-body"><div class="perf-opt-top"><b>会话摘要与统计</b></div>'
@@ -9026,7 +9284,7 @@ def v_perf(q, can_manage=True):
         '<div class="perf-tbl-wrap"><table class="perf-tbl"><thead><tr>'
         '<th>项目</th><th>默认状态</th><th>主要收益</th><th>写盘与空间</th><th>数据边界</th>'
         '</tr></thead><tbody>'
-        '<tr class="grp"><td colspan="5">零写盘优化（纯内存与浏览器，不写本地文件）</td></tr>'
+        '<tr class="grp"><td colspan="5">零写盘优化 · 纯内存与浏览器</td></tr>'
         '<tr><td><b>界面渲染加速</b></td>'
         '<td><span class="perf-tag on">默认开启</span></td>'
         '<td>样式跨页复用，长列表首帧与滚动更流畅</td>'
@@ -9035,12 +9293,12 @@ def v_perf(q, can_manage=True):
         '<tr><td><b>4 KB 关键词预筛 + 增量更新</b></td>'
         '<td><span class="perf-tag on">始终开启</span></td>'
         '<td>无命中搜索快 <b>3–10×</b>；活跃会话写入只重扫变动文件</td>'
-        '<td><b>零写盘</b>（内存约 1–2 MB）</td>'
+        '<td><b>零写盘</b> · 内存约 1–2 MB</td>'
         '<td>纯内存运行，进程退出即释放</td></tr>'
-        '<tr class="grp"><td colspan="5">可选磁盘缓存（仅写单个 SQLite 文件，随时可删）</td></tr>'
+        '<tr class="grp"><td colspan="5">可选磁盘缓存 · 仅写单个 SQLite 文件</td></tr>'
         '<tr><td><b>会话摘要与统计</b> <code>save_index</code></td>'
         '<td><span class="perf-tag off">默认关闭</span></td>'
-        '<td>重启冷启动快 <b>5–15×</b>（约 10 s → 0.5–1.5 s）</td>'
+        '<td>重启冷启动快 <b>5–15×</b>，约 10 s 降至 0.5–1.5 s</td>'
         '<td>首次 <b>3–12 MB</b>；后续仅写变动会话</td>'
         '<td>不碰任何源文件，删掉即恢复零写盘</td></tr>'
         '<tr><td><b>行位置索引</b> <code>save_lines</code></td>'
@@ -9050,7 +9308,7 @@ def v_perf(q, can_manage=True):
         '<td>仅存字节偏移与块号数字，不含对话内容</td></tr>'
         '<tr><td><b>关键词快速索引</b> <code>save_ngrams</code></td>'
         '<td><span class="perf-tag off">默认关闭</span></td>'
-        '<td>跨会话全文搜索快 <b>5–20×</b>（秒级降至百毫秒内）</td>'
+        '<td>跨会话全文搜索快 <b>5–20×</b>，秒级降至百毫秒内</td>'
         '<td>首次多耗 <b>4–10 s</b>；额外 <b>6–18 MB</b></td>'
         '<td>仅存短词 32 位哈希，<b>不存原文</b>；隐私会话自动剔除</td></tr>'
         '</tbody></table></div>'
@@ -9375,13 +9633,14 @@ def json_bytes(obj, status=200):
 
 _API_SESSIONS_CACHE = {}
 _API_STATS_CACHE = {}
+_API_CACHE_LOCK = threading.Lock()
 
 
 def api_route(path, q):
     if path == "/api/health":
         # 探活严格非阻塞：既不等全量 deep，也不在冷启动首访时同步跑 4s 轻索引，
         # 避免打爆启动器（如 start.ps1 的 2s 超时）与健康检查探针。
-        snap = STORE.sessions_snapshot()
+        snap, deep_ready, cached_n, digest_n, cap, plan = STORE.health_snapshot()
         index_ready = snap is not None
         sessions = snap or []
         return json_bytes(env({
@@ -9389,16 +9648,15 @@ def api_route(path, q):
             "uptime_s": int(time.time() - START_TS),
             "rss_mb": rss_mb(),
             "index_ready": index_ready,
-            "deep_ready": STORE.is_deep_ready(),
+            "deep_ready": deep_ready,
             "sessions": len(sessions),
-            "cached_sessions": sum(s["id"] in STORE._cache for s in sessions),
+            "cached_sessions": cached_n,
             # 摘要覆盖：本地会话的摘要在索引扫描时就随条目带上了（s["digest"]），
             # 外部源由后台预热补进 STORE._digests，两边都算「已热」。
-            "digest_sessions": sum(1 for s in sessions
-                                   if s.get("digest") or s["id"] in STORE._digests),
-            "cache_cap": STORE.cap,
+            "digest_sessions": digest_n,
+            "cache_cap": cap,
             "cache_auto": STORE.auto,
-            "cache_plan": dict(STORE.plan),
+            "cache_plan": plan,
             "write_files": bool(_IC.writes_enabled()),
             "write_files_basis": (
                 "已启用可选索引缓存（模式 %s，仅写 %s，不碰源文件与项目目录）；sys.dont_write_bytecode=%s"
@@ -9424,7 +9682,8 @@ def api_route(path, q):
         src = qstr(q, "src").strip()
         ckey = (id(sessions), src)
         # 按 (索引对象身份, 平台筛选) 缓存已序列化 JSON bytes：索引未变时 0.1 ms 直出。
-        hit = _API_SESSIONS_CACHE.get(ckey)
+        with _API_CACHE_LOCK:
+            hit = _API_SESSIONS_CACHE.get(ckey)
         if hit is not None and hit[0] is sessions and hit[1] == len(sessions):
             return hit[2]
         shown = ([s for s in sessions if (s.get("src") or "workbuddy") == src]
@@ -9435,9 +9694,10 @@ def api_route(path, q):
         res = json_bytes(env(
             [{k: v for k, v in s.items() if k not in _skip} for s in shown],
             total=len(shown)))
-        if len(_API_SESSIONS_CACHE) > 12:
-            _API_SESSIONS_CACHE.clear()
-        _API_SESSIONS_CACHE[ckey] = (sessions, len(sessions), res)
+        with _API_CACHE_LOCK:
+            if len(_API_SESSIONS_CACHE) > 12:
+                _API_SESSIONS_CACHE.clear()
+            _API_SESSIONS_CACHE[ckey] = (sessions, len(sessions), res)
         return res
     if path == "/api/stats":
         src = qstr(q, "src").strip()
@@ -9914,7 +10174,10 @@ class Handler(BaseHTTPRequestHandler):
                 second = follow()
             except Exception:
                 traceback.print_exc()
-                second = ('<div class="wrap"><div class="warn">服务端出错，详见终端日志。'
+                second = ('<div class="wrap" style="max-width:680px;margin:48px auto;padding:0 24px">'
+                          '<div class="warn" style="background:#F8EFE0;border-left:3px solid #C08A2E;'
+                          'padding:11px 15px;border-radius:0 7px 7px 0;color:#7A5326;'
+                          'font:13px/1.6 system-ui,sans-serif">服务端出错，详见终端日志。'
                           '</div></div>' + BOOT_OFF + '</html>')
             self._chunk(second)
             self.wfile.write(b"0\r\n\r\n")
@@ -10543,8 +10806,19 @@ def main():
     ap.add_argument("--cache-db", nargs="?", const="auto", default="",
                     help="可选：启用本机 SQLite 持久化索引缓存与 n-gram 倒排表（默认关闭，严格零写盘）；"
                          "不带路径时写系统缓存目录，也可由 TRACE_INDEX_CACHE=1 或自定义路径启用")
+    ap.add_argument("--listen-fd", type=int, default=-1, help=argparse.SUPPRESS)
     a = ap.parse_args()
+    listen_fd = a.listen_fd if a.listen_fd >= 0 else None
+    def _close_unused_listen_fd():
+        nonlocal listen_fd
+        if listen_fd is not None:
+            try:
+                os.close(listen_fd)
+            except OSError:
+                pass
+            listen_fd = None
     if a.set_privacy_password:
+        _close_unused_listen_fd()
         try:
             configure_password(privacy_path())
         except (getpass.GetPassWarning, EOFError, KeyboardInterrupt):
@@ -10554,12 +10828,14 @@ def main():
         print("隐私密码已保存，下次关闭隐私时生效。")
         return
     if a.host not in ("127.0.0.1", "localhost", "::1") and not a.token:
+        _close_unused_listen_fd()
         ap.error("绑定非本机地址（--host %s）时必须用 --token 设置访问令牌，"
                  "否则会话原文会暴露在网络上" % a.host)
     global STORE, TOKEN, UPDATE_OFF
     try:
         STORE = Store(a.cache, settings_path=privacy_path(), cache_mb=a.cache_mb)
     except (OSError, ValueError) as exc:
+        _close_unused_listen_fd()
         ap.error("无法加载隐私设置：%s" % exc)
     TOKEN = a.token
     cache_target = a.cache_db or _IC.resolve_env_path()
@@ -10749,7 +11025,21 @@ def main():
     if TOKEN:
         print("  已启用访问令牌：浏览器用 %s?token=*** 打开，或带 Authorization: Bearer ***" % url)
     print("  纯 HTML 导航，无 JavaScript；每次请求只返回一屏。Ctrl+C 停止。")
-    srv = ThreadingHTTPServer((a.host, a.port), Handler)
+    if listen_fd is not None:
+        # 接管桌面启动器预绑定的监听套接字：内核队列已在浏览器弹出瞬间受理 TCP 握手，
+        # 立刻清除 inheritable 防止后续进程池 worker 继承端口。
+        class _AdoptedServer(ThreadingHTTPServer):
+            def __init__(self, server_address, RequestHandlerClass, fd):
+                super().__init__(server_address, RequestHandlerClass, bind_and_activate=False)
+                self.socket = socket.socket(fileno=fd)
+                self.socket.set_inheritable(False)
+                self.server_address = self.socket.getsockname()[:2]
+                self.server_name = socket.getfqdn(self.server_address[0])
+                self.server_port = self.server_address[1]
+        srv = _AdoptedServer((a.host, a.port), Handler, listen_fd)
+        listen_fd = None
+    else:
+        srv = ThreadingHTTPServer((a.host, a.port), Handler)
     srv.daemon_threads = True
     srv.first_index_sent = threading.Event()
     if a.idle_timeout > 0:

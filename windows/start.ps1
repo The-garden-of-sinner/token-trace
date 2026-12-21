@@ -91,7 +91,21 @@ function Invoke-Local {
     }
 }
 
+function Test-PortListening {
+    # 先查本机 TCP 监听表（<2ms），避免 Windows 对未监听的 127.0.0.1 端口触发 1~2s TCP SYN 重试超时。
+    try {
+        $props = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties()
+        foreach ($ep in $props.GetActiveTcpListeners()) {
+            if ($ep.Port -eq $Port) { return $true }
+        }
+        return $false
+    } catch {
+        return $true
+    }
+}
+
 function Test-Service {
+    if (-not (Test-PortListening)) { return $false }
     $r = Invoke-Local -Uri "$Base/health" -TimeoutMs 1000
     # 不只认 200，还认 body == "ok"，避免端口被别的服务占用时误判
     return ($null -ne $r -and $r.Code -eq 200 -and $r.Body.Trim() -eq 'ok')
@@ -137,9 +151,9 @@ function Start-Service {
         $argList = @('-B', ('"{0}"' -f $Server), '--port', $Port)
         if ($Token) { $argList += @('--token', ('"{0}"' -f $Token)) }
         Start-Process -FilePath $Py -ArgumentList $argList -WindowStyle Hidden | Out-Null
-        for ($i = 0; $i -lt 200; $i++) {
+        for ($i = 0; $i -lt 400; $i++) {
             if (Test-Service) { break }
-            Start-Sleep -Milliseconds 50
+            Start-Sleep -Milliseconds 25
         }
         if (-not (Test-Service)) {
             Write-Error "启动失败。请手动执行一次查看报错：`n  `"$Py`" -B `"$Server`" --port $Port"

@@ -194,12 +194,15 @@ _S = \"\"\"
 LOADER_TAIL = """\"\"\"
 sys.dont_write_bytecode = True
 if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--wait-ready":
-    import time, urllib.request
-    _u = "http://127.0.0.1:%s/health" % sys.argv[2]
+    import socket, time, urllib.request
+    _p = int(sys.argv[2])
+    _u = "http://127.0.0.1:%d/health" % _p
     _tk = os.environ.get("TRACE_TOKEN", "")
     _d = time.time() + 15.0
     while time.time() < _d:
         try:
+            with socket.create_connection(("127.0.0.1", _p), timeout=0.08):
+                pass
             _r = urllib.request.Request(_u)
             if _tk:
                 _r.add_header("Authorization", "Bearer " + _tk)
@@ -207,7 +210,7 @@ if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--wait-ready
                 raise SystemExit(0)
         except Exception:
             pass
-        time.sleep(0.05)
+        time.sleep(0.02)
     raise SystemExit(1)
 _D = os.path.dirname(os.path.abspath(__file__))
 _M = json.loads(zlib.decompress(base64.b64decode(_S)).decode("utf-8"))

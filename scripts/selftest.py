@@ -3022,11 +3022,13 @@ def main():
               "设置菜单的「性能优化」分组内提供「更多性能选项」(/perf) 入口")
         st_pf, b_pf = get("/perf")
         pf_txt = b_pf.decode("utf-8", "replace")
+        pf_main = pf_txt[pf_txt.index("</header>"):pf_txt.index("<footer>")]
         check(st_pf == 200 and "性能收益与写盘代价说明" in pf_txt
               and "纯内存与界面优化" in pf_txt and "可选磁盘索引缓存" in pf_txt
               and "默认关闭" in pf_txt and "仅手动 / 显式刷新更新" in pf_txt
-              and "严格只读复用" in pf_txt and "<script" not in pf_txt.lower(),
-              "GET /perf 返回 200 零脚本设置页，分区展示零写盘与可选落盘选项、更新模式与代价对照表")
+              and "严格只读复用" in pf_txt and "<script" not in pf_txt.lower()
+              and "（" not in pf_main and "）" not in pf_main,
+              "GET /perf 返回 200 零脚本设置页，正文无冗余括号说明并完整展示更新模式与代价对照表")
         st_pf403, _, _ = _post_form("/perf", {"perf_opt": "1"},
                                     headers={"Origin": "https://evil.example"})
         check(st_pf403 == 403, "POST /perf 拦截跨站请求（403）")
@@ -3277,6 +3279,181 @@ def main():
         st_stop, b_stop = get("/shutdown", method="POST")
         check(st_stop == 200 and "已停止".encode("utf-8") in b_stop,
               "页面「停止服务」POST 返回停止回执并关停进程")
+
+        print("== 界面层叠修复 / 极速弹出 / 冷启动 API 行为回归 ==")
+        # 1) 设置弹层与弹窗层叠隔离 + 撤销 view-transition-name 防止穿透覆盖
+        check("header:has(.cfg[open]){position:relative;z-index:25}" in T.CSS
+              and "header:has(.upd-modal:target,.upd-result:target){position:relative;z-index:55}" in T.CSS
+              and ":root:has(.cfg[open]," in T.CSS
+              and ".ovgrid{view-transition-name:none}" in T.CSS
+              and "@view-transition{navigation:none}" in T.BOOT_CSS,
+              "设置弹层/弹窗/骨架屏均具备正确层叠上下文并隔离 view-transition-name，防止读数与图表穿透")
+
+        # 2) boot_page_head 0ms 自包含首段（零渲染阻塞外链）+ page_from_header 补发样式表并精确算 KB
+        _bh = T.boot_page_head("会话索引", [("索引", "")], "加载中", need=("index", "viz"), immediate=True)
+        _bh_bytes = len(_bh.encode("utf-8"))
+        _sample_doc = T.page("会话索引", [("索引", "")], '<div class="hero">ok</div>', need=("index", "viz"))
+        _bt = T.page_from_header(_sample_doc, _bh_bytes)
+        _m_kb = re.search(r"<footer><span>本页 HTML ([\d.]+) KB</span>", _bt)
+        _total_kb = (_bh_bytes + len(_bt.encode("utf-8"))) / 1024.0
+        check("<link " not in _bh and 'id="ttboot"' in _bh and "<style>" in _bh
+              and ("<link rel=\"stylesheet\"" in _bt[:_bt.index("<header>")]
+                   or "<style>" in _bt[:_bt.index("<header>")])
+              and T.BOOT_OFF in _bt and _m_kb is not None
+              and abs(float(_m_kb.group(1)) - _total_kb) <= 0.15
+              and "ttboot-done" in T.BOOT_CSS and "ttboot-pg-in" in T.BOOT_CSS
+              and "#ttboot.now~.wrap" in T.BOOT_OFF,
+              "boot_page_head 首段零阻塞外链即刻绘制加载动画，撤场具备冲顶/淡出/正文上浮过渡且精确计字节")
+
+        # 3) --listen-fd 预绑定套接字接管 + desktop 并发弹出浏览器
+        if os.name == "posix":
+            from core import desktop as _desk
+            _lsock = _desk._bind_listen_socket(0)
+            check(_lsock is not None, "desktop._bind_listen_socket 成功预绑定监听套接字")
+            _lport = _lsock.getsockname()[1]
+            _lproc = subprocess.Popen(
+                [sys.executable, "-B", os.path.join(ROOT, "trace_server.py"),
+                 "--port", str(_lport), "--listen-fd", str(_lsock.fileno()),
+                 "--no-update-check"],
+                cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, pass_fds=(_lsock.fileno(),),
+                env=dict(os.environ, TRACE_NO_WARM_BG="1", TRACE_MONITOR_URL=" ",
+                         WORKBUDDY_HOME=demo_dir, CODEX_HOME=demo_dir + "-x",
+                         ZCODE_HOME=demo_dir + "-x", DSH_HOME=demo_dir + "-x",
+                         AG_HOME=demo_dir + "-x"))
+            _lsock.close()
+            try:
+                _conn = HTTPConnection("127.0.0.1", _lport, timeout=10)
+                try:
+                    _conn.request("GET", "/health")
+                    _res = _conn.getresponse()
+                    _ok_fd = _res.status == 200 and _res.read().strip() == b"ok"
+                finally:
+                    _conn.close()
+                check(_ok_fd, "trace_server --listen-fd 直接接管预绑定端口并受理首个 /health 请求")
+            finally:
+                _lproc.terminate()
+                try:
+                    _lproc.wait(timeout=3)
+                except Exception:
+                    _lproc.kill()
+
+        # 4) 冷启动与建索引期间 API 竞态校核：
+        #    (a) light 扫描进行中调用 sessions(light_ok=False) 必须等 deep-index 补完，绝不漏出轻索引；
+        #    (b) _start_deep 与 refresh=True 经 _scan_lock 严格串行，不会并发改写 gen_trace 缓存；
+        #    (c) /api/health 在冷态 / 轻索引 / 超过 60s TTL 的全量态均准确汇报 index_ready 与 deep_ready；
+        #    (d) by_id 在 _public_base 失效后仍刷新公开视图，不读陈旧映射。
+        import threading as _thr
+        _st_race = T.Store(cap=16)
+        _light_entered = _thr.Event()
+        _release_light = _thr.Event()
+        _active_scans = [0]
+        _max_concurrent = [0]
+        _scan_cnt_lock = _thr.Lock()
+        _base_stat = {
+            "id": "s-race", "ws": "/tmp/w", "path": "/tmp/s-race.jsonl",
+            "mtime": 100.0, "pin": 10, "hit": 5, "miss": 5, "rate": 0.5, "pout": 2,
+            "calls": 1, "turns": 1, "credit": 0.0, "models": {}, "votes": {},
+            "days": {}, "day_models": {}, "title": "race", "ai": "race",
+            "first_ts": 1000, "agent": "cli", "is_sub": False, "root": "",
+            "agent_calls": [], "agent_reqs": [], "skipped": 0,
+        }
+        _light_idx = T.G.SessionIndex([dict(_base_stat)], {}, True, {})
+        _deep_idx = T.G.SessionIndex(
+            [dict(_base_stat, digest={
+                "calls": 1, "turns": 1, "blocks": 0, "chars": 0,
+                "visible_peak": 0, "compactions": 0, "pin": 10, "hit": 5,
+                "miss": 5, "pout": 2, "credit": 0.0, "compose": {},
+                "cost": 0.0, "unpriced": 0, "cost_fresh": 0.0,
+                "cost_cache": 0.0, "cost_out": 0.0, "tools": {},
+                "cold": [], "top_calls": [], "top_blocks": [], "costly_blocks": []})],
+            {}, True, {})
+
+        def _fake_scan_all(force=False, light=False):
+            with _scan_cnt_lock:
+                _active_scans[0] += 1
+                if _active_scans[0] > _max_concurrent[0]:
+                    _max_concurrent[0] = _active_scans[0]
+            try:
+                if light:
+                    _light_entered.set()
+                    _release_light.wait(timeout=5.0)
+                    return _light_idx
+                time.sleep(0.05)
+                return _deep_idx
+            finally:
+                with _scan_cnt_lock:
+                    _active_scans[0] -= 1
+
+        _got_deep = [None]
+        with patch.object(T.G, "scan_all", side_effect=_fake_scan_all), \
+             patch.object(T, "LIGHT_OFF", False), \
+             patch.object(T._IC, "has_warm_data", return_value=False):
+            _t1 = _thr.Thread(target=lambda: _st_race.sessions(light_ok=True))
+            _t1.start()
+            _light_entered.wait(timeout=3.0)
+            _t2 = _thr.Thread(target=lambda: _got_deep.__setitem__(0, _st_race.sessions(light_ok=False)))
+            _t2.start()
+            time.sleep(0.04)
+            _release_light.set()
+            _t1.join(timeout=5.0)
+            _t2.join(timeout=5.0)
+            if _st_race._deep_thread is not None:
+                _st_race._deep_thread.join(timeout=5.0)
+            # 再验证 _start_deep 与 refresh=True 严格串行
+            _st_race._deep = False
+            _st_race._deep_ev.clear()
+            _st_race._gen += 1
+            _st_race._start_deep(_st_race._gen)
+            _t3 = _thr.Thread(target=lambda: _st_race.sessions(refresh=True))
+            _t3.start()
+            _t3.join(timeout=5.0)
+            if _st_race._deep_thread is not None:
+                _st_race._deep_thread.join(timeout=5.0)
+
+        check(_got_deep[0] is _deep_idx and _max_concurrent[0] == 1,
+              "冷启动 light 扫描期并发 deep 请求等待全量就绪且 scan_all 严格串行（并发峰值=%d）"
+              % _max_concurrent[0])
+
+        # /api/health 状态在冷态 / 轻索引 / 过 60s TTL 的全量态均一致
+        _saved_store = T.STORE
+        try:
+            T.STORE = _st_race
+            _st_race._index = None
+            _st_race._deep = False
+            _h0 = json.loads(T.api_route("/api/health", {})[2])["data"]
+            _st_race._index = _light_idx
+            _st_race._by_id = {"s-race": _light_idx[0]}
+            _st_race._index_at = time.time()
+            _st_race._deep = False
+            _h1 = json.loads(T.api_route("/api/health", {})[2])["data"]
+            _st_race._index = _deep_idx
+            _st_race._by_id = {"s-race": _deep_idx[0]}
+            _st_race._index_at = time.time() - 120.0
+            _st_race._deep = True
+            _h2 = json.loads(T.api_route("/api/health", {})[2])["data"]
+            check(_h0["index_ready"] is False and _h0["deep_ready"] is False
+                  and _h1["index_ready"] is True and _h1["deep_ready"] is False
+                  and _h2["index_ready"] is True and _h2["deep_ready"] is True,
+                  "/api/health 在冷态/轻索引/空闲超 60s 全量态准确汇报 index_ready 与 deep_ready")
+
+            # by_id 在 _public_base 失效后立即重建公开视图
+            _priv_rules = T.PrivacyRules(workspaces=set(), sessions={"s-race": True})
+            _tok = T.PUBLIC_VIEW.set({"rules": _priv_rules, "display": {}})
+            try:
+                _st_race._index_at = time.time()
+                _st_race._public_base = None
+                _st_race._public_by_id = {"s-race": _deep_idx[0]}
+                _blocked = False
+                try:
+                    _st_race.by_id("s-race")
+                except KeyError:
+                    _blocked = True
+                check(_blocked, "Store.by_id 在公开视图失效后锁内刷新过滤映射，不泄露隐私会话")
+            finally:
+                T.PUBLIC_VIEW.reset(_tok)
+        finally:
+            T.STORE = _saved_store
     finally:
         proc.terminate()
         try:

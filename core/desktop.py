@@ -50,10 +50,37 @@ def request(port, token, method, path, timeout=3):
         conn.close()
 
 
-def probe(port, token, timeout=3):
+def probe(port, token, timeout=3, allow_reset=False):
     try:
         return request(port, token, "GET", "/health", timeout)
     except ConnectionRefusedError:
+        return None
+    except (ConnectionResetError, BrokenPipeError, http.client.RemoteDisconnected):
+        if allow_reset:
+            return None
+        raise
+
+
+def _open_browser(port, token):
+    if os.environ.get("TRACE_NO_BROWSER") == "1":
+        return
+    base = "http://127.0.0.1:%d/" % port
+    url = base + ("?" + urlencode({"token": token}) if token else "")
+    subprocess.Popen(["xdg-open", url], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def _bind_listen_socket(port):
+    """在拉起后端前抢先监听端口，使浏览器可并行弹出而绝不触发 ERR_CONNECTION_REFUSED。"""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", port))
+        sock.listen(64)
+        sock.set_inheritable(True)
+        return sock
+    except OSError:
+        sock.close()
         return None
 
 
@@ -73,40 +100,62 @@ def stop_previous(port, token):
     raise RuntimeError("旧实例未释放端口 %d。" % port)
 
 
-def ensure_service(port, token):
+def ensure_service(port, token, open_early=False):
     # 在同一 checkout 同时双击只会重启一次。锁随启动器退出释放，无需写 PID 文件。
     import fcntl
     fd = os.open(str(ROOT), os.O_RDONLY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        wanted = source_digest()
         try:
             running = probe(port, token)
         except socket.timeout:
             # 较早版本的探活会等索引锁。长扫描期间给它一次确认身份的机会。
             running = probe(port, token, timeout=15)
-        if running == wanted:
-            return
+        wanted = None
         if running is not None:
+            wanted = source_digest()
+            if running == wanted:
+                return False
             for path in runtime_files():
                 if path.suffix == ".py":
                     compile(path.read_bytes(), str(path), "exec", dont_inherit=True)
+        listen_sock = None
         with open(os.environ.get("TRACE_LOG") or os.devnull, "ab") as log:
             if running is not None:
                 stop_previous(port, token)
-            child = subprocess.Popen([sys.executable, "-B", str(ROOT / "trace_server.py"),
-                                      "--port", str(port)], cwd=str(ROOT), stdin=subprocess.DEVNULL,
-                                     stdout=log, stderr=log, start_new_session=True)
+            listen_sock = _bind_listen_socket(port)
+            cmd = [sys.executable, "-B", str(ROOT / "trace_server.py"), "--port", str(port)]
+            popen_kw = dict(cwd=str(ROOT), stdin=subprocess.DEVNULL,
+                            stdout=log, stderr=log, start_new_session=True)
+            if listen_sock is not None:
+                cmd.extend(["--listen-fd", str(listen_sock.fileno())])
+                popen_kw["pass_fds"] = (listen_sock.fileno(),)
+            try:
+                child = subprocess.Popen(cmd, **popen_kw)
+            finally:
+                if listen_sock is not None:
+                    listen_sock.close()
+        opened = False
+        if open_early and listen_sock is not None:
+            # 监听套接字已就绪，立即与后端初始化并行弹出浏览器，浏览器首包将展示加载动画。
+            _open_browser(port, token)
+            opened = True
+        if wanted is None:
+            wanted = source_digest()
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             if child.poll() is not None:
                 raise RuntimeError("服务启动失败，可设置 TRACE_LOG 查看启动日志。")
-            running = probe(port, token)
+            try:
+                running = probe(port, token, timeout=min(3.0, max(0.2, deadline - time.monotonic())),
+                                allow_reset=True)
+            except socket.timeout:
+                running = None
             if running is not None:
                 if running == wanted or running == source_digest():
-                    return
+                    return opened
                 raise RuntimeError("运行源码与启动时不一致，请再次打开桌面图标。")
-            time.sleep(0.025)
+            time.sleep(0.015)
         raise RuntimeError("服务未在预期时间内开始监听端口 %d。" % port)
     finally:
         os.close(fd)
@@ -115,12 +164,10 @@ def ensure_service(port, token):
 def main():
     port = int(os.environ.get("TRACE_PORT") or 8765)
     token = os.environ.get("TRACE_TOKEN") or ""
-    ensure_service(port, token)
+    opened = ensure_service(port, token, open_early=(os.environ.get("TRACE_NO_BROWSER") != "1"))
     base = "http://127.0.0.1:%d/" % port
-    if os.environ.get("TRACE_NO_BROWSER") != "1":
-        url = base + ("?" + urlencode({"token": token}) if token else "")
-        subprocess.Popen(["xdg-open", url], stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    if not opened:
+        _open_browser(port, token)
     print("Token 轨迹服务可连接 %s" % base)
 
 

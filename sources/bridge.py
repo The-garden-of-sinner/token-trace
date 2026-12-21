@@ -72,13 +72,13 @@ def files_of(name):
 
 
 def scan_one_file(name, path):
-    """子进程：解析该源的单个文件，返回可 pickle 的解析结果。"""
+    """子进程：解析该源的单个文件，统一返回 (path, 解析结果) 以兼容并行与增量汇总。"""
     if name == "codex":
         return codex.parse_one(path)
     if name == "antigravity":
         return antigravity.scan_one(path)
     if name == "dsh":
-        return dsh.scan_one(path)
+        return path, dsh.scan_one(path)
     raise ValueError("source %s has no per-file scan" % name)
 
 
