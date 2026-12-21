@@ -1026,6 +1026,7 @@ class Store(object):
         self._deep_ev = threading.Event()
         self._deep_ev.set()
         self._deep_thread = None
+        self._refresh_thread = None
         self._gen = 0               # 索引代际：防止过期后台全量覆盖较新的显式刷新
         self.settings_path = settings_path
         self._privacy_stamp = None
@@ -1248,7 +1249,7 @@ class Store(object):
             digested = sum(1 for s in sessions if s.get("digest") or s["id"] in self._digests)
             return sessions, bool(self._deep), cached, digested, self.cap, dict(self.plan)
 
-    def sessions(self, refresh=False, *, all_sessions=False, light_ok=False):
+    def sessions(self, refresh=False, *, all_sessions=False, light_ok=False, stale_ok=False):
         if not refresh and not light_ok and not self._deep:
             # 只有轻索引：等后台全量补完（/stats、/rank、/tools 需要明细）。
             # 立即唤醒 deep 线程（避免直接访问 /stats 时干等 5s FIRST_HOME 超时）。
@@ -1258,11 +1259,20 @@ class Store(object):
             self._deep_ev.wait(timeout=DEEP_WAIT_SEC)
         need_scan = False
         need_light = False
+        need_bg_refresh = False
         with self.lock:
-            if refresh or self._index is None or time.time() - self._index_at > 60:
+            expired = self._index is not None and time.time() - self._index_at > 60
+            if refresh or self._index is None:
                 need_scan = True
                 need_light = (self._index is None and not refresh and light_ok
                               and not LIGHT_OFF and not _IC.has_warm_data())
+            elif expired:
+                if stale_ok:
+                    need_bg_refresh = True
+                else:
+                    need_scan = True
+        if need_bg_refresh:
+            self._start_bg_refresh()
         if need_scan:
             # 在 self.lock 之外串行执行 scan_all：避免 60s 刷新或首次建库期间
             # 长时间占住 self.lock 导致 is_cached / digest / current_privacy 全线阻塞。
@@ -1392,6 +1402,58 @@ class Store(object):
     def wait_deep(self, timeout=DEEP_WAIT_SEC):
         """等全量索引就绪（预热线程用：避免在全量扫完前又重扫一遍）。"""
         return self._deep_ev.wait(timeout)
+
+    def _start_bg_refresh(self):
+        """60s TTL 过期后的后台增量刷新（stale-while-revalidate）。
+
+        首页切平台 / 翻页 / 排序绝不在请求线程里同步重扫磁盘或弹整屏重载骨架：
+        当前内存索引立刻返回，此线程在锁外串行跑增量 scan_all 并原子换代；
+        若已有后台刷新或冷启动 deep 线程在跑，直接复用不重复启动。
+        """
+        with self.lock:
+            t = self._refresh_thread
+            dt = self._deep_thread
+            if (t is not None and t.is_alive()) or (dt is not None and dt.is_alive()):
+                return
+            expected_gen = self._gen
+
+            def run():
+                try:
+                    with self._scan_lock:
+                        with self.lock:
+                            if (self._gen != expected_gen or self._index is None
+                                    or time.time() - self._index_at <= 60):
+                                return
+                        idx = G.scan_all(force=False)
+                        with self.lock:
+                            if self._gen != expected_gen:
+                                return
+                            if idx is not self._index:
+                                self._index = idx
+                                self._by_id = {s["id"]: s for s in idx}
+                                for sid in self._cache.keys() - self._by_id.keys():
+                                    del self._cache[sid]
+                                for sid in self._digests.keys() - self._by_id.keys():
+                                    del self._digests[sid]
+                                self._public_base = None
+                                _drop_derived_caches()
+                            self._index_at = time.time()
+                            self._deep = True
+                            self._gen += 1
+                            self._deep_ev.set()
+                            if self.auto:
+                                self._replan_cap()
+                            if _IC.enabled() and (self.privacy.workspaces or self.privacy.sessions):
+                                _priv_sids = [sid for sid, s in self._by_id.items()
+                                              if self.privacy.enabled(s)]
+                                if _priv_sids:
+                                    _IC.drop_sids(_priv_sids)
+                except Exception:
+                    traceback.print_exc()
+
+            self._refresh_thread = threading.Thread(
+                target=run, name="index-refresh", daemon=True)
+            self._refresh_thread.start()
 
     def set_privacy(self, target, key, enabled, password=""):
         if target not in ("session", "workspace") or type(enabled) is not bool:
@@ -1810,7 +1872,7 @@ def _drop_derived_caches():
     """
     for c in (_GS_CACHE, _RANK_CACHE, _RANK_SORTED, _RANK_FILT,
               TOOL_CACHE, _OVERVIEW_CACHE, _HEATMAP_CACHE,
-              _API_SESSIONS_CACHE, _API_STATS_CACHE):
+              _SUBAGENT_REL_CACHE, _API_SESSIONS_CACHE, _API_STATS_CACHE):
         c.clear()
 
 
@@ -3693,7 +3755,7 @@ h1{grid-column:1;grid-row:2;font-size:20px;font-weight:550;letter-spacing:-.01em
 .platbar .tb-seg a:hover{color:var(--link-h)}
 .platbar .tb-seg a:active{background:var(--accent-bg);color:var(--accent-d)}
 .platbar .tb-seg a.on{background:transparent;color:var(--accent-d);font-weight:500;box-shadow:none}
-.plat-mark{position:absolute;inset:auto 9px 3px;height:2px;border-radius:2px;background:var(--pc,var(--accent));pointer-events:none;transform-origin:50% 50%}
+.plat-mark{position:absolute;inset:auto 9px 3px;height:2px;border-radius:2px;background:var(--pc,var(--accent));pointer-events:none}
 /* 平台多、其中两个全称偏长：常规宽度一律显示全称，只有很窄的视口才换短名，
    免得把「大标题 + 平台」这一栏挤成两行；hover 的 title 始终给全称。 */
 .platbar .pshort{display:none}
@@ -4171,16 +4233,50 @@ code{font:11.5px ui-monospace,monospace;background:var(--track);padding:1px 4px;
  border:1px solid var(--upd-bd);border-radius:2px}
 .apirow{display:grid;grid-template-columns:minmax(260px,1fr) 2fr;gap:10px;padding:7px 10px;border-bottom:1px solid var(--line2);font-size:12px}
 .apirow code{background:none;padding:0;color:var(--link)}
-/* 切页动效改走纯 CSS 入场，不再启用跨文档视图过渡：
-   旧方案会冻结旧页并为 ovgrid / kpi / 每个读数生成独立快照，在会话多的平台
-   （WB / 全部 / Antigravity）切换时触发上百毫秒样式重算与长任务。
-   新页不再从全透明起播：旧页切走是瞬时的，若新内容从 opacity:0 淡入，每次
-   切平台都会先白半拍、体感像固定卡顿。这里改为「内容立即可读 + 收尾动效」：
-   画像轻移淡入、读数上浮回位、下划线展开，只动合成层 opacity / transform。 */
-@keyframes tt-overview-in{from{opacity:.55;transform:translateY(3px)}to{opacity:1;transform:none}}
-@keyframes tt-mark-in{from{opacity:.5;transform:scaleX(.3)}to{opacity:1;transform:none}}
-@keyframes tt-band-in{from{opacity:.55;transform:translateY(4px)}to{opacity:1;transform:none}}
-.plat-mark{animation:tt-mark-in .36s var(--ease) backwards}
+/* 平台标记、图表和读数共用一段过渡。月历和环图随三列图表一起移动。 */
+@media screen and (prefers-reduced-motion:no-preference){
+ @view-transition{navigation:auto}
+ :root{view-transition-name:none}
+ .kpi{view-transition-name:trace-kpi}
+ .plat-mark{view-transition-name:trace-platform}
+ .ovgrid{view-transition-name:trace-overview}
+ ::view-transition{pointer-events:none}
+ ::view-transition-group(trace-overview){animation-duration:var(--page-motion-duration);animation-timing-function:var(--page-motion-ease)}
+ ::view-transition-old(trace-overview){animation:tt-overview-out .16s cubic-bezier(.4,0,1,1) both;mix-blend-mode:normal}
+ ::view-transition-new(trace-overview){animation:tt-overview-in .34s .06s var(--page-motion-ease) both;mix-blend-mode:normal}
+ ::view-transition-old(trace-overview):only-child{animation-duration:.16s}
+ ::view-transition-group(trace-kpi){animation-duration:.24s;animation-timing-function:var(--ease)}
+ :root:has(.hero)::view-transition-group(trace-kpi),::view-transition-group(trace-platform){
+  animation-duration:var(--page-motion-duration);animation-timing-function:var(--page-motion-ease)
+ }
+ ::view-transition-old(trace-platform){animation:none;opacity:0}
+ ::view-transition-old(trace-platform):only-child{animation:tt-overview-out .16s var(--ease) both}
+ ::view-transition-new(trace-platform){animation:none}
+ :root:active-view-transition .hero{transition:none;opacity:1;transform:none}
+ /* 切平台过渡期间 .ovgrid 作为整体快照交叉淡入，期间跳过环图 clip-path 逐帧重绘，
+    避免每帧失效整块 trace-overview 合成层导致掉帧；首开或无过渡时仍完整扫圈。 */
+ :root:active-view-transition .ovgrid .donut-arcs{animation-duration:0s}
+ @supports (view-transition-class:metric-value){
+  .hero .kpi,.kpi[data-anim="1"]{view-transition-name:none}
+  .kpi-value{view-transition-name:var(--metric-name);view-transition-class:metric-value}
+  ::view-transition-group(.metric-value){animation-duration:var(--page-motion-duration);animation-timing-function:var(--page-motion-ease)}
+  ::view-transition-old(.metric-value){animation:none;opacity:0;mix-blend-mode:normal}
+  ::view-transition-new(.metric-value){animation:none;opacity:1;mix-blend-mode:normal}
+  /* 旧读数 140ms 内干脆淡出，新读数延迟 80ms 接力滑入，彻底避免新旧数字叠在一起形成残影。 */
+  ::view-transition-old(.metric-value):only-child{animation:tt-value-out .14s cubic-bezier(.4,0,1,1) both}
+  ::view-transition-new(.metric-value):only-child{animation:tt-value-in .32s .08s var(--ease) both}
+ }
+ /* 设置弹层 / 弹窗 / 下拉打开时撤销底部读数与图表的 view-transition-name，
+    避免切换页面或合成层提升时把 .kpi-value / .ovgrid 提到顶层穿透盖在菜单上。 */
+ :root:has(.cfg[open],.upd-modal:target,.upd-result:target,.pick[open],.datepick[open]) .kpi,
+ :root:has(.cfg[open],.upd-modal:target,.upd-result:target,.pick[open],.datepick[open]) .kpi-value,
+ :root:has(.cfg[open],.upd-modal:target,.upd-result:target,.pick[open],.datepick[open]) .plat-mark,
+ :root:has(.cfg[open],.upd-modal:target,.upd-result:target,.pick[open],.datepick[open]) .ovgrid{view-transition-name:none}
+}
+@keyframes tt-overview-out{from{opacity:1}to{opacity:0}}
+@keyframes tt-overview-in{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
+@keyframes tt-value-out{from{opacity:1;transform:none}to{opacity:0;transform:translateY(-28%)}}
+@keyframes tt-value-in{from{opacity:0;transform:translateY(28%)}to{opacity:1;transform:none}}
 /* 导航卡和详情分组错峰入场，结束后释放合成层。 */
 @keyframes tt-in{from{opacity:.78;transform:translateY(8px)}to{opacity:1;transform:none}}
 .navcard,details.grp{animation:tt-in .52s var(--ease-in) backwards}
@@ -4207,11 +4303,10 @@ details.grp:nth-of-type(n+4){animation-delay:.14s}
 .back:hover{opacity:1;transform:translateY(-2px);color:var(--bg)}
 .back:active{transform:translateY(0)}
 .back .ar{font-size:15px;line-height:1}
-@media print{.back{display:none}.workspace-group,.row,.row.srow{content-visibility:visible!important}.donut-arcs path{stroke-dashoffset:0!important}.dmask{display:none!important}*{animation:none!important;transition:none!important}}
+@media print{.back{display:none}.workspace-group,.session-row,.subtree,.row,.row.srow{content-visibility:visible!important}*{animation:none!important;transition:none!important}}
 @media(prefers-reduced-motion:reduce){
  *{animation:none!important;transition:none!important}
- .donut-arcs path{stroke-dashoffset:0!important}
- .dmask{display:none!important}
+ ::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none!important}
 }
 @media(prefers-color-scheme:dark){:root{
 color-scheme:dark;
@@ -4275,13 +4370,17 @@ CSS_VIZ = """
 .donut circle,.donut path{fill:none;stroke-width:5.2}
 .donut .trk{stroke:var(--track)}
 /* 顶边的首尾两段分别加速和减速。中间三段等速走过边界，裁剪始终沿固定弧段。 */
-/* 环图入场的扇形扫圈不再对整组 <g> 做 clip-path 多边形插值（每帧主线程重算
-   + 重绘整组路径），改成每段弧形元素各自沿圆周用 stroke-dashoffset 揭开：
-   起点/时长按弧段占比分配，合起来仍是 0.52s 顺时针扫完一圈，视觉一致，
-   但每帧只改一条描边偏移、不触发几何裁剪与整组重绘。 */
-.donut-arcs{--arc-dur:.52s;--arc-delay:.16s}
-.donut-arcs path{animation:tt-arc-draw calc(var(--s,1) * var(--arc-dur)) linear calc(var(--arc-delay) + var(--f,0) * var(--arc-dur)) both}
-@keyframes tt-arc-draw{to{stroke-dashoffset:0}}
+.donut-arcs{animation:tt-ring-sweep .52s .16s linear backwards}
+@keyframes tt-ring-sweep{
+ 0%{clip-path:polygon(50% 50%,50% 0,50% 0,50% 0,50% 0,50% 0,50% 0) view-box;
+  animation-timing-function:cubic-bezier(.33,0,.67,.34)}
+ 20%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 0,100% 0,100% 0,100% 0) view-box}
+ 40%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 100%,100% 100%,100% 100%,100% 100%) view-box}
+ 60%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 100%,0 100%,0 100%,0 100%) view-box}
+ 80%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 100%,0 100%,0 0,0 0) view-box;
+  animation-timing-function:cubic-bezier(.33,.66,.67,1)}
+ 100%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 100%,0 100%,0 0,50% 0) view-box}
+}
 .donut-wrap .ctr{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none}
 .donut-wrap .ctr b{font-size:16px;font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums;white-space:nowrap}
 .donut-wrap .ctr span{font-size:10px;color:var(--faint)}
@@ -4446,16 +4545,22 @@ CSS_FOLD = """
 # 首页全库画像：只有索引页带这些规则。
 CSS_INDEX = """
 details.grp{animation:none}
-/* 只让首屏第一个工作区分组做入场（仍是 480ms 轻移淡入）；整块 .session-list
-   可能有 32 条会话 / 近 3000px 高，整块做透明度/位移会把大半页提升成合成层，
-   切 全部 / WorkBuddy 时首帧卡顿的主要来源。 */
-.session-list>.workspace-group:first-child{
+/* 首开时面板平滑入场（切平台由跨文档视图过渡接管）；列表不再给整块可能含 20–32 行的
+   .workspace-group 建巨型合成层，只让首屏可见的前 6 行轻量落位，同时给每条 .session-row
+   与 .subtree 启用 content-visibility:auto，让「全部 / WorkBuddy」的 20+ 离屏行及其
+   SVG 图标、隐私表单在切页首帧完全跳过布局与绘制。 */
+.hero{
  transition:opacity var(--page-motion-duration) var(--page-motion-ease),
   transform var(--page-motion-duration) var(--page-motion-ease)
 }
-@starting-style{.session-list>.workspace-group:first-child{opacity:.68;transform:translateY(4px)}}
-.ovgrid{animation:tt-overview-in var(--page-motion-duration) var(--page-motion-ease) backwards}
-.session-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px;margin-bottom:5px;contain:layout style paint}
+@starting-style{.hero{opacity:.52;transform:translateY(5px)}}
+.session-list>.workspace-group:nth-child(-n+2) .in>.session-row:nth-child(-n+6){
+ transition:opacity .32s var(--ease),transform .32s var(--ease)
+}
+@starting-style{.session-list>.workspace-group:nth-child(-n+2) .in>.session-row:nth-child(-n+6){opacity:.68;transform:translateY(4px)}}
+.session-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px;margin-bottom:5px;
+ contain:layout style paint;content-visibility:auto;contain-intrinsic-size:auto 54px}
+.subtree{content-visibility:auto;contain-intrinsic-size:auto 48px}
 .session-row>.row{margin:0;border-left-width:3px;
  transition:border-color .16s var(--ease),background-color .16s var(--ease)}
 /* 不同平台的会话采用预计算的莫兰迪低饱和底色 + 左侧色条（零 color-mix 运行时开销） */
@@ -4488,8 +4593,7 @@ details.grp{animation:none}
  background:linear-gradient(90deg,var(--p0),var(--p1),var(--p2),var(--p3),var(--p4));opacity:.65}
 .hero .kpi{display:grid;grid-template-columns:var(--kcols,repeat(6,minmax(0,1fr)));gap:0;margin:0 0 10px;
  background:var(--panel2);border:1px solid var(--line);border-radius:11px;
- box-shadow:inset 0 1px 0 rgba(255,255,255,.75),0 1px 2px rgba(44,42,38,.045);padding:15px 4px 16px;
- animation:tt-band-in .42s var(--ease-in) backwards}
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.75),0 1px 2px rgba(44,42,38,.045);padding:15px 4px 16px}
 .hero .kpi>div{background:transparent;border:0;border-right:1px solid var(--line2);
  border-radius:0;min-width:0;padding:2px 18px;box-shadow:none}
 .hero .kpi>div:last-child{border-right:0}
@@ -4501,8 +4605,7 @@ details.grp{animation:none}
 @media(prefers-color-scheme:dark){
  .hero{background:var(--panel)}
  .hero .kpi{background:var(--panel2);border-color:var(--line);box-shadow:inset 0 1px 0 rgba(255,255,255,.04),0 1px 2px #00000040}
- .hero .viz{background:var(--bg);border-color:var(--line2);box-shadow:none}
- .ovgrid .dmask i{background:var(--bg)}}
+ .hero .viz{background:var(--bg);border-color:var(--line2);box-shadow:none}}
 .hero .viz-hd{margin-bottom:14px}
 .hero .viz-hd b{font-size:12px;font-weight:600;letter-spacing:.02em}
 /* 三列按 0.9 / 1.3 / 0.95 分：中间那条折线一天一个点，66 天要画得开，
@@ -4518,22 +4621,8 @@ details.grp{animation:none}
 .ovt:before{content:"";width:5px;height:5px;border-radius:50%;background:var(--accent);opacity:.75;flex:none}
 .ovgrid .donut-row{gap:10px;flex:1;align-items:center;flex-wrap:nowrap}
 .ovgrid .donut-wrap,.ovgrid .donut{width:84px;height:84px}
-/* 首页环图扫圈：两片半圆遮罩旋转（纯 transform，走合成层），替代每帧主线程
-   重绘的 5 条 SVG 路径描边动画。右半遮罩前半程从 0° 转到 180°，左半遮罩
-   后半程从 180° 转到 360°；被各自半平面 clip 裁掉后，顺时针露出的扇形从
-   12 点扫满整圈，480ms 节奏与原 clip-path 扫圈一致。 */
-.ovgrid .donut-arcs path{animation:none!important;stroke-dashoffset:0!important}
-.ovgrid .donut-wrap .ctr{z-index:3}
-.ovgrid .dmask{position:absolute;inset:0;z-index:2;pointer-events:none}
-.ovgrid .dmask.r{clip-path:inset(0 0 0 50%)}
-.ovgrid .dmask.l{clip-path:inset(0 50% 0 0)}
-.ovgrid .dmask i{position:absolute;left:50%;top:0;width:50%;height:100%;background:var(--panel);
- border-radius:0 999px 999px 0;transform-origin:0 50%;
- animation-duration:var(--page-motion-duration);animation-timing-function:linear;animation-fill-mode:both}
-.ovgrid .dmask.r i{animation-name:tt-mask-r}
-.ovgrid .dmask.l i{animation-name:tt-mask-l}
-@keyframes tt-mask-r{0%{transform:rotate(0deg)}50%,100%{transform:rotate(180deg)}}
-@keyframes tt-mask-l{0%,50%{transform:rotate(180deg)}100%{transform:rotate(360deg)}}
+/* 首开扫圈略短于切页 480ms 过渡，保证过渡结束时动画必然已走完不会重播 */
+.ovgrid .donut-arcs{animation-duration:.46s;animation-delay:0s}
 .ovgrid .donut-wrap .ctr b{font-size:13px}
 .ovgrid .slice{min-width:0;flex:1}
 .ovgrid .sl{font-size:10.5px;padding:3.5px 0;gap:6px}
@@ -4832,6 +4921,7 @@ PAGE_SPLIT = "<!--ttbody-->"
 # ④ 撤场用 0.14s 的 opacity→0 + visibility:hidden，动画结束即释放合成层，
 #    比 display:none 少一次硬切。
 BOOT_CSS = (
+    "@view-transition{navigation:none}"
     "#ttboot{position:fixed;inset:0;z-index:99;display:grid;place-items:center;"
     "font:14px/1.65 system-ui,-apple-system,\"Noto Sans CJK SC\",sans-serif;"
     "background:var(--bg,#fff);color:var(--fg,#2C2C2A);contain:strict;opacity:0;"
@@ -5050,11 +5140,9 @@ CSS_PERF = """
 _COMPOSED_CSS_CACHE = {}
 _STATIC_CSS_URLS = {}
 _STATIC_CSS_FILES = {}
-_NO_MOTION_CSS = ("\n.hero,.hero .kpi,.session-list,.session-list .workspace-group,.ovgrid,.plat-mark,.kpi-value,.donut-arcs"
-                  "{animation:none!important;transition:none!important}"
-                  "\n.donut-arcs path{animation:none!important;stroke-dashoffset:0!important}"
-                  "\n.dmask{display:none!important}")
-_NO_CV_CSS = "\n.workspace-group,.row,.row.srow{content-visibility:visible}"
+_NO_MOTION_CSS = ("\n@view-transition{navigation:none}"
+                  "\n.hero,.session-list,.session-row,.donut-arcs{animation:none;transition:none}")
+_NO_CV_CSS = "\n.workspace-group,.session-row,.subtree,.row,.row.srow{content-visibility:visible}"
 
 
 def _css_mods(need=(), body=""):
@@ -5530,12 +5618,18 @@ def kpi(items, fs=18, pad=32, animate_values=False):
     last_span = (cols - rem + 1) if rem else 1
     cells = []
     for idx, (label, value) in enumerate(items):
-        attrs = ' class="kpi-value"' if animate_values else ""
+        attrs = ""
+        if animate_values:
+            # 按指标和值匹配快照。数值变化时，旧值和新值各自进出。
+            metric = "累计积分" if label == "积分·WorkBuddy" else label
+            key = hashlib.sha256(("%s\0%s" % (metric, value)).encode("utf-8")).hexdigest()[:12]
+            attrs = ' class="kpi-value" style="--metric-name:stat-%s"' % key
         span_attr = (' class="kpi-span" style="grid-column:span %d"' % last_span
                      if (idx == n - 1 and last_span > 1) else '')
         cells.append('<div%s><b%s>%s</b><span>%s</span></div>' %
                      (span_attr, attrs, esc(value), esc(label)))
-    return ('<div class="kpi" style="--kcols:%s">' % kpi_weights(items, cols, fs, pad, last_span)
+    kpi_attr = ' data-anim="1"' if animate_values else ''
+    return ('<div class="kpi"%s style="--kcols:%s">' % (kpi_attr, kpi_weights(items, cols, fs, pad, last_span))
             + "".join(cells) + '</div>')
 
 
@@ -5649,15 +5743,9 @@ def _donut_svg(segments, label):
         y0 = center - radius * math.cos(start)
         x1 = center + radius * math.sin(end)
         y1 = center - radius * math.cos(end)
-        # r*2π = 100，弧长在 user unit 下恰好等于 span（百分比）；dashoffset
-        # 从 dl 收敛到 0 就是沿弧长从头画到尾。dl 略放余量，坐标 5 位小数
-        # 舍入造成的极短尾缝才不会在扫完时留下缺口。起点/占比交给 CSS 算时长。
-        dl = span + .2
         paths.append('<path d="M %.5f %.5f A %.4f %.4f 0 %d 1 %.5f %.5f" '
-                     'style="stroke:%s;stroke-dasharray:%.3f 100;stroke-dashoffset:%.3f;'
-                     '--f:%.4f;--s:%.4f"/>' %
-                     (x0, y0, radius, radius, span > 50.0, x1, y1, color,
-                      dl, dl, offset / 100.0, span / 100.0))
+                     'style="stroke:%s"/>' %
+                     (x0, y0, radius, radius, span > 50.0, x1, y1, color))
         offset += frac
     return ('<svg class="donut" viewBox="0 0 42 42" role="img" aria-label="%s">'
             '<circle class="trk" cx="21" cy="21" r="%.4f"/><g class="donut-arcs">%s</g></svg>' %
@@ -5938,6 +6026,22 @@ def subagent_relations(ss):
         else:
             rel.setdefault(best["id"], []).append(sub)
     return rel, unmatched
+
+
+_SUBAGENT_REL_CACHE = {}
+
+
+def _subagent_relations_cached(ss_all, shown, src, ws, sort, order):
+    """缓存首页子代理归属计算：全部 / WorkBuddy 切平台时避免每次重扫数百会话与 Agent 调用时间戳。"""
+    key = (id(ss_all), src, ws, sort, order)
+    hit = _SUBAGENT_REL_CACHE.get(key)
+    if hit is not None and hit[0] is ss_all:
+        return hit[1]
+    res = subagent_relations(shown)
+    if len(_SUBAGENT_REL_CACHE) > 24:
+        _SUBAGENT_REL_CACHE.clear()
+    _SUBAGENT_REL_CACHE[key] = (ss_all, res)
+    return res
 
 
 
@@ -6344,8 +6448,6 @@ def _donut_cell(donut, legend, total, empty_msg):
     ctr_txt = kh(total)
     ctr_fs = max(9.0, min(13.0, 13.0 * 6.0 / max(1, len(ctr_txt))))
     return ('<div class="donut-row"><div class="donut-wrap">%s'
-            '<span class="dmask r" aria-hidden="true"><i></i></span>'
-            '<span class="dmask l" aria-hidden="true"><i></i></span>'
             '<div class="ctr"><b style="font-size:%.1fpx">%s</b>'
             '<span>token</span></div></div>'
             '<div class="slice">%s</div></div>' %
@@ -6706,7 +6808,8 @@ def privacy_password_page(target, key, filters, message, prompt):
 
 
 def v_index(q, can_manage=True):
-    ss_all = STORE.sessions(refresh=qstr(q, "refresh") == "1", light_ok=True)
+    want_refresh = qstr(q, "refresh") == "1"
+    ss_all = STORE.sessions(refresh=want_refresh, light_ok=True, stale_ok=not want_refresh)
     rules = STORE.privacy
     filter_query = index_query(q)
     privacy_action = "/session-privacy" + ("?" + filter_query if filter_query else "")
@@ -6754,10 +6857,9 @@ def v_index(q, can_manage=True):
     # 自己的按模型环 + 单条按天折线。KPI 与会话列表始终跟随筛选。
     body = ('<div class="hero">' + kpi(kpis, fs=21, pad=42, animate_values=True) +
             _index_overview_cached(ss_all, ss, focus=src) + '</div>')
-    # 子代理关系用全量 shown 算（父在第 1 页、子在第 2 页时也能标出归属）。
-    # 同一页内的父子在会话列表里收编成「父行 → 缩进子树」，不再各贴一个孤立
-    # chip 平铺在不同工作区分组里；跨页 / 未定位的行内注明父级。
-    rel, _unmatched = subagent_relations(shown)
+    # 子代理关系用全量 shown 算（父在第 1 页、子在第 2 页时也能标出归属）；按当前索引缓存，
+    # 避免「全部 / WorkBuddy」每次切平台重扫数百会话与子代理时间窗。
+    rel, _unmatched = _subagent_relations_cached(ss_all, shown, src, ws, sort, order)
     sub_count = {k: len(v) for k, v in rel.items()}
     page_ids = set(s["id"] for s in page_items)
     parent_of, children_of, nested_ids = {}, {}, set()
@@ -6767,7 +6869,9 @@ def v_index(q, can_manage=True):
             if p in page_ids and k["id"] in page_ids:
                 children_of.setdefault(p, []).append(k)
                 nested_ids.add(k["id"])
-    ptitle = {s["id"]: "隐私会话" if rules.enabled(s) else s["title"] for s in shown}
+    need_titles = page_ids | {parent_of[sid] for sid in page_ids if sid in parent_of}
+    ptitle = {s["id"]: "隐私会话" if rules.enabled(s) else s["title"]
+              for s in shown if s["id"] in need_titles}
     meta_warn = ""
     if any(not s.get("meta_ok", True) for s in ss):
         meta_warn = ('<div class="warn">workbuddy.db 未读到：会话标题与工作区已退回路径兜底；'
@@ -10030,6 +10134,7 @@ HTML_ROUTES = [(r["pattern"], r["view"]) for r in ROUTE_SPEC if r["kind"] == "ht
 class Handler(BaseHTTPRequestHandler):
     server_version = "TokenTrace/" + APP_VERSION
     protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
 
     def log_message(self, fmt, *args):
         if os.environ.get("TRACE_VERBOSE"):
@@ -10450,8 +10555,10 @@ class Handler(BaseHTTPRequestHandler):
                     no_stream = head_only or standalone
                     want_refresh = qstr(q, "refresh") == "1"
                     if path == "/":
-                        # 首页：冷启动或显式刷新时先发加载动画，索引就绪后再从 <header> 补全。
-                        if not no_stream and (not STORE.is_index_ready() or want_refresh):
+                        # 首页：仅冷启动（尚无内存索引）或显式刷新时先发加载动画；
+                        # 已有索引时即便超过 60s TTL 也走 stale-while-revalidate 毫秒直出并后台增量刷新，
+                        # 避免切平台 / 排序 / 翻页时偶发整屏重载骨架打断视图过渡。
+                        if not no_stream and (STORE._index is None or want_refresh):
                             out, stream = _boot_stream(
                                 "会话索引", [("索引", "")],
                                 "正在建立会话索引<br>首次启动或刷新需扫描本地记录，完成后自动呈现",

@@ -165,11 +165,8 @@ def test_session_privacy():
             check((status, location) == (303, "/?src=workbuddy&sort=calls&p=1&_privacy_changed=1"),
                   "会话开关提交后保留首页筛选及分页")
             status, private_page = get(location)
-            check(status == 200 and marker not in private_page
-                  and b"animation:none!important" in private_page
-                  and b"stroke-dashoffset:0!important" in private_page
-                  and b"@view-transition" not in private_page,
-                  "隐私回跳立即显示新状态，关闭动画并让环图直接显示完整弧段")
+            check(status == 200 and marker not in private_page and b"@view-transition{navigation:none}" in private_page,
+                  "隐私回跳立即显示新状态，禁用旧页面快照")
             check(get("/api/s/workspace-peer")[0] == 200 and get("/api/s/public-peer")[0] == 200,
                   "单个会话开关不影响其他会话")
             for route in ("/api/s/" + sid, "/api/s/" + sid + "/blocks/0?full=1",
@@ -994,7 +991,7 @@ def main():
                 self.cap = 32
                 self.privacy = T.PrivacyRules()
 
-            def sessions(self, refresh=False, light_ok=False):
+            def sessions(self, refresh=False, light_ok=False, stale_ok=False):
                 return self._ss
 
             def get(self, sid):
@@ -1118,10 +1115,10 @@ def main():
         wb_overview = T.index_overview([wb_session], focus="workbuddy")
         wb_svg = re.search(r'<svg class="donut".*?</svg>', wb_overview).group()
         check(wb_svg.count("<circle ") == 1 and wb_svg.count("<path ") == 5
-              and wb_svg.count("stroke-dasharray") == 5
+              and "stroke-dasharray" not in wb_svg and "dmask" not in wb_overview
               and "其他 4 个模型" in wb_overview
               and "45.9%" in wb_overview and "1.6%" in wb_overview,
-              "模型数超 5 时合并尾部为「其他 N 个模型」，图例固定 <=5 行且保留真实占比")
+              "模型数超 5 时合并尾部为「其他 N 个模型」，图例固定 <=5 行、无 stroke-dasharray/dmask 且保留真实占比")
         wb_five = {"m1": 5000, "m2": 3000, "m3": 1500, "m4": 450, "m5": 50}
         s_five = _plat("wb-five", "workbuddy", sum(wb_five.values()), today)
         s_five["models"] = wb_five
@@ -1168,31 +1165,34 @@ def main():
         index = T.page("会话索引", [("索引", "")], wb_overview, need=("index",))
         check('class="boot"' not in index and '<script' not in index and '服务端渲染' in index,
               "单平台首页直接展示内容，渲染保持零脚本")
-        check('<g class="donut-arcs">' in wb_svg and "stroke-dashoffset:" in wb_svg
-              and "--f:" in wb_svg and "--s:" in wb_svg
-              and ".donut-arcs path{animation:tt-arc-draw" in T.CSS_VIZ
-              and "tt-ring-sweep" not in T.CSS_VIZ,
-              "环图各弧段按占比依次用描边偏移扫出，轨道独立显示")
-        check("view-transition" not in T.CSS
-              and ".ovgrid{animation:tt-overview-in" in T.CSS_INDEX
-              and ".plat-mark{animation:tt-mark-in" in T.CSS
-              and ".hero .kpi b.kpi-value{animation:none}" in T.CSS
-              and "@keyframes tt-band-in{from{opacity:.55;" in T.CSS
-              and "animation:tt-band-in .42s var(--ease-in) backwards" in T.CSS_INDEX
-              and "@starting-style{.session-list>.workspace-group:first-child{opacity:.68;" in T.CSS_INDEX
+        check('<g class="donut-arcs">' in wb_svg and "animation-delay" not in wb_svg
+              and "stroke-dasharray" not in wb_svg and "stroke-dashoffset" not in wb_svg
+              and ".donut-arcs{animation:tt-ring-sweep" in T.CSS_VIZ,
+              "开放弧段共用一次扫圈动画，无描边虚线粘连线风险，轨道独立显示")
+        check(":root{view-transition-name:none}" in T.CSS
+              and "::view-transition-old(trace-overview){animation:tt-overview-out .16s" in T.CSS
+              and "::view-transition-new(trace-overview){animation:tt-overview-in .34s .06s" in T.CSS
+              and "::view-transition-old(.metric-value):only-child{animation:tt-value-out .14s" in T.CSS
+              and "::view-transition-new(.metric-value):only-child{animation:tt-value-in .32s .08s" in T.CSS
+              and ":root:active-view-transition .ovgrid .donut-arcs{animation-duration:0s}" in T.CSS
+              and "@starting-style{.hero{opacity:.52;" in T.CSS_INDEX
+              and ".session-row{display:grid;" in T.CSS_INDEX
+              and "content-visibility:auto;contain-intrinsic-size:auto 54px" in T.CSS_INDEX
+              and ".subtree{content-visibility:auto;contain-intrinsic-size:auto 48px}" in T.CSS_INDEX
               and "var(--page-motion-duration)" in T.CSS_INDEX
-              and ".ovgrid .dmask.r i{animation-name:tt-mask-r}" in T.CSS_INDEX
-              and ".ovgrid .donut-arcs path{animation:none!important;stroke-dashoffset:0!important}" in T.CSS_INDEX,
-              "切页动效改为纯 CSS 合成层入场：KPI 整带单层上浮、环图半圆遮罩旋扫，首帧即见内容")
+              and "dmask" not in T.CSS_INDEX
+              and "animation-trigger:" not in T.CSS_INDEX
+              and "::view-transition-new(root)" not in T.CSS,
+              "跨文档视图过渡旧 KPI 140ms 快退防残影、每条 session-row/subtree 离屏跳过绘制、过渡期跳过环图逐帧重绘")
         before_values = T.kpi([("会话", "200"), ("工作区", "28"), ("积分·WorkBuddy", "62.6")],
                               animate_values=True)
         next_values = T.kpi([("会话", "199"), ("工作区", "28"), ("累计积分", "62.6")],
                             animate_values=True)
-        check(before_values.count('class="kpi-value"') == 3
-              and "--metric-name" not in before_values
-              and "data-anim" not in before_values
-              and ">199</b><span>会话</span>" in next_values,
-              "KPI 数值仅挂轻量入场类，不再为每个读数生成快照标识，DOM 使用最终读数")
+        old_keys, new_keys = (re.findall(r'--metric-name:(stat-[0-9a-f]+)', h)
+                              for h in (before_values, next_values))
+        check(len(old_keys) == len(new_keys) == 3 and old_keys[0] != new_keys[0]
+              and old_keys[1:] == new_keys[1:] and ">199</b><span>会话</span>" in next_values,
+              "数值快照按标签和值匹配，变化的数值可独立切换，DOM 使用最终读数")
 
         print("== 版本与更新提示（L1） ==")
         ver_file = open("scripts/VERSION", encoding="utf-8").read().strip()
@@ -2450,9 +2450,8 @@ def main():
         check(b"width:max-content" in stats_css,
               "气泡宽度用 max-content，不被小格子的包含块压成竖条")
         check(b"--ease-in:cubic-bezier(.4,0,.2,1)" in stats_css
-              and b".kpi b.kpi-value{animation:tt-kpi-in .46s" in stats_css
-              and b"::view-transition" not in stats_css,
-              "详情入场用均衡缓动，KPI 数值走轻量 CSS 上浮动画")
+              and b"::view-transition-group(trace-kpi){animation-duration:.24s" in stats_css,
+              "详情入场用均衡缓动，切页使用短 KPI 过渡")
         # 性能：索引增量复用 + 已排序缓存
         a1 = G.scan_all()
         sig1 = G._SCAN_LAST["sig"]
@@ -3312,13 +3311,14 @@ def main():
               "页面「停止服务」POST 返回停止回执并关停进程")
 
         print("== 界面层叠修复 / 极速弹出 / 冷启动 API 行为回归 ==")
-        # 1) 设置弹层与弹窗层叠隔离；切页改用纯 CSS 入场，不再有跨文档 view-transition
+        # 1) 设置弹层与弹窗层叠隔离 + 撤销 view-transition-name 防止穿透覆盖
         check("header:has(.cfg[open]){position:relative;z-index:25}" in T.CSS
               and "header:has(.upd-modal:target,.upd-result:target){position:relative;z-index:55}" in T.CSS
-              and "view-transition" not in T.CSS
-              and "view-transition" not in T.BOOT_CSS
-              and ".plat-mark{animation:tt-mark-in" in T.CSS,
-              "设置弹层/弹窗具备正确层叠上下文；切页由纯 CSS 入场接管，不再启用 view-transition")
+              and ":root:has(.cfg[open]," in T.CSS
+              and ".ovgrid{view-transition-name:none}" in T.CSS
+              and "@view-transition{navigation:none}" in T.BOOT_CSS
+              and T.Handler.disable_nagle_algorithm is True,
+              "设置弹层/弹窗/骨架屏均具备正确层叠上下文并隔离 view-transition-name，Handler 启用 TCP_NODELAY")
 
         # 2) boot_page_head 0ms 自包含首段（零渲染阻塞外链）+ page_from_header 补发样式表并精确算 KB
         _bh = T.boot_page_head("会话索引", [("索引", "")], "加载中", need=("index", "viz"), immediate=True)
@@ -3467,6 +3467,50 @@ def main():
                   and _h1["index_ready"] is True and _h1["deep_ready"] is False
                   and _h2["index_ready"] is True and _h2["deep_ready"] is True,
                   "/api/health 在冷态/轻索引/空闲超 60s 全量态准确汇报 index_ready 与 deep_ready")
+
+            # 首页 60s TTL 过期后走 stale-while-revalidate：切平台立刻直出旧索引、不弹整屏重载骨架，后台静默刷新
+            _swr_started = _thr.Event()
+            _swr_release = _thr.Event()
+            _swr_new = [dict(_deep_idx[0], title="swr-refreshed")]
+
+            def _fake_swr_scan(force=False, light=False):
+                _swr_started.set()
+                _swr_release.wait(timeout=3.0)
+                return _swr_new
+
+            _st_race._index = _deep_idx
+            _st_race._by_id = {"s-race": _deep_idx[0]}
+            _st_race._index_at = time.time() - 120.0
+            _st_race._deep = True
+            _st_race._deep_ev.set()
+            with patch.object(T.G, "scan_all", side_effect=_fake_swr_scan):
+                _t_swr0 = time.monotonic()
+                _got_swr = _st_race.sessions(light_ok=True, stale_ok=True)
+                _swr_ms = (time.monotonic() - _t_swr0) * 1000.0
+                _swr_started.wait(timeout=2.0)
+                # 同时验证 HTTP 层：已有内存索引但超过 60s TTL 时，GET /?src=workbuddy 直接同步 200、不弹 #ttboot
+                _swr_srv = T.ThreadingHTTPServer(("127.0.0.1", 0), T.Handler)
+                _swr_thr = _thr.Thread(target=_swr_srv.serve_forever, daemon=True)
+                _swr_thr.start()
+                try:
+                    _sc = T.http.client.HTTPConnection("127.0.0.1", _swr_srv.server_address[1], timeout=3)
+                    _sc.request("GET", "/?src=workbuddy")
+                    _sr = _sc.getresponse()
+                    _sbody = _sr.read()
+                    _ste = (_sr.getheader("Transfer-Encoding") or "").lower()
+                    _sc.close()
+                finally:
+                    _swr_srv.shutdown()
+                    _swr_srv.server_close()
+                _swr_release.set()
+                if _st_race._refresh_thread is not None:
+                    _st_race._refresh_thread.join(timeout=3.0)
+            check(_got_swr is _deep_idx and _swr_ms < 200.0
+                  and _swr_started.is_set() and _st_race._index is _swr_new
+                  and _sr.status == 200 and b'id="ttboot"' not in _sbody and "chunked" not in _ste,
+                  "首页 60s TTL 过期走 stale-while-revalidate：%.1f ms 立即返回旧索引、HTTP 不弹整屏骨架并后台静默刷新" % _swr_ms)
+            _st_race._index = _deep_idx
+            _st_race._by_id = {"s-race": _deep_idx[0]}
 
             # by_id 在 _public_base 失效后立即重建公开视图
             _priv_rules = T.PrivacyRules(workspaces=set(), sessions={"s-race": True})
