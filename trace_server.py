@@ -1128,6 +1128,24 @@ class Store(object):
         idx = self._index
         return idx is not None and self._deep and time.time() - self._index_at <= 60
 
+    def sessions_snapshot(self, *, all_sessions=False):
+        """非阻塞读取当前已加载的索引快照；冷启动尚未就绪时返回 None（不触发同步扫描）。"""
+        with self.lock:
+            if self._index is None:
+                return None
+            if self.auto and not self.plan:
+                self._replan_cap()
+            scope = PUBLIC_VIEW.get()
+            if not all_sessions and scope is not None:
+                rules = scope["rules"]
+                if self._public_base is not self._index or self._public_rules is not rules:
+                    hidden = {s["id"] for s in self._index if rules.enabled(s)}
+                    self._public_index = self._index.without(hidden) if hidden else self._index
+                    self._public_by_id = {s["id"]: s for s in self._public_index}
+                    self._public_base, self._public_rules = self._index, rules
+                return self._public_index
+            return self._index
+
     def sessions(self, refresh=False, *, all_sessions=False, light_ok=False):
         if not refresh and not light_ok and not self._deep:
             # 只有轻索引：等后台全量补完（/stats、/rank、/tools 需要明细）。
@@ -2322,9 +2340,13 @@ def _line_search_blocks_early(s, term, needles, fold, max_rows=0, hit_cap=FIND_M
                             if typ == "message":
                                 if role not in ("user", "assistant"):
                                     continue
-                                if role == "user":
-                                    may_have_other = True
-                            ctx_line = G.build(path, full=True, tokens=False, rows=[(1, d)])[0]
+                            ctx_line, _c_line, _m_line, turns_line = G.build(
+                                path, full=True, tokens=False, rows=[(1, d)])
+                            if role == "user" and not may_have_other:
+                                for tl in turns_line:
+                                    if _hit_positions(tl["q"], term, 1)[0]:
+                                        may_have_other = True
+                                        break
                             if not ctx_line:
                                 continue
                             matched = []
@@ -2770,7 +2792,11 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None,
                     and n - idx - 1 >= SEARCH_PARALLEL_MIN):
                 if hits and elapsed * (limit - len(hits)) / len(hits) <= 1.5:
                     continue
-                rest, _pruned = _prefilter(targets[idx + 1:], q)
+                # 切并行前先走零 I/O Bloom / SQLite 倒排剪枝，避免外部源（Antigravity SQLite / .zst）
+                # 绕过 Bloom 整批涌入子进程做全量 build()。
+                rest = [s for s in targets[idx + 1:]
+                        if s["id"] in STORE._cache or _bloom_may_hit(s, scope)]
+                rest, _pruned = _prefilter(rest, q)
                 if ext_spec is not None:
                     rest = [s for s in rest
                             if "://" not in (s.get("path") or "")
@@ -9353,14 +9379,17 @@ _API_STATS_CACHE = {}
 
 def api_route(path, q):
     if path == "/api/health":
-        # 探活不能等全量索引：两段式冷启动时 deep 要等首屏（FIRST_HOME）才开工，
-        # 这里一堵就是 5 s+，启动器与监控会把健康检查读成超时。用轻索引回就行，
-        # digest_sessions 在前几秒偏小是实情，不是错误。
-        sessions = STORE.sessions(light_ok=True)
+        # 探活严格非阻塞：既不等全量 deep，也不在冷启动首访时同步跑 4s 轻索引，
+        # 避免打爆启动器（如 start.ps1 的 2s 超时）与健康检查探针。
+        snap = STORE.sessions_snapshot()
+        index_ready = snap is not None
+        sessions = snap or []
         return json_bytes(env({
             "status": "ok", "pid": os.getpid(),
             "uptime_s": int(time.time() - START_TS),
             "rss_mb": rss_mb(),
+            "index_ready": index_ready,
+            "deep_ready": STORE.is_deep_ready(),
             "sessions": len(sessions),
             "cached_sessions": sum(s["id"] in STORE._cache for s in sessions),
             # 摘要覆盖：本地会话的摘要在索引扫描时就随条目带上了（s["digest"]），

@@ -93,10 +93,13 @@ def iter_jsonl_with_stat():
         with it:
             for e in it:
                 try:
-                    if e.is_dir(follow_symlinks=False):
+                    if e.name.endswith(".jsonl"):
+                        if e.is_file(follow_symlinks=False):
+                            out.append((e.path, e.stat(follow_symlinks=False)))
+                        elif e.is_file():
+                            out.append((e.path, e.stat()))
+                    elif e.is_dir(follow_symlinks=False):
                         stack.append(e.path)
-                    elif e.name.endswith(".jsonl") and e.is_file():
-                        out.append((e.path, e.stat()))
                 except OSError:
                     continue
     out.sort(key=lambda x: x[0])
@@ -1516,7 +1519,8 @@ _EXT_DEEP_CACHE = {"sig": None, "no_rows": None, "out": None}
 _EXT_CODEX_FILES = {}   # path -> ((mtime_ns, size), parsed_dict)
 _EXT_CODEX_MERGED = {}  # sid -> (group_sig, merged_summary_dict)
 _EXT_AGY_FILES = {}     # path -> (agy_sig, summary_dict)
-_EXT_SRC_CACHE = {}     # "dsh"|"zcode" -> (src_sig_tuple, [summary_dict, ...])
+_EXT_DSH_FILES = {}     # path -> ((mtime_ns, size), summary_dict)
+_EXT_SRC_CACHE = {}     # "zcode" -> (src_sig_tuple, [summary_dict, ...])
 _EXT_DIGEST_CACHE = {}  # sid -> (digest_key, digest, rows, bloom, grams)
 _WB_META_CACHE = {"key": None, "meta": {}, "meta_ok": False, "meta_sig": ()}
 
@@ -2001,6 +2005,11 @@ def _ext_digest_key(s, sig_maps, no_rows, keep_g):
     if src == "dsh":
         return ("dsh", f, sig_maps["dsh"].get(f), no_rows, keep_g)
     if src == "zcode":
+        ver = s.get("_ver")
+        if ver is not None:
+            return ("zcode", s.get("id"), ver,
+                    s.get("raw_calls"), s.get("calls"), s.get("pin"), s.get("pout"),
+                    s.get("mtime"), s.get("ai"), no_rows, keep_g)
         return ("zcode", sig_maps["zcode_sig"],
                 s.get("calls"), s.get("pin"), s.get("pout"), s.get("mtime"),
                 no_rows, keep_g)
@@ -2057,6 +2066,7 @@ def _scan_sources(changed, force, light=False):
         _EXT_CODEX_FILES.clear()
         _EXT_CODEX_MERGED.clear()
         _EXT_AGY_FILES.clear()
+        _EXT_DSH_FILES.clear()
         _EXT_SRC_CACHE.clear()
         _EXT_DIGEST_CACHE.clear()
 
@@ -2167,6 +2177,8 @@ def _scan_sources(changed, force, light=False):
     codex_changed = []
     codex_sizes = {}
     agy_changed = []
+    dsh_changed = []
+    dsh_sizes = {}
     dirty_whole_srcs = []
     reuse_ext_bytes = 0
     def _ext_file_size(s):
@@ -2219,11 +2231,19 @@ def _scan_sources(changed, force, light=False):
             hit = _EXT_AGY_FILES.get(af)
             if hit is None or hit[0] != asig:
                 agy_changed.append(af)
-        for src_name, ssig in (("dsh", dsh_sigs), ("zcode", zcode_sigs)):
-            if not ssig:
-                _EXT_SRC_CACHE.pop(src_name, None)
-            elif _EXT_SRC_CACHE.get(src_name, (None,))[0] != ssig:
-                dirty_whole_srcs.append(src_name)
+        live_ds = set(sig_maps["dsh"])
+        for old_p in list(_EXT_DSH_FILES):
+            if old_p not in live_ds:
+                _EXT_DSH_FILES.pop(old_p, None)
+        for df, dsig in dsh_sigs:
+            hit = _EXT_DSH_FILES.get(df)
+            if hit is None or hit[0] != dsig:
+                dsh_changed.append(df)
+                dsh_sizes[df] = dsig[1]
+        if not zcode_sigs:
+            _EXT_SRC_CACHE.pop("zcode", None)
+        elif _EXT_SRC_CACHE.get("zcode", (None,))[0] != zcode_sigs:
+            dirty_whole_srcs.append("zcode")
 
     def _apply_cached_digest(s):
         """若该外部会话 digest 命中逐会话缓存，直接挂上并返回 True。"""
@@ -2315,19 +2335,31 @@ def _scan_sources(changed, force, light=False):
                 out_ag.append(dict(hit[1]))
         return out_ag
 
+    def _assemble_dsh(new_items):
+        for p, s in new_items:
+            dsig = sig_maps["dsh"].get(p)
+            if s is not None and dsig is not None:
+                _EXT_DSH_FILES[p] = (dsig, s)
+        out_ds = []
+        for p, _dsig in dsh_sigs:
+            hit = _EXT_DSH_FILES.get(p)
+            if hit is not None and hit[1] is not None:
+                out_ds.append(dict(hit[1]))
+        return out_ds
+
     def _cached_whole_src(src_name):
         hit = _EXT_SRC_CACHE.get(src_name)
         return [dict(s) for s in hit[1]] if hit else []
 
     total_local_bytes = sum(size for _, (_, size) in changed)
-    total_codex_bytes = sum(codex_sizes.values())
+    total_codex_bytes = sum(codex_sizes.values()) + sum(dsh_sizes.values())
     total_bytes = total_local_bytes + total_codex_bytes + reuse_ext_bytes
     # 轻量路径单核已达 ~200 MB/s，小库启进程池反而多出 spawn 开销；
     # 仅在待扫变更语料足够大时启用并行（活跃会话单文件追加直接走进程内增量快路径）。
     min_mb = (96 if os.name == "nt" else 64) if light else (32 if os.name == "nt" else 24)
     big_enough = total_bytes >= min_mb * 1024 * 1024
     ext_task_cnt = (len(ext_light_reuse) if ext_light_reuse is not None
-                    else (len(codex_changed) + len(agy_changed) + len(dirty_whole_srcs)))
+                    else (len(codex_changed) + len(agy_changed) + len(dsh_changed) + len(dirty_whole_srcs)))
     has_multi_tasks = (len(paths) + ext_task_cnt) >= 4
     use_pool = (big_enough and has_multi_tasks) or (
         not light and need_ext and ext_task_cnt >= 4
@@ -2350,6 +2382,7 @@ def _scan_sources(changed, force, light=False):
                     dig_futs = {}
                     f_exts = []
                     f_agy_batch = []
+                    f_dsh_batch = []
                     f_codex_single, f_codex_batch = [], []
 
                     def _submit_digests(part, weight_fn):
@@ -2377,6 +2410,12 @@ def _scan_sources(changed, force, light=False):
                             else:
                                 chunk = [("antigravity", p) for p in agy_changed]
                                 f_agy_batch.append(pool.submit(_scan_ext_chunk, chunk))
+                        if dsh_changed:
+                            ds_order = sorted(dsh_changed, key=lambda p: -dsh_sizes.get(p, 0))
+                            step = 4 if len(ds_order) >= 6 else len(ds_order)
+                            for i in range(0, len(ds_order), step):
+                                chunk = [("dsh", p) for p in ds_order[i:i + step]]
+                                f_dsh_batch.append(pool.submit(_scan_ext_chunk, chunk))
                         # LPT 调度：大文件排最前单独派发，避免尾部慢任务；<512 KB 小文件按 8 个打包减少 IPC 往返
                         if codex_changed:
                             cx_order = sorted(codex_changed, key=lambda p: -codex_sizes.get(p, 0))
@@ -2439,21 +2478,32 @@ def _scan_sources(changed, force, light=False):
                             external.extend(part)
                             if not light and part:
                                 _submit_digests(part, lambda s: (s.get("calls") or 0))
+                            new_ds = []
+                            for f in f_dsh_batch:
+                                for it in f.result():
+                                    if it[1]:
+                                        new_ds.append(it)
+                            f_dsh_batch.clear()
+                            part = _assemble_dsh(new_ds)
+                            external.extend(part)
+                            if not light and part:
+                                _submit_digests(
+                                    part,
+                                    lambda s: (sig_maps["dsh"].get(s.get("file"), (0, 0))[1]
+                                               or s.get("calls") or 0))
                         for src_name, f in f_exts:
                             raw_part = f.result()
-                            ssig = dsh_sigs if src_name == "dsh" else zcode_sigs
-                            _EXT_SRC_CACHE[src_name] = (ssig, raw_part)
+                            _EXT_SRC_CACHE[src_name] = (zcode_sigs, raw_part)
                             part = [dict(s) for s in raw_part]
                             external.extend(part)
                             if not light and part:
                                 _submit_digests(part, lambda s: (s.get("calls") or 0))
                         f_exts.clear()
-                        for src_name in ("dsh", "zcode"):
-                            if src_name not in dirty_whole_srcs:
-                                part = _cached_whole_src(src_name)
-                                external.extend(part)
-                                if not light and part:
-                                    _submit_digests(part, lambda s: (s.get("calls") or 0))
+                        if "zcode" not in dirty_whole_srcs:
+                            part = _cached_whole_src("zcode")
+                            external.extend(part)
+                            if not light and part:
+                                _submit_digests(part, lambda s: (s.get("calls") or 0))
                     if light:
                         local = []
                         for f in futs_single:
@@ -2526,14 +2576,18 @@ def _scan_sources(changed, force, light=False):
             if it[1]:
                 new_ag.append(it)
         out_ext.extend(_assemble_agy(new_ag))
-        for src_name in ("dsh", "zcode"):
-            if src_name in dirty_whole_srcs:
-                raw_part = _scan_one_source(src_name)
-                ssig = dsh_sigs if src_name == "dsh" else zcode_sigs
-                _EXT_SRC_CACHE[src_name] = (ssig, raw_part)
-                out_ext.extend(dict(s) for s in raw_part)
-            else:
-                out_ext.extend(_cached_whole_src(src_name))
+        new_ds = []
+        for p in dsh_changed:
+            it = _scan_ext_file(("dsh", p))
+            if it[1]:
+                new_ds.append(it)
+        out_ext.extend(_assemble_dsh(new_ds))
+        if "zcode" in dirty_whole_srcs:
+            raw_part = _scan_one_source("zcode")
+            _EXT_SRC_CACHE["zcode"] = (zcode_sigs, raw_part)
+            out_ext.extend(dict(s) for s in raw_part)
+        else:
+            out_ext.extend(_cached_whole_src("zcode"))
         return out_ext
 
     if light:
@@ -2882,6 +2936,29 @@ def _search_worker_lite(job):
     for idx_t, (sid, ws, path, file_hint) in enumerate(targets):
         if stop.is_set():
             break
+        if scope in ("all", "blocks") and path.startswith("antigravity://") and file_hint:
+            try:
+                from sources import antigravity as _agy
+                rem = limit - len(hits)
+                want = min(cap, rem) if cap else rem
+                st_e, rows_e = _agy.search_blocks_early(file_hint, q, want, _hit_positions_fast)
+            except Exception:
+                st_e, rows_e = "fallback", None
+            if st_e == "empty":
+                continue
+            if st_e in ("full", "complete") or (st_e == "done" and scope == "blocks"):
+                for cur_idx, btype, label, chars, txt, st_pos in rows_e:
+                    lo = max(0, st_pos - 60)
+                    hi = min(len(txt), st_pos + len(q) + 90)
+                    part = st_pos // part_chars
+                    hits.append({"kind": "block", "sid": sid, "ws": ws,
+                                 "idx": cur_idx, "label": label, "btype": btype,
+                                 "chars": chars, "pos": st_pos, "part": part,
+                                 "snippet": txt[lo:hi],
+                                 "href": "/s/%s/b/%d?part=%d&%s" % (sid, cur_idx, part, qenc)})
+                    if len(hits) >= limit:
+                        return hits
+                continue
         try:
             ctx, calls, _meta, turns = build(path, full=True, tokens=False, file_hint=file_hint)
         except (OSError, ValueError, KeyError):
@@ -3042,14 +3119,20 @@ def scan_all(force=False, light=False):
                     for f, st in file_stats.items()}
         return SessionIndex(stats, meta, meta_ok, file_sig)
     stats = []
+    sig_files = []
+    file_sig = {}
     for f, st in file_stats.items():
+        mt_ns = st.st_mtime_ns
+        sz = st.st_size
+        sig_files.append((f, mt_ns, sz))
+        file_sig[os.path.basename(f)[:-6]] = (mt_ns, sz)
         if f in _SCAN_FILES:
             s = _SCAN_FILES[f][1]
             s["mtime"] = st.st_mtime
-            s["source_bytes"] = st.st_size
+            s["source_bytes"] = sz
             stats.append(s)
     stats.extend(ext)
-    sig = meta_ok, meta_sig, tuple((f, st.st_mtime_ns, st.st_size) for f, st in file_stats.items())
+    sig = meta_ok, meta_sig, tuple(sig_files)
 
     alive = set(files)
     removed_sids = []
@@ -3073,9 +3156,6 @@ def scan_all(force=False, light=False):
 
     # 文件签名随索引一起留在对象上：检索缓存按 sid 级比对，只有真的追加过
     # 内容的会话才重扫（SortedDict / 索引重建不再等于缓存整库作废）。
-    file_sig = {os.path.basename(f)[:-6]: (st.st_mtime_ns, st.st_size)
-                for f, st in file_stats.items()}
-
     # bridge 在外部源签名未变时复用同一列表。标题、工作区等变化也要刷新索引。
     if not force and _SCAN_LAST["sig"] == sig and _SCAN_LAST.get("ext") is ext:
         return _SCAN_LAST["out"]

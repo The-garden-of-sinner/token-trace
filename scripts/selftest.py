@@ -3090,6 +3090,190 @@ def main():
                   "POST /perf/clear 关闭缓存、删除磁盘文件并恢复严格零写盘")
         finally:
             shutil.rmtree(_pf_tmp, ignore_errors=True)
+        # == P0 与外部源（DSH / ZCode / /search / /api/health / Win rss_mb）回归 ==
+        print("== P0 缺陷修复与 DSH / ZCode 提速回归 ==")
+        # 1) /api/health 冷态非阻塞：_index=None 时不触发同步 G.scan_all
+        _saved_idx = T.STORE._index
+        try:
+            T.STORE._index = None
+            with patch.object(T.G, "scan_all", side_effect=AssertionError("health 不应同步触发 scan_all")):
+                _hl_raw = T.api_route("/api/health", {})
+            _hl_obj = json.loads(_hl_raw[2])["data"]
+            check(_hl_raw[0] == 200 and _hl_obj["status"] == "ok"
+                  and _hl_obj["index_ready"] is False and _hl_obj["sessions"] == 0,
+                  "/api/health 冷态未就绪时非阻塞直出（不触发同步轻索引）")
+        finally:
+            T.STORE._index = _saved_idx
+
+        # 2) core/memory.py Windows x64 ctypes argtypes/restype 显式签名
+        import ctypes as _ct
+        from core import memory as _mem_mod
+        _fake_called = {}
+
+        class _FakeFn:
+            def __init__(self, name, ret_fn):
+                self._name = name
+                self._ret_fn = ret_fn
+                self.argtypes = None
+                self.restype = None
+
+            def __call__(self, *args):
+                _fake_called[self._name] = (self.argtypes, self.restype, args)
+                return self._ret_fn(*args)
+
+        def _fake_pmi(handle, p_pmc, cb):
+            # ctypes.byref(m) -> _obj 为原 PMC 结构
+            p_pmc._obj.WorkingSetSize = int(64 * 1048576)
+            return 1
+
+        class _FakeWinDLL:
+            class kernel32:
+                GetCurrentProcess = _FakeFn("GetCurrentProcess", lambda: -1)
+            class psapi:
+                GetProcessMemoryInfo = _FakeFn("GetProcessMemoryInfo", _fake_pmi)
+
+        with patch.object(_mem_mod.os, "name", "nt"), \
+             patch.object(_ct, "windll", _FakeWinDLL, create=True):
+            # Linux 上 ctypes.wintypes 缺省不定义，临时注入最小桩对象验证签名赋值
+            import types as _types
+            _fake_wt = _types.SimpleNamespace(DWORD=_ct.c_uint32, BOOL=_ct.c_int, HANDLE=_ct.c_void_p)
+            with patch.dict(sys.modules, {"ctypes.wintypes": _fake_wt}), \
+                 patch.object(_ct, "wintypes", _fake_wt, create=True):
+                _win_rss = _mem_mod.rss_mb()
+        check(_win_rss == 64.0
+              and _fake_called["GetCurrentProcess"][1] is _ct.c_void_p
+              and _fake_called["GetProcessMemoryInfo"][0] is not None
+              and len(_fake_called["GetProcessMemoryInfo"][0]) == 3,
+              "Windows rss_mb 显式声明 HANDLE argtypes/restype 并正确读出 WorkingSetSize")
+
+        # 3) /search scope=all 切并行前经 Bloom 剪枝，且 codex/agy 早停精确判 turns
+        from sources import codex as _cx_mod, antigravity as _ag_mod
+        from core import bloom as _blm_mod
+        _tmp_s = tempfile.mkdtemp(prefix="tt-search-p0-")
+        try:
+            _cx_p = os.path.join(_tmp_s, "rollout-p0.jsonl")
+            _cx_lines = [
+                json.dumps({"type": "session_meta", "payload": {"session_id": "cx-p0", "cwd": "/tmp"}}),
+                json.dumps({"type": "response_item", "payload": {
+                    "type": "message", "role": "user",
+                    "content": [{"type": "input_text", "text": "前一百二十字全是无关描述" + "x" * 160 + " 唯一尾词NeedleZ"}]
+                }}),
+                json.dumps({"type": "response_item", "payload": {
+                    "type": "function_call_output", "output": "输出也有唯一尾词NeedleZ"
+                }}),
+            ]
+            with open(_cx_p, "w", encoding="utf-8") as _fh:
+                _fh.write("\n".join(_cx_lines) + "\n")
+            _cx_spec = T._prefilter_needles("NeedleZ")
+            _cx_st, _cx_rows = _cx_mod.search_blocks_early(
+                _cx_p, "NeedleZ", _cx_spec[0], _cx_spec[1], 4, T._hit_positions)
+            check(_cx_st == "complete" and len(_cx_rows) == 2,
+                  "Codex search_blocks_early 精确核对前 120 字：后段命中返回 complete 而非 done（%s/%d）"
+                  % (_cx_st, len(_cx_rows)))
+
+            # 并行切换分支必须保留 Bloom 剪枝（不把 Bloom 排除的外部会话送进 _search_parallel）
+            _blm_miss = _blm_mod.BloomBuilder()
+            _blm_miss.add("completely unrelated content only")
+            _b_miss = _blm_miss.finish()
+            _blm_hit = _blm_mod.BloomBuilder()
+            _blm_hit.add("contains targetneedle alpha")
+            _b_hit = _blm_hit.finish()
+            _fake_targets = [
+                {"id": "antigravity-keep-0", "ws": "/tmp", "path": "antigravity://keep-0",
+                 "file": "", "mtime": 1000, "src": "antigravity", "bloom": _b_hit, "bloom_scope": "all"},
+            ] + [
+                {"id": "antigravity-skip-%d" % i, "ws": "/tmp", "path": "antigravity://skip-%d" % i,
+                 "file": "", "mtime": 900 - i, "src": "antigravity", "bloom": _b_miss, "bloom_scope": "all"}
+                for i in range(40)
+            ] + [
+                {"id": "antigravity-keep-1", "ws": "/tmp", "path": "antigravity://keep-1",
+                 "file": "", "mtime": 100, "src": "antigravity", "bloom": _b_hit, "bloom_scope": "all"},
+            ]
+            _par_seen = []
+            with patch.object(T.STORE, "sessions", return_value=_fake_targets), \
+                 patch.object(T, "SEARCH_SERIAL_SWITCH_SEC", 0.0), \
+                 patch.object(T, "SEARCH_PARALLEL_MIN", 1), \
+                 patch.object(T, "_search_parallel",
+                              side_effect=lambda rest, *a, **kw: (_par_seen.extend(s["id"] for s in rest), ([], False))[1]), \
+                 patch.object(T.G, "build", return_value=([], [], {}, [])):
+                T.SEARCH_CACHE.clear()
+                T.search("targetneedle", scope="all")
+            check(_par_seen == ["antigravity-keep-1"],
+                  "/search scope=all 切并行前执行 Bloom 剪枝，40 个外部不命中会话零进入子进程池（实际 %s）" % _par_seen)
+
+            # 4) ZCode 单次聚合 scan + 批量 calls 映射 + 带空格路径 URI 打开
+            from sources import zcode as _zc_mod
+            import sqlite3 as _sq
+            _zc_dir = os.path.join(_tmp_s, "zc space dir", "cli", "db")
+            os.makedirs(_zc_dir, exist_ok=True)
+            _zc_db = os.path.join(_zc_dir, "db.sqlite")
+            _con = _sq.connect(_zc_db)
+            try:
+                _con.executescript("""
+                    CREATE TABLE session (id TEXT, title TEXT, parent_id TEXT, directory TEXT,
+                                          time_created INTEGER, time_deleted INTEGER);
+                    CREATE TABLE model_usage (session_id TEXT, assistant_message_id TEXT,
+                                              started_at INTEGER, attempt_index INTEGER,
+                                              model_id TEXT, input_tokens INTEGER,
+                                              output_tokens INTEGER, cache_read_input_tokens INTEGER,
+                                              turn_id INTEGER, status TEXT, trace_id TEXT,
+                                              time_to_first_token_ms INTEGER, duration_ms INTEGER,
+                                              tool_call_count INTEGER);
+                    CREATE TABLE part (id TEXT, session_id TEXT, message_id TEXT,
+                                       time_created INTEGER, sequence INTEGER, data TEXT);
+                    CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER,
+                                          sequence INTEGER, data TEXT);
+                """)
+                _con.execute("INSERT INTO session VALUES ('zs1','Z测试','','/ws/z',1780000000000,NULL)")
+                _con.execute("INSERT INTO message VALUES ('m1','zs1',1780000000000,0,'{\"role\":\"assistant\"}')")
+                _con.execute("INSERT INTO part VALUES ('p1','zs1','m1',1780000000000,0,'{\"type\":\"tool\",\"tool\":\"Bash\",\"state\":{\"input\":{\"command\":\"ls\"},\"output\":\"ok\"}}')")
+                _con.execute("INSERT INTO part VALUES ('p2','zs1','m1',1780000000001,1,'{\"type\":\"tool\",\"tool\":\"Bash\",\"state\":{\"input\":{\"command\":\"pwd\"},\"output\":\"/\"}}')")
+                _con.execute("INSERT INTO model_usage VALUES ('zs1','m1',1780000000005,0,'glm-5',1000,200,600,1,'ok','t1',50,300,2)")
+                _con.execute("INSERT INTO model_usage VALUES ('zs1','m1',1780000000010,1,'glm-5',0,0,0,1,'error','t2',0,10,0)")
+                _con.commit()
+            finally:
+                _con.close()
+            _zcon = _zc_mod.connect(os.path.join(_tmp_s, "zc space dir"))
+            try:
+                _zss = _zc_mod.scan(_zcon, home=os.path.join(_tmp_s, "zc space dir"))
+                _zcs = _zc_mod.calls(_zcon, "zs1")
+            finally:
+                _zcon.close()
+            check(len(_zss) == 1 and _zss[0]["pin"] == 1000 and _zss[0]["hit"] == 600
+                  and _zss[0]["calls"] == 1 and _zss[0]["raw_calls"] == 2
+                  and _zss[0].get("_ver") == (2, 2)
+                  and len(_zcs) == 2 and _zcs[0]["tool"] == "Bash×2",
+                  "ZCode 跨平台只读 URI（含空格）、无子查询 scan/_ver 与批量 calls 工具聚合全对齐")
+
+            # 5) DSH keep_ctx=False 字节跳解与 file_hint / scan_one 契约
+            from sources import dsh as _dsh_mod
+            _dsh_f = os.path.join(_tmp_s, "session-dshfast", "session.v4.jsonl")
+            os.makedirs(os.path.dirname(_dsh_f), exist_ok=True)
+            _dsh_evs = [
+                {"type": "session", "id": "dshfast", "cwd": "/ws/d", "createdAt": 1780000000000},
+                {"type": "turn/start", "time": 1780000000001},
+                {"type": "user/message", "time": 1780000000002, "data": {"content": "hello dsh fast"}},
+                {"type": "assistant/message", "time": 1780000000003, "data": {
+                    "message": {"source": {"model": "ds-r1"}, "content": "ok"},
+                    "usage": {"inputTokens": 100, "cacheReadTokens": 400, "cacheWriteTokens": 50, "outputTokens": 80},
+                }},
+                {"type": "tool/call", "time": 1780000000004, "data": {"name": "Bash", "arguments": "{\"cmd\":\"ls\"}"}},
+                {"type": "tool/result", "time": 1780000000005, "data": {"message": {"content": "x" * 50000}}},
+            ]
+            with open(_dsh_f, "w", encoding="utf-8") as _fh:
+                _fh.write("\n".join(json.dumps(x) for x in _dsh_evs) + "\n")
+            _dr_fast = _dsh_mod.parse(_dsh_f, keep_ctx=False)
+            _dr_full = _dsh_mod.parse(_dsh_f, keep_ctx=True)
+            _ds_one = _dsh_mod.scan_one(_dsh_f)
+            _dctx, _dcs, _dmeta, _dturns = _dsh_mod.build("dsh://dshfast", file_hint=_dsh_f, tokens=False)
+            check(_dr_fast["calls"][0]["tool"] == _dr_full["calls"][0]["tool"] == "Bash"
+                  and _dr_fast["calls"][0]["pin"] == _dr_full["calls"][0]["pin"] == 550
+                  and _ds_one is not None and _ds_one["id"] == "dsh-dshfast"
+                  and len(_dctx) == 4 and all(b["e"] == 0 for b in _dctx),
+                  "DSH 字节快跳 keep_ctx=False 与全量解析 0 差异，scan_one 与 build(file_hint, tokens=False) 生效")
+        finally:
+            shutil.rmtree(_tmp_s, ignore_errors=True)
+
         st_stop, b_stop = get("/shutdown", method="POST")
         check(st_stop == 200 and "已停止".encode("utf-8") in b_stop,
               "页面「停止服务」POST 返回停止回执并关停进程")

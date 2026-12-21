@@ -18,6 +18,7 @@
 import glob
 import json
 import os
+from pathlib import Path
 import sqlite3
 import time
 
@@ -38,9 +39,14 @@ def db_path(home=None):
     return os.path.join(home or ZCODE_HOME, "cli", "db", "db.sqlite")
 
 
+def _ro_uri(p):
+    """跨平台只读 SQLite URI（修复 Windows 盘符/反斜杠/空格路径下 mode=ro 打开失败）。"""
+    return Path(p).resolve().as_uri() + "?mode=ro"
+
+
 def connect(home=None):
     p = db_path(home)
-    con = sqlite3.connect("file:%s?mode=ro" % p, uri=True, timeout=3)
+    con = sqlite3.connect(_ro_uri(p), uri=True, timeout=3)
     con.row_factory = sqlite3.Row
     return con
 
@@ -59,23 +65,30 @@ def _tool_name(tools):
 
 
 def calls(con, sid=None):
-    """逐次模型调用。tool 通过 assistant_message_id ↔ part.message_id 精确关联。"""
-    sql = """
-      select m.*, (
-        select group_concat(json_extract(p.data,'$.tool'))
-        from part p
-        where p.message_id = m.assistant_message_id
-          and json_extract(p.data,'$.type') = 'tool') as tools
-      from model_usage m
-      %s order by m.started_at, m.attempt_index
-    """ % ("where m.session_id = ?" if sid else "")
+    """逐次模型调用。tool 通过 assistant_message_id ↔ part.message_id 批量映射（消除相关子查询 N×M 扫描）。"""
+    tools_by_msg = {}
+    if sid:
+        p_rows = con.execute(
+            "select message_id, json_extract(data,'$.tool') from part "
+            "where session_id = ? and json_extract(data,'$.type') = 'tool' "
+            "order by rowid", (sid,))
+    else:
+        p_rows = con.execute(
+            "select message_id, json_extract(data,'$.tool') from part "
+            "where json_extract(data,'$.type') = 'tool' order by rowid")
+    for mid, tname in p_rows:
+        if tname:
+            tools_by_msg.setdefault(mid, []).append(str(tname))
+    sql = ("select * from model_usage %s order by started_at, attempt_index"
+           % ("where session_id = ?" if sid else ""))
     out = []
     for r in con.execute(sql, (sid,) if sid else ()):
+        tlist = tools_by_msg.get(r["assistant_message_id"])
         out.append({
             "seq": len(out) + 1,
             "ts": _ms(r["started_at"]),
             "model": r["model_id"] or "?",
-            "tool": _tool_name(r["tools"]),
+            "tool": _tool_name(",".join(tlist) if tlist else ""),
             "pin": r["input_tokens"] or 0,
             "pout": r["output_tokens"] or 0,
             "hit": r["cache_read_input_tokens"] or 0,
@@ -211,44 +224,70 @@ def build(con, sid, tokens=True):
 
 
 def scan(con, home=None):
-    """与 gen_trace.scan_file() 同构的会话摘要列表。"""
+    """与 gen_trace.scan_file() 同构的会话摘要列表（单次聚合查询，消除 N+1 与无用的 part 子查询）。"""
+    by_sid = {}
+    for sid, started_at, model_id, pin_v, pout_v, hit_v, turn_id in con.execute(
+            "select session_id, started_at, model_id, input_tokens, output_tokens, "
+            "cache_read_input_tokens, turn_id from model_usage "
+            "order by session_id, started_at, attempt_index"):
+        by_sid.setdefault(sid, []).append((
+            _ms(started_at), model_id or "?", pin_v or 0, pout_v or 0, hit_v or 0, turn_id or 0
+        ))
+    part_ver = {}
+    try:
+        for sid, cnt, max_rid in con.execute(
+                "select session_id, count(*), coalesce(max(rowid), 0) from part group by session_id"):
+            part_ver[sid] = (cnt, max_rid)
+    except sqlite3.Error:
+        part_ver = None
+    try:
+        fallback_mtime = os.path.getmtime(db_path(home))
+    except OSError:
+        fallback_mtime = 0
     out = []
     for s in con.execute("select * from session where time_deleted is null "
                          "order by time_created"):
-        cs = calls(con, s["id"])
-        billed = [c for c in cs if c["pin"]]
-        pin = sum(c["pin"] for c in billed)
-        hit = sum(c["hit"] for c in billed)
-        pout = sum(c["pout"] for c in billed)
+        sid = s["id"]
+        cs = by_sid.get(sid) or ()
+        pin = hit = pout = billed_cnt = max_ts = 0
         models, days, day_models, turns = {}, {}, {}, set()
-        for c in billed:      # days 与 calls/pin 同口径：零输入调用不落桶
-            m = c["model"]
-            models[m] = models.get(m, 0) + c["pin"]
-            d = _day(c["ts"])
+        for ts, m, c_pin, c_pout, c_hit, turn in cs:
+            if ts > max_ts:
+                max_ts = ts
+            if not c_pin:
+                continue          # days 与 calls/pin 同口径：零输入调用不落桶
+            billed_cnt += 1
+            pin += c_pin
+            hit += c_hit
+            pout += c_pout
+            models[m] = models.get(m, 0) + c_pin
+            d = _day(ts)
             if d:
                 b = days.setdefault(d, [0, 0])
-                b[0] += c["pin"]
+                b[0] += c_pin
                 b[1] += 1
                 if m:
                     dm = day_models.setdefault(d, {})
-                    dm[m] = dm.get(m, 0) + c["pin"]
-            if c["turn"]:
-                turns.add(c["turn"])
-        out.append({
-            "path": "zcode://" + s["id"], "id": "zcode-" + s["id"], "ai": s["title"] or "",
-            "turns": len(turns), "calls": len(billed),
+                    dm[m] = dm.get(m, 0) + c_pin
+            if turn:
+                turns.add(turn)
+        rec = {
+            "path": "zcode://" + sid, "id": "zcode-" + sid, "ai": s["title"] or "",
+            "turns": len(turns), "calls": billed_cnt,
             "credit": 0, "pin": pin, "pout": pout, "hit": hit,
             "miss": pin - hit, "rate": (hit / pin) if pin else 0,
             "models": models, "votes": {k: {k: v} for k, v in models.items()},
             "days": days, "day_models": day_models, "agent": "zcode",
             "is_sub": 1 if s["parent_id"] else 0, "root": s["parent_id"] or "",
-            "first_ts": cs[0]["ts"] if cs else 0,
+            "first_ts": cs[0][0] if cs else 0,
             "agent_calls": [], "agent_reqs": [], "skipped": 0, "meta_ok": True,
             "ws": s["directory"] or "", "src": "zcode",
             "raw_calls": len(cs),  # 含零输入调用，便于核对索引/会话页差异
-            "mtime": (max((c["ts"] for c in cs), default=0) / 1000.0)
-                     or os.path.getmtime(db_path(home)),
-        })
+            "mtime": (max_ts / 1000.0) if max_ts else fallback_mtime,
+        }
+        if part_ver is not None:
+            rec["_ver"] = part_ver.get(sid, (0, 0))
+        out.append(rec)
     return out
 
 

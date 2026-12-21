@@ -30,6 +30,7 @@ import datetime
 import glob
 import json
 import os
+from pathlib import Path
 import re
 import sqlite3
 import time
@@ -584,10 +585,15 @@ def _s15_tools(con):
     return out
 
 
+def _ro_uri(path):
+    """生成跨平台 SQLite 只读 URI（兼容 Windows 盘符、反斜杠与空格/特殊字符）。"""
+    return Path(path).resolve().as_uri() + "?mode=ro"
+
+
 def parse(path, keep_ctx=True, home=None, tokens=True):
     """解析单个会话库，返回 {sid, title, cwd, ctx, calls, bad, block_idxs, user_idxs}。"""
     sid = os.path.basename(path)[:-3] if path.endswith(".db") else os.path.basename(path)
-    con = sqlite3.connect("file:%s?mode=ro" % path, uri=True, timeout=3)
+    con = sqlite3.connect(_ro_uri(path), uri=True, timeout=3)
     try:
         cwd = _workspace(con)
         gen = {}
@@ -726,7 +732,7 @@ def search_blocks_early(db_path, term, max_rows, hit_fn):
     if not db_path or not term or not os.path.isfile(db_path):
         return "fallback", None
     try:
-        con = sqlite3.connect("file:%s?mode=ro" % db_path, uri=True, timeout=3)
+        con = sqlite3.connect(_ro_uri(db_path), uri=True, timeout=3)
     except sqlite3.Error:
         return "fallback", None
     try:
@@ -752,9 +758,12 @@ def search_blocks_early(db_path, term, max_rows, hit_fn):
             cur_idx = blk_idx
             blk_idx += 1
             mpos, _ = hit_fn(txt, term, 1)
-            if mpos:
-                if st == 14:
+            if st == 14 and not may_have_turn and (mpos or " " in term):
+                # turn["q"] 来自 bridge._turn_objects 的前 120 字符（空白折叠）：
+                # 精确核对前 120 字避免长 prompt 后段命中误触发整库回退。
+                if hit_fn(" ".join(txt.split())[:120], term, 1)[0]:
                     may_have_turn = True
+            if mpos:
                 rows.append((cur_idx, kind, label, len(txt), txt, mpos[0]))
                 if max_rows and len(rows) >= max_rows:
                     return "full", rows

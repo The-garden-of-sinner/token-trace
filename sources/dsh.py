@@ -23,6 +23,7 @@ import collections
 import glob
 import json
 import os
+import re
 
 try:                                  # 作为包导入（gen_trace / trace_server）
     from ._zstd import decompress as _zdec
@@ -42,11 +43,17 @@ except ImportError:
 DSH_HOME = os.environ.get("DSH_HOME", os.path.expanduser("~/.dsh"))
 SESSION_FILE = "session.v4.jsonl.zstd"
 
-# 需要的事件类型。其余行（tool/result、request/header 等）体积最大且这里
-# 用不上，先按子串跳过——一个 100 MB 的会话里绝大多数字节都在工具输出里，
-# 逐行 json.loads 它们纯属浪费。
+# 需要的事件类型。其余行（request/header 等）体积最大且这里用不上，先按字节子串跳过；
+# keep_ctx=False 时连 tool/result 与多余 user/message 也在字节层直接计块跳过，零 json.loads。
 _WANT = ('"session"', '"assistant/message"', '"user/message"', '"turn/start"',
          '"session/title"', '"tool/call"', '"tool/result"')
+_WANT_B = tuple(k.encode("ascii") for k in _WANT)
+_DSH_USED_TYPES = frozenset((
+    b"session", b"assistant/message", b"user/message", b"turn/start",
+    b"session/title", b"tool/call", b"tool/result",
+))
+_DSH_TYPE_RX = re.compile(rb'"type"\s*:\s*"([^"]+)"')
+_DSH_NAME_RX = re.compile(rb'"(?:name|tool)"\s*:\s*"([^"\\]+)"')
 
 # path → ((mtime_ns, size), 轻量结果)，只在文件变动时重新解压
 _PARSED = {}
@@ -91,23 +98,33 @@ def session_files(home=None):
     return [p for p, _ in session_file_sigs(home)]
 
 
-def rows(path):
+def _read_raw(path):
     # with 上下文：裸 open().read() 在解压/解析抛错时会把句柄留到 GC 才关，
     # 一次扫描几百个会话就可能顶到 fd 上限。
     with open(path, "rb") as fh:
         raw = fh.read()
     if path.endswith((".zstd", ".zst")):
         raw = _zdec(raw)
-    for line in raw.decode("utf-8", "replace").splitlines():
-        line = line.strip()
+    return raw
+
+
+def rows(path):
+    raw = _read_raw(path)
+    want = _WANT_B
+    loads = json.loads
+    for raw_line in raw.splitlines():
+        line = raw_line.strip()
         if not line:
             continue
-        if not any(k in line for k in _WANT):
+        if not any(k in line for k in want):
             continue
         try:
-            yield json.loads(line)
+            yield loads(line)
         except Exception:
-            yield {"_bad": 1}
+            try:
+                yield loads(line.decode("utf-8", "replace"))
+            except Exception:
+                yield {"_bad": 1}
 
 
 def _text(content):
@@ -161,8 +178,11 @@ def _title(cands, cwd):
     return os.path.basename((cwd or "").rstrip("/\\")) or "(无标题)"
 
 
-def parse(path, keep_ctx=True):
-    """解析单个会话，返回 {ctx, calls, meta, title, sid, cwd, bad, depth}。"""
+def parse(path, keep_ctx=True, tokens=True, lean=False):
+    """解析单个会话，返回 {ctx, calls, meta, title, sid, cwd, bad, depth}。
+
+    keep_ctx=False 供 scan() / scan_one() 用：直接在字节层跳过 tool/result、
+    多余 user/message 与常规 tool/call 的 json.loads，非常规行自动回退完整解析。"""
     meta = {"sid": "", "cwd": "", "depth": 0, "created": 0, "parent": ""}
     title, first_user = "", ""
     ctx, calls, head = [], [], []
@@ -179,7 +199,62 @@ def parse(path, keep_ctx=True):
             prev["_tools"] = (prev.get("_tools") or []) + pending[:]
         del pending[:]
 
-    for d in rows(path):
+    def _iter_events():
+        nonlocal nblocks, last_tool
+        if keep_ctx:
+            for item in rows(path):
+                yield item
+            return
+        raw = _read_raw(path)
+        want = _WANT_B
+        used = _DSH_USED_TYPES
+        type_rx = _DSH_TYPE_RX
+        name_rx = _DSH_NAME_RX
+        loads = json.loads
+        for raw_line in raw.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            # 先在头 512 字节内做 O(1) 顶层 type 判定，免去对几十 KB tool/result 整行做 7 次子串扫描。
+            if line.endswith(b"}"):
+                hb = line[:512] if len(line) > 512 else line
+                tm = type_rx.search(hb)
+                if tm is not None and hb.count(b"{", 0, tm.start()) == 1:
+                    typ_b = tm.group(1)
+                    if typ_b not in used:
+                        continue
+                    if typ_b == b"tool/result":
+                        nblocks += 1
+                        continue
+                    if typ_b == b"user/message" and first_user and len(head) >= 8:
+                        nblocks += 1
+                        continue
+                    if typ_b == b"tool/call":
+                        dp = hb.find(b'"data"')
+                        if dp > 0:
+                            nm = name_rx.search(hb, dp)
+                            if nm is not None and hb.count(b"{", dp, nm.start()) == 1:
+                                arg_p = hb.find(b'"arguments"', dp)
+                                inp_p = hb.find(b'"input"', dp)
+                                lim = min(x for x in (arg_p, inp_p, len(hb)) if x >= 0)
+                                if nm.start() < lim:
+                                    name = nm.group(1).decode("utf-8", "replace")
+                                    pending.append(name or "?")
+                                    if name:
+                                        last_tool = name
+                                    nblocks += 1
+                                    continue
+            elif not any(k in line for k in want):
+                continue
+            try:
+                yield loads(line)
+            except Exception:
+                try:
+                    yield loads(line.decode("utf-8", "replace"))
+                except Exception:
+                    yield {"_bad": 1}
+
+    for d in _iter_events():
         if d.get("_bad"):
             bad += 1
             continue
@@ -213,7 +288,7 @@ def parse(path, keep_ctx=True):
                 first_user = txt
             if keep_ctx:
                 ctx.append({"k": "user", "l": "用户输入", "n": len(txt), "t": txt,
-                            "c": "", "ts": ts, "e": _est(txt), "src": "dsh"})
+                            "c": "", "ts": ts, "e": _est(txt) if tokens else 0, "src": "dsh"})
             elif len(head) < 8:
                 head.append(txt)
             nblocks += 1
@@ -241,7 +316,7 @@ def parse(path, keep_ctx=True):
                 calls[-1].setdefault("out", []).extend(out)
             if keep_ctx and txt:
                 ctx.append({"k": "assistant", "l": "助手回复", "n": len(txt), "t": txt,
-                            "c": model[:120], "ts": ts, "e": _est(txt), "src": "dsh"})
+                            "c": model[:120], "ts": ts, "e": _est(txt) if tokens else 0, "src": "dsh"})
             if txt:
                 nblocks += 1
             continue
@@ -263,7 +338,8 @@ def parse(path, keep_ctx=True):
                     arg = data.get("input")
                 txt = arg if isinstance(arg, str) else json.dumps(arg or {}, ensure_ascii=False)
                 ctx.append({"k": "tool_call", "l": "工具参数 · %s" % name, "n": len(txt),
-                            "t": txt, "c": name[:120], "ts": ts, "e": _est(txt), "src": "dsh"})
+                            "t": txt, "c": name[:120], "ts": ts,
+                            "e": _est(txt) if tokens else 0, "src": "dsh"})
             nblocks += 1
             continue
 
@@ -293,7 +369,8 @@ def parse(path, keep_ctx=True):
                 ctx.append({"k": "tool_result",
                             "l": ("工具返回 · %s" % tname) if tname else "工具返回",
                             "n": len(txt), "t": txt,
-                            "c": tname[:120], "ts": ts, "e": _est(txt), "src": "dsh"})
+                            "c": tname[:120], "ts": ts,
+                            "e": _est(txt) if tokens else 0, "src": "dsh"})
             nblocks += 1
             continue
 
@@ -375,35 +452,57 @@ def _summary(path, r, mtime):
     }
 
 
+def scan_one(path):
+    """子进程单文件扫描：解析单个 DSH 会话文件并返回摘要字典（可 pickle）。"""
+    try:
+        st = os.stat(path)
+        r = parse(path, keep_ctx=False)
+        return _summary(path, r, st.st_mtime)
+    except Exception:
+        return None
+
+
 def scan(home=None):
     out = []
-    for p in session_files(home):
+    for p, fsig in session_file_sigs(home):
         try:
-            r = _parse_cached(p)
+            hit = _PARSED.get(p)
+            if hit and hit[0] == fsig:
+                r = hit[1]
+            else:
+                r = parse(p, keep_ctx=False)
+                _PARSED[p] = (fsig, r)
         except Exception as e:
             print("token-trace: 跳过 %s（%s: %s）" % (p, type(e).__name__, e))
             continue
         if r is None:
             continue
-        try:
-            mt = os.path.getmtime(p)
-        except OSError:
-            mt = 0
-        out.append(_summary(p, r, mt))
+        out.append(_summary(p, r, fsig[0] / 1e9))
+    if len(_PARSED) > 4096:
+        live = {p for p, _ in session_file_sigs(home)}
+        for k in [k for k in _PARSED if k not in live]:
+            _PARSED.pop(k, None)
     return out
 
 
-def build(path):
+def build(path, file_hint=None, tokens=True, lean=False):
     """伪路径 dsh://<sid> → (ctx, calls, meta, turns)。"""
     sid = path.split("://", 1)[1]
-    files = session_files()
-    # 文件名固定是 session.v4.jsonl.zstd，sid 在父目录 session-<id> 里。
-    # 旧写法按 basename 过滤永远落空，每次都解压全库日志。
-    cand = [p for p in files
-            if sid in os.path.basename(os.path.dirname(p)) or sid in os.path.basename(p)] or files
+    cand = []
+    if file_hint and os.path.isfile(file_hint):
+        cand = [file_hint]
+    else:
+        files = session_files()
+        # 文件名固定是 session.v4.jsonl.zstd，sid 在父目录 session-<id> 里。
+        # 旧写法按 basename 过滤永远落空，每次都解压全库日志。
+        cand = [p for p in files
+                if sid in os.path.basename(os.path.dirname(p)) or sid in os.path.basename(p)] or files
     for p in cand:
         try:
-            r = parse(p, keep_ctx=True)
+            if tokens and not lean:
+                r = parse(p, keep_ctx=True)
+            else:
+                r = parse(p, keep_ctx=True, tokens=tokens, lean=lean)
         except Exception:
             continue
         if r["sid"] != sid:
@@ -418,6 +517,8 @@ def build(path):
         turns = sorted({c["turn"] for c in cs if c["turn"]})
         meta = {"aiTitle": r["title"], "_compactions": [], "_skipped_lines": r["bad"]}
         return r["ctx"], cs, meta, turns
+    if file_hint:
+        return build(path, file_hint=None, tokens=tokens, lean=lean)
     raise KeyError("dsh session not found: " + sid)
 
 

@@ -52,7 +52,10 @@ def _meminfo_windows():
 
     st = Status()
     st.dwLength = ctypes.sizeof(st)
-    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+    fn = ctypes.windll.kernel32.GlobalMemoryStatusEx
+    fn.argtypes = [ctypes.c_void_p]
+    fn.restype = wintypes.BOOL
+    if not fn(ctypes.byref(st)):
         return None, None
     return (round(st.ullTotalPhys / _MB, 1), round(st.ullAvailPhys / _MB, 1))
 
@@ -147,10 +150,17 @@ def rss_mb():
                             ("PagefileUsage", ctypes.c_size_t),
                             ("PeakPagefileUsage", ctypes.c_size_t)]
 
+            k32 = ctypes.windll.kernel32
+            get_cur = k32.GetCurrentProcess
+            get_cur.argtypes = []
+            get_cur.restype = wintypes.HANDLE
+            get_pmi = ctypes.windll.psapi.GetProcessMemoryInfo
+            get_pmi.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+            get_pmi.restype = wintypes.BOOL
             m = PMC()
             m.cb = ctypes.sizeof(m)
-            ctypes.windll.psapi.GetProcessMemoryInfo(
-                ctypes.windll.kernel32.GetCurrentProcess(), ctypes.byref(m), m.cb)
+            if not get_pmi(get_cur(), ctypes.byref(m), m.cb):
+                return None
             return round(m.WorkingSetSize / _MB, 1)
         if _DARWIN:
             import resource

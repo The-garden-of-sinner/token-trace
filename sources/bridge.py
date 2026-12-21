@@ -66,6 +66,8 @@ def files_of(name):
         return codex.session_files()
     if name == "antigravity":
         return antigravity.session_files()
+    if name == "dsh":
+        return dsh.session_files()
     return None
 
 
@@ -75,6 +77,8 @@ def scan_one_file(name, path):
         return codex.parse_one(path)
     if name == "antigravity":
         return antigravity.scan_one(path)
+    if name == "dsh":
+        return dsh.scan_one(path)
     raise ValueError("source %s has no per-file scan" % name)
 
 
@@ -82,7 +86,7 @@ def merge_files(name, items, mtime_map=None):
     """把逐文件结果合并成会话摘要列表（与 scan_source 同口径）。"""
     if name == "codex":
         return codex.merge_parsed(items, mtime_map=mtime_map)
-    if name == "antigravity":
+    if name in ("antigravity", "dsh"):
         return [s for _, s in items if s]
     return []
 
@@ -143,7 +147,7 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
         finally:
             con.close()
     elif path.startswith("dsh://"):
-        ctx, calls, meta, _ = dsh.build(path)
+        ctx, calls, meta, _ = dsh.build(path, file_hint=file_hint, tokens=tokens, lean=lean)
     elif path.startswith("antigravity://"):
         ctx, calls, meta, _ = antigravity.build(path, tokens=tokens)
     else:

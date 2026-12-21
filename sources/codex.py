@@ -772,9 +772,12 @@ def search_blocks_early(file_path, term, needles, fold, max_rows, hit_fn):
                         txt = json.dumps(txt, ensure_ascii=False)
                     if k == "user" and _CODEX_TAG_RE.match(txt.lstrip()):
                         k = "injected"
-                    if k == "user":
-                        may_have_turn = True
                     mpos, _ = hit_fn(txt, term, 1)
+                    if k == "user" and not may_have_turn and (mpos or " " in term):
+                        # turn["q"] 来自 bridge._turn_objects 的前 120 字符（空白折叠）：
+                        # 仅当前 120 字真正命中时才可能命中 turns，避免每条 user 都迫使 scope=all 回退重解。
+                        if hit_fn(" ".join(txt.split())[:120], term, 1)[0]:
+                            may_have_turn = True
                     if mpos:
                         label = {"user": "用户输入", "assistant": "助手回复",
                                  "tool_call": "工具参数 · %s" % (pl.get("name") or ""),
