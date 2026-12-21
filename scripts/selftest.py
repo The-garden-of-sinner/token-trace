@@ -165,8 +165,11 @@ def test_session_privacy():
             check((status, location) == (303, "/?src=workbuddy&sort=calls&p=1&_privacy_changed=1"),
                   "会话开关提交后保留首页筛选及分页")
             status, private_page = get(location)
-            check(status == 200 and marker not in private_page and b"@view-transition{navigation:none}" in private_page,
-                  "隐私回跳立即显示新状态，禁用旧页面快照")
+            check(status == 200 and marker not in private_page
+                  and b"animation:none!important" in private_page
+                  and b"stroke-dashoffset:0!important" in private_page
+                  and b"@view-transition" not in private_page,
+                  "隐私回跳立即显示新状态，关闭动画并让环图直接显示完整弧段")
             check(get("/api/s/workspace-peer")[0] == 200 and get("/api/s/public-peer")[0] == 200,
                   "单个会话开关不影响其他会话")
             for route in ("/api/s/" + sid, "/api/s/" + sid + "/blocks/0?full=1",
@@ -1115,7 +1118,8 @@ def main():
         wb_overview = T.index_overview([wb_session], focus="workbuddy")
         wb_svg = re.search(r'<svg class="donut".*?</svg>', wb_overview).group()
         check(wb_svg.count("<circle ") == 1 and wb_svg.count("<path ") == 5
-              and "stroke-dasharray" not in wb_svg and "其他 4 个模型" in wb_overview
+              and wb_svg.count("stroke-dasharray") == 5
+              and "其他 4 个模型" in wb_overview
               and "45.9%" in wb_overview and "1.6%" in wb_overview,
               "模型数超 5 时合并尾部为「其他 N 个模型」，图例固定 <=5 行且保留真实占比")
         wb_five = {"m1": 5000, "m2": 3000, "m3": 1500, "m4": 450, "m5": 50}
@@ -1164,26 +1168,27 @@ def main():
         index = T.page("会话索引", [("索引", "")], wb_overview, need=("index",))
         check('class="boot"' not in index and '<script' not in index and '服务端渲染' in index,
               "单平台首页直接展示内容，渲染保持零脚本")
-        check('<g class="donut-arcs">' in wb_svg and "animation-delay" not in wb_svg
-              and ".donut-arcs{animation:tt-ring-sweep" in T.CSS_VIZ,
-              "开放弧段共用一次扫圈动画，轨道独立显示")
-        check(":root{view-transition-name:none}" in T.CSS
-              and "::view-transition-old(trace-overview)" in T.CSS
-              and "::view-transition-new(trace-overview)" in T.CSS
+        check('<g class="donut-arcs">' in wb_svg and "stroke-dashoffset:" in wb_svg
+              and "--f:" in wb_svg and "--s:" in wb_svg
+              and ".donut-arcs path{animation:tt-arc-draw" in T.CSS_VIZ
+              and "tt-ring-sweep" not in T.CSS_VIZ,
+              "环图各弧段按占比依次用描边偏移扫出，轨道独立显示")
+        check("view-transition" not in T.CSS
+              and ".ovgrid{animation:tt-overview-in" in T.CSS_INDEX
+              and ".plat-mark{animation:tt-mark-in" in T.CSS
+              and ".hero .kpi b.kpi-value{animation:tt-value-in" in T.CSS
               and "@starting-style{.hero,.session-list{opacity:.52;" in T.CSS_INDEX
-              and "var(--page-motion-duration)" in T.CSS_INDEX
-              and "animation-trigger:" not in T.CSS_INDEX
-              and "::view-transition-new(root)" not in T.CSS,
-              "三列画像和列表共用页面动效时长，首开同步入场")
+              and "var(--page-motion-duration)" in T.CSS_INDEX,
+              "切页动效改为纯 CSS 合成层入场，不再启用跨文档 view-transition")
         before_values = T.kpi([("会话", "200"), ("工作区", "28"), ("积分·WorkBuddy", "62.6")],
                               animate_values=True)
         next_values = T.kpi([("会话", "199"), ("工作区", "28"), ("累计积分", "62.6")],
                             animate_values=True)
-        old_keys, new_keys = (re.findall(r'--metric-name:(stat-[0-9a-f]+)', h)
-                              for h in (before_values, next_values))
-        check(len(old_keys) == len(new_keys) == 3 and old_keys[0] != new_keys[0]
-              and old_keys[1:] == new_keys[1:] and ">199</b><span>会话</span>" in next_values,
-              "数值快照按标签和值匹配，变化的数值可独立切换，DOM 使用最终读数")
+        check(before_values.count('class="kpi-value"') == 3
+              and "--metric-name" not in before_values
+              and "data-anim" not in before_values
+              and ">199</b><span>会话</span>" in next_values,
+              "KPI 数值仅挂轻量入场类，不再为每个读数生成快照标识，DOM 使用最终读数")
 
         print("== 版本与更新提示（L1） ==")
         ver_file = open("scripts/VERSION", encoding="utf-8").read().strip()
@@ -2420,8 +2425,9 @@ def main():
         check(b"width:max-content" in stats_css,
               "气泡宽度用 max-content，不被小格子的包含块压成竖条")
         check(b"--ease-in:cubic-bezier(.4,0,.2,1)" in stats_css
-              and b"::view-transition-group(trace-kpi){animation-duration:.24s" in stats_css,
-              "详情入场用均衡缓动，切页使用短 KPI 过渡")
+              and b".kpi b.kpi-value{animation:tt-kpi-in .46s" in stats_css
+              and b"::view-transition" not in stats_css,
+              "详情入场用均衡缓动，KPI 数值走轻量 CSS 上浮动画")
         # 性能：索引增量复用 + 已排序缓存
         a1 = G.scan_all()
         sig1 = G._SCAN_LAST["sig"]
@@ -3281,13 +3287,13 @@ def main():
               "页面「停止服务」POST 返回停止回执并关停进程")
 
         print("== 界面层叠修复 / 极速弹出 / 冷启动 API 行为回归 ==")
-        # 1) 设置弹层与弹窗层叠隔离 + 撤销 view-transition-name 防止穿透覆盖
+        # 1) 设置弹层与弹窗层叠隔离；切页改用纯 CSS 入场，不再有跨文档 view-transition
         check("header:has(.cfg[open]){position:relative;z-index:25}" in T.CSS
               and "header:has(.upd-modal:target,.upd-result:target){position:relative;z-index:55}" in T.CSS
-              and ":root:has(.cfg[open]," in T.CSS
-              and ".ovgrid{view-transition-name:none}" in T.CSS
-              and "@view-transition{navigation:none}" in T.BOOT_CSS,
-              "设置弹层/弹窗/骨架屏均具备正确层叠上下文并隔离 view-transition-name，防止读数与图表穿透")
+              and "view-transition" not in T.CSS
+              and "view-transition" not in T.BOOT_CSS
+              and ".plat-mark{animation:tt-mark-in" in T.CSS,
+              "设置弹层/弹窗具备正确层叠上下文；切页由纯 CSS 入场接管，不再启用 view-transition")
 
         # 2) boot_page_head 0ms 自包含首段（零渲染阻塞外链）+ page_from_header 补发样式表并精确算 KB
         _bh = T.boot_page_head("会话索引", [("索引", "")], "加载中", need=("index", "viz"), immediate=True)

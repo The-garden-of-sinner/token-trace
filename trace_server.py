@@ -3693,7 +3693,7 @@ h1{grid-column:1;grid-row:2;font-size:20px;font-weight:550;letter-spacing:-.01em
 .platbar .tb-seg a:hover{color:var(--link-h)}
 .platbar .tb-seg a:active{background:var(--accent-bg);color:var(--accent-d)}
 .platbar .tb-seg a.on{background:transparent;color:var(--accent-d);font-weight:500;box-shadow:none}
-.plat-mark{position:absolute;inset:auto 9px 3px;height:2px;border-radius:2px;background:var(--pc,var(--accent));pointer-events:none}
+.plat-mark{position:absolute;inset:auto 9px 3px;height:2px;border-radius:2px;background:var(--pc,var(--accent));pointer-events:none;transform-origin:50% 50%}
 /* 平台多、其中两个全称偏长：常规宽度一律显示全称，只有很窄的视口才换短名，
    免得把「大标题 + 平台」这一栏挤成两行；hover 的 title 始终给全称。 */
 .platbar .pshort{display:none}
@@ -3884,7 +3884,7 @@ h3{font-size:12.5px;font-weight:500;margin:18px 0 7px;color:var(--fg)}
 .kpi>div:nth-child(5) b.kpi-value{animation-delay:.08s}
 .kpi>div:nth-child(6) b.kpi-value{animation-delay:.1s}
 .kpi>div:nth-child(n+7) b.kpi-value{animation-delay:.12s}
-.hero .kpi b.kpi-value{animation:none}
+.hero .kpi b.kpi-value{animation:tt-value-in var(--page-motion-duration) var(--page-motion-ease) backwards}
 .kpi span{font-size:10.5px;letter-spacing:.04em;color:var(--muted);display:block;
  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:980px){.kpi{grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}.kpi .kpi-span{grid-column:auto!important}}
@@ -4171,46 +4171,15 @@ code{font:11.5px ui-monospace,monospace;background:var(--track);padding:1px 4px;
  border:1px solid var(--upd-bd);border-radius:2px}
 .apirow{display:grid;grid-template-columns:minmax(260px,1fr) 2fr;gap:10px;padding:7px 10px;border-bottom:1px solid var(--line2);font-size:12px}
 .apirow code{background:none;padding:0;color:var(--link)}
-/* 平台标记、图表和读数共用一段过渡。月历和环图随三列图表一起移动。 */
-@media screen and (prefers-reduced-motion:no-preference){
- @view-transition{navigation:auto}
- :root{view-transition-name:none}
- .kpi{view-transition-name:trace-kpi}
- .plat-mark{view-transition-name:trace-platform}
- .ovgrid{view-transition-name:trace-overview}
- ::view-transition{pointer-events:none}
- ::view-transition-group(trace-overview){animation-duration:var(--page-motion-duration);animation-timing-function:var(--page-motion-ease)}
- ::view-transition-old(trace-overview){animation:tt-overview-out var(--page-motion-duration) var(--page-motion-exit) both;mix-blend-mode:normal}
- ::view-transition-new(trace-overview){animation:tt-overview-in var(--page-motion-duration) var(--page-motion-ease) both;mix-blend-mode:normal}
- ::view-transition-old(trace-overview):only-child{animation-duration:.24s}
- ::view-transition-group(trace-kpi){animation-duration:.24s;animation-timing-function:var(--ease)}
- :root:has(.hero)::view-transition-group(trace-kpi),::view-transition-group(trace-platform){
-  animation-duration:var(--page-motion-duration);animation-timing-function:var(--page-motion-ease)
- }
- ::view-transition-old(trace-platform){animation:none;opacity:0}
- ::view-transition-old(trace-platform):only-child{animation:tt-overview-out .24s var(--ease) both}
- ::view-transition-new(trace-platform){animation:none}
- :root:active-view-transition .hero{transition:none;opacity:1;transform:none}
- @supports (view-transition-class:metric-value){
-  .hero .kpi,.kpi[data-anim="1"]{view-transition-name:none}
-  .kpi-value{view-transition-name:var(--metric-name);view-transition-class:metric-value}
-  ::view-transition-group(.metric-value){animation-duration:var(--page-motion-duration);animation-timing-function:var(--page-motion-ease)}
-  ::view-transition-old(.metric-value){animation:none;opacity:0;mix-blend-mode:normal}
-  ::view-transition-new(.metric-value){animation:none;opacity:1;mix-blend-mode:normal}
-  ::view-transition-old(.metric-value):only-child{animation:tt-value-out var(--page-motion-duration) var(--page-motion-exit) both}
-  ::view-transition-new(.metric-value):only-child{animation:tt-value-in var(--page-motion-duration) var(--page-motion-ease) both}
- }
- /* 设置弹层 / 弹窗 / 下拉打开时撤销底部读数与图表的 view-transition-name，
-    避免切换页面或合成层提升时把 .kpi-value / .ovgrid 提到顶层穿透盖在菜单上。 */
- :root:has(.cfg[open],.upd-modal:target,.upd-result:target,.pick[open],.datepick[open]) .kpi,
- :root:has(.cfg[open],.upd-modal:target,.upd-result:target,.pick[open],.datepick[open]) .kpi-value,
- :root:has(.cfg[open],.upd-modal:target,.upd-result:target,.pick[open],.datepick[open]) .plat-mark,
- :root:has(.cfg[open],.upd-modal:target,.upd-result:target,.pick[open],.datepick[open]) .ovgrid{view-transition-name:none}
-}
-@keyframes tt-overview-out{from{opacity:1}to{opacity:0}}
-@keyframes tt-overview-in{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
-@keyframes tt-value-out{from{opacity:1;transform:none}to{opacity:0;transform:translateY(-35%)}}
+/* 切页动效改走纯 CSS 入场，不再启用跨文档视图过渡：
+   旧方案会冻结旧页并为 ovgrid / kpi / 每个读数生成独立快照，在会话多的平台
+   （WB / 全部 / Antigravity）切换时触发上百毫秒样式重算与长任务。
+   下面只保留合成层可跑的 opacity / transform，视觉节奏与旧快照一致：
+   画像淡入、平台下划线展开、KPI 数字错峰上浮。 */
+@keyframes tt-overview-in{from{opacity:0}to{opacity:1}}
+@keyframes tt-mark-in{from{opacity:0;transform:scaleX(.15)}to{opacity:1;transform:none}}
 @keyframes tt-value-in{from{opacity:0;transform:translateY(35%)}to{opacity:1;transform:none}}
+.plat-mark{animation:tt-mark-in .36s var(--ease) backwards}
 /* 导航卡和详情分组错峰入场，结束后释放合成层。 */
 @keyframes tt-in{from{opacity:.78;transform:translateY(8px)}to{opacity:1;transform:none}}
 .navcard,details.grp{animation:tt-in .52s var(--ease-in) backwards}
@@ -4237,10 +4206,10 @@ details.grp:nth-of-type(n+4){animation-delay:.14s}
 .back:hover{opacity:1;transform:translateY(-2px);color:var(--bg)}
 .back:active{transform:translateY(0)}
 .back .ar{font-size:15px;line-height:1}
-@media print{.back{display:none}.workspace-group,.row,.row.srow{content-visibility:visible!important}*{animation:none!important;transition:none!important}}
+@media print{.back{display:none}.workspace-group,.row,.row.srow{content-visibility:visible!important}.donut-arcs path{stroke-dashoffset:0!important}*{animation:none!important;transition:none!important}}
 @media(prefers-reduced-motion:reduce){
  *{animation:none!important;transition:none!important}
- ::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none!important}
+ .donut-arcs path{stroke-dashoffset:0!important}
 }
 @media(prefers-color-scheme:dark){:root{
 color-scheme:dark;
@@ -4304,17 +4273,13 @@ CSS_VIZ = """
 .donut circle,.donut path{fill:none;stroke-width:5.2}
 .donut .trk{stroke:var(--track)}
 /* 顶边的首尾两段分别加速和减速。中间三段等速走过边界，裁剪始终沿固定弧段。 */
-.donut-arcs{animation:tt-ring-sweep .52s .16s linear backwards}
-@keyframes tt-ring-sweep{
- 0%{clip-path:polygon(50% 50%,50% 0,50% 0,50% 0,50% 0,50% 0,50% 0) view-box;
-  animation-timing-function:cubic-bezier(.33,0,.67,.34)}
- 20%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 0,100% 0,100% 0,100% 0) view-box}
- 40%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 100%,100% 100%,100% 100%,100% 100%) view-box}
- 60%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 100%,0 100%,0 100%,0 100%) view-box}
- 80%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 100%,0 100%,0 0,0 0) view-box;
-  animation-timing-function:cubic-bezier(.33,.66,.67,1)}
- 100%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 100%,0 100%,0 0,50% 0) view-box}
-}
+/* 环图入场的扇形扫圈不再对整组 <g> 做 clip-path 多边形插值（每帧主线程重算
+   + 重绘整组路径），改成每段弧形元素各自沿圆周用 stroke-dashoffset 揭开：
+   起点/时长按弧段占比分配，合起来仍是 0.52s 顺时针扫完一圈，视觉一致，
+   但每帧只改一条描边偏移、不触发几何裁剪与整组重绘。 */
+.donut-arcs{--arc-dur:.52s;--arc-delay:.16s}
+.donut-arcs path{animation:tt-arc-draw calc(var(--s,1) * var(--arc-dur)) linear calc(var(--arc-delay) + var(--f,0) * var(--arc-dur)) both}
+@keyframes tt-arc-draw{to{stroke-dashoffset:0}}
 .donut-wrap .ctr{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none}
 .donut-wrap .ctr b{font-size:16px;font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums;white-space:nowrap}
 .donut-wrap .ctr span{font-size:10px;color:var(--faint)}
@@ -4479,12 +4444,14 @@ CSS_FOLD = """
 # 首页全库画像：只有索引页带这些规则。
 CSS_INDEX = """
 details.grp{animation:none}
-/* 面板和列表同帧入场。切平台时面板由三列图表的快照过渡接管。 */
+/* 面板、画像与列表同帧入场：纯 CSS opacity/transform，不生成旧页快照。
+   画像淡入叠加 hero 的上浮，视觉与原先的跨文档快照过渡一致。 */
 .hero,.session-list{
  transition:opacity var(--page-motion-duration) var(--page-motion-ease),
   transform var(--page-motion-duration) var(--page-motion-ease)
 }
 @starting-style{.hero,.session-list{opacity:.52;transform:translateY(5px)}}
+.ovgrid{animation:tt-overview-in var(--page-motion-duration) var(--page-motion-ease) backwards}
 .session-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px;margin-bottom:5px;contain:layout style paint}
 .session-row>.row{margin:0;border-left-width:3px;
  transition:border-color .16s var(--ease),background-color .16s var(--ease)}
@@ -4546,7 +4513,7 @@ details.grp{animation:none}
 .ovt:before{content:"";width:5px;height:5px;border-radius:50%;background:var(--accent);opacity:.75;flex:none}
 .ovgrid .donut-row{gap:10px;flex:1;align-items:center;flex-wrap:nowrap}
 .ovgrid .donut-wrap,.ovgrid .donut{width:84px;height:84px}
-.ovgrid .donut-arcs{animation-duration:var(--page-motion-duration);animation-delay:0s}
+.ovgrid .donut-arcs{--arc-dur:var(--page-motion-duration);--arc-delay:0s}
 .ovgrid .donut-wrap .ctr b{font-size:13px}
 .ovgrid .slice{min-width:0;flex:1}
 .ovgrid .sl{font-size:10.5px;padding:3.5px 0;gap:6px}
@@ -4845,7 +4812,6 @@ PAGE_SPLIT = "<!--ttbody-->"
 # ④ 撤场用 0.14s 的 opacity→0 + visibility:hidden，动画结束即释放合成层，
 #    比 display:none 少一次硬切。
 BOOT_CSS = (
-    "@view-transition{navigation:none}"
     "#ttboot{position:fixed;inset:0;z-index:99;display:grid;place-items:center;"
     "font:14px/1.65 system-ui,-apple-system,\"Noto Sans CJK SC\",sans-serif;"
     "background:var(--bg,#fff);color:var(--fg,#2C2C2A);contain:strict;opacity:0;"
@@ -5064,7 +5030,9 @@ CSS_PERF = """
 _COMPOSED_CSS_CACHE = {}
 _STATIC_CSS_URLS = {}
 _STATIC_CSS_FILES = {}
-_NO_MOTION_CSS = "\n@view-transition{navigation:none}\n.hero,.session-list,.donut-arcs{animation:none;transition:none}"
+_NO_MOTION_CSS = ("\n.hero,.session-list,.ovgrid,.plat-mark,.kpi-value,.donut-arcs"
+                  "{animation:none!important;transition:none!important}"
+                  "\n.donut-arcs path{animation:none!important;stroke-dashoffset:0!important}")
 _NO_CV_CSS = "\n.workspace-group,.row,.row.srow{content-visibility:visible}"
 
 
@@ -5541,18 +5509,12 @@ def kpi(items, fs=18, pad=32, animate_values=False):
     last_span = (cols - rem + 1) if rem else 1
     cells = []
     for idx, (label, value) in enumerate(items):
-        attrs = ""
-        if animate_values:
-            # 按指标和值匹配快照。数值变化时，旧值和新值各自进出。
-            metric = "累计积分" if label == "积分·WorkBuddy" else label
-            key = hashlib.sha256(("%s\0%s" % (metric, value)).encode("utf-8")).hexdigest()[:12]
-            attrs = ' class="kpi-value" style="--metric-name:stat-%s"' % key
+        attrs = ' class="kpi-value"' if animate_values else ""
         span_attr = (' class="kpi-span" style="grid-column:span %d"' % last_span
                      if (idx == n - 1 and last_span > 1) else '')
         cells.append('<div%s><b%s>%s</b><span>%s</span></div>' %
                      (span_attr, attrs, esc(value), esc(label)))
-    kpi_attr = ' data-anim="1"' if animate_values else ''
-    return ('<div class="kpi"%s style="--kcols:%s">' % (kpi_attr, kpi_weights(items, cols, fs, pad, last_span))
+    return ('<div class="kpi" style="--kcols:%s">' % kpi_weights(items, cols, fs, pad, last_span)
             + "".join(cells) + '</div>')
 
 
@@ -5666,9 +5628,15 @@ def _donut_svg(segments, label):
         y0 = center - radius * math.cos(start)
         x1 = center + radius * math.sin(end)
         y1 = center - radius * math.cos(end)
+        # r*2π = 100，弧长在 user unit 下恰好等于 span（百分比）；dashoffset
+        # 从 dl 收敛到 0 就是沿弧长从头画到尾。dl 略放余量，坐标 5 位小数
+        # 舍入造成的极短尾缝才不会在扫完时留下缺口。起点/占比交给 CSS 算时长。
+        dl = span + .2
         paths.append('<path d="M %.5f %.5f A %.4f %.4f 0 %d 1 %.5f %.5f" '
-                     'style="stroke:%s"/>' %
-                     (x0, y0, radius, radius, span > 50.0, x1, y1, color))
+                     'style="stroke:%s;stroke-dasharray:%.3f 100;stroke-dashoffset:%.3f;'
+                     '--f:%.4f;--s:%.4f"/>' %
+                     (x0, y0, radius, radius, span > 50.0, x1, y1, color,
+                      dl, dl, offset / 100.0, span / 100.0))
         offset += frac
     return ('<svg class="donut" viewBox="0 0 42 42" role="img" aria-label="%s">'
             '<circle class="trk" cx="21" cy="21" r="%.4f"/><g class="donut-arcs">%s</g></svg>' %
