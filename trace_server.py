@@ -92,6 +92,12 @@ API_MAX_LIMIT = 500    # /api/ 单次返回条数上限
 # "<gen_trace.BlockRows object at 0x...>"，既污染 JSON 契约又泄露内存地址。
 _PUBLIC_SESSION_SKIP = frozenset(("path", "digest", "rows_b", "rows_c", "uses",
                                     "file", "bloom", "bloom_scope"))
+# /api/sessions 的公开字段白名单：与上面跳过集合互斥，供 fields 投影做 400 校验。
+_PUBLIC_SESSION_FIELDS = ("id", "ws", "src", "title", "model", "models", "agent",
+                          "is_sub", "root", "first_ts", "agent_calls", "agent_reqs",
+                          "mtime", "source_bytes", "days", "day_models", "turns",
+                          "calls", "credit", "pin", "pout", "hit", "miss", "rate",
+                          "skipped", "meta_ok", "cost")
 MAX_CHARS = 10_000_000  # 块/输出全文的字符 offset 上限，与 limit 同一量级
 # 同机 WorkBuddy 用量监视（workbuddy-token-monitor --web）的地址。
 # 不去猜它装在哪，只在 /api/ping 有应答时给一个跳转入口，避免页面上出现死链。
@@ -9743,6 +9749,216 @@ _API_STATS_CACHE = {}
 _API_CACHE_LOCK = threading.Lock()
 
 
+def _public_session_view(s, fields=None, compact=False):
+    """公开会话字段视图：去掉内部行表/摘要，可按 fields 投影或 compact 去重字段。"""
+    item = {k: v for k, v in s.items() if k not in _PUBLIC_SESSION_SKIP}
+    if fields is not None:
+        return {k: item[k] for k in fields if k in item}
+    if compact:
+        item.pop("days", None)
+        item.pop("day_models", None)
+    return item
+
+
+def _diagnose_new_blocks(d, idx, prev_idx):
+    """骤降点新增块估算：当前可见区间减去上次计费调用的可见区间，按块 e 取前 3。
+
+    调用级 miss 是整次调用一个数，无法严格归因到单块；这里只给估算并标明口径。
+    """
+    import heapq
+    ctx = d["ctx"]
+    calls = d["calls"]
+    n = len(ctx)
+    c = calls[idx]
+    lo = max(0, min(int(c.get("vf") or 0), n))
+    hi = max(lo, min(int(c.get("ctxN") or 0), n))
+    plo = phi = 0
+    if prev_idx is not None:
+        pc = calls[prev_idx]
+        plo = max(0, min(int(pc.get("vf") or 0), n))
+        phi = max(plo, min(int(pc.get("ctxN") or 0), n))
+
+    def _candidates():
+        for i in range(lo, hi):
+            if prev_idx is not None and plo <= i < phi:
+                continue
+            b = ctx[i]
+            est = b.get("e") or (b["n"] // 3)
+            yield (est, -i, i, b)
+
+    out = []
+    for est, _neg, i, b in heapq.nlargest(3, _candidates(),
+                                          key=lambda x: (x[0], x[1])):
+        out.append({"idx": i, "kind": b["k"], "label": b["l"],
+                    "chars": int(b["n"]), "est": int(est),
+                    "est_basis": "e" if b.get("e") else "n//3"})
+    return out
+
+
+def _diagnose_drop(d):
+    """detail=1：最近一次冷启动骤降（没有则最近一次计费调用）的新增块估算。"""
+    calls = d["calls"]
+    cold = d.get("cold") or []
+    t = None
+    is_cold = False
+    if cold:
+        t = cold[-1]
+        is_cold = True
+    else:
+        for i in range(len(calls) - 1, -1, -1):
+            if calls[i].get("pin"):
+                t = i
+                break
+    if t is None:
+        return None
+    c = calls[t]
+    p = None
+    for i in range(t - 1, -1, -1):
+        if calls[i].get("pin"):
+            p = i
+            break
+    rate = (c["hit"] / c["pin"]) if c.get("pin") else None
+    prev_rate = None
+    if p is not None and calls[p].get("pin"):
+        prev_rate = calls[p]["hit"] / calls[p]["pin"]
+    return {
+        "seq": int(c.get("seq") or (t + 1)),
+        "is_cold": is_cold,
+        "rate": rate,
+        "prev_rate": prev_rate,
+        "delta": (rate - prev_rate)
+                 if (rate is not None and prev_rate is not None) else None,
+        "new_blocks": _diagnose_new_blocks(d, t, p),
+        "estimated": True,
+        "method": "按当前可见区间相对上一次计费调用新增的块，以块 e（缺失用 n//3）"
+                  "降序取前 3；调用级 miss 无法逐块严格归因",
+    }
+
+
+def session_diagnose(sid, detail=False):
+    """GET /api/s/<sid>/diagnose：detail=0 纯内存（0 次 STORE.get），detail=1 才解析全文。"""
+    try:
+        s = STORE.by_id(sid)
+    except (KeyError, ValueError):
+        return json_bytes({"ok": False, "error": "unknown session: " + sid}, 404)
+    d = None
+    if detail:
+        try:
+            d = STORE.get(sid)
+        except (KeyError, ValueError):
+            return json_bytes({"ok": False, "error": "unknown session: " + sid}, 404)
+        s = d["s"]
+        dig = G.session_summary(d["ctx"], d["calls"], d["meta"], d["turns"],
+                                sid, s.get("ws") or "")
+    else:
+        dig = s.get("digest") or STORE.digest(sid)
+
+    pin0 = int(s.get("pin") or 0)
+    hit0 = int(s.get("hit") or 0)
+    calls0 = int(s.get("calls") or 0)
+    if dig is not None:
+        pin = int(dig.get("pin") or 0)
+        hit = int(dig.get("hit") or 0)
+        dcalls = int(dig.get("calls") or 0)
+        stats = {
+            "calls": dcalls,
+            "turns": int(dig.get("turns") or 0),
+            "blocks": int(dig.get("blocks") or 0),
+            "chars": int(dig.get("chars") or 0),
+            "pin": pin, "hit": hit,
+            "miss": int(dig.get("miss", pin - hit)),
+            "pout": int(dig.get("pout") or 0),
+            "credit": dig.get("credit") or 0.0,
+            "cost": dig.get("cost") or 0.0,
+            "rate": (hit / pin) if pin else 0.0,
+            "avg_pin": (pin / dcalls) if dcalls else None,
+            "unpriced": int(dig.get("unpriced") or 0),
+            "visible_peak": int(dig.get("visible_peak") or 0),
+            "compactions": int(dig.get("compactions") or 0),
+            "cost_fresh": dig.get("cost_fresh") or 0.0,
+            "cost_cache": dig.get("cost_cache") or 0.0,
+            "cost_out": dig.get("cost_out") or 0.0,
+        }
+    else:
+        stats = {
+            "calls": calls0, "turns": int(s.get("turns") or 0),
+            "blocks": None, "chars": None,
+            "pin": pin0, "hit": hit0,
+            "miss": int(s.get("miss", pin0 - hit0)),
+            "pout": int(s.get("pout") or 0),
+            "credit": s.get("credit") or 0.0,
+            "cost": s.get("cost") or 0.0,
+            "rate": (hit0 / pin0) if pin0 else 0.0,
+            "avg_pin": (pin0 / calls0) if calls0 else None,
+            "unpriced": None, "visible_peak": None, "compactions": None,
+            "cost_fresh": None, "cost_cache": None, "cost_out": None,
+        }
+
+    rc = s.get("rows_c")
+    has_rows = isinstance(rc, G.CallRows)
+    found = []
+    if has_rows:
+        for i in range(len(rc.pin) - 1, -1, -1):
+            if rc.pin[i]:
+                found.append(i)
+                if len(found) == 2:
+                    break
+    elif detail and d is not None:
+        for i in range(len(d["calls"]) - 1, -1, -1):
+            if d["calls"][i].get("pin"):
+                found.append(i)
+                if len(found) == 2:
+                    break
+    last_seq = prev_seq = None
+    last_rate = prev_rate = None
+    last_model = None
+    if found:
+        if has_rows:
+            i = found[0]
+            last_seq = int(rc.seq[i])
+            last_rate = rc.hit[i] / rc.pin[i]
+            last_model = display_model(rc.model[i]) if rc.model[i] else ""
+            if len(found) > 1:
+                j = found[1]
+                prev_seq = int(rc.seq[j])
+                prev_rate = rc.hit[j] / rc.pin[j]
+        else:
+            i = found[0]
+            c = d["calls"][i]
+            last_seq = int(c.get("seq") or (i + 1))
+            last_rate = c["hit"] / c["pin"]
+            last_model = display_model(c.get("model") or "")
+            if len(found) > 1:
+                j = found[1]
+                pc = d["calls"][j]
+                prev_seq = int(pc.get("seq") or (j + 1))
+                prev_rate = pc["hit"] / pc["pin"]
+    delta = (last_rate - prev_rate) if (last_rate is not None
+                                       and prev_rate is not None) else None
+
+    cold_all = dig.get("cold") if dig is not None else None
+    payload = {
+        "session": _public_session_view(s, compact=True),
+        "stats": stats,
+        "cache": {"last_seq": last_seq, "prev_seq": prev_seq,
+                  "last_model": last_model,
+                  "last_rate": last_rate, "prev_rate": prev_rate,
+                  "delta": delta},
+        "cold_calls": (None if cold_all is None else cold_all[-20:]),
+        "cold_total": (None if cold_all is None else len(cold_all)),
+        "top_calls": (dig.get("top_calls") if dig is not None else None),
+        "top_blocks": (dig.get("top_blocks") if dig is not None else None),
+        "costly_blocks": (dig.get("costly_blocks") if dig is not None else None),
+        "data_quality": {"digest": dig is not None, "rows_c": has_rows,
+                         "full": bool(detail), "store_get": 1 if detail else 0},
+    }
+    if detail:
+        payload["compaction_view"] = compact_rows(d)
+        payload["drop"] = _diagnose_drop(d)
+    return json_bytes(env(payload, detail=1 if detail else 0,
+                          source="full" if detail else "digest+rows_c"))
+
+
 def api_route(path, q):
     if path == "/api/health":
         # 探活严格非阻塞：既不等全量 deep，也不在冷启动首访时同步跑 4s 轻索引，
@@ -9787,24 +10003,75 @@ def api_route(path, q):
     if path == "/api/sessions":
         sessions = STORE.sessions(light_ok=True)
         src = qstr(q, "src").strip()
-        ckey = (id(sessions), src)
-        # 按 (索引对象身份, 平台筛选) 缓存已序列化 JSON bytes：索引未变时 0.1 ms 直出。
+        raw_from = qstr(q, "from").strip()
+        raw_to = qstr(q, "to").strip()
+        dfrom = _norm_date(raw_from)
+        dto = _norm_date(raw_to)
+        if (raw_from and not dfrom) or (raw_to and not dto):
+            return json_bytes({"ok": False, "error": "invalid date (expected YYYY-MM-DD)"}, 400)
+        if dfrom and dto and dfrom > dto:
+            return json_bytes({"ok": False, "error": "from must not be later than to"}, 400)
+        ws_f = qstr(q, "ws").strip()
+        model_q = qstr(q, "model").strip()
+        compact = qstr(q, "compact").strip() in ("1", "true", "yes")
+        raw_fields = qstr(q, "fields").strip()
+        fields = None
+        if raw_fields:
+            req_fields = [x.strip() for x in raw_fields.split(",") if x.strip()]
+            bad = [x for x in req_fields if x not in _PUBLIC_SESSION_FIELDS]
+            if bad:
+                return json_bytes({"ok": False,
+                                   "error": "unknown fields: %s (allowed: %s)"
+                                            % (",".join(bad), ",".join(_PUBLIC_SESSION_FIELDS))},
+                                  400)
+            # id 始终保留，方便调用方做主键关联；其余按请求顺序投影。
+            fields = ["id"] + [x for x in req_fields if x != "id"]
+        off = qint(q, "offset", 0, 0)
+        lim = qint(q, "limit", 0, 0)
+        if lim:
+            lim = min(API_MAX_LIMIT, lim)
+        ckey = (id(sessions), src, dfrom, dto, ws_f, model_q, bool(compact),
+                tuple(fields) if fields is not None else None, off, lim)
+        # 按 (索引对象身份 + 全部筛选/分页/投影参数) 缓存已序列化 JSON bytes。
         with _API_CACHE_LOCK:
             hit = _API_SESSIONS_CACHE.get(ckey)
-        if hit is not None and hit[0] is sessions and hit[1] == len(sessions):
-            return hit[2]
-        shown = ([s for s in sessions if (s.get("src") or "workbuddy") == src]
-                 if src else sessions)
+        if (hit is not None and hit[0] is sessions and hit[1] == len(sessions)
+                and hit[2] == ckey):
+            return hit[3]
+        shown = sessions
+        if src:
+            shown = [s for s in shown if (s.get("src") or "workbuddy") == src]
+        if dfrom or dto:
+            # 与 /search、/find 一致：from/to 按会话 mtime 的本地日期闭区间。
+            shown = _filter_sessions_mtime(shown, dfrom, dto)
+        if ws_f:
+            shown = [s for s in shown if (s.get("ws") or "") == ws_f]
+        if model_q:
+            mc = G.canon_model(model_q)
+            shown = [s for s in shown if G.canon_model(s.get("model") or "") == mc]
+        total = len(shown)
+        page_items = shown[off:off + lim] if lim else shown[off:]
+        has_more = bool(lim) and (off + len(page_items) < total)
         # 剔除索引内挂的内部缓存字段（digest / rows_b / rows_c / uses），避免把几十 MB
         # 块/调用明细吐进 /api/sessions 响应里（保持几百 KB / 毫秒级契约）。
-        _skip = _PUBLIC_SESSION_SKIP
-        res = json_bytes(env(
-            [{k: v for k, v in s.items() if k not in _skip} for s in shown],
-            total=len(shown)))
-        with _API_CACHE_LOCK:
-            if len(_API_SESSIONS_CACHE) > 12:
-                _API_SESSIONS_CACHE.clear()
-            _API_SESSIONS_CACHE[ckey] = (sessions, len(sessions), res)
+        rows_out = []
+        for s in page_items:
+            item = {k: v for k, v in s.items() if k not in _PUBLIC_SESSION_SKIP}
+            if fields is not None:
+                item = {k: item[k] for k in fields if k in item}
+            elif compact:
+                item.pop("days", None)
+                item.pop("day_models", None)
+            rows_out.append(item)
+        res = json_bytes(env(rows_out, total=total, offset=off, limit=lim,
+                             has_more=has_more,
+                             compact=bool(compact and fields is None),
+                             fields=fields))
+        if len(res[2]) <= 4 * 1024 * 1024:
+            with _API_CACHE_LOCK:
+                if len(_API_SESSIONS_CACHE) > 16:
+                    _API_SESSIONS_CACHE.clear()
+                _API_SESSIONS_CACHE[ckey] = (sessions, len(sessions), ckey, res)
         return res
     if path == "/api/stats":
         src = qstr(q, "src").strip()
@@ -9900,6 +10167,10 @@ def api_route(path, q):
     if not m:
         return json_bytes({"ok": False, "error": "unknown endpoint: " + path}, 404)
     sid, rest = m.group(1), m.group(2) or ""
+    if rest == "/diagnose":
+        # 放在 STORE.get() 之前：detail=0 纯内存诊断，不能先触发整份全文解析。
+        return session_diagnose(sid, qstr(q, "detail", "0").strip().lower()
+                                in ("1", "true", "yes"))
     try:
         d = STORE.get(sid)
     except KeyError:
@@ -10115,12 +10386,19 @@ ROUTE_SPEC = [
       "GET /s/<sid>?view=turns|calls&p=", "会话概览（按轮 / 按调用分页）", "/s/{sid}"),
 
     A("/api/health", "状态、pid、rss_mb、版本与自动检查开关、更新结果、会话数、缓存数、write_files、monitor", "/api/health"),
-    A("/api/sessions", "全部会话摘要（新增 hit / miss / rate）", "/api/sessions"),
+    A("/api/sessions?src=&from=&to=&ws=&model=&compact=&fields=&offset=&limit=",
+      "会话摘要：src / 会话 mtime 日期区间 / ws / 主模型筛选；limit=0 返回全部（保持兼容），"
+      "可按 fields 投影或 compact=1 去 days/day_models；data 仍为 list，分页信息在 meta",
+      "/api/sessions"),
     A("/api/stats", "跨会话全量聚合", "/api/stats"),
     A("/api/analytics/calls?from=&to=&model=&ws=&tool=&sid=&fields=&refresh=&offset=&limit=",
       "跨会话扁平调用宽表：sid 精筛、is_sub/root 列、refresh=1 强制重扫并在 meta 给出数据新鲜度（详见 docs/API.md）",
       "/api/analytics/calls?limit=3"),
     A("/api/s/<sid>", "单会话全量统计 + 每一轮摘要", "/api/s/{sid}"),
+    A("/api/s/<sid>/diagnose?detail=0",
+      "会话诊断：最近/前次计费调用命中率对比、冷启动骤降与摘要；detail=0 纯内存 0 次全文解析，"
+      "detail=1 另给压缩校验表与骤降点新增块估算（estimated）",
+      "/api/s/{sid}/diagnose"),
     A("/api/s/<sid>/calls?offset=&limit=&turn=", "调用列表（分页；不含正文）", "/api/s/{sid}/calls?limit=3"),
     A("/api/s/<sid>/calls/<seq>", "单次调用：usage、缓存边界、输出段索引", "/api/s/{sid}/calls/1"),
     A("/api/s/<sid>/calls/<seq>/context?offset=&limit=&state=", "上下文块清单（分页 / 按状态筛选）", "/api/s/{sid}/calls/1/context?limit=3"),

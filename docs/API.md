@@ -4,7 +4,7 @@
 **字段字典、量纲、取数范式与扩展性说明**。
 
 > **适用范围**：`v2.1.1` 及以上（分析端点自该版本起进入 Release）。当前 v2.1.18，20 个
-> HTML 页面 / 18 个 JSON 端点；`v2.1.1` 之前没有 `/api/analytics/calls`，端点也更少。
+> HTML 页面 / 19 个 JSON 端点；`v2.1.1` 之前没有 `/api/analytics/calls`，端点也更少。
 > 任何版本都以服务自身的 `/api` 页为实时清单。
 
 ---
@@ -144,7 +144,7 @@ HTTP 404。工作区默认规则覆盖该组的现有及后续会话。关闭会
 | `miss` | int | token | `pin - hit`，未命中 |
 | `pout` | int | token | 输出 token |
 | `credit` | float | 积分 | 本次调用计费（WorkBuddy 平台口径） |
-| `cost` | float | 元 | 按外部平台刊例价**估算**的成本；WorkBuddy 会话为 `0`（其账单以积分为准，两套账并列） |
+| `cost` | float | 元 | 按**全平台**刊例价**估算**的成本（含 WorkBuddy；是估算口径，不是账单）。实际积分看 `credit`（仅 WorkBuddy 有），两套账并列 |
 | `rate` | float \| null | 0–1 | `hit / pin`；`pin=0` 时为 **`null`** |
 | `turn` | int | — | 所属轮次 |
 | `ws` | str | — | 工作区路径（每行冗余，宽表自包含，便于直接 group by） |
@@ -205,8 +205,8 @@ by_model = df.groupby("model").agg(
 
 | 组 | 端点 |
 | --- | --- |
-| 全局 | `/api/health`（含可选 `index_cache` 状态）、`/api/sessions`（支持 `src`）、`/api/stats`（支持 `src`）、`/api/tools`（支持 `src`） |
-| 单会话 | `/api/s/<sid>`、`.../calls`、`.../calls/<seq>`、`.../turns/<n>`、`.../trend`、`.../compact` |
+| 全局 | `/api/health`（含可选 `index_cache` 状态）、`/api/sessions`（支持筛选 / 分页 / 投影，见下）、`/api/stats`（支持 `src`）、`/api/tools`（支持 `src`） |
+| 单会话 | `/api/s/<sid>`、`/api/s/<sid>/diagnose`（诊断）、`.../calls`、`.../calls/<seq>`、`.../turns/<n>`、`.../trend`、`.../compact` |
 | 上下文块 | `/api/s/<sid>/calls/<seq>/context`、`.../blocks/<idx>`、`.../blocks/<idx>/users`、`.../blocks/<idx>/find` |
 | 输出 | `/api/s/<sid>/outputs/<seq>` |
 | 检索 | `/api/search`（支持 `limit` 默认 80 / `per` 单会话上限默认 4、`0` 不限 / `from`、`to` 按会话 `mtime` 筛选 / `src`）、`/api/find`（支持 `from`、`to`、`src`） |
@@ -230,6 +230,51 @@ by_model = df.groupby("model").agg(
 `fresh` / `cost`。`fresh = pin - hit`（未命中输入），`cost` 为元。工具名已归一：并行调用
 记成 `Bash×2` 的并入 `Bash`，`tool` 为空与字面量 `最终回答` 合并成 `最终回答`。
 它按工具归因未命中输入，与 `/stats` 页面上那张折叠表同源。
+
+### `/api/sessions`：筛选、分页与投影
+
+`data` 始终是会话摘要的 **list**，分页元信息放在 `meta`（`total` / `offset` / `limit` /
+`has_more` / `compact` / `fields`），兼容旧调用方。
+
+| 参数 | 默认 | 说明 |
+| --- | --- | --- |
+| `src` | 全部 | 平台精确匹配（`workbuddy` / `zcode` / `codex` / `dsh` / `antigravity`） |
+| `from` / `to` | 不限 | `YYYY-MM-DD` 本地日期闭区间，按**会话 `mtime`**筛选（与 `/search`、`/find` 一致，不是调用时间） |
+| `ws` | 不限 | 工作区路径**精确匹配** |
+| `model` | 不限 | 按**会话主模型**的归一键匹配（`canon_model`，忽略大小写与 `-`/`_`） |
+| `compact` | `0` | `1` 时每条去掉 `days` / `day_models`；与 `fields` 同用时以 `fields` 为准 |
+| `fields` | 全部公开字段 | 逗号分隔投影白名单，`id` 始终保留；非法列名返回 **400**（不静默忽略） |
+| `offset` / `limit` | `0` / `0`（返回全部） | 保持旧行为：不传 `limit` 全量返回；传 `limit` 时上限 **500**，超出夹到 500 |
+
+非法 `from` / `to`（非 `YYYY-MM-DD`）、`from > to`、非法 `fields` 返回 **400** + 错误信封，不静默忽略筛选。
+
+公开字段白名单：`id`、`ws`、`src`、`title`、`model`、`models`、`agent`、`is_sub`、`root`、
+`first_ts`、`agent_calls`、`agent_reqs`、`mtime`、`source_bytes`、`days`、`day_models`、
+`turns`、`calls`、`credit`、`pin`、`pout`、`hit`、`miss`、`rate`、`skipped`、`meta_ok`、`cost`。
+
+### `/api/s/<sid>/diagnose`：会话诊断
+
+零副作用诊断接口，回答「最近一次调用的缓存命中率比上一次掉了吗、是不是冷启动、压缩前后对不对」。
+
+| 参数 | 默认 | 说明 |
+| --- | --- | --- |
+| `detail` | `0` | `0` 纯内存直出（**0 次 `STORE.get()`**）；`1` 才解析全文，追加压缩校验表与骤降点新增块估算 |
+
+返回 `data` 主要字段：
+
+- `session`：与 `/api/sessions` 同口径的公开会话字段（已去掉 `days` / `day_models`）。
+- `stats`：`calls` / `turns` / `blocks` / `chars` / `pin` / `hit` / `miss` / `pout` / `credit` /
+  `cost` / `rate` / `avg_pin` / `unpriced` / `visible_peak` / `compactions` / `cost_fresh` /
+  `cost_cache` / `cost_out`；`digest` 缺失时后 8 项为 `null`，不现算全文。
+- `cache`：`last_seq` / `prev_seq` / `last_model` / `last_rate` / `prev_rate` / `delta` —— 最近
+  两次**计费调用**（`pin > 0`）的 `hit / pin` 与差值；不足两次时为 `null`。
+- `cold_calls` / `cold_total`：摘要中的冷启动骤降调用（最近 20 条 + 总数）；`top_calls` /
+  `top_blocks` / `costly_blocks` 同 `/api/stats` 摘要字段。
+- `data_quality`：`digest`（摘要就绪）、`rows_c`（索引行表就绪）、`full`（是否解析全文）、
+  `store_get`（本次 `STORE.get()` 调用次数，`detail=0` 恒为 0）。
+- `detail=1` 追加：`compaction_view`（`compact_rows` 压缩校验表）与 `drop`
+  （最近一次骤降/计费调用：相对上一次计费调用**新增块**按块 `e` 降序取前 3，
+  `estimated=true`；调用级 miss 无法逐块严格归因）。
 
 ---
 
@@ -368,3 +413,4 @@ URL 与列表语义不变。
 | 2026-11-29 v2.1.6 | 文档重构：README 收敛为入口页，其余拆到 `docs/*.md`；JSON 端点与返回结构不变；自检 310 → 312 项 |
 | 2026-12-14 v2.1.17 | 块行/调用行改列式存储并保持 dict 兼容视图；检索、工具统计与分析端点改走索引行；Antigravity protobuf 按字段挑选、紧凑 transcript 优先；JSON 端点与返回结构不变；自检 422 项 |
 | 2026-12-17 v2.1.18 | 检索与索引优化：4 KB Bloom 预筛、行级分块早停、默认 80 条（`limit` 可调至 500）/ 单会话默认 4 条（`per` 可调，`0` 不限）与分页、外部源摘要复用、`/find` 行缓存透传；静态 CSS 同源强缓存与流式骨架动画；新增可选 `--cache-db` SQLite 持久化缓存与 `/perf` 设置页（默认关闭、严格零写盘）；移除默认后台本地 Bloom 进程池，deep 约 18.6→13.5 s；JSON 端点与返回结构不变；自检 469 项全过 |
+| 2026-12-21 | 文档口径修正：`cost` 为**全平台**（含 WorkBuddy）刊例价估算，`credit` 才是 WorkBuddy 实际积分（代码原已如此，只改文档）；`/api/sessions` 新增 `from/to`（会话 mtime）、`ws`、`model`、`compact`、`fields` 投影与 `offset/limit` 分页（`data` 仍为 list，元信息在 `meta`，缺省全量保持兼容）；新增 `/api/s/<sid>/diagnose`（`detail=0` 纯内存 0 次全文解析，`detail=1` 才给压缩校验表与新增块估算）；JSON 端点 18→19 |

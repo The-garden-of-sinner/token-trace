@@ -154,8 +154,10 @@ def test_session_privacy():
             check(start_status == 200 and marker in start_page and b'aria-checked="false"' in start_page
                   and b'name="workspace" value="shared"' in start_page and not state.exists(),
                   "首次启动默认公开，首页提供两种开关，浏览不创建设置文件")
-            api_list = ("/api/sessions", "/api/stats", "/api/find?q=private-content",
-                        "/api/search?q=private-content", "/api/tools", "/api/tools?tool=Bash", "/api/analytics/calls")
+            api_list = ("/api/sessions", "/api/sessions?compact=1&limit=2",
+                        "/api/sessions?fields=id,title&limit=2", "/api/stats",
+                        "/api/find?q=private-content", "/api/search?q=private-content",
+                        "/api/tools", "/api/tools?tool=Bash", "/api/analytics/calls")
             for route in api_list:
                 get(route)  # 先填满公开状态下的缓存，再验证切换后是否泄露。
             check(toggle("session", sid, True, Origin="https://other.example")[0] == 403
@@ -172,6 +174,8 @@ def test_session_privacy():
             for route in ("/api/s/" + sid, "/api/s/" + sid + "/blocks/0?full=1",
                           "/api/s/" + sid + "/outputs/2", "/api/search?sid=" + sid,
                           "/api/find?sid=" + sid, "/api/tools?sid=" + sid,
+                          "/api/s/" + sid + "/diagnose",
+                          "/api/s/" + sid + "/diagnose?detail=1",
                           "/api/analytics/calls?sid=" + sid):
                 status, body = get(route)
                 check(status == 404 and marker not in body and get(route, method="HEAD")[0] == 404,
@@ -899,6 +903,119 @@ def main():
               (len(T.ROUTE_SPEC), len(missing)))
         if missing:
             print("     缺失:", missing[:4])
+
+        print("== /api/sessions 筛选 / 分页 / 投影 ==")
+        st, all_body = get("/api/sessions")
+        all_j = json.loads(all_body)
+        all_rows = all_j["data"]
+        n_all = len(all_rows)
+        check(st == 200 and isinstance(all_rows, list) and n_all > 0
+              and all_j["meta"]["total"] == n_all
+              and all_j["meta"]["offset"] == 0 and all_j["meta"]["limit"] == 0
+              and all_j["meta"]["has_more"] is False,
+              "默认全量返回（data 仍为 list），分页元信息在 meta")
+        wb_rows = [x for x in all_rows if (x.get("src") or "workbuddy") == "workbuddy"]
+        check(bool(wb_rows) and any((x.get("cost") or 0) > 0 for x in wb_rows),
+              "WorkBuddy 会话 cost 按刊例价估算非零（与文档口径一致）")
+        check(set(all_rows[0]) == set(T._PUBLIC_SESSION_FIELDS),
+              "公开会话字段与 fields 投影白名单逐字段一致（%d 项）"
+              % len(T._PUBLIC_SESSION_FIELDS))
+        if n_all >= 2:
+            st1, b1 = get("/api/sessions?limit=1&offset=0")
+            st2, b2 = get("/api/sessions?limit=1&offset=1")
+            j1, j2 = json.loads(b1), json.loads(b2)
+            check(st1 == st2 == 200 and len(j1["data"]) == len(j2["data"]) == 1
+                  and j1["data"][0]["id"] != j2["data"][0]["id"]
+                  and j1["meta"]["total"] == n_all and j1["meta"]["has_more"] is True
+                  and j1["meta"]["offset"] == 0 and j1["meta"]["limit"] == 1
+                  and j2["meta"]["offset"] == 1,
+                  "limit/offset 分页与 meta(total/offset/limit/has_more) 正确")
+        first = max(all_rows, key=lambda x: x.get("mtime") or 0)
+        ws_val = first.get("ws") or ""
+        if ws_val:
+            st, b = get("/api/sessions?" + urlencode({"ws": ws_val}))
+            j = json.loads(b)
+            check(st == 200 and j["data"] and all(x["ws"] == ws_val for x in j["data"])
+                  and first["id"] in [x["id"] for x in j["data"]],
+                  "ws 精确筛选生效")
+        day = time.strftime("%Y-%m-%d", time.localtime(first["mtime"]))
+        st, b = get("/api/sessions?" + urlencode({"from": day, "to": day}))
+        j = json.loads(b)
+        check(st == 200 and first["id"] in [x["id"] for x in j["data"]]
+              and all(time.strftime("%Y-%m-%d", time.localtime(x["mtime"])) == day
+                      for x in j["data"]),
+              "from/to 按会话 mtime 的本地日期闭区间筛选")
+        ms = next((x for x in all_rows if x.get("model")), None)
+        if ms:
+            st, b = get("/api/sessions?" + urlencode({"model": ms["model"]}))
+            j = json.loads(b)
+            check(st == 200 and ms["id"] in [x["id"] for x in j["data"]]
+                  and all(T.G.canon_model(x.get("model") or "")
+                          == T.G.canon_model(ms["model"]) for x in j["data"]),
+                  "model 按主模型归一键筛选")
+        st, b = get("/api/sessions?compact=1")
+        j = json.loads(b)
+        check(st == 200 and j["meta"]["compact"] is True
+              and j["meta"]["total"] == n_all
+              and all("days" not in x and "day_models" not in x for x in j["data"])
+              and all("days" in x for x in all_rows[:1]),
+              "compact=1 去掉 days/day_models，total 不变")
+        st, b = get("/api/sessions?fields=id,calls&limit=2")
+        j = json.loads(b)
+        check(st == 200 and len(j["data"]) <= 2
+              and all(set(x) == {"id", "calls"} and isinstance(x["calls"], int)
+                      for x in j["data"]),
+              "fields 投影只返回请求字段（id 恒保留）")
+        st, b = get("/api/sessions?fields=id,not_a_field")
+        check(st == 400 and json.loads(b).get("ok") is False
+              and b"not_a_field" in b,
+              "fields 白名单拒绝未知字段（400，不静默忽略）")
+        st, b = get("/api/sessions?from=2026-13-99")
+        st2, b2 = get("/api/sessions?from=2026-12-02&to=2026-12-01")
+        check(st == 400 and st2 == 400
+              and json.loads(b).get("ok") is False and json.loads(b2).get("ok") is False,
+              "非法日期与 from > to 返回 400（不静默忽略筛选）")
+
+        print("== /api/s/<sid>/diagnose ==")
+        st, body = get("/api/s/%s/diagnose" % sid)
+        dj = json.loads(body)
+        ddat = dj.get("data") or {}
+        dq = ddat.get("data_quality") or {}
+        check(st == 200 and dj.get("ok") is True
+              and dj.get("meta", {}).get("detail") == 0
+              and dq.get("store_get") == 0 and dq.get("full") is False,
+              "detail=0 默认纯内存（store_get=0），不触发全文解析")
+        st_s, body_s = get("/api/s/%s" % sid)
+        sj = json.loads(body_s)["data"]
+        check(st_s == 200 and all(
+                  ddat.get("stats", {}).get(k) == sj["stats"].get(k)
+                  for k in ("calls", "pin", "hit", "pout", "credit")),
+              "detail=0 stats 与 /api/s/<sid> 同口径（calls/pin/hit/pout/credit）")
+        cache_d = ddat.get("cache") or {}
+        last_r, prev_r = cache_d.get("last_rate"), cache_d.get("prev_rate")
+        check(dq.get("rows_c") is True and isinstance(last_r, (int, float))
+              and 0.0 <= last_r <= 1.0
+              and (prev_r is None or 0.0 <= prev_r <= 1.0)
+              and (cache_d.get("delta") is None
+                   or abs(cache_d["delta"] - (last_r - prev_r)) < 1e-9),
+              "rows_c 给出最近两次计费调用的 last_rate / prev_rate / delta")
+        st1, body1 = get("/api/s/%s/diagnose?detail=1" % sid)
+        dj1 = json.loads(body1)
+        d1 = dj1.get("data") or {}
+        check(st1 == 200 and dj1.get("ok") is True
+              and dj1.get("meta", {}).get("detail") == 1
+              and (d1.get("data_quality") or {}).get("store_get") == 1
+              and (d1.get("data_quality") or {}).get("full") is True
+              and isinstance(d1.get("compaction_view"), list)
+              and d1.get("stats", {}).get("pin") == ddat.get("stats", {}).get("pin"),
+              "detail=1 才解析全文，返回压缩校验表且 stats 与 detail=0 一致")
+        drop = d1.get("drop") or {}
+        check(drop.get("estimated") is True
+              and isinstance(drop.get("new_blocks"), list)
+              and len(drop["new_blocks"]) <= 3
+              and all("idx" in x and "est" in x and "est_basis" in x
+                      for x in drop["new_blocks"]),
+              "骤降点新增块按块估算并标注 estimated / est_basis（最多 3 个）")
 
         print("== 压缩感知统计（方向性 / 不变式）==")
         compact_sessions = [s for s in sessions if T.STORE.get(s["id"])["compacts"]]
