@@ -1177,9 +1177,9 @@ def main():
               and ".ovgrid{animation:tt-overview-in" in T.CSS_INDEX
               and ".plat-mark{animation:tt-mark-in" in T.CSS
               and ".hero .kpi b.kpi-value{animation:tt-value-in" in T.CSS
-              and "@starting-style{.hero,.session-list{opacity:.52;" in T.CSS_INDEX
+              and "@starting-style{.session-list{opacity:.68;" in T.CSS_INDEX
               and "var(--page-motion-duration)" in T.CSS_INDEX,
-              "切页动效改为纯 CSS 合成层入场，不再启用跨文档 view-transition")
+              "切页动效改为纯 CSS 合成层入场且首帧可见，不再启用跨文档 view-transition")
         before_values = T.kpi([("会话", "200"), ("工作区", "28"), ("积分·WorkBuddy", "62.6")],
                               animate_values=True)
         next_values = T.kpi([("会话", "199"), ("工作区", "28"), ("累计积分", "62.6")],

@@ -4174,11 +4174,12 @@ code{font:11.5px ui-monospace,monospace;background:var(--track);padding:1px 4px;
 /* 切页动效改走纯 CSS 入场，不再启用跨文档视图过渡：
    旧方案会冻结旧页并为 ovgrid / kpi / 每个读数生成独立快照，在会话多的平台
    （WB / 全部 / Antigravity）切换时触发上百毫秒样式重算与长任务。
-   下面只保留合成层可跑的 opacity / transform，视觉节奏与旧快照一致：
-   画像淡入、平台下划线展开、KPI 数字错峰上浮。 */
-@keyframes tt-overview-in{from{opacity:0}to{opacity:1}}
-@keyframes tt-mark-in{from{opacity:0;transform:scaleX(.15)}to{opacity:1;transform:none}}
-@keyframes tt-value-in{from{opacity:0;transform:translateY(35%)}to{opacity:1;transform:none}}
+   新页不再从全透明起播：旧页切走是瞬时的，若新内容从 opacity:0 淡入，每次
+   切平台都会先白半拍、体感像固定卡顿。这里改为「内容立即可读 + 收尾动效」：
+   画像轻移淡入、读数上浮回位、下划线展开，只动合成层 opacity / transform。 */
+@keyframes tt-overview-in{from{opacity:.55;transform:translateY(3px)}to{opacity:1;transform:none}}
+@keyframes tt-mark-in{from{opacity:.5;transform:scaleX(.3)}to{opacity:1;transform:none}}
+@keyframes tt-value-in{from{opacity:.42;transform:translateY(26%)}to{opacity:1;transform:none}}
 .plat-mark{animation:tt-mark-in .36s var(--ease) backwards}
 /* 导航卡和详情分组错峰入场，结束后释放合成层。 */
 @keyframes tt-in{from{opacity:.78;transform:translateY(8px)}to{opacity:1;transform:none}}
@@ -4444,13 +4445,13 @@ CSS_FOLD = """
 # 首页全库画像：只有索引页带这些规则。
 CSS_INDEX = """
 details.grp{animation:none}
-/* 面板、画像与列表同帧入场：纯 CSS opacity/transform，不生成旧页快照。
-   画像淡入叠加 hero 的上浮，视觉与原先的跨文档快照过渡一致。 */
-.hero,.session-list{
+/* 列表与画像同帧入场：不动整块 .hero 的 opacity（避免每次切页整块内容先淡掉，
+   看起来像固定白屏）；只让列表上移、画像轻移、读数上浮，内容从首帧就可见。 */
+.session-list{
  transition:opacity var(--page-motion-duration) var(--page-motion-ease),
   transform var(--page-motion-duration) var(--page-motion-ease)
 }
-@starting-style{.hero,.session-list{opacity:.52;transform:translateY(5px)}}
+@starting-style{.session-list{opacity:.68;transform:translateY(4px)}}
 .ovgrid{animation:tt-overview-in var(--page-motion-duration) var(--page-motion-ease) backwards}
 .session-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px;margin-bottom:5px;contain:layout style paint}
 .session-row>.row{margin:0;border-left-width:3px;
