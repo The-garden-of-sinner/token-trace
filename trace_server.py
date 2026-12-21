@@ -3884,7 +3884,7 @@ h3{font-size:12.5px;font-weight:500;margin:18px 0 7px;color:var(--fg)}
 .kpi>div:nth-child(5) b.kpi-value{animation-delay:.08s}
 .kpi>div:nth-child(6) b.kpi-value{animation-delay:.1s}
 .kpi>div:nth-child(n+7) b.kpi-value{animation-delay:.12s}
-.hero .kpi b.kpi-value{animation:tt-value-in var(--page-motion-duration) var(--page-motion-ease) backwards}
+.hero .kpi b.kpi-value{animation:none}
 .kpi span{font-size:10.5px;letter-spacing:.04em;color:var(--muted);display:block;
  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:980px){.kpi{grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}.kpi .kpi-span{grid-column:auto!important}}
@@ -4179,7 +4179,7 @@ code{font:11.5px ui-monospace,monospace;background:var(--track);padding:1px 4px;
    画像轻移淡入、读数上浮回位、下划线展开，只动合成层 opacity / transform。 */
 @keyframes tt-overview-in{from{opacity:.55;transform:translateY(3px)}to{opacity:1;transform:none}}
 @keyframes tt-mark-in{from{opacity:.5;transform:scaleX(.3)}to{opacity:1;transform:none}}
-@keyframes tt-value-in{from{opacity:.42;transform:translateY(26%)}to{opacity:1;transform:none}}
+@keyframes tt-band-in{from{opacity:.55;transform:translateY(4px)}to{opacity:1;transform:none}}
 .plat-mark{animation:tt-mark-in .36s var(--ease) backwards}
 /* 导航卡和详情分组错峰入场，结束后释放合成层。 */
 @keyframes tt-in{from{opacity:.78;transform:translateY(8px)}to{opacity:1;transform:none}}
@@ -4207,10 +4207,11 @@ details.grp:nth-of-type(n+4){animation-delay:.14s}
 .back:hover{opacity:1;transform:translateY(-2px);color:var(--bg)}
 .back:active{transform:translateY(0)}
 .back .ar{font-size:15px;line-height:1}
-@media print{.back{display:none}.workspace-group,.row,.row.srow{content-visibility:visible!important}.donut-arcs path{stroke-dashoffset:0!important}*{animation:none!important;transition:none!important}}
+@media print{.back{display:none}.workspace-group,.row,.row.srow{content-visibility:visible!important}.donut-arcs path{stroke-dashoffset:0!important}.dmask{display:none!important}*{animation:none!important;transition:none!important}}
 @media(prefers-reduced-motion:reduce){
  *{animation:none!important;transition:none!important}
  .donut-arcs path{stroke-dashoffset:0!important}
+ .dmask{display:none!important}
 }
 @media(prefers-color-scheme:dark){:root{
 color-scheme:dark;
@@ -4445,13 +4446,14 @@ CSS_FOLD = """
 # 首页全库画像：只有索引页带这些规则。
 CSS_INDEX = """
 details.grp{animation:none}
-/* 列表与画像同帧入场：不动整块 .hero 的 opacity（避免每次切页整块内容先淡掉，
-   看起来像固定白屏）；只让列表上移、画像轻移、读数上浮，内容从首帧就可见。 */
-.session-list{
+/* 只让首屏第一个工作区分组做入场（仍是 480ms 轻移淡入）；整块 .session-list
+   可能有 32 条会话 / 近 3000px 高，整块做透明度/位移会把大半页提升成合成层，
+   切 全部 / WorkBuddy 时首帧卡顿的主要来源。 */
+.session-list>.workspace-group:first-child{
  transition:opacity var(--page-motion-duration) var(--page-motion-ease),
   transform var(--page-motion-duration) var(--page-motion-ease)
 }
-@starting-style{.session-list{opacity:.68;transform:translateY(4px)}}
+@starting-style{.session-list>.workspace-group:first-child{opacity:.68;transform:translateY(4px)}}
 .ovgrid{animation:tt-overview-in var(--page-motion-duration) var(--page-motion-ease) backwards}
 .session-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px;margin-bottom:5px;contain:layout style paint}
 .session-row>.row{margin:0;border-left-width:3px;
@@ -4486,7 +4488,8 @@ details.grp{animation:none}
  background:linear-gradient(90deg,var(--p0),var(--p1),var(--p2),var(--p3),var(--p4));opacity:.65}
 .hero .kpi{display:grid;grid-template-columns:var(--kcols,repeat(6,minmax(0,1fr)));gap:0;margin:0 0 10px;
  background:var(--panel2);border:1px solid var(--line);border-radius:11px;
- box-shadow:inset 0 1px 0 rgba(255,255,255,.75),0 1px 2px rgba(44,42,38,.045);padding:15px 4px 16px}
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.75),0 1px 2px rgba(44,42,38,.045);padding:15px 4px 16px;
+ animation:tt-band-in .42s var(--ease-in) backwards}
 .hero .kpi>div{background:transparent;border:0;border-right:1px solid var(--line2);
  border-radius:0;min-width:0;padding:2px 18px;box-shadow:none}
 .hero .kpi>div:last-child{border-right:0}
@@ -4498,7 +4501,8 @@ details.grp{animation:none}
 @media(prefers-color-scheme:dark){
  .hero{background:var(--panel)}
  .hero .kpi{background:var(--panel2);border-color:var(--line);box-shadow:inset 0 1px 0 rgba(255,255,255,.04),0 1px 2px #00000040}
- .hero .viz{background:var(--bg);border-color:var(--line2);box-shadow:none}}
+ .hero .viz{background:var(--bg);border-color:var(--line2);box-shadow:none}
+ .ovgrid .dmask i{background:var(--bg)}}
 .hero .viz-hd{margin-bottom:14px}
 .hero .viz-hd b{font-size:12px;font-weight:600;letter-spacing:.02em}
 /* 三列按 0.9 / 1.3 / 0.95 分：中间那条折线一天一个点，66 天要画得开，
@@ -4514,7 +4518,22 @@ details.grp{animation:none}
 .ovt:before{content:"";width:5px;height:5px;border-radius:50%;background:var(--accent);opacity:.75;flex:none}
 .ovgrid .donut-row{gap:10px;flex:1;align-items:center;flex-wrap:nowrap}
 .ovgrid .donut-wrap,.ovgrid .donut{width:84px;height:84px}
-.ovgrid .donut-arcs{--arc-dur:var(--page-motion-duration);--arc-delay:0s}
+/* 首页环图扫圈：两片半圆遮罩旋转（纯 transform，走合成层），替代每帧主线程
+   重绘的 5 条 SVG 路径描边动画。右半遮罩前半程从 0° 转到 180°，左半遮罩
+   后半程从 180° 转到 360°；被各自半平面 clip 裁掉后，顺时针露出的扇形从
+   12 点扫满整圈，480ms 节奏与原 clip-path 扫圈一致。 */
+.ovgrid .donut-arcs path{animation:none!important;stroke-dashoffset:0!important}
+.ovgrid .donut-wrap .ctr{z-index:3}
+.ovgrid .dmask{position:absolute;inset:0;z-index:2;pointer-events:none}
+.ovgrid .dmask.r{clip-path:inset(0 0 0 50%)}
+.ovgrid .dmask.l{clip-path:inset(0 50% 0 0)}
+.ovgrid .dmask i{position:absolute;left:50%;top:0;width:50%;height:100%;background:var(--panel);
+ border-radius:0 999px 999px 0;transform-origin:0 50%;
+ animation-duration:var(--page-motion-duration);animation-timing-function:linear;animation-fill-mode:both}
+.ovgrid .dmask.r i{animation-name:tt-mask-r}
+.ovgrid .dmask.l i{animation-name:tt-mask-l}
+@keyframes tt-mask-r{0%{transform:rotate(0deg)}50%,100%{transform:rotate(180deg)}}
+@keyframes tt-mask-l{0%,50%{transform:rotate(180deg)}100%{transform:rotate(360deg)}}
 .ovgrid .donut-wrap .ctr b{font-size:13px}
 .ovgrid .slice{min-width:0;flex:1}
 .ovgrid .sl{font-size:10.5px;padding:3.5px 0;gap:6px}
@@ -5031,9 +5050,10 @@ CSS_PERF = """
 _COMPOSED_CSS_CACHE = {}
 _STATIC_CSS_URLS = {}
 _STATIC_CSS_FILES = {}
-_NO_MOTION_CSS = ("\n.hero,.session-list,.ovgrid,.plat-mark,.kpi-value,.donut-arcs"
+_NO_MOTION_CSS = ("\n.hero,.hero .kpi,.session-list,.session-list .workspace-group,.ovgrid,.plat-mark,.kpi-value,.donut-arcs"
                   "{animation:none!important;transition:none!important}"
-                  "\n.donut-arcs path{animation:none!important;stroke-dashoffset:0!important}")
+                  "\n.donut-arcs path{animation:none!important;stroke-dashoffset:0!important}"
+                  "\n.dmask{display:none!important}")
 _NO_CV_CSS = "\n.workspace-group,.row,.row.srow{content-visibility:visible}"
 
 
@@ -6324,6 +6344,8 @@ def _donut_cell(donut, legend, total, empty_msg):
     ctr_txt = kh(total)
     ctr_fs = max(9.0, min(13.0, 13.0 * 6.0 / max(1, len(ctr_txt))))
     return ('<div class="donut-row"><div class="donut-wrap">%s'
+            '<span class="dmask r" aria-hidden="true"><i></i></span>'
+            '<span class="dmask l" aria-hidden="true"><i></i></span>'
             '<div class="ctr"><b style="font-size:%.1fpx">%s</b>'
             '<span>token</span></div></div>'
             '<div class="slice">%s</div></div>' %
