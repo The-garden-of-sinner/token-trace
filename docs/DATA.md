@@ -116,19 +116,23 @@ WorkBuddy 侧：
 官方刊例价才返回 `list`。最贵调用列表已改为按这个估算值排序，
 否则没有积分字段的平台会排到末尾。
 
-价目表 **2026-11-23 逐条核对过**：混元 Hy3 / Hy4、智谱 GLM-5.3 / Flash、DeepSeek V4.1
-Flash、Kimi K3.1 Pro、蚂蚁百灵 Ling-3.2-flash、Google Gemini 3.8 Flash、OpenAI GPT-5.6 /
-6.2 系列、Anthropic Claude 都取自厂商官方定价页（来源写在 `pricing.RATES` 第四列）；
-美元仍按 `6.67` 折算（当日浦发中间价 6.6719 / 南京银行 6.6760，与上次核对的 6.6726
-基本一致）。DeepSeek、Kimi 直接采用官方人民币价，不再走「美元 × 汇率」多绕一层。
+价目表 **2026-12-21 逐条复核过**：混元 Hy3 / Hy4 / Flash、智谱 GLM-5.4 / 5.3 / Flash、
+DeepSeek V4.1 Flash / V4 Pro、Kimi K3 / K3.1 Pro、阶跃星辰 Step 5、MiniMax M4 / M3 / Flash、
+通义千问 Qwen4 / 3.8 Max、蚂蚁百灵 Ling-3.2-flash、Google Gemini 3.8 Flash / 4 / Helium、
+OpenAI GPT-5.6 / 6.2 / 6.3 系列、Anthropic Claude 5.5 / Fable 5.2 都取自厂商官方定价页
+（来源写在 `pricing.RATES` 第四列）；美元按 `6.71` 折算（2026-12-21 央行中间价 6.7083）。
+国内厂商（DeepSeek / Kimi / GLM / 混元 / 阶跃 / MiniMax / 通义）直接采用官方人民币价，
+不再走「美元 × 汇率」多绕一层。
 
-几个已知时点差异不进计算：Hy4 在 TokenHub 至 2026-12-31 五折；GPT-5.6 Sol 促销至
-11-30；Gemini 3.8 Flash 的引导价到 2026-12-31 为止，之后输入 / 输出翻倍到 $1.50 /
-$7.50、缓存 $0.075 → $0.15；Ling-3.2-flash 上线前两周免费。GPT-5.6 Terra 与 GPT-6.2
-按 ≤272K 短上下文档计，长上下文的倍率不加价。DeepSeek 工作日下午高峰时段三档价格
-翻倍，本表固定取空闲时段价，因此那段时间的调用会低估。`codex-auto-review` 是 Codex
-自动审查的任务别名，官方按套餐计、不公布按量刊例价，表里沿用中端档并标为 `approx`，
-不冒充官方价；本地 Qwen 模型没有 API 价，仍走 `fallback`。
+几个已知时点差异不进计算：Hy4 在 TokenHub 至 2026-12-31 五折（`hy4-flash` 活动已于
+11-30 到期）；GPT-5.6 Sol 促销已到期并恢复基准价 `$5 / $0.50 / $30`；Gemini 3.8 Flash
+的引导价到 2026-12-31 为止，之后输入 / 输出翻倍到 `$1.50 / $7.50`、缓存 `$0.075 → $0.15`；
+Ling-3.2-flash 上线前两周免费期已结束。GPT-5.6 Terra、GPT-6.2 与 GPT-6.3 Astra
+按 ≤272K 短上下文档计，Claude Haiku 5.5 按 ≤100K 计，MiniMax M3 按 ≤512K 计，
+长上下文倍率不加价。DeepSeek 工作日下午高峰时段三档价格翻倍，本表固定取空闲时段价，
+因此那段时间的调用会低估。`codex-auto-review` 是 Codex 自动审查的任务别名，官方按套餐计、
+不公布按量刊例价，表里沿用中端档并标为 `approx`，不冒充官方价；本地 Qwen 模型没有 API 价，
+仍走 `fallback`。
 
 ZCode 的 sqlite 没有 system 角色，`sources/zcode.py` 的 `system_prompts()` 可以从
 `~/.zcode/cli/rollout/model-io-*.jsonl` 补出系统提示与工具 schema（本机去重后 4 种、

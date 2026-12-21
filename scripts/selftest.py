@@ -1541,27 +1541,48 @@ def main():
                   and T.money_label(0, 0) == "—",
                   "money_label：有积分显示分，无积分显示 ¥，都没有留破折号")
             import pricing
-            check(pricing.FX_USD_CNY == 6.67
+            fx = pricing.FX_USD_CNY
+            check(fx == 6.71
                   and pricing.rates_for("deepseek-v4.1-flash")[:3] == (1.0, 0.02, 4.0)
+                  and pricing.rates_for("deepseek-v4-pro")[:3] == (4.5, 0.15, 13.5)
+                  and pricing.rates_for("glm-5.4")[:3] == (8.0, 2.0, 28.0)
                   and pricing.price_src("glm-5.2") == "approx"
                   and pricing.price_src("unknown-model") == "fallback",
-                  "价目表：汇率 6.67、DeepSeek 用官方人民币价、近似档与未收录分开标记")
+                  "价目表：汇率 6.71、DeepSeek/GLM-5.4 用官方人民币价、近似档与未收录分开标记")
             check(pricing.rates_for("gemini-4-neon")[:3]
-                  == (3.00 * 6.67, 0.15 * 6.67, 15.0 * 6.67)
+                  == (3.00 * fx, 0.15 * fx, 15.0 * fx)
+                  and pricing.rates_for("gemini-helium")[:3]
+                  == (1.50 * fx, 0.075 * fx, 7.50 * fx)
+                  and pricing.rates_for("gemini-4-carbon")[:3]
+                  == (4.00 * fx, 0.20 * fx, 20.0 * fx)
                   and pricing.rates_for("gemini-3.8-flash")[:3]
-                  == (0.75 * 6.67, 0.075 * 6.67, 3.75 * 6.67)
+                  == (0.75 * fx, 0.075 * fx, 3.75 * fx)
                   and pricing.price_src("gemini-3.8-flash-tiered") == "approx"
-                  and pricing.price_src("claude-sonnet-5-5-medium") == "list",
-                  "价目表：Gemini 3.8 Flash / 4 Neon 按刊例价，Antigravity 变体标近似，Sonnet 5.5 已收录")
+                  and pricing.price_src("claude-sonnet-5-5-medium") == "list"
+                  and pricing.rates_for("claude-opus-5-5")[:3]
+                  == (4.00 * fx, 0.20 * fx, 20.0 * fx)
+                  and pricing.rates_for("claude-fable-5-2")[:3]
+                  == (8.00 * fx, 0.20 * fx, 40.0 * fx)
+                  and pricing.rates_for("claude-haiku-5-5")[:3]
+                  == (0.10 * fx, 0.01 * fx, 0.50 * fx),
+                  "价目表：Gemini 3.8/4/Helium 按刊例价，Antigravity 变体标近似，Claude 5.5/5.2 已收录")
             check(pricing.rates_for("hy4-flash")[:3] == (0.5, 0.02, 2.0)
                   and pricing.rates_for("hy3")[:3] == (1.0, 0.25, 4.0)
+                  and pricing.rates_for("gpt-6.3-astra")[:3]
+                  == (8.0 * fx, 0.40 * fx, 40.0 * fx)
                   and pricing.rates_for("gpt-6.2-sol")[:3]
-                  == (2.0 * 6.67, 0.10 * 6.67, 10.0 * 6.67)
+                  == (2.0 * fx, 0.10 * fx, 10.0 * fx)
                   and pricing.rates_for("gpt-6.2-astra")[:3]
-                  == (8.0 * 6.67, 0.40 * 6.67, 40.0 * 6.67)
+                  == (8.0 * fx, 0.40 * fx, 40.0 * fx)
+                  and pricing.rates_for("gpt-5.6-sol")[:3]
+                  == (5.0 * fx, 0.50 * fx, 30.0 * fx)
+                  and pricing.rates_for("step-5")[:3] == (7.0, 0.7, 20.0)
+                  and pricing.rates_for("minimax-m4")[:3] == (5.0, 0.3, 20.0)
+                  and pricing.rates_for("minimax-m4-highspeed")[:3] == (10.0, 0.6, 40.0)
+                  and pricing.rates_for("qwen4-max")[:3] == (10.0, 0.5, 30.0)
                   and pricing.rates_for("claude-sonnet-5.5-medium")[:3]
                   == pricing.rates_for("claude-sonnet-5-5-medium")[:3],
-                  "价目表：hy4-flash 不被 hy4 前缀吃掉，Hy3/GPT-6.2 已收录，Sonnet 5.5 点号别名同价")
+                  "价目表：hy4-flash/m4-highspeed 不被前缀吃掉，GPT-6.3/Step5/MiniMax/Qwen4 已收录")
         finally:
             T.STORE = orig_store
         # 平台切换：没有会话的平台置灰并写明原因，有数据的可点
