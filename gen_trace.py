@@ -1839,10 +1839,11 @@ def session_cost(s):
     total = sum(models.values())
     if not total:
         return 0.0
+    hit, pout = s.get("hit") or 0, s.get("pout") or 0
     cost = 0.0
     for m, pin in models.items():
         share = pin / total
-        c = pricing.cost_cny(m, pin, int(s["hit"] * share), int(s["pout"] * share))
+        c = pricing.cost_cny(m, pin, int(hit * share), int(pout * share))
         cost += c or 0.0
     return cost
 

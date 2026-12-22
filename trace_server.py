@@ -6933,9 +6933,13 @@ def v_index(q, can_manage=True):
     total_cr = sum(s["credit"] for s in ss)
     total_calls = sum(s["calls"] for s in ss)
     has_ext = any((s.get("src") or "workbuddy") != "workbuddy" for s in ss_all)
+    # 首页金额一律走 sc 快速扫口径（G.session_cost 按模型 token 占比分摊），
+    # 与上面的 calls/pin/pout/credit 同源于 _scan_acc，避免一排 KPI 混两本账：
+    # 一旦某数据源把 usage 记到最终回答上，digest 会多算一遍而 sc 不会。
+    # /api/sessions[].cost 与 /stats 仍用 digest 逐调用精确汇总，口径各自标清。
     total_cost = 0.0
     if has_ext:
-        total_cost = sum(s.get("cost") or 0.0 for s in ss)
+        total_cost = sum(G.session_cost(s) for s in ss)
     kpis = [("会话", nfmt(len(ss))), ("工作区", nfmt(len(set(s["ws"] for s in ss)))),
             ("模型调用", nfmt(total_calls))]
     if has_ext:
@@ -7036,7 +7040,7 @@ def v_index(q, can_manage=True):
         a = ws_stat.setdefault(s["ws"], [0, 0.0, 0.0])
         a[0] += 1
         a[1] += s["credit"]
-        a[2] += s.get("cost") or 0.0
+        a[2] += G.session_cost(s)
 
     has_multi_plat = any((s.get("src") or "workbuddy") != "workbuddy" for s in ss_all)
 
@@ -7048,9 +7052,9 @@ def v_index(q, can_manage=True):
         src = s.get("src") or "workbuddy"
         plat_key = src if src in PLAT_NAME else "workbuddy"
         if src != "workbuddy":
-            # 外部平台没有积分字段，用刊例价估算成本代替，避免整列显示 0.0 分
-            cost = s.get("cost")
-            money = ("≈¥%.2f" % cost) if cost is not None else "—"
+            # 外部平台没有积分字段，用快速扫口径的刊例价估算代替，避免整列显示 0.0 分
+            cost = G.session_cost(s)
+            money = ("≈¥%.2f" % cost) if cost > 0 else "—"
             tag = plat_badge(plat_key) + tag
         else:
             money = "%.1f 分" % s["credit"]
@@ -7112,7 +7116,7 @@ def v_index(q, can_manage=True):
                     cards.append(sub_tree(kids, s, n))
         n_all, cr_all, cost_all = ws_stat.get(name) or (
             len(items), sum(s["credit"] for s in items),
-            sum(s.get("cost") or 0.0 for s in items))
+            sum(G.session_cost(s) for s in items))
         part = "" if len(items) >= n_all else " · 本页 %d" % len(items)
         n_kids = sum(len(children_of.get(s["id"]) or []) for s in items)
         kid_note = " · 含 %d 个子代理" % n_kids if n_kids else ""

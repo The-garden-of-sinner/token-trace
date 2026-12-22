@@ -1744,6 +1744,15 @@ def main():
             check("0.0 分" not in p and "积分" not in p,
                   "非 WB 首页的分组标题与列表不再出现 0.0 分 / 积分")
             check("≈¥" in p, "非 WB 首页改用金额估算口径")
+            # P2 收口：首页金额（KPI / 会话行 / 分组标题）一律走 sc 快速扫口径，
+            # 不受 digest 的 s["cost"] 影响，避免一排 KPI 混两本账。
+            for _s in ext:
+                _s["cost"] = 999.0
+            p_fast = T.v_index({"src": ["codex"]})
+            exp_fast = sum(T.G.session_cost(_s) for _s in ext)
+            check("¥999" not in p_fast and ("¥%.2f" % exp_fast) in p_fast
+                  and ("≈¥%.2f" % (exp_fast / 3)) in p_fast,
+                  "首页金额走 sc 快速扫口径、与 digest cost 解耦（¥%.2f）" % exp_fast)
             check(T.money_label(1.5, None) == "1.50 分"
                   and T.money_label(0, 0.29) == "≈¥0.29"
                   and T.money_label(0, 0) == "—",
