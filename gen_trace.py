@@ -1656,6 +1656,8 @@ class _CallRef(object):
             return t.credit[i]
         if key == "turn":
             return t.turn[i]
+        if key == "cost":
+            return t.cost[i]
         raise KeyError(key)
 
     def get(self, key, default=None):
@@ -1678,14 +1680,20 @@ class _CallRef(object):
             return t.credit[i]
         if key == "turn":
             return t.turn[i]
+        if key == "cost":
+            return t.cost[i]
         return default
 
 
 class CallRows(object):
-    """列式紧凑调用行表：array('I'/'q'/'d') + intern 字符串元组，常驻比逐行 dict 省 ~90%。"""
-    __slots__ = ("seq", "pin", "hit", "pout", "ts", "model", "tool", "credit", "turn")
+    """列式紧凑调用行表：array('I'/'q'/'d') + intern 字符串元组，常驻比逐行 dict 省 ~90%。
 
-    def __init__(self, seq, pin, hit, pout, ts, model, tool, credit, turn):
+    cost 是扫描期逐调用预计算的刊例价（CNY，未计价为 0.0），供 /tools、宽表、
+    聚合接口直接读取，避免每次请求对同一批调用重复查定价表（实测 4.4 万次 ~83 ms）。
+    """
+    __slots__ = ("seq", "pin", "hit", "pout", "ts", "model", "tool", "credit", "turn", "cost")
+
+    def __init__(self, seq, pin, hit, pout, ts, model, tool, credit, turn, cost):
         self.seq = seq
         self.pin = pin
         self.hit = hit
@@ -1695,6 +1703,7 @@ class CallRows(object):
         self.tool = tool
         self.credit = credit
         self.turn = turn
+        self.cost = cost
 
     def __len__(self):
         return len(self.seq)
@@ -1708,11 +1717,18 @@ class CallRows(object):
 
     def __getstate__(self):
         return (self.seq, self.pin, self.hit, self.pout, self.ts,
-                self.model, self.tool, self.credit, self.turn)
+                self.model, self.tool, self.credit, self.turn, self.cost)
 
     def __setstate__(self, st):
         intern = sys.intern
-        seq, pin, hit, pout, ts, model, tool, credit, turn = st
+        if len(st) == 10:
+            seq, pin, hit, pout, ts, model, tool, credit, turn, cost = st
+        else:
+            seq, pin, hit, pout, ts, model, tool, credit, turn = st
+            from array import array
+            cost_fn = pricing.cost_cny
+            cost = array("d", (cost_fn(model[i], pin[i], hit[i], pout[i]) or 0.0
+                               for i in range(len(seq))))
         self.seq = seq
         self.pin = pin
         self.hit = hit
@@ -1722,6 +1738,7 @@ class CallRows(object):
         self.tool = tuple(intern(x) if x else "" for x in tool)
         self.credit = credit
         self.turn = turn
+        self.cost = cost
 
 
 def session_rows(ctx, calls, uses=None):
@@ -1754,24 +1771,29 @@ def session_rows(ctx, calls, uses=None):
         bts.append(int(b.get("ts") or 0))
     cseq, cturn = array("I"), array("I")
     cpin, chit, cpout, cts = array("q"), array("q"), array("q"), array("q")
-    ccr = array("d")
+    ccr, ccost = array("d"), array("d")
     cmod, ctool = [], []
+    cost_fn = pricing.cost_cny
     for c in calls:
         sq = c["seq"]
         tn = c.get("turn") or 0
+        pin_v = int(c["pin"] or 0)
+        hit_v = int(c["hit"] or 0)
+        pout_v = int(c["pout"] or 0)
         cseq.append(sq if sq > 0 else 0)
-        cpin.append(int(c["pin"] or 0))
-        chit.append(int(c["hit"] or 0))
-        cpout.append(int(c["pout"] or 0))
+        cpin.append(pin_v)
+        chit.append(hit_v)
+        cpout.append(pout_v)
         cts.append(int(c.get("ts") or 0))
         m = c.get("model") or ""
         tl = c.get("tool") or ""
         cmod.append(intern(m) if m else "")
         ctool.append(intern(tl) if tl else "")
         ccr.append(float(c.get("credit") or 0.0))
+        ccost.append(cost_fn(m, pin_v, hit_v, pout_v) or 0.0)
         cturn.append(tn if tn > 0 else 0)
     return (BlockRows(tuple(bk), tuple(bl), tuple(bc), tuple(bp), bn, be, bts),
-            CallRows(cseq, cpin, chit, cpout, cts, tuple(cmod), tuple(ctool), ccr, cturn),
+            CallRows(cseq, cpin, chit, cpout, cts, tuple(cmod), tuple(ctool), ccr, cturn, ccost),
             array("I", (u if u > 0 else 0 for u in uses)))
 
 

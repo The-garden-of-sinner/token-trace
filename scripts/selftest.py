@@ -2500,6 +2500,23 @@ def main():
               "按工具归因的未命中 / 估算之和与全局一致（%d 个工具）" % len(tl))
         check("最终回答" in tl and not any("×" in k for k in tl),
               "工具名归一：并行调用 Bash×2 并入 Bash，空工具并入「最终回答」")
+        _rc_n, _rc_ok = 0, True
+        for _s in T.STORE.sessions():
+            _rc = _s.get("rows_c")
+            if not isinstance(_rc, T.G.CallRows):
+                continue
+            _rc_n += len(_rc)
+            for _i in range(len(_rc)):
+                _exp = T.pricing.cost_cny(_rc.model[_i], _rc.pin[_i],
+                                          _rc.hit[_i], _rc.pout[_i]) or 0.0
+                if _rc.cost[_i] != _exp or _rc[_i]["cost"] != _exp:
+                    _rc_ok = False
+                    break
+            if not _rc_ok:
+                break
+        check(_rc_n > 0 and _rc_ok,
+              "CallRows 扫描期预计算 cost 与 pricing.cost_cny 逐行一致（%d 行）"
+              % _rc_n)
         vs = T.v_stats({})
         check('<details class="attrib"' in vs and "未命中 token 归因" in vs
               and 'class="row hd"' in vs and "占未命中" in vs,

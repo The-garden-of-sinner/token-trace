@@ -3537,7 +3537,7 @@ def tool_stats(sid=None, src=None, base=None):
             s_id = s["id"]
             if isinstance(rc, G.CallRows):
                 c_tool, c_pin, c_hit, c_pout = rc.tool, rc.pin, rc.hit, rc.pout
-                c_cr, c_mod, c_ts = rc.credit, rc.model, rc.ts
+                c_cr, c_ts, c_cost = rc.credit, rc.ts, rc.cost
                 for i in range(len(c_pin)):
                     name = c_tool[i] or "最终回答"
                     t = tools.get(name)
@@ -3551,7 +3551,7 @@ def tool_stats(sid=None, src=None, base=None):
                     cr = c_cr[i]
                     t["calls"] += 1
                     t["credit"] += cr
-                    t["cost"] += cost_fn(c_mod[i], pin, hit, pout) or 0.0
+                    t["cost"] += c_cost[i]
                     t["pin"] += pin
                     t["hit"] += hit
                     t["pout"] += pout
@@ -3700,8 +3700,9 @@ def tool_calls(sid, tool, offset=0, limit=40, src=None, by_cost=False):
         rc = s.get("rows_c")
         if isinstance(rc, G.CallRows):
             c_tool, c_seq, c_turn = rc.tool, rc.seq, rc.turn
-            c_cr, c_pin, c_hit, c_pout, c_ts, c_mod = (
-                rc.credit, rc.pin, rc.hit, rc.pout, rc.ts, rc.model)
+            c_cr, c_pin, c_hit, c_pout, c_ts = (
+                rc.credit, rc.pin, rc.hit, rc.pout, rc.ts)
+            c_cost = rc.cost
             s_id, s_ws = s["id"], s["ws"]
             for i in range(len(c_tool)):
                 if (c_tool[i] or "最终回答") != tool:
@@ -3709,8 +3710,7 @@ def tool_calls(sid, tool, offset=0, limit=40, src=None, by_cost=False):
                 rows.append({"sid": s_id, "ws": s_ws, "seq": c_seq[i],
                              "turn": c_turn[i], "credit": c_cr[i],
                              "pin": c_pin[i], "hit": c_hit[i], "ts": c_ts[i],
-                             "cost": pricing.cost_cny(c_mod[i], c_pin[i],
-                                                      c_hit[i], c_pout[i]) or 0.0,
+                             "cost": c_cost[i],
                              "href": "/s/%s/c/%d" % (s_id, i + 1)})
             continue
         calls = rc if rc is not None else STORE.get(s["id"])["calls"]
@@ -9680,7 +9680,6 @@ def analytics_calls(q):
     mod_cache = {}
     canon_fn = G.canon_model
     disp_fn = display_model
-    cost_fn = pricing.cost_cny
 
     def _mod_info(raw_m):
         v = mod_cache.get(raw_m)
@@ -9714,6 +9713,7 @@ def analytics_calls(q):
             c_seq, c_ts, c_mod, c_tool = rc.seq, rc.ts, rc.model, rc.tool
             c_pin, c_hit, c_pout, c_cr, c_turn = (
                 rc.pin, rc.hit, rc.pout, rc.credit, rc.turn)
+            c_cost = rc.cost
             if no_row_filter:
                 lo_i = max(0, off - total)
                 hi_i = min(n_calls, end_off - total)
@@ -9729,7 +9729,7 @@ def analytics_calls(q):
                         "date": G.day_key(ts), "model": model,
                         "tool": c_tool[i], "pin": pin, "hit": hit, "miss": pin - hit,
                         "pout": pout, "credit": c_cr[i],
-                        "cost": round(cost_fn(raw_m, pin, hit, pout) or 0.0, 4),
+                        "cost": round(c_cost[i] or 0.0, 4),
                         "rate": (hit / pin) if pin else None,
                         "turn": c_turn[i], "ws": ws,
                         "src": s_src, "is_sub": s_sub, "root": s_root,
@@ -9759,7 +9759,7 @@ def analytics_calls(q):
                         "date": G.day_key(ts), "model": model,
                         "tool": tool, "pin": pin, "hit": hit, "miss": pin - hit,
                         "pout": pout, "credit": c_cr[i],
-                        "cost": round(cost_fn(raw_m, pin, hit, pout) or 0.0, 4),
+                        "cost": round(c_cost[i] or 0.0, 4),
                         "rate": (hit / pin) if pin else None,
                         "turn": c_turn[i], "ws": ws,
                         "src": s_src, "is_sub": s_sub, "root": s_root,
