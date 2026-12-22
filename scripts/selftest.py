@@ -2758,6 +2758,50 @@ def main():
                 _bad_rks_ok = False
         check(_bad_rks_ok, "排行 JSON 非法 what/sort/order/日期/k/cx 返回 400 + 错误信封")
 
+        print("== 字段字典 /api/schema ==")
+        st_sc, b_sc = get("/api/schema")
+        d_sc = json.loads(b_sc)
+        sc = d_sc.get("data") or {}
+        _f = sc.get("fields") or {}
+        _c_al = ((_f.get("analytics_calls") or {}).get("columns") or {})
+        check(st_sc == 200 and d_sc.get("ok") is True
+              and sc.get("api_version") == T.APP_VERSION
+              and set(_c_al) == set(T.ANALYTICS_FIELDS)
+              and all(set(v) == {"type", "unit", "nullable", "desc"}
+                      and v["type"] and v["unit"] and v["desc"]
+                      for v in _c_al.values())
+              and _c_al["rate"]["nullable"] is True
+              and _c_al["ts"]["unit"] == "unix_ms",
+              "schema 给出宽表 %d 列类型 / 单位 / 可空 / 说明，与 ANALYTICS_FIELDS 一致"
+              % len(T.ANALYTICS_FIELDS))
+        _aggsc = _f.get("analytics_aggregate") or {}
+        _dims = _aggsc.get("dimensions") or {}
+        _mets = _aggsc.get("metrics") or {}
+        check(set(_dims) == set(T.AGG_DIMS) == set(T._AGG_DIM_SCHEMA)
+              and set(_mets) == set(T.AGG_UNITS)
+              and all(_mets[k]["unit"] == T.AGG_UNITS[k] for k in T.AGG_UNITS)
+              and _mets["rate"]["nullable"] is True
+              and _mets["avg_pin"]["nullable"] is True,
+              "schema 聚合维度与 AGG_DIMS 一致、指标单位与 AGG_UNITS 一致")
+        _rk_sc = _f.get("rank") or {}
+        _blk_keys = set((_rk_sc.get("block") or {}).get("row") or {})
+        _cll_keys = set((_rk_sc.get("call") or {}).get("row") or {})
+        _rk_sc_ok = (_blk_keys == _rk_keys and _cll_keys == _rk2_keys)
+        if d_rk["data"]:
+            _rk_sc_ok = _rk_sc_ok and set(d_rk["data"][0]) == _blk_keys
+        if d_rk2["data"]:
+            _rk_sc_ok = _rk_sc_ok and set(d_rk2["data"][0]) == _cll_keys
+        check(_rk_sc_ok, "schema 排行行字段与 /api/rank 实际返回逐字段一致")
+        _exp_routes = [r["route"] for r in T.ROUTE_SPEC if r["kind"] == "api"]
+        _ep = sc.get("endpoints") or []
+        check([e.get("route") for e in _ep] == _exp_routes
+              and all(e.get("doc") for e in _ep)
+              and "/api/schema" in [e.get("route") for e in _ep],
+              "schema 端点清单与 ROUTE_SPEC 全部 API 端点一致（%d 条）"
+              % len(_exp_routes))
+        check((_f.get("stats") or {}).get("units") == T.STATS_UNITS,
+              "schema 携带 /api/stats 字段量纲表")
+
         print("== 三桶字段 / sid 精筛 / 数据新鲜度 ==")
         st_s, b_s = get("/api/sessions")
         sess_s = json.loads(b_s)["data"]

@@ -10422,6 +10422,132 @@ def analytics_aggregate(q):
     return resp, 200
 
 
+_ANALYTICS_COLUMN_SCHEMA = {
+    "sid": ("str", "-", False, "会话 id（jsonl 文件名）"),
+    "seq": ("int", "-", False, "会话内调用序号，从 1 起"),
+    "ts": ("int", "unix_ms", False, "调用真实时间；异常/缺失为 0"),
+    "date": ("str", "YYYY-MM-DD", False, "ts 在服务器本地时区的日期；异常为 \"\""),
+    "model": ("str", "-", False, "全库统一展示名；未知模型为空串"),
+    "tool": ("str", "-", False, "工具名；模型最终回答为「最终回答」"),
+    "pin": ("int", "tokens", False, "输入 token"),
+    "hit": ("int", "tokens", False, "缓存命中 token"),
+    "miss": ("int", "tokens", False, "未命中 token = pin - hit"),
+    "pout": ("int", "tokens", False, "输出 token"),
+    "credit": ("float", "points (WorkBuddy only)", False, "本次调用积分（WorkBuddy 口径）"),
+    "cost": ("float", "CNY (list-price estimate)", False, "全平台刊例价估算成本"),
+    "rate": ("float", "ratio 0-1", True, "hit / pin；pin=0 时为 null"),
+    "turn": ("int", "-", False, "所属轮次"),
+    "ws": ("str", "-", False, "工作区路径"),
+    "src": ("str", "-", False, "数据来源平台"),
+    "is_sub": ("bool", "-", False, "是否子代理会话"),
+    "root": ("str", "-", False, "父会话 rootRequestId；主会话为空串"),
+}
+_AGG_DIM_SCHEMA = {
+    "day": ("str", "YYYY-MM-DD (server local date)"),
+    "week": ("str", "YYYY-MM-DD (Monday of the week)"),
+    "hour": ("str", "YYYY-MM-DD HH:00 (server local time)"),
+    "model": ("str", "display model name"),
+    "ws": ("str", "workspace path"),
+    "tool": ("str", "tool name"),
+    "src": ("str", "data source platform"),
+    "is_sub": ("bool", "subagent flag"),
+}
+_AGG_METRIC_TYPES = {
+    "calls": ("int", False),
+    "pin": ("int", False),
+    "hit": ("int", False),
+    "miss": ("int", False),
+    "pout": ("int", False),
+    "credit": ("float", False),
+    "cost": ("float", False),
+    "unpriced": ("int", False),
+    "rate": ("float", True),
+    "avg_pin": ("float", True),
+}
+_RANK_BLOCK_SCHEMA = {
+    "rank": ("int", "-", False, "筛选排序后的全局名次，从 1 起"),
+    "sid": ("str", "-", False, "来源会话 id"),
+    "title": ("str", "-", False, "来源会话标题"),
+    "idx": ("int", "-", False, "块号（上下文块下标）"),
+    "kind": ("str", "-", False, "块种类"),
+    "label": ("str", "-", False, "块标签"),
+    "ts": ("int", "unix_ms", False, "块写入时间"),
+    "day": ("str", "YYYY-MM-DD", False, "块写入本地日期"),
+    "est": ("int", "tokens (estimate)", False, "块原文估算 token"),
+    "users": ("int", "count", False, "被后续调用携带次数"),
+    "product": ("int", "tokens*count", False, "est * users"),
+    "metric": ("int", "depends on sort", False, "当前排序键对应的数值"),
+    "share": ("float", "ratio 0-1", False, "metric / meta.totals.max_metric"),
+    "src": ("str", "-", False, "数据来源平台"),
+}
+_RANK_CALL_SCHEMA = {
+    "rank": ("int", "-", False, "筛选排序后的全局名次，从 1 起"),
+    "sid": ("str", "-", False, "来源会话 id"),
+    "title": ("str", "-", False, "来源会话标题"),
+    "seq": ("int", "-", False, "会话内调用序号"),
+    "model": ("str", "-", False, "模型展示名"),
+    "model_key": ("str", "-", False, "模型归一键（k= 筛选与分组使用）"),
+    "tool": ("str", "-", False, "工具名"),
+    "ts": ("int", "unix_ms", False, "调用时间"),
+    "day": ("str", "YYYY-MM-DD", False, "调用本地日期"),
+    "pin": ("int", "tokens", False, "输入 token"),
+    "pout": ("int", "tokens", False, "输出 token"),
+    "total": ("int", "tokens", False, "pin + pout"),
+    "turn": ("int", "-", False, "所属轮次"),
+    "metric": ("int", "tokens", False, "当前排序键对应的数值"),
+    "share": ("float", "ratio 0-1", False, "metric / meta.totals.max_metric"),
+    "src": ("str", "-", False, "数据来源平台"),
+}
+
+
+def _schema_columns(spec):
+    return {
+        k: {"type": t, "unit": u, "nullable": nb, "desc": d}
+        for k, (t, u, nb, d) in spec.items()
+    }
+
+
+def schema_doc():
+    """机器可读字段字典：列 / 维度 / 指标的类型、单位、可空与端点清单。"""
+    return {
+        "api_version": APP_VERSION,
+        "ts_unit": "unix_ms",
+        "date_tz": "server local time",
+        "fields": {
+            "analytics_calls": {
+                "columns": _schema_columns(_ANALYTICS_COLUMN_SCHEMA),
+                "sortable": list(ANALYTICS_FIELDS),
+                "filterable": ["from", "to", "model", "ws", "tool", "sid",
+                               "src", "refresh", "fields", "sort", "order",
+                               "offset", "limit"],
+            },
+            "analytics_aggregate": {
+                "dimensions": {
+                    k: {"type": t, "format": f}
+                    for k, (t, f) in _AGG_DIM_SCHEMA.items()
+                },
+                "metrics": {
+                    k: {"type": _AGG_METRIC_TYPES[k][0], "unit": AGG_UNITS[k],
+                        "nullable": _AGG_METRIC_TYPES[k][1]}
+                    for k in AGG_UNITS
+                },
+                "filterable": ["by", "from", "to", "model", "ws", "tool",
+                               "src", "sid", "is_sub", "billed_only",
+                               "offset", "limit", "refresh"],
+            },
+            "rank": {
+                "block": {"row": _schema_columns(_RANK_BLOCK_SCHEMA)},
+                "call": {"row": _schema_columns(_RANK_CALL_SCHEMA)},
+            },
+            "stats": {"units": STATS_UNITS},
+        },
+        "endpoints": [
+            {"route": r["route"], "doc": r["doc"]}
+            for r in ROUTE_SPEC if r["kind"] == "api"
+        ],
+    }
+
+
 def json_bytes(obj, status=200):
     return status, "application/json; charset=utf-8", json.dumps(
         obj, ensure_ascii=False, default=str).encode("utf-8")
@@ -10874,6 +11000,8 @@ def api_route(path, q):
             while len(_API_STATS_CACHE) > _API_STATS_CACHE_MAX:
                 _API_STATS_CACHE.popitem(last=False)
         return res
+    if path == "/api/schema":
+        return json_bytes(env(schema_doc()), 200)
     if path == "/api/rank":
         obj, st = analytics_rank(q)
         return json_bytes(obj, st)
@@ -11197,6 +11325,9 @@ ROUTE_SPEC = [
       "逐块 / 逐调用排行的 JSON 分页：what=block|call，k 多值筛选，cx=1 纳入压缩摘要（默认排除），"
       "本地日期闭区间 from/to，share 为该行 metric/最大 metric；冷请求首次构建并排序全库排行",
       "/api/rank"),
+    A("/api/schema",
+      "机器可读字段字典：宽表列 / 聚合维度与指标 / 排行行字段的类型、单位、可空与端点清单",
+      "/api/schema"),
     A("/api/s/<sid>", "单会话全量统计 + 每一轮摘要", "/api/s/{sid}"),
     A("/api/s/<sid>/diagnose?detail=0",
       "会话诊断：最近/前次计费调用命中率对比、冷启动骤降与摘要；detail=0 纯内存 0 次全文解析，"

@@ -4,7 +4,7 @@
 **字段字典、量纲、取数范式与扩展性说明**。
 
 > **适用范围**：`v2.1.1` 及以上（分析端点自该版本起进入 Release）。当前 v2.1.18，20 个
-> HTML 页面 / 21 个 JSON 端点；`v2.1.1` 之前没有 `/api/analytics/calls`，端点也更少。
+> HTML 页面 / 22 个 JSON 端点；`v2.1.1` 之前没有 `/api/analytics/calls`，端点也更少。
 > 任何版本都以服务自身的 `/api` 页为实时清单。
 
 ---
@@ -253,6 +253,22 @@ GET /api/analytics/aggregate?by=day,model&limit=2
 > 之后翻页、换筛选或切回相同参数都命中缓存（毫秒级）；`limit` 只控制返回行数，不减少
 > 首次构建成本。`meta.total` 是筛选后的全量行数。
 
+### 机器可读字段字典：`GET /api/schema`
+
+无需再翻文档猜列类型与单位：一次返回所有主要数据集的字段字典与 API 端点清单。
+
+- `api_version`、`ts_unit`（`unix_ms`）、`date_tz`（`server local time`）
+- `fields.analytics_calls.columns`：宽表 18 列，每列含 `type`（`str`/`int`/`float`/`bool`）、
+  `unit`（如 `tokens` / `CNY (list-price estimate)` / `ratio 0-1`）、`nullable`、`desc`；
+  另给 `sortable` 与 `filterable` 参数列表
+- `fields.analytics_aggregate`：`dimensions`（各维度类型与格式）、`metrics`（指标类型、
+  单位与 `nullable`，与 `meta.units` 一致）、`filterable` 参数列表
+- `fields.rank.block` / `fields.rank.call`：`/api/rank` 两种对象的行字段字典
+- `fields.stats.units`：`/api/stats` 的字段量纲表
+- `endpoints`：全部 JSON 端点的 `route` 与 `doc`（由 `ROUTE_SPEC` 生成，与 `/api` 页同步）
+
+字段字典是静态契约，随端点字段变更同步更新；自检逐项校验它与代码常量及实际返回一致。
+
 ---
 
 ## 5 取数示例
@@ -301,7 +317,7 @@ by_model = df.groupby("model").agg(
 | 组 | 端点 |
 | --- | --- |
 | 全局 | `/api/health`（含可选 `index_cache` 状态）、`/api/sessions`（支持筛选 / 分页 / 投影，见下）、`/api/stats`（支持 `src` / `ws` / `from` / `to` 会话级筛选，`meta.units` + `meta.scope`，见下）、`/api/tools`（支持 `src`） |
-| 分析 | `/api/analytics/calls`（跨会话扁平宽表，见第 4 节）、`/api/analytics/aggregate`（服务端分组聚合，见第 4 节）、`/api/rank`（逐块 / 逐调用排行 JSON，见第 4 节） |
+| 分析 | `/api/analytics/calls`（跨会话扁平宽表，见第 4 节）、`/api/analytics/aggregate`（服务端分组聚合，见第 4 节）、`/api/rank`（逐块 / 逐调用排行 JSON，见第 4 节）、`/api/schema`（字段字典，见第 4 节） |
 | 单会话 | `/api/s/<sid>`、`/api/s/<sid>/diagnose`（诊断）、`.../calls`、`.../calls/<seq>`、`.../turns/<n>`、`.../trend`、`.../compact` |
 | 上下文块 | `/api/s/<sid>/calls/<seq>/context`、`.../blocks/<idx>`、`.../blocks/<idx>/users`、`.../blocks/<idx>/find` |
 | 输出 | `/api/s/<sid>/outputs/<seq>` |
@@ -424,11 +440,11 @@ token×携带次数的估算，**不是元**）。
 
 | 端点 | 用途 |
 | --- | --- |
-| `/api/schema` | 机器可读字段字典（目前 `meta.fields` 只给列名，不给类型/单位） |
 | `format=csv\|jsonl` | 让 BI / 流式读取直接吃，避免整包 JSON 解析 |
 
-原规划的时间序列 / 分组聚合已由 `/api/analytics/aggregate` 提供（见第 4 节）。
-在此之前，其余场景用宽表 + pandas 自己 `groupby` 即可等价实现。
+原规划的时间序列 / 分组聚合已由 `/api/analytics/aggregate` 提供，`/api/rank` 与
+`/api/schema` 也已实现（见第 4 节）。在此之前，其余场景用宽表 + pandas 自己
+`groupby` 即可等价实现。
 
 ---
 
@@ -536,3 +552,4 @@ URL 与列表语义不变。
 | 2026-12-22（第五批） | 新增 `/api/analytics/aggregate` 服务端分组聚合（`by` 8 维度、`from/to` 按调用 `ts`、`model/ws/tool/src/sid/is_sub/billed_only` 筛选、`meta.totals` 不受 `limit` 截断、`meta.units`/`meta.scope`、LRU 24 条缓存；缺 `rows_c` 的会话回退全文并计 `fallback_sessions`/`degraded`）；`ROUTE_SPEC` 39 → 40 条（20 HTML + 20 JSON）；自检新增 14 项聚合断言，共 551 项 |
 | 2026-12-22（第六批） | `/api/analytics/calls` 新增 `sort`（任一宽表列）与 `order`（默认 `desc`，`null` 始终排最后，`meta.sort/order/sort_nulls`），排序模式用紧凑元组收集过滤后行再稳定排序取页；`_RANK_CACHE` / `_RANK_SORTED` / `_RANK_FILT` / `_SUBAGENT_REL_CACHE` / `_OVERVIEW_CACHE` / `_HEATMAP_CACHE` 全部改为 `OrderedDict` LRU（溢出逐出最旧条目，不再整表 `clear()`），并统一由 `CALC_LOCK` 保护读写；自检新增 6 项排序 / 分页 / 非法参数 / LRU 断言，共 557 项 |
 | 2026-12-22（第七批） | 新增 `/api/rank` 排行 JSON 分页（复用 `/rank` 的筛选与缓存：`what=block|call`、`sort/order`、`k` 多值、`cx` 默认排除压缩摘要、本地日期闭区间 `from/to`、`offset/limit`、`refresh`；独立 JSON 格式化层、`meta.totals/units/zero_rows`、冷请求说明）；`ROUTE_SPEC` 40 → 41 条（20 HTML + 21 JSON）；自检新增 10 项排行断言，共 567 项 |
+| 2026-12-22（第八批） | 新增 `/api/schema` 机器可读字段字典（宽表 18 列 / 聚合维度与指标 / 排行行字段的类型、单位、可空、说明，`/api/stats` 量纲表，以及由 `ROUTE_SPEC` 生成的端点清单）；自检校验 schema 与代码常量及实际返回逐字段一致；`ROUTE_SPEC` 41 → 42 条（20 HTML + 22 JSON）；自检新增 6 项 schema 一致性断言，共 573 项 |
