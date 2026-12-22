@@ -70,8 +70,14 @@ tar 成员与 gzip 容器头的 `mtime` 都固定为 0（`GzipFile(..., mtime=0)
 
 ## 版本与更新
 
-当前版本 **v2.1.18**（版本号写在 `scripts/VERSION`，去掉 `-exp` 后 GitHub Release 会进入 `/releases/latest`）：
+当前版本 **v2.1.19**（版本号写在 `scripts/VERSION`，去掉 `-exp` 后 GitHub Release 会进入 `/releases/latest`）：
 
+- **v2.1.19（2026-12-22）分析接口增强、并发/性能收口与许可证变更**：
+  - **新增分析端点**：`/api/analytics/aggregate` 服务端分组聚合（8 维度、`meta.totals` 全量合计、LRU 缓存）、`/api/rank` 排行 JSON 分页、`/api/schema` 机器可读字段字典；`/api/analytics/calls` 新增 `sort`/`order` 排序与 `format=csv|jsonl` 流式导出（上限 100000 行）；`/api/stats` 新增 `ws` / `from` / `to` 会话级筛选与 `meta.units` 量纲；`/api/sessions` 新增筛选 / 分页 / 字段投影，新增 `/api/s/<sid>/diagnose`；`ROUTE_SPEC` 39 → 42 条（20 HTML + 22 JSON）。
+  - **性能与并发**：`CallRows` 预计算逐调用 `cost` 列；`CALC_LOCK` 收窄为只包衍生缓存读写，快照与排序移到锁外；衍生缓存统一为 `OrderedDict` LRU（溢出逐出最旧条目）；`/api/sessions` 缓存改为 LRU + 8 MB 预算。
+  - **口径与修复**：统一 `cost` 口径（`/api/sessions[].cost` 与 `/api/stats`、逐调用 `pricing.cost_cny` 一致）；Antigravity 推理档位后缀归一；价目表与汇率复核；页眉设置菜单、极速启动 / 切平台视觉与解析缓存提速。
+  - **许可证**：由 MIT 改为 MITNC-1.0（MIT + NO CLAUDE，source-available，非 OSI 开源）。
+  - 隔离语料自检 **578 项全过**；同步刷新 `docs/API.md` §9.1 / §9.2 本机实测数据。
 - **v2.1.18（2026-12-17）检索与索引全面优化**：
   - **检索**：4 KB Bloom 预筛、行级分块早停、Codex/AGY 早停块检索、`/find` 行缓存透传；检索默认 80 条（`limit` 可调至 500）、单会话默认 4 条（`per` 可调，`0` 不限）与分页；冷启搜索 `trace` 4.2s→0.57s、`性能` 4.4s→0.93s、`token` 0.68s→0.39s；`/find` 首访约 5.6–5.8 s。
   - **静态资源与骨架**：CSS 拆分同源强缓存 `/static/*.css`，流式响应先出 60 fps 动效骨架再补正文；首页约 68 KB。

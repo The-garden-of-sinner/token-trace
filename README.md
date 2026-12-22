@@ -8,9 +8,9 @@
 
 *会话索引：五个平台的切换、按平台拆分的输入 token 环、近三个月的月历热力图、工作区递归关系与会话列表。截图数据由 `scripts/make_demo.py` 虚构生成，模型 ID 为平台公开标识，不含任何真实用户数据。*
 
-![Python](https://img.shields.io/badge/python-3.8%2B-blue) ![Harness](https://img.shields.io/badge/harness-5%20platforms-6f42c1) ![Frontend](https://img.shields.io/badge/frontend-0%20script-brightgreen) ![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![License](https://img.shields.io/badge/license-MIT-green)
+![Python](https://img.shields.io/badge/python-3.8%2B-blue) ![Harness](https://img.shields.io/badge/harness-5%20platforms-6f42c1) ![Frontend](https://img.shields.io/badge/frontend-0%20script-brightgreen) ![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![License](https://img.shields.io/badge/license-MITNC--1.0-green)
 
-当前版本 **v2.1.18**。
+当前版本 **v2.1.19**。
 
 ## 1 概览
 
@@ -114,7 +114,7 @@ curl "http://127.0.0.1:8765/api/s/<sid>/blocks/<idx>?full=1"
 **Linux（Debian / Ubuntu / 银河麒麟 / 统信 UOS / Deepin）**
 
 ```bash
-V=2.1.18  # 换成 Release 页上的最新版本号
+V=2.1.19  # 换成 Release 页上的最新版本号
 curl -fLO "https://github.com/The-garden-of-sinner/token-trace/releases/download/v$V/token-trace_${V}_all.deb"
 sudo dpkg -i "token-trace_${V}_all.deb"
 token-trace                     # 起服务并自动打开浏览器
@@ -208,4 +208,4 @@ python3 gen_trace.py --all                    # 静态模式保留全部调用�
 
 ## License
 
-MIT
+[MITNC-1.0](LICENSE)（MIT + NO CLAUDE）：对所有人保留 MIT 式宽松授权，仅排除 Anthropic 及其关联方；属 source-available，并非 OSI 开源许可证。

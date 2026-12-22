@@ -3,7 +3,7 @@
 面向数据分析脚本、Notebook 与 BI 取数。网页版 `/api` 页是给人看的接口清单，本文补充
 **字段字典、量纲、取数范式与扩展性说明**。
 
-> **适用范围**：`v2.1.1` 及以上（分析端点自该版本起进入 Release）。当前 v2.1.18，20 个
+> **适用范围**：`v2.1.1` 及以上（分析端点自该版本起进入 Release）。当前 v2.1.19，20 个
 > HTML 页面 / 22 个 JSON 端点；`v2.1.1` 之前没有 `/api/analytics/calls`，端点也更少。
 > 任何版本都以服务自身的 `/api` 页为实时清单。
 
@@ -560,3 +560,4 @@ URL 与列表语义不变。
 | 2026-12-22（第七批） | 新增 `/api/rank` 排行 JSON 分页（复用 `/rank` 的筛选与缓存：`what=block\|call`、`sort/order`、`k` 多值、`cx` 默认排除压缩摘要、本地日期闭区间 `from/to`、`offset/limit`、`refresh`；独立 JSON 格式化层、`meta.totals/units/zero_rows`、冷请求说明）；`ROUTE_SPEC` 40 → 41 条（20 HTML + 21 JSON）；自检新增 10 项排行断言，共 567 项 |
 | 2026-12-22（第八批） | 新增 `/api/schema` 机器可读字段字典（宽表 18 列 / 聚合维度与指标 / 排行行字段的类型、单位、可空、说明，`/api/stats` 量纲表，以及由 `ROUTE_SPEC` 生成的端点清单）；自检校验 schema 与代码常量及实际返回逐字段一致；`ROUTE_SPEC` 41 → 42 条（20 HTML + 22 JSON）；自检新增 6 项 schema 一致性断言，共 573 项 |
 | 2026-12-22（第九批） | `/api/analytics/calls` 新增 `format=csv\|jsonl` 流式导出：chunked 分块发送、CSV UTF-8 BOM + 表头、JSONL 每行一个对象、`Content-Disposition` 与 `X-Total-Count`/`X-Export-Count`/`X-Export-Truncated`/`X-Export-Max` 响应头，导出上限 100000 行（默认导出全部匹配行），非法 format/fields 仍返回 JSON 400 错误信封；端点计数不变，自检新增 5 项导出断言，共 578 项 |
+| 2026-12-22 v2.1.19 | 正式发布：汇总本日第二批至第九批改动（`/api/stats` 会话级筛选、`CALC_LOCK` 收窄、`CallRows` 预计算 `cost`、`/api/analytics/aggregate`、宽表 `sort/order`、`/api/rank`、`/api/schema`、`format=csv\|jsonl` 导出），以及 v2.1.18 之后的界面、价目表与解析性能改动；`ROUTE_SPEC` 42 条（20 HTML + 22 JSON）；许可证改为 MITNC-1.0（source-available，非 OSI 开源）；自检 578 项全过 |
