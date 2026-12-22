@@ -2406,6 +2406,87 @@ def main():
               and len(json.loads(b7)["data"]) <= T.ANALYTICS_MAX_LIMIT,
               "limit 超上限被夹到 %d" % T.ANALYTICS_MAX_LIMIT)
 
+        print("== 宽表排序 sort / order ==")
+        st_so, b_so = get("/api/analytics/calls?sort=cost&limit=10")
+        d_so = json.loads(b_so)
+        _costs = [r["cost"] for r in d_so["data"]]
+        check(st_so == 200 and d_so["meta"]["sort"] == "cost"
+              and d_so["meta"]["order"] == "desc"
+              and d_so["meta"]["total"] == d["meta"]["total"]
+              and len(_costs) == min(10, d["meta"]["total"])
+              and all(_costs[i] >= _costs[i + 1] for i in range(len(_costs) - 1)),
+              "sort=cost 默认降序、total 不变且结果有序")
+        st_sa, b_sa = get("/api/analytics/calls?sort=pin&order=asc&limit=200"
+                          "&fields=seq,pin")
+        d_sa = json.loads(b_sa)
+        _pins = [r["pin"] for r in d_sa["data"]]
+        check(st_sa == 200 and d_sa["meta"]["order"] == "asc"
+              and all(set(r) == {"seq", "pin"} for r in d_sa["data"])
+              and all(_pins[i] <= _pins[i + 1] for i in range(len(_pins) - 1)),
+              "sort=pin&order=asc 正序且与 fields 投影兼容")
+        st_sp1, b_sp1 = get("/api/analytics/calls?sort=ts&order=asc&limit=5")
+        st_sp2, b_sp2 = get("/api/analytics/calls?sort=ts&order=asc&offset=5&limit=5")
+        d_sp1, d_sp2 = json.loads(b_sp1), json.loads(b_sp2)
+        _ts12 = [r["ts"] for r in d_sp1["data"]] + [r["ts"] for r in d_sp2["data"]]
+        _next_ok = (d_sp1["meta"]["total"] <= 5
+                    or ("sort=ts" in (d_sp1["meta"].get("next") or "")
+                        and "order=asc" in (d_sp1["meta"].get("next") or "")))
+        check(st_sp1 == 200 and st_sp2 == 200 and _next_ok
+              and all(_ts12[i] <= _ts12[i + 1] for i in range(len(_ts12) - 1)),
+              "排序结果分页连续且 meta.next 保留 sort/order")
+        st_sn, b_sn = get("/api/analytics/calls?sort=rate&limit=500&fields=rate,pin")
+        d_sn = json.loads(b_sn)
+        _rates = [r["rate"] for r in d_sn["data"]]
+        _seen_null = False
+        _null_last = True
+        for _v in _rates:
+            if _v is None:
+                _seen_null = True
+            elif _seen_null:
+                _null_last = False
+        check(st_sn == 200 and d_sn["meta"]["sort_nulls"] == "last"
+              and _null_last,
+              "rate 为 null 的行始终排在非 null 之后（sort_nulls=last）")
+        _bad_sorts = [
+            "/api/analytics/calls?sort=no_such_col",
+            "/api/analytics/calls?sort=cost&order=sideways",
+            "/api/analytics/calls?order=asc",
+        ]
+        _bad_sorts_ok = True
+        for _u in _bad_sorts:
+            _s, _b = get(_u)
+            _obj = json.loads(_b)
+            if not (_s == 400 and _obj.get("ok") is False
+                    and isinstance(_obj.get("error"), str)):
+                _bad_sorts_ok = False
+        check(_bad_sorts_ok, "非法 sort / order 与缺 sort 的 order 返回 400 + 错误信封")
+
+        print("== 衍生缓存 LRU ==")
+        _saved_rel = T._SUBAGENT_REL_CACHE.copy()
+        try:
+            T._SUBAGENT_REL_CACHE.clear()
+            _dummies = [[] for _ in range(26)]
+            for _d in _dummies:
+                T._subagent_relations_cached(_d)
+            _vals = [v[0] for v in T._SUBAGENT_REL_CACHE.values()]
+            _lru_ok = (len(_vals) == 24
+                       and all(v is not _dummies[0] for v in _vals)
+                       and all(v is not _dummies[1] for v in _vals)
+                       and any(v is _dummies[-1] for v in _vals))
+            # 访问最旧保留项后它应移到队尾，再插入新项时被逐出的是下一个最旧项
+            T._subagent_relations_cached(_dummies[2])
+            _new_d = []
+            T._subagent_relations_cached(_new_d)
+            _vals2 = [v[0] for v in T._SUBAGENT_REL_CACHE.values()]
+            _lru_ok = _lru_ok and len(_vals2) == 24 \
+                and all(v is not _dummies[3] for v in _vals2) \
+                and any(v is _dummies[2] for v in _vals2) \
+                and any(v is _new_d for v in _vals2)
+            check(_lru_ok, "衍生缓存溢出按访问次序 LRU 逐出最旧条目，不整表清空")
+        finally:
+            T._SUBAGENT_REL_CACHE.clear()
+            T._SUBAGENT_REL_CACHE.update(_saved_rel)
+
         print("== 服务端分组聚合 /api/analytics/aggregate ==")
         st_ag, b_ag = get("/api/analytics/aggregate?by=model&limit=1000")
         ag = json.loads(b_ag)

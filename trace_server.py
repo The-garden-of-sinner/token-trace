@@ -6093,7 +6093,7 @@ def subagent_relations(ss):
     return rel, unmatched
 
 
-_SUBAGENT_REL_CACHE = {}
+_SUBAGENT_REL_CACHE = OrderedDict()
 
 
 def _subagent_relations_cached(ss_all):
@@ -6101,15 +6101,24 @@ def _subagent_relations_cached(ss_all):
 
     关系基于全量公开索引计算：筛选视图里父在视图外时仍能标出真实父级，
     子代理也不会被误标成孤立；隐私会话已由 STORE.sessions() 的公开视图剔除。
+    LRU 上限 24，超出逐出最旧条目而不是整表清空。
     """
     key = id(ss_all)
-    hit = _SUBAGENT_REL_CACHE.get(key)
-    if hit is not None and hit[0] is ss_all and hit[2] == len(ss_all):
-        return hit[1]
+    with CALC_LOCK:
+        hit = _SUBAGENT_REL_CACHE.get(key)
+        if hit is not None and hit[0] is ss_all and hit[2] == len(ss_all):
+            _SUBAGENT_REL_CACHE.move_to_end(key)
+            return hit[1]
     res = subagent_relations(ss_all)
-    if len(_SUBAGENT_REL_CACHE) > 24:
-        _SUBAGENT_REL_CACHE.clear()
-    _SUBAGENT_REL_CACHE[key] = (ss_all, res, len(ss_all))
+    with CALC_LOCK:
+        cur = _SUBAGENT_REL_CACHE.get(key)
+        if cur is not None and cur[0] is ss_all and cur[2] == len(ss_all):
+            _SUBAGENT_REL_CACHE.move_to_end(key)
+            return cur[1]
+        _SUBAGENT_REL_CACHE[key] = (ss_all, res, len(ss_all))
+        _SUBAGENT_REL_CACHE.move_to_end(key)
+        while len(_SUBAGENT_REL_CACHE) > 24:
+            _SUBAGENT_REL_CACHE.popitem(last=False)
     return res
 
 
@@ -6534,7 +6543,7 @@ def _overview_shell(cell, ovt1, ovt2, line, axis, ws_cell, note):
             '</div></div>' % (note, ovt1, cell, ovt2, line, axis, ws_cell))
 
 
-_OVERVIEW_CACHE = {}
+_OVERVIEW_CACHE = OrderedDict()
 
 
 def _index_overview_cached(ss_all, ss, focus=""):
@@ -6542,32 +6551,49 @@ def _index_overview_cached(ss_all, ss, focus=""):
 
     索引刷新 / 后台全量 swap / 隐私规则变更都会产生新的 ss_all 对象，
     不会出现陈旧内容；命中时省去 3 个月 126 格日历 strftime 与 SVG 拼接。
+    LRU 上限 16，超出逐出最旧条目而不是整表清空。
     """
     today = time.strftime("%Y-%m-%d")
     key = (id(ss_all), focus, today)
-    hit = _OVERVIEW_CACHE.get(key)
-    if hit is not None and hit[0] is ss_all:
-        return hit[1]
+    with CALC_LOCK:
+        hit = _OVERVIEW_CACHE.get(key)
+        if hit is not None and hit[0] is ss_all:
+            _OVERVIEW_CACHE.move_to_end(key)
+            return hit[1]
     html_out = index_overview(ss_all if not focus else ss, focus=focus)
-    if len(_OVERVIEW_CACHE) > 16:
-        _OVERVIEW_CACHE.clear()
-    _OVERVIEW_CACHE[key] = (ss_all, html_out)
+    with CALC_LOCK:
+        cur = _OVERVIEW_CACHE.get(key)
+        if cur is not None and cur[0] is ss_all:
+            _OVERVIEW_CACHE.move_to_end(key)
+            return cur[1]
+        _OVERVIEW_CACHE[key] = (ss_all, html_out)
+        _OVERVIEW_CACHE.move_to_end(key)
+        while len(_OVERVIEW_CACHE) > 16:
+            _OVERVIEW_CACHE.popitem(last=False)
     return html_out
 
 
-_HEATMAP_CACHE = {}
+_HEATMAP_CACHE = OrderedDict()
 
 
 def _activity_heatmap_cached(ss_all, ss, src=""):
     today = time.strftime("%Y-%m-%d")
     key = (id(ss_all), src, today)
-    hit = _HEATMAP_CACHE.get(key)
-    if hit is not None and hit[0] is ss_all:
-        return hit[1]
+    with CALC_LOCK:
+        hit = _HEATMAP_CACHE.get(key)
+        if hit is not None and hit[0] is ss_all:
+            _HEATMAP_CACHE.move_to_end(key)
+            return hit[1]
     html_out = activity_heatmap(ss)
-    if len(_HEATMAP_CACHE) > 16:
-        _HEATMAP_CACHE.clear()
-    _HEATMAP_CACHE[key] = (ss_all, html_out)
+    with CALC_LOCK:
+        cur = _HEATMAP_CACHE.get(key)
+        if cur is not None and cur[0] is ss_all:
+            _HEATMAP_CACHE.move_to_end(key)
+            return cur[1]
+        _HEATMAP_CACHE[key] = (ss_all, html_out)
+        _HEATMAP_CACHE.move_to_end(key)
+        while len(_HEATMAP_CACHE) > 16:
+            _HEATMAP_CACHE.popitem(last=False)
     return html_out
 
 
@@ -8327,7 +8353,7 @@ def v_stats(q):
 RANK_WHAT = ("block", "call")
 RANK_SORT = {"block": ("token", "count", "product"),
              "call": ("token", "in", "out")}
-_RANK_CACHE = {}
+_RANK_CACHE = OrderedDict()
 
 
 def rank_rows(what):
@@ -8343,12 +8369,13 @@ def rank_rows(what):
     key = (what, len(ss))
     with CALC_LOCK:
         hit = _RANK_CACHE.get(key)
+        if hit is not None and hit[0] is ss:
+            _RANK_CACHE.move_to_end(key)
+            return hit[1]
     # 只把 id 存进 key 是不够的：旧索引列表一旦被回收，新列表可能分配到同一
     # 地址，刷新后就会误命中旧结果。缓存 value 持有 ss 本身可杜绝 id 复用，
     # `is ss` 再挡一层；把 id 放进 key 则相反——缓存钉住的旧 ss 永不回收，
     # id 必然变，指纹兜底永远走不到（实测该分支是死的）。
-    if hit is not None and hit[0] is ss:
-        return hit[1]
     fp = None
     if hit is not None:
         fp = _index_fingerprint(ss)
@@ -8357,9 +8384,11 @@ def rank_rows(what):
                 cur = _RANK_CACHE.get(key)
                 if cur is not None:
                     if cur[0] is ss:
+                        _RANK_CACHE.move_to_end(key)
                         return cur[1]
                     if cur[2] == fp:
                         _RANK_CACHE[key] = (ss, cur[1], fp)
+                        _RANK_CACHE.move_to_end(key)
                         return cur[1]
     rows = []
     if what == "block":
@@ -8455,10 +8484,12 @@ def rank_rows(what):
     with CALC_LOCK:
         cur = _RANK_CACHE.get(key)
         if cur is not None and cur[0] is ss and cur[2] == fp:
+            _RANK_CACHE.move_to_end(key)
             return cur[1]
-        if len(_RANK_CACHE) > 8:
-            _RANK_CACHE.clear()
         _RANK_CACHE[key] = (ss, rows, fp)
+        _RANK_CACHE.move_to_end(key)
+        while len(_RANK_CACHE) > 8:
+            _RANK_CACHE.popitem(last=False)
     return rows
 
 def rank_sort_key(what, sort, order="desc"):
@@ -8564,7 +8595,7 @@ def rank_filter(what, rows, kinds, dfrom, dto, exclude_compact=False, src=""):
     return rows
 
 
-_RANK_FILT = {}
+_RANK_FILT = OrderedDict()
 
 
 def rank_view(what, sort, order, kind, dfrom, dto, exclude_compact, src):
@@ -8574,13 +8605,15 @@ def rank_view(what, sort, order, kind, dfrom, dto, exclude_compact, src):
     切回上一组筛选条件时参数完全一样，不缓存等于每翻一页重扫全库。
     返回 (rows, zero_rows, agg)：zero_rows 是正序时被压到末尾的用量为 0 行数，
     agg 是 KPI 用的全量合计（三档 token 之和 + 占比分母 mx）——这些原本每页
-    都在重算一遍 4 万行，比过滤本身还贵。
+    都在重算一遍 4 万行，比过滤本身还贵。LRU 上限 24，超出逐出最旧条目。
     """
     base = rank_sorted(what, sort, order)
     key = (what, sort, order, kind, dfrom, dto, exclude_compact, src)
-    hit = _RANK_FILT.get(key)
-    if hit is not None and hit[0] is base:
-        return hit[1]
+    with CALC_LOCK:
+        hit = _RANK_FILT.get(key)
+        if hit is not None and hit[0] is base:
+            _RANK_FILT.move_to_end(key)
+            return hit[1]
     rows = rank_filter(what, base, kind, dfrom, dto,
                        exclude_compact=exclude_compact, src=src)
     zero_rows = 0
@@ -8663,13 +8696,19 @@ def rank_view(what, sort, order, kind, dfrom, dto, exclude_compact, src):
                 if tot > mx:
                     mx = tot
         agg = {"a": a, "b": b, "c": c, "mx": mx or 1}
-    if len(_RANK_FILT) > 24:
-        _RANK_FILT.clear()
-    _RANK_FILT[key] = (base, (rows, zero_rows, agg))
+    with CALC_LOCK:
+        cur = _RANK_FILT.get(key)
+        if cur is not None and cur[0] is base:
+            _RANK_FILT.move_to_end(key)
+            return cur[1]
+        _RANK_FILT[key] = (base, (rows, zero_rows, agg))
+        _RANK_FILT.move_to_end(key)
+        while len(_RANK_FILT) > 24:
+            _RANK_FILT.popitem(last=False)
     return rows, zero_rows, agg
 
 
-_RANK_SORTED = {}
+_RANK_SORTED = OrderedDict()
 
 
 def rank_sorted(what, sort, order="desc"):
@@ -8684,17 +8723,20 @@ def rank_sorted(what, sort, order="desc"):
     with CALC_LOCK:
         hit = _RANK_SORTED.get(key)
         if hit is not None and hit[0] is src_rows:
+            _RANK_SORTED.move_to_end(key)
             return hit[1]
     rows = sorted(src_rows, key=rank_sort_key(what, sort, order))
     with CALC_LOCK:
         cur = _RANK_SORTED.get(key)
         if cur is not None and cur[0] is src_rows:
+            _RANK_SORTED.move_to_end(key)
             return cur[1]
-        # 2 个对象 × 3 个排序键 × 2 个方向 = 12 种组合，上限放到 12 才不会
-        # 每加一个方向就整表清空、退化成每次重新排序（一次约 98 ms）。
-        if len(_RANK_SORTED) > 12:
-            _RANK_SORTED.clear()
+        # 2 个对象 × 3 个排序键 × 2 个方向 = 12 种组合，LRU 上限放到 12，
+        # 超出逐出最旧条目而不是整表清空、退化成每次重新排序（一次约 98 ms）。
         _RANK_SORTED[key] = (src_rows, rows)
+        _RANK_SORTED.move_to_end(key)
+        while len(_RANK_SORTED) > 12:
+            _RANK_SORTED.popitem(last=False)
     return rows
 
 
@@ -9677,6 +9719,20 @@ def analytics_calls(q):
     else:
         cols = list(ANALYTICS_FIELDS)
 
+    raw_sort = qstr(q, "sort").strip()
+    if raw_sort and raw_sort not in ANALYTICS_FIELDS:
+        return ({"ok": False,
+                 "error": "unknown sort: %s (allowed: %s)"
+                          % (raw_sort, ",".join(ANALYTICS_FIELDS))}, 400)
+    sort_col = raw_sort or None
+    order = qstr(q, "order").strip().lower()
+    if order not in ("", "asc", "desc"):
+        return {"ok": False, "error": "invalid order: %s (allowed: asc, desc)" % order}, 400
+    if order and sort_col is None:
+        return {"ok": False, "error": "order requires sort"}, 400
+    if not order:
+        order = "desc"
+
     lim = min(ANALYTICS_MAX_LIMIT, qint(q, "limit", 200, 1))
     off = qint(q, "offset", 0, 0)
     mf = G.canon_model(qstr(q, "model").strip())
@@ -9695,6 +9751,8 @@ def analytics_calls(q):
         return {"ok": False, "error": "unknown session: " + sid_f}, 404
     total, rows = 0, []
     end_off = off + lim
+    mat_off = 0 if sort_col else off
+    mat_end = (10 ** 18) if sort_col else end_off
     no_row_filter = lo is None and hi is None and not mf and not tf
     # 模型名全库只有十几种，按 raw 缓存 display_model + canon_model，省去 4 万次重复查表
     mod_cache = {}
@@ -9709,6 +9767,12 @@ def analytics_calls(q):
             mod_cache[raw_m] = v
         return v
 
+    def _emit(full):
+        if sort_col is not None:
+            rows.append(tuple(full[k] for k in ANALYTICS_FIELDS))
+        else:
+            rows.append({k: full[k] for k in cols})
+
     for s in sessions:
         if src_f and (s.get("src") or "workbuddy") != src_f:
             continue
@@ -9722,7 +9786,7 @@ def analytics_calls(q):
         rc = s.get("rows_c")
         if isinstance(rc, G.CallRows):
             n_calls = len(rc)
-            if no_row_filter and (total >= end_off or total + n_calls <= off):
+            if no_row_filter and (total >= mat_end or total + n_calls <= mat_off):
                 # 整段会话都在 [off, off+lim) 之外：O(1) 累加总数，零行遍历
                 total += n_calls
                 continue
@@ -9735,8 +9799,8 @@ def analytics_calls(q):
                 rc.pin, rc.hit, rc.pout, rc.credit, rc.turn)
             c_cost = rc.cost
             if no_row_filter:
-                lo_i = max(0, off - total)
-                hi_i = min(n_calls, end_off - total)
+                lo_i = max(0, mat_off - total)
+                hi_i = min(n_calls, mat_end - total)
                 for i in range(lo_i, hi_i):
                     ts = c_ts[i]
                     raw_m = c_mod[i]
@@ -9754,7 +9818,7 @@ def analytics_calls(q):
                         "turn": c_turn[i], "ws": ws,
                         "src": s_src, "is_sub": s_sub, "root": s_root,
                     }
-                    rows.append({k: full[k] for k in cols})
+                    _emit(full)
                 total += n_calls
                 continue
             for i in range(n_calls):
@@ -9769,7 +9833,7 @@ def analytics_calls(q):
                 tool = c_tool[i]
                 if tf and tf not in tool.lower():
                     continue
-                if off <= total < end_off:
+                if mat_off <= total < mat_end:
                     model = _mod_info(raw_m)[0]
                     pin = c_pin[i]
                     hit = c_hit[i]
@@ -9784,12 +9848,12 @@ def analytics_calls(q):
                         "turn": c_turn[i], "ws": ws,
                         "src": s_src, "is_sub": s_sub, "root": s_root,
                     }
-                    rows.append({k: full[k] for k in cols})
+                    _emit(full)
                 total += 1
             continue
         calls = rc if rc is not None else STORE.get(s["id"])["calls"]
         n_calls = len(calls)
-        if no_row_filter and (total >= end_off or total + n_calls <= off):
+        if no_row_filter and (total >= mat_end or total + n_calls <= mat_off):
             total += n_calls
             continue
         for c in calls:
@@ -9809,7 +9873,7 @@ def analytics_calls(q):
             tool = c.get("tool") or ""
             if tf and tf not in tool.lower():
                 continue
-            if off <= total < end_off:
+            if mat_off <= total < mat_end:
                 model = _mod_info(raw_m)[0]
                 pin = c.get("pin") or 0
                 hit = c.get("hit") or 0
@@ -9825,14 +9889,26 @@ def analytics_calls(q):
                     "is_sub": bool(s.get("is_sub")),
                     "root": s.get("root") or "",
                 }
-                rows.append({k: full[k] for k in cols})
+                _emit(full)
             total += 1
+
+    if sort_col is not None:
+        si = ANALYTICS_FIELDS.index(sort_col)
+        vals = [t for t in rows if t[si] is not None]
+        nulls = [t for t in rows if t[si] is None]
+        vals.sort(key=lambda t: t[si], reverse=(order == "desc"))
+        page = (vals + nulls)[off:off + lim]
+        cidx = [ANALYTICS_FIELDS.index(k) for k in cols]
+        rows = [{k: t[ci] for k, ci in zip(cols, cidx)} for t in page]
 
     q_next = dict((k, v) for k, v in q.items() if k != "refresh")
     resp = paged(rows, total, off, lim, "/api/analytics/calls", q_next)
     latest = max((x.get("mtime") or 0) for x in sessions) if sessions else 0
     resp["meta"].update({"ts_unit": "unix_ms", "date_tz": "server local time",
                          "fields": cols,
+                         "sort": sort_col,
+                         "order": order if sort_col else None,
+                         "sort_nulls": "last" if sort_col else None,
                          "model_key": "providerData.model（全库统一展示名）",
                          "indexed_at": round(STORE._index_at, 3),
                          "source_mtime_max": round(latest, 3),
@@ -10960,8 +11036,8 @@ ROUTE_SPEC = [
       "跨会话全量聚合（src / ws / from / to 会话级筛选；meta.units 给字段量纲，"
       "meta.scope 注明 from/to 按会话 mtime 筛整段会话）",
       "/api/stats"),
-    A("/api/analytics/calls?from=&to=&model=&ws=&tool=&sid=&fields=&refresh=&offset=&limit=",
-      "跨会话扁平调用宽表：sid 精筛、is_sub/root 列、refresh=1 强制重扫并在 meta 给出数据新鲜度（详见 docs/API.md）",
+    A("/api/analytics/calls?from=&to=&model=&ws=&tool=&sid=&fields=&sort=&order=&refresh=&offset=&limit=",
+      "跨会话扁平调用宽表：sid 精筛、is_sub/root 列、sort/order 排序（null 排最后）、refresh=1 强制重扫并在 meta 给出数据新鲜度（详见 docs/API.md）",
       "/api/analytics/calls?limit=3"),
     A("/api/analytics/aggregate?by=&from=&to=&model=&ws=&tool=&src=&sid=&is_sub=&billed_only=&offset=&limit=&refresh=",
       "服务端分组聚合：by 任选 day/week/hour/model/ws/tool/src/is_sub 组合；from/to 按调用 ts 过滤；"

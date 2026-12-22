@@ -92,9 +92,16 @@ HTTP 404。工作区默认规则覆盖该组的现有及后续会话。关闭会
 | `src` | 不限 | 数据来源平台**精确匹配**：`workbuddy` / `zcode` / `codex` / `dsh` / `antigravity`；为空表示全部平台 |
 | `refresh` | `0` | `1` 强制重扫源 jsonl 并失效会话全文缓存，同时在 `meta` 给出数据新鲜度；`next` 不携带它，翻页复用已刷新的缓存 |
 | `fields` | 全部 18 列 | 逗号分隔的列投影；非法列名返回 **400**（不静默忽略） |
+| `sort` | 不排序 | 按任一宽表列名排序（`ts` / `pin` / `hit` / `miss` / `pout` / `credit` / `cost` / `rate` / `seq` / `sid` / `model` / `tool` 等）；非法列名返回 **400** |
+| `order` | `desc` | `asc` / `desc`；仅在带 `sort` 时有效，非法值或单独传 `order` 返回 **400** |
 | `offset` / `limit` | `0` / `200` | `limit` 上限 **500**，超出自动夹到 500 |
 
-非法 `from` / `to`、`from > to`、非法 `fields` 都返回 400 + 错误信封。
+非法 `from` / `to`、`from > to`、非法 `fields` / `sort` / `order` 都返回 400 + 错误信封。
+
+排序结果稳定（同值保持默认遍历顺序），`null`（如 `pin=0` 时的 `rate`）无论升降序都排在
+**最后**（`meta.sort_nulls="last"`）；`meta.sort` / `meta.order` 回显生效参数，`meta.total`
+与 `limit` 无关。不带 `sort` 时保持原有的会话 / 调用顺序且仍只物化当前页；带 `sort` 时
+需要遍历过滤后的全部行（紧凑元组）再排序取页。
 
 ### 返回示例
 
@@ -116,6 +123,7 @@ HTTP 404。工作区默认规则覆盖该组的现有及后续会话。关闭会
     "next": "/api/analytics/calls?offset=200&limit=200",
     "ts_unit": "unix_ms", "date_tz": "server local time",
     "fields": ["sid", "seq", "..."],
+    "sort": null, "order": null, "sort_nulls": null,
     "model_key": "providerData.model（全库统一展示名）",
     "indexed_at": 1794405689.698,
     "source_mtime_max": 1794405684.608,
@@ -492,3 +500,4 @@ URL 与列表语义不变。
 | 2026-12-22（第三批） | 收窄 `CALC_LOCK`：`global_stats`（`base` 快照外置）、`v_stats`、`/api/stats`、`tool_stats_cached`（透传 `base` 到 `tool_stats` / `_pick_src`）、`rank_rows`、`rank_sorted` 的快照与重算全部移到锁外，锁只包缓存读写并保留「对象身份 + 内容指纹」双校验；自检新增并发锁持有探测（6 项），529 → 535 项 |
 | 2026-12-22（第四批） | `CallRows` 增加扫描期预计算的逐调用 `cost` 列（`array('d')`，与 `pricing.cost_cny` 同口径，旧 IPC pickle 可回退重算），`/tools`、`/api/tools`、`/api/analytics/calls`、`tool_calls` 直接读取，免去每次请求对全库 4.4 万次调用重复查定价表；自检新增逐行一致断言，535 → 536 项 |
 | 2026-12-22（第五批） | 新增 `/api/analytics/aggregate` 服务端分组聚合（`by` 8 维度、`from/to` 按调用 `ts`、`model/ws/tool/src/sid/is_sub/billed_only` 筛选、`meta.totals` 不受 `limit` 截断、`meta.units`/`meta.scope`、LRU 24 条缓存；缺 `rows_c` 的会话回退全文并计 `fallback_sessions`/`degraded`）；`ROUTE_SPEC` 39 → 40 条（20 HTML + 20 JSON）；自检新增 14 项聚合断言，共 551 项 |
+| 2026-12-22（第六批） | `/api/analytics/calls` 新增 `sort`（任一宽表列）与 `order`（默认 `desc`，`null` 始终排最后，`meta.sort/order/sort_nulls`），排序模式用紧凑元组收集过滤后行再稳定排序取页；`_RANK_CACHE` / `_RANK_SORTED` / `_RANK_FILT` / `_SUBAGENT_REL_CACHE` / `_OVERVIEW_CACHE` / `_HEATMAP_CACHE` 全部改为 `OrderedDict` LRU（溢出逐出最旧条目，不再整表 `clear()`），并统一由 `CALC_LOCK` 保护读写；自检新增 6 项排序 / 分页 / 非法参数 / LRU 断言，共 557 项 |
