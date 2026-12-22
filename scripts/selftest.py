@@ -917,6 +917,24 @@ def main():
         wb_rows = [x for x in all_rows if (x.get("src") or "workbuddy") == "workbuddy"]
         check(bool(wb_rows) and any((x.get("cost") or 0) > 0 for x in wb_rows),
               "WorkBuddy 会话 cost 按刊例价估算非零（与文档口径一致）")
+        st_g, body_g = get("/api/stats")
+        gs_d = json.loads(body_g)["data"]
+        s_cost = sum((x.get("cost") or 0.0) for x in all_rows)
+        check(st_g == 200 and gs_d.get("cost", 0) > 0
+              and abs(s_cost - gs_d["cost"])
+              <= max(1e-9, abs(gs_d["cost"]) * 1e-9),
+              "会话级 cost 求和与 /api/stats cost 同口径一致（¥%.4f）"
+              % gs_d.get("cost", 0))
+        wb0 = next((x for x in wb_rows if (x.get("cost") or 0) > 0), None)
+        if wb0:
+            sd0 = T.STORE.get(wb0["id"])
+            direct0 = sum((T.pricing.cost_cny(c.get("model"), c.get("pin"),
+                                              c.get("hit"), c.get("pout")) or 0.0)
+                          for c in sd0["calls"])
+            check(abs((wb0.get("cost") or 0.0) - direct0)
+                  <= max(1e-9, abs(direct0) * 1e-9),
+                  "WorkBuddy 会话 cost 等于逐调用 pricing.cost_cny 汇总（¥%.6f）"
+                  % direct0)
         check(set(all_rows[0]) == set(T._PUBLIC_SESSION_FIELDS),
               "公开会话字段与 fields 投影白名单逐字段一致（%d 项）"
               % len(T._PUBLIC_SESSION_FIELDS))
@@ -975,6 +993,10 @@ def main():
         check(st == 400 and st2 == 400
               and json.loads(b).get("ok") is False and json.loads(b2).get("ok") is False,
               "非法日期与 from > to 返回 400（不静默忽略筛选）")
+        for badq in ("limit=-1", "limit=abc"):
+            st, b = get("/api/sessions?" + badq)
+            check(st == 400 and json.loads(b).get("ok") is False,
+                  "非法 %s 返回 400（不静默夹成全量）" % badq)
 
         print("== /api/s/<sid>/diagnose ==")
         st, body = get("/api/s/%s/diagnose" % sid)
@@ -983,7 +1005,8 @@ def main():
         dq = ddat.get("data_quality") or {}
         check(st == 200 and dj.get("ok") is True
               and dj.get("meta", {}).get("detail") == 0
-              and dq.get("store_get") == 0 and dq.get("full") is False,
+              and dq.get("store_get") == 0 and dq.get("full") is False
+              and dq.get("degraded") is False,
               "detail=0 默认纯内存（store_get=0），不触发全文解析")
         st_s, body_s = get("/api/s/%s" % sid)
         sj = json.loads(body_s)["data"]

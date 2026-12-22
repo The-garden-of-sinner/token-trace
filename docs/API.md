@@ -246,7 +246,8 @@ by_model = df.groupby("model").agg(
 | `fields` | 全部公开字段 | 逗号分隔投影白名单，`id` 始终保留；非法列名返回 **400**（不静默忽略） |
 | `offset` / `limit` | `0` / `0`（返回全部） | 保持旧行为：不传 `limit` 全量返回；传 `limit` 时上限 **500**，超出夹到 500 |
 
-非法 `from` / `to`（非 `YYYY-MM-DD`）、`from > to`、非法 `fields` 返回 **400** + 错误信封，不静默忽略筛选。
+非法 `from` / `to`（非 `YYYY-MM-DD`）、`from > to`、非法 `fields`、负数或非数字的 `limit` 返回 **400** + 错误信封，不静默忽略筛选。
+公开会话的 `cost` 与 `/api/stats` 的 `cost` 同口径（逐调用刊例价汇总，含 WorkBuddy 在内的全平台估算）。
 
 公开字段白名单：`id`、`ws`、`src`、`title`、`model`、`models`、`agent`、`is_sub`、`root`、
 `first_ts`、`agent_calls`、`agent_reqs`、`mtime`、`source_bytes`、`days`、`day_models`、
@@ -271,8 +272,10 @@ by_model = df.groupby("model").agg(
 - `cold_calls` / `cold_total`：摘要中的冷启动骤降调用（最近 20 条 + 总数）；`top_calls` /
   `top_blocks` / `costly_blocks` 同 `/api/stats` 摘要字段。
 - `data_quality`：`digest`（摘要就绪）、`rows_c`（索引行表就绪）、`full`（是否解析全文）、
-  `store_get`（本次 `STORE.get()` 调用次数，`detail=0` 恒为 0）。
-- `detail=1` 追加：`compaction_view`（`compact_rows` 压缩校验表）与 `drop`
+  `store_get`（本次实际 `STORE.get()` 调用次数，`detail=0` 恒为 0）、`degraded`（`digest`
+  或 `rows_c` 缺失时为 true，对应字段给 null / 降级值而不是伪装成完整数据）。
+- `detail=1` 会解析该会话全文一次（大文件首访约 1 s 级），只适合按需诊断，不要当成毫秒级接口循环调用；
+  追加：`compaction_view`（`compact_rows` 压缩校验表）与 `drop`
   （最近一次骤降/计费调用：相对上一次计费调用**新增块**按块 `e` 降序取前 3，
   `estimated=true`；调用级 miss 无法逐块严格归因）。
 
@@ -400,7 +403,7 @@ URL 与列表语义不变。
 | 2026-11-10 v1.2.2 | 修正 `/rank` 的统计对象为**逐块 / 逐调用排行**（去掉按会话 / 日期聚合）：每一行就是一个上下文块或一次调用本身；新增 `k` / `from` / `to` 筛选参数（块类型 / 模型归一键 + 本地日期闭区间，可任意组合）；页面更名「筛选与排序」；种类下拉改自绘 `details` 菜单、搜索范围改 radio；声明 `color-scheme`、日期框去原生外观；`scan_all()` 改逐文件增量缓存、排行结果按 `(对象, 键)` 缓存、启动后后台预热全部会话；纯 HTML 改动，JSON 端点与返回结构不变；自检 144 → 168 项 |
 | 2026-11-10 v1.2.3 | 纯 HTML 观感与筛选变化，**JSON 端点与返回结构不变**：`/rank` 的 `k` 参数由单值扩展为逗号分隔多值（种类多选，取并集），新增 `cx=1` 开关把「压缩摘要」块纳入排行（默认排除）；块类型标签按类别着色；`/stats` 双栏卡片等高；首页全库画像去掉三栏脚注、递归摘要补会话数。自检 175 → 181 项 |
 | 2026-11-12 v1.2.4 | `/api/sessions` 每行新增 `hit` / `miss` / `rate`；宽表新增 `sid` 精筛参数与 `is_sub` / `root` 两列（14 → 16 列）、`refresh=1` 强制重扫并失效会话全文缓存、`meta` 新增 `indexed_at` / `source_mtime_max` / `data_as_of` / `refreshed`；`ROUTE_SPEC` 文档与 README / API.md 同步；自检 185 → 194 项 |
-| 2026-11-13 v1.3.0 | 首页新增 `?src=` 平台筛选（空 / `workbuddy` / `zcode` / `codex`，仅 HTML）；会话摘要新增 `src` 与 `cost`（外部平台按刊例价估算，WorkBuddy 积分不变）；`/api/stats` 返回新增 `cost` / `unpriced` / `unit_cost_miss`，`top_calls` 每项新增 `cost` 并改按成本降序，`unit_miss` 分母只取有积分的会话；Codex / ZCode 会话经 `codex://` / `zcode://` 伪路径复用既有会话 / 调用 / 块端点，URL 形状不变；JSON 端点数量与既有字段不变；自检 194 → 195 项 |
+| 2026-11-13 v1.3.0 | 首页新增 `?src=` 平台筛选（空 / `workbuddy` / `zcode` / `codex`，仅 HTML）；会话摘要新增 `src` 与 `cost`（外部平台按刊例价估算，WorkBuddy 积分不变；2026-12-21 起口径统一为「`cost` 全平台刊例价估算、`credit` 仅 WorkBuddy 实际积分」，见文末）；`/api/stats` 返回新增 `cost` / `unpriced` / `unit_cost_miss`，`top_calls` 每项新增 `cost` 并改按成本降序，`unit_miss` 分母只取有积分的会话；Codex / ZCode 会话经 `codex://` / `zcode://` 伪路径复用既有会话 / 调用 / 块端点，URL 形状不变；JSON 端点数量与既有字段不变；自检 194 → 195 项 |
 | 2026-11-17 v2.0.0.1-exp | `/api/analytics/calls` 新增 `cost`（刊例价估算）与 `src`（数据来源）两列（16 → 18 列），新增 `?src=` 平台筛选；`/rank` 与 `/tools` 补齐 `src` 平台筛选；会话详情页缓存与增量扫描保持一致；全库扫描接入并发锁；公共文本工具与时间戳转换下沉至 `core.text`；零 JS 与自适应布局优化 |
 | 2026-11-17 v2.0.0.2-exp | 页眉网格布局重构与微距调优；前端手动检查更新重构为主动版本比对（有新版本在新窗口跳转 release，最新版显示比对结果页）；全站去 AI 化文案精简；自动化回归自检增至 244 项 |
 | 2026-11-17 v2.0.0.3-exp | `build_deb.sh` 补打 `core/` 包（修 deb 安装后缺模块）；`core.text._ms` 支持 ISO8601、`codex.py` 复用公共实现；`/search?src=` 概览改报该平台会话数；合成演示数据补齐模型名变体 / 压缩点 token 骤降 / 跨自然日并隔离外部源；自检 244 → 245 项；本文档补 `src` / `cost` 字段与 `?src=` 参数 |
@@ -413,4 +416,4 @@ URL 与列表语义不变。
 | 2026-11-29 v2.1.6 | 文档重构：README 收敛为入口页，其余拆到 `docs/*.md`；JSON 端点与返回结构不变；自检 310 → 312 项 |
 | 2026-12-14 v2.1.17 | 块行/调用行改列式存储并保持 dict 兼容视图；检索、工具统计与分析端点改走索引行；Antigravity protobuf 按字段挑选、紧凑 transcript 优先；JSON 端点与返回结构不变；自检 422 项 |
 | 2026-12-17 v2.1.18 | 检索与索引优化：4 KB Bloom 预筛、行级分块早停、默认 80 条（`limit` 可调至 500）/ 单会话默认 4 条（`per` 可调，`0` 不限）与分页、外部源摘要复用、`/find` 行缓存透传；静态 CSS 同源强缓存与流式骨架动画；新增可选 `--cache-db` SQLite 持久化缓存与 `/perf` 设置页（默认关闭、严格零写盘）；移除默认后台本地 Bloom 进程池，deep 约 18.6→13.5 s；JSON 端点与返回结构不变；自检 469 项全过 |
-| 2026-12-21 | 文档口径修正：`cost` 为**全平台**（含 WorkBuddy）刊例价估算，`credit` 才是 WorkBuddy 实际积分（代码原已如此，只改文档）；`/api/sessions` 新增 `from/to`（会话 mtime）、`ws`、`model`、`compact`、`fields` 投影与 `offset/limit` 分页（`data` 仍为 list，元信息在 `meta`，缺省全量保持兼容）；新增 `/api/s/<sid>/diagnose`（`detail=0` 纯内存 0 次全文解析，`detail=1` 才给压缩校验表与新增块估算）；JSON 端点 18→19 |
+| 2026-12-22 | 口径与边界收口：`/api/sessions[].cost` 改为与 `/api/stats` 同源的逐调用刊例价汇总（仅在索引无摘要时退回按模型占比估算），自检断言会话求和与 `/api/stats.cost`、逐调用 `pricing.cost_cny` 汇总一致；`/api/sessions` 的负数/非数字 `limit` 返回 400（不再静默夹成 0=全量），缓存改 LRU + 8 MB 总字节预算并复用 `_public_session_view()`；`/api/s/<sid>/diagnose` 的 `data_quality` 增加 `degraded`、`store_get` 改实测计数，并注明 `detail=1` 的全文解析耗时；`/api/analytics/calls` 聚合移出 `CALC_LOCK`（扫描快照前置，仅内存遍历）；文档计数同步为 39 条 ROUTE_SPEC（20 HTML + 19 JSON）、521 项自检 |

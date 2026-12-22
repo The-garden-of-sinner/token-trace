@@ -26,11 +26,12 @@
   逐调用必须认 `model_usage`，`turn_usage` 只做交叉校验（实测两者 `sum(input)` 差 0.006%）。
 - **零输入调用**（`status=error/cancelled`）保留在调用列表里，但不计入命中率与积分 / 成本
   分母，与 WorkBuddy 侧口径一致。
-- **积分只有 WorkBuddy 有**；Codex / ZCode / DSH / Antigravity 按刊例价估算成本
-  （`pricing.py`），金额口径照常显示，但**这些平台的页面里不出现任何积分字样**：
-  分组标题给 `≈¥x.xx` 小计，工具 / 调用 / 冷启动等列表行里原本写死 `0.00 分` 的
-  那一格改成 `≈¥x.xx`（拿不到估算值时留破折号），排序也改按估算成本。
-  WorkBuddy 侧仍以真实积分为主口径，混合视图按行各显示各的。
+- **成本 `cost` 为全平台口径**：WorkBuddy 与 Codex / ZCode / DSH / Antigravity 一样，都按
+  `pricing.py` 刊例价逐调用估算（`code = cost_cny` 汇总，`≈¥` 展示，不是账单）；
+  **积分 `credit` 只有 WorkBuddy 有**。外部平台的页面里不出现任何积分字样：分组标题给
+  `≈¥x.xx` 小计，工具 / 调用 / 冷启动等列表行里原本写死 `0.00 分` 那一格改成
+  `≈¥x.xx`（拿不到估算值时留破折号），排序也改按估算成本。WorkBuddy 侧以真实积分为
+  主口径、成本估算照常提供，混合视图按行各显示各的。
 
 WorkBuddy 侧：
 

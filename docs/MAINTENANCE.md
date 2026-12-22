@@ -27,13 +27,13 @@
 
 ## 路由声明与自检
 
-`trace_server.py` 里的 `ROUTE_SPEC` 是 **38 条**（20 HTML + 18 JSON）路由 / 端点的单一事实源。
+`trace_server.py` 里的 `ROUTE_SPEC` 是 **39 条**（20 HTML + 19 JSON）路由 / 端点的单一事实源。
 每条声明带 `pattern`（HTML 正则）、`view`（处理函数）、`route`（文档路径）、
 `doc`（说明）与 `sample`（自检样例）；`HTML_ROUTES` 分发表和 `/api` 文档页的两张表
 都从它生成。新增端点只改这一处，分发与文档表同步生成。
 
 ```bash
-python3 -B scripts/selftest.py                    # 479 项检查
+python3 -B scripts/selftest.py                    # 521 项检查
 TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 ```
 
@@ -48,7 +48,7 @@ TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 只读查询不写盘与 `write_files=false`。结束自动 `POST /shutdown` 退出，
 有失败返回 1。分页统一走 `clamp_p()`，与 `pager()` 同步夹取页码。
 
-实测本机一次跑完 **479 项全绿**，20 条 HTML 路由全部 200、零脚本，单页均 ≤ 200 KB 硬闸。
+实测本机一次跑完 **521 项全绿**，20 条 HTML 路由全部 200、零脚本，单页均 ≤ 200 KB 硬闸。
 其中「真实累计输入 token」一项改为在主进程独立累加 `rawUsage` 原值后与 `build()` 结果比对：
 早期版本拿服务子进程与主进程的两次解析互比，遇到会话文件正在写入时会偶发误报，
 现在既不受数据漂移影响，也真正验证了「压缩修正没有改动真实账单」。

@@ -154,7 +154,7 @@
 
   <rect class="red" x="540" y="550" width="420" height="86" rx="12" stroke-width="1.5"/>
   <text class="t h2" x="560" y="576">③ JSON API 层</text>
-  <text class="t sub s" x="560" y="596">18 个端点 · 统一 {ok, data, meta}</text>
+  <text class="t sub s" x="560" y="596">19 个端点 · 统一 {ok, data, meta}</text>
   <text class="t sub s" x="560" y="614">offset/limit 分页 · /api 文档由 ROUTE_SPEC 生成</text>
 
   <text class="t sub xs" x="500" y="652" text-anchor="middle">浏览器只拿一屏：0 个 &lt;script&gt;、0 个外链、禁用脚本照样能用　|　运行期 0 字节写盘　|　Python 3.8+ 标准库</text>

@@ -9584,146 +9584,145 @@ def analytics_calls(q):
 
     # refresh=1 会同时失效会话全文缓存（见 Store.sessions），让宽表与
     # /api/sessions 看到同一份最新 jsonl；分页链接不再携带它，避免每页重扫。
-    with CALC_LOCK:
-        sessions = STORE.sessions(refresh=refresh)
-        scope = PUBLIC_VIEW.get()
-        if sid_f and scope is not None and any(
-                s["id"] == sid_f and scope["rules"].enabled(s) for s in STORE.sessions(all_sessions=True)):
-            return {"ok": False, "error": "unknown session: " + sid_f}, 404
-        total, rows = 0, []
-        end_off = off + lim
-        no_row_filter = lo is None and hi is None and not mf and not tf
-        # 模型名全库只有十几种，按 raw 缓存 display_model + canon_model，省去 4 万次重复查表
-        mod_cache = {}
-        canon_fn = G.canon_model
-        disp_fn = display_model
-        cost_fn = pricing.cost_cny
+    sessions = STORE.sessions(refresh=refresh)
+    scope = PUBLIC_VIEW.get()
+    if sid_f and scope is not None and any(
+            s["id"] == sid_f and scope["rules"].enabled(s) for s in STORE.sessions(all_sessions=True)):
+        return {"ok": False, "error": "unknown session: " + sid_f}, 404
+    total, rows = 0, []
+    end_off = off + lim
+    no_row_filter = lo is None and hi is None and not mf and not tf
+    # 模型名全库只有十几种，按 raw 缓存 display_model + canon_model，省去 4 万次重复查表
+    mod_cache = {}
+    canon_fn = G.canon_model
+    disp_fn = display_model
+    cost_fn = pricing.cost_cny
 
-        def _mod_info(raw_m):
-            v = mod_cache.get(raw_m)
-            if v is None:
-                dm = disp_fn(raw_m)
-                v = (dm, canon_fn(dm))
-                mod_cache[raw_m] = v
-            return v
+    def _mod_info(raw_m):
+        v = mod_cache.get(raw_m)
+        if v is None:
+            dm = disp_fn(raw_m)
+            v = (dm, canon_fn(dm))
+            mod_cache[raw_m] = v
+        return v
 
-        for s in sessions:
-            if src_f and (s.get("src") or "workbuddy") != src_f:
-                continue
-            if sid_f and s["id"] != sid_f:
-                continue
-            if not _session_may_hit(s, lo, hi):
-                continue
-            ws = s.get("ws") or ""
-            if wf and wf not in ws.lower():
-                continue
-            rc = s.get("rows_c")
-            if isinstance(rc, G.CallRows):
-                n_calls = len(rc)
-                if no_row_filter and (total >= end_off or total + n_calls <= off):
-                    # 整段会话都在 [off, off+lim) 之外：O(1) 累加总数，零行遍历
-                    total += n_calls
-                    continue
-                s_id = s["id"]
-                s_src = s.get("src") or "workbuddy"
-                s_sub = bool(s.get("is_sub"))
-                s_root = s.get("root") or ""
-                c_seq, c_ts, c_mod, c_tool = rc.seq, rc.ts, rc.model, rc.tool
-                c_pin, c_hit, c_pout, c_cr, c_turn = (
-                    rc.pin, rc.hit, rc.pout, rc.credit, rc.turn)
-                if no_row_filter:
-                    lo_i = max(0, off - total)
-                    hi_i = min(n_calls, end_off - total)
-                    for i in range(lo_i, hi_i):
-                        ts = c_ts[i]
-                        raw_m = c_mod[i]
-                        model = _mod_info(raw_m)[0]
-                        pin = c_pin[i]
-                        hit = c_hit[i]
-                        pout = c_pout[i]
-                        full = {
-                            "sid": s_id, "seq": c_seq[i], "ts": ts,
-                            "date": G.day_key(ts), "model": model,
-                            "tool": c_tool[i], "pin": pin, "hit": hit, "miss": pin - hit,
-                            "pout": pout, "credit": c_cr[i],
-                            "cost": round(cost_fn(raw_m, pin, hit, pout) or 0.0, 4),
-                            "rate": (hit / pin) if pin else None,
-                            "turn": c_turn[i], "ws": ws,
-                            "src": s_src, "is_sub": s_sub, "root": s_root,
-                        }
-                        rows.append({k: full[k] for k in cols})
-                    total += n_calls
-                    continue
-                for i in range(n_calls):
-                    ts = c_ts[i]
-                    if (lo is not None and ts < lo) or (hi is not None and ts > hi):
-                        continue
-                    raw_m = c_mod[i]
-                    if mf:
-                        model, cm = _mod_info(raw_m)
-                        if cm != mf:
-                            continue
-                    tool = c_tool[i]
-                    if tf and tf not in tool.lower():
-                        continue
-                    if off <= total < end_off:
-                        model = _mod_info(raw_m)[0]
-                        pin = c_pin[i]
-                        hit = c_hit[i]
-                        pout = c_pout[i]
-                        full = {
-                            "sid": s_id, "seq": c_seq[i], "ts": ts,
-                            "date": G.day_key(ts), "model": model,
-                            "tool": tool, "pin": pin, "hit": hit, "miss": pin - hit,
-                            "pout": pout, "credit": c_cr[i],
-                            "cost": round(cost_fn(raw_m, pin, hit, pout) or 0.0, 4),
-                            "rate": (hit / pin) if pin else None,
-                            "turn": c_turn[i], "ws": ws,
-                            "src": s_src, "is_sub": s_sub, "root": s_root,
-                        }
-                        rows.append({k: full[k] for k in cols})
-                    total += 1
-                continue
-            calls = rc if rc is not None else STORE.get(s["id"])["calls"]
-            n_calls = len(calls)
+    for s in sessions:
+        if src_f and (s.get("src") or "workbuddy") != src_f:
+            continue
+        if sid_f and s["id"] != sid_f:
+            continue
+        if not _session_may_hit(s, lo, hi):
+            continue
+        ws = s.get("ws") or ""
+        if wf and wf not in ws.lower():
+            continue
+        rc = s.get("rows_c")
+        if isinstance(rc, G.CallRows):
+            n_calls = len(rc)
             if no_row_filter and (total >= end_off or total + n_calls <= off):
+                # 整段会话都在 [off, off+lim) 之外：O(1) 累加总数，零行遍历
                 total += n_calls
                 continue
-            for c in calls:
-                ts = c.get("ts") or 0
-                if lo is not None or hi is not None:
-                    try:
-                        tsf = float(ts)
-                    except (TypeError, ValueError):
-                        tsf = 0.0
-                    if (lo is not None and tsf < lo) or (hi is not None and tsf > hi):
-                        continue
-                raw_m = c.get("model")
+            s_id = s["id"]
+            s_src = s.get("src") or "workbuddy"
+            s_sub = bool(s.get("is_sub"))
+            s_root = s.get("root") or ""
+            c_seq, c_ts, c_mod, c_tool = rc.seq, rc.ts, rc.model, rc.tool
+            c_pin, c_hit, c_pout, c_cr, c_turn = (
+                rc.pin, rc.hit, rc.pout, rc.credit, rc.turn)
+            if no_row_filter:
+                lo_i = max(0, off - total)
+                hi_i = min(n_calls, end_off - total)
+                for i in range(lo_i, hi_i):
+                    ts = c_ts[i]
+                    raw_m = c_mod[i]
+                    model = _mod_info(raw_m)[0]
+                    pin = c_pin[i]
+                    hit = c_hit[i]
+                    pout = c_pout[i]
+                    full = {
+                        "sid": s_id, "seq": c_seq[i], "ts": ts,
+                        "date": G.day_key(ts), "model": model,
+                        "tool": c_tool[i], "pin": pin, "hit": hit, "miss": pin - hit,
+                        "pout": pout, "credit": c_cr[i],
+                        "cost": round(cost_fn(raw_m, pin, hit, pout) or 0.0, 4),
+                        "rate": (hit / pin) if pin else None,
+                        "turn": c_turn[i], "ws": ws,
+                        "src": s_src, "is_sub": s_sub, "root": s_root,
+                    }
+                    rows.append({k: full[k] for k in cols})
+                total += n_calls
+                continue
+            for i in range(n_calls):
+                ts = c_ts[i]
+                if (lo is not None and ts < lo) or (hi is not None and ts > hi):
+                    continue
+                raw_m = c_mod[i]
                 if mf:
                     model, cm = _mod_info(raw_m)
                     if cm != mf:
                         continue
-                tool = c.get("tool") or ""
+                tool = c_tool[i]
                 if tf and tf not in tool.lower():
                     continue
                 if off <= total < end_off:
                     model = _mod_info(raw_m)[0]
-                    pin = c.get("pin") or 0
-                    hit = c.get("hit") or 0
+                    pin = c_pin[i]
+                    hit = c_hit[i]
+                    pout = c_pout[i]
                     full = {
-                        "sid": s["id"], "seq": c.get("seq"), "ts": ts,
-                        "date": fmt_ts(ts, "%Y-%m-%d", ""), "model": model,
+                        "sid": s_id, "seq": c_seq[i], "ts": ts,
+                        "date": G.day_key(ts), "model": model,
                         "tool": tool, "pin": pin, "hit": hit, "miss": pin - hit,
-                        "pout": c.get("pout") or 0, "credit": c.get("credit") or 0,
-                        "cost": round(call_cost(c), 4),
+                        "pout": pout, "credit": c_cr[i],
+                        "cost": round(cost_fn(raw_m, pin, hit, pout) or 0.0, 4),
                         "rate": (hit / pin) if pin else None,
-                        "turn": c.get("turn", 0), "ws": ws,
-                        "src": s.get("src") or "workbuddy",
-                        "is_sub": bool(s.get("is_sub")),
-                        "root": s.get("root") or "",
+                        "turn": c_turn[i], "ws": ws,
+                        "src": s_src, "is_sub": s_sub, "root": s_root,
                     }
                     rows.append({k: full[k] for k in cols})
                 total += 1
+            continue
+        calls = rc if rc is not None else STORE.get(s["id"])["calls"]
+        n_calls = len(calls)
+        if no_row_filter and (total >= end_off or total + n_calls <= off):
+            total += n_calls
+            continue
+        for c in calls:
+            ts = c.get("ts") or 0
+            if lo is not None or hi is not None:
+                try:
+                    tsf = float(ts)
+                except (TypeError, ValueError):
+                    tsf = 0.0
+                if (lo is not None and tsf < lo) or (hi is not None and tsf > hi):
+                    continue
+            raw_m = c.get("model")
+            if mf:
+                model, cm = _mod_info(raw_m)
+                if cm != mf:
+                    continue
+            tool = c.get("tool") or ""
+            if tf and tf not in tool.lower():
+                continue
+            if off <= total < end_off:
+                model = _mod_info(raw_m)[0]
+                pin = c.get("pin") or 0
+                hit = c.get("hit") or 0
+                full = {
+                    "sid": s["id"], "seq": c.get("seq"), "ts": ts,
+                    "date": fmt_ts(ts, "%Y-%m-%d", ""), "model": model,
+                    "tool": tool, "pin": pin, "hit": hit, "miss": pin - hit,
+                    "pout": c.get("pout") or 0, "credit": c.get("credit") or 0,
+                    "cost": round(call_cost(c), 4),
+                    "rate": (hit / pin) if pin else None,
+                    "turn": c.get("turn", 0), "ws": ws,
+                    "src": s.get("src") or "workbuddy",
+                    "is_sub": bool(s.get("is_sub")),
+                    "root": s.get("root") or "",
+                }
+                rows.append({k: full[k] for k in cols})
+            total += 1
 
     q_next = dict((k, v) for k, v in q.items() if k != "refresh")
     resp = paged(rows, total, off, lim, "/api/analytics/calls", q_next)
@@ -9744,9 +9743,11 @@ def json_bytes(obj, status=200):
         obj, ensure_ascii=False, default=str).encode("utf-8")
 
 
-_API_SESSIONS_CACHE = {}
+_API_SESSIONS_CACHE = OrderedDict()
 _API_STATS_CACHE = {}
 _API_CACHE_LOCK = threading.Lock()
+_API_SESSIONS_CACHE_MAX = 16
+_API_SESSIONS_CACHE_BYTES = 8 * 1024 * 1024   # 总字节预算；超限按最旧条目逐出
 
 
 def _public_session_view(s, fields=None, compact=False):
@@ -9842,9 +9843,11 @@ def session_diagnose(sid, detail=False):
     except (KeyError, ValueError):
         return json_bytes({"ok": False, "error": "unknown session: " + sid}, 404)
     d = None
+    store_get = 0
     if detail:
         try:
             d = STORE.get(sid)
+            store_get += 1
         except (KeyError, ValueError):
             return json_bytes({"ok": False, "error": "unknown session: " + sid}, 404)
         s = d["s"]
@@ -9950,7 +9953,8 @@ def session_diagnose(sid, detail=False):
         "top_blocks": (dig.get("top_blocks") if dig is not None else None),
         "costly_blocks": (dig.get("costly_blocks") if dig is not None else None),
         "data_quality": {"digest": dig is not None, "rows_c": has_rows,
-                         "full": bool(detail), "store_get": 1 if detail else 0},
+                         "full": bool(detail), "store_get": store_get,
+                         "degraded": bool(dig is None or not has_rows)},
     }
     if detail:
         payload["compaction_view"] = compact_rows(d)
@@ -10027,14 +10031,26 @@ def api_route(path, q):
             # id 始终保留，方便调用方做主键关联；其余按请求顺序投影。
             fields = ["id"] + [x for x in req_fields if x != "id"]
         off = qint(q, "offset", 0, 0)
-        lim = qint(q, "limit", 0, 0)
-        if lim:
-            lim = min(API_MAX_LIMIT, lim)
+        raw_lim = (q.get("limit") or [""])[0].strip()
+        lim = 0
+        if raw_lim != "":
+            try:
+                lim_val = int(raw_lim)
+            except ValueError:
+                lim_val = -1
+            if lim_val < 0:
+                # 负数/非数字不能静默夹成 0（0 的语义是「返回全部」），必须显式报错。
+                return json_bytes({"ok": False,
+                                   "error": "invalid limit (expected non-negative integer)"},
+                                  400)
+            lim = min(API_MAX_LIMIT, lim_val)
         ckey = (id(sessions), src, dfrom, dto, ws_f, model_q, bool(compact),
                 tuple(fields) if fields is not None else None, off, lim)
         # 按 (索引对象身份 + 全部筛选/分页/投影参数) 缓存已序列化 JSON bytes。
         with _API_CACHE_LOCK:
             hit = _API_SESSIONS_CACHE.get(ckey)
+            if hit is not None:
+                _API_SESSIONS_CACHE.move_to_end(ckey)
         if (hit is not None and hit[0] is sessions and hit[1] == len(sessions)
                 and hit[2] == ckey):
             return hit[3]
@@ -10054,24 +10070,22 @@ def api_route(path, q):
         has_more = bool(lim) and (off + len(page_items) < total)
         # 剔除索引内挂的内部缓存字段（digest / rows_b / rows_c / uses），避免把几十 MB
         # 块/调用明细吐进 /api/sessions 响应里（保持几百 KB / 毫秒级契约）。
-        rows_out = []
-        for s in page_items:
-            item = {k: v for k, v in s.items() if k not in _PUBLIC_SESSION_SKIP}
-            if fields is not None:
-                item = {k: item[k] for k in fields if k in item}
-            elif compact:
-                item.pop("days", None)
-                item.pop("day_models", None)
-            rows_out.append(item)
+        rows_out = [_public_session_view(s, fields, compact) for s in page_items]
         res = json_bytes(env(rows_out, total=total, offset=off, limit=lim,
                              has_more=has_more,
                              compact=bool(compact and fields is None),
                              fields=fields))
         if len(res[2]) <= 4 * 1024 * 1024:
+            nbytes = len(res[2])
             with _API_CACHE_LOCK:
-                if len(_API_SESSIONS_CACHE) > 16:
-                    _API_SESSIONS_CACHE.clear()
-                _API_SESSIONS_CACHE[ckey] = (sessions, len(sessions), ckey, res)
+                old = _API_SESSIONS_CACHE.pop(ckey, None)
+                _API_SESSIONS_CACHE[ckey] = (sessions, len(sessions), ckey, res, nbytes)
+                total_bytes = sum(v[4] for v in _API_SESSIONS_CACHE.values())
+                while (_API_SESSIONS_CACHE
+                       and (len(_API_SESSIONS_CACHE) > _API_SESSIONS_CACHE_MAX
+                            or total_bytes > _API_SESSIONS_CACHE_BYTES)):
+                    _k, _v = _API_SESSIONS_CACHE.popitem(last=False)
+                    total_bytes -= _v[4]
         return res
     if path == "/api/stats":
         src = qstr(q, "src").strip()

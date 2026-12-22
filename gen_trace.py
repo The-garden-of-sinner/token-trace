@@ -1807,10 +1807,11 @@ def scan_file(f):
 
 
 def session_cost(s):
-    """会话级刊例价估算：按各模型输入 token 占比分摊 hit/pout。
+    """会话级刊例价估算的退化路径：按各模型输入 token 占比分摊 hit/pout。
 
-    没有逐调用模型明细时，这是最接近真值的做法——同一会话通常只有 1~2 个模型，
-    占比稳定；用「主模型 × 全部 token」会在混合模型会话里明显偏高。
+    正常情况下会话摘要里的 cost 是逐调用 `cost_cny` 汇总（与 /api/stats 同口径）；
+    只有浅索引 / 外部源预热前拿不到摘要时才用这里兜底。没有逐调用模型明细时，
+    按输入 token 占比是最接近真值的做法——同一会话通常只有 1~2 个模型。
     """
     models = s.get("models") or {}
     total = sum(models.values())
@@ -3253,7 +3254,9 @@ def summarize_sessions(stats, meta, meta_ok):
             "bloom": s.get("bloom"),
             "bloom_scope": s.get("bloom_scope"),
         }
-        entry["cost"] = session_cost(entry)
+        # 与 /api/stats、/api/analytics/calls 同口径：逐调用按刊例价汇总。
+        # 只有索引尚未拿到摘要（浅索引 / 外部源预热前）才退回按模型占比估算。
+        entry["cost"] = dig["cost"] if dig is not None else session_cost(entry)
         if sid in idx_by_sid:
             out[idx_by_sid[sid]] = entry
         else:
