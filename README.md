@@ -27,30 +27,55 @@
 
 更多细节参阅 [docs/FEATURES.md](docs/FEATURES.md)。
 
-### 亮点场景：跨 Agent 平台无缝交接
+### 推荐高效用法：把会话记录当作 Agent 之间的共享上下文
 
-日常开发常在多个 AI 编程工具之间切换——例如先用 **Antigravity** 完成一轮方案调研、排障或代码修改，随后希望切到 **WorkBuddy**（或 Codex / ZCode / DSH）继续推进，但手工复制大段历史既繁琐又容易丢失工具输出与上下文细节。
+`token-trace` 最适合解决的是 **Agent 之间、会话之间上下文传递**：不用把整段历史复制进提示词，也不用把中间结论写成仓库里的 `.md`，让接手的 Agent 直接按需查询只读 JSON API 即可。下面三类场景最常用：
 
-借助 `token-trace` 统一归一后的本地只读 JSON API，只需让接手工作的 Agent 直接查询另一个 Agent 的会话轨迹，即可完成跨平台交接。例如直接对 WorkBuddy 说：
+**1. 同 Agent 跨会话 / 不同 Agent 跨会话接续**
 
-> “调一下本机 `http://127.0.0.1:8765` 的 token-trace API，帮我查一下 Antigravity 里关于 XXX 任务的会话进展、修改文件和遗留问题，然后接着往下做。”
+在 WorkBuddy 里直接说：
 
-接手 Agent 按需调用 3 步接口即可拿到精确上下文（无需把整段历史全量灌进提示词）：
+> “Antigravity 做了个 XXX，你用 `http://127.0.0.1:8765` 的 token-trace 后端 API 读一下它怎么做的，然后接着往下改。”
+
+接手 Agent 先按关键词和平台定位会话，再读摘要与明细节省上下文：
 
 ```bash
-# 1. 按关键词与来源平台定位目标会话（src 可选 workbuddy / codex / zcode / dsh / antigravity）
+# 定位会话（src 可选 workbuddy / codex / zcode / dsh / antigravity）
 curl "http://127.0.0.1:8765/api/search?q=订单索引&src=antigravity"
-
-# 2. 读取该会话的逐轮摘要与调用明细，快速掌握做了什么、改了哪些文件
+# 会话总览 + 逐轮摘要
 curl "http://127.0.0.1:8765/api/s/<sid>"
 curl "http://127.0.0.1:8765/api/s/<sid>/turns/1"
-
-# 3. 仅针对关键块或模型输出拉取原文，避免无效上下文撑爆新会话
+# 按需拉取关键输出或块原文
 curl "http://127.0.0.1:8765/api/s/<sid>/outputs/<seq>?seg=0"
 curl "http://127.0.0.1:8765/api/s/<sid>/blocks/<idx>?full=1"
 ```
 
-全程走本机回环地址只读访问，无需云端中转；若某些工作区或会话已开启**隐私模式**，它们会自动从所有 JSON API 中屏蔽，不会在跨平台交接时被其他 Agent 读到。
+**2. 跨 Agent 评审，不再往仓库写 review 文档**
+
+例如让 DSH 审过 Antigravity 的改动后，审阅建议就留在 DSH 的会话里；后续 Agent 不必去找 `review.md`：
+
+> “DSH 已经审过这批改动了，直接用 token-trace API 把这轮评审意见和指出的问题读出来，按意见改代码，别往仓库写 md。”
+
+```bash
+curl "http://127.0.0.1:8765/api/search?q=审阅&src=dsh"
+curl "http://127.0.0.1:8765/api/find?q=建议&src=dsh"
+curl "http://127.0.0.1:8765/api/s/<sid>/blocks/<idx>?full=1"
+```
+
+**3. 上下文被压缩后，找回原始实现与决策**
+
+自动压缩会把历史替换成摘要，模型当时只看到摘要；但原文块仍在索引里，可按关键字直接找回：
+
+> “这个会话上下文被压缩过，用 token-trace 在会话 `<sid>` 里搜 XXX 的原始实现和当时怎么决定的，把原文找回来。”
+
+```bash
+# 在指定会话内按块检索（或跨会话 /api/search?q=...&scope=all）
+curl "http://127.0.0.1:8765/api/find?q=XXX&sid=<sid>"
+# 压缩点与前后可见字数对照，用于确认哪些内容被替换掉了
+curl "http://127.0.0.1:8765/api/s/<sid>/compact"
+```
+
+全程走本机回环地址只读访问，无需云端中转；若某些工作区或会话已开启**隐私模式**，它们会自动从所有 JSON API 中屏蔽，不会在跨平台交接或评审读取时被其他 Agent 读到。
 
 ### 支持的数据源
 
