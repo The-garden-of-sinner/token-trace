@@ -747,7 +747,11 @@ def write_session(s, idx, counter):
                          "callId": call_id, "timestamp": ts,
                          "output": {"text": c["out"]}})
             ts += 760
-            aprov, n = prov(n, alt=alt)
+            # 最终回答不带独立 usage（与真实 WorkBuddy 格式一致）：usage 只挂在
+            # function_call 上。若这里也写 rawUsage，完整解析会把它当成又一次计费调用，
+            # 让 /stats 的 digest 与首页轻扫描 sc 相差近一倍（同一批会话在两页对不上）。
+            # 展示名变体 / 换模型等字段沿用 pprov，供 call_brief 收敛验证。
+            aprov = {k: v for k, v in pprov.items() if k != "rawUsage"}
             rows.append({"type": "message", "role": "assistant", "timestamp": ts,
                          "content": [{"type": "text", "text": c["say"]}],
                          "providerData": aprov})
