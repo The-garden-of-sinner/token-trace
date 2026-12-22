@@ -2710,6 +2710,162 @@ def main():
         check("%3Cscript" not in hj and "what=block" in hj and "sort=" in hj,
               "分页链接改用白名单值，不继续传播原始非法参数")
 
+        print("== 聚合锁收窄：CALC_LOCK 只包缓存读写 ==")
+        import threading as _thr2
+
+        _orig_fp = T._index_fingerprint
+        _orig_gs = T.global_stats
+
+        # 1) global_stats 的求和计算（在缓存回填前调用指纹）不在锁内
+        _ev_g, _go_g = _thr2.Event(), _thr2.Event()
+
+        def _fp_gate(idx):
+            _ev_g.set()
+            _go_g.wait(3)
+            return _orig_fp(idx)
+
+        T._GS_CACHE.pop("__lock_probe__", None)
+        T._index_fingerprint = _fp_gate
+        try:
+            _box_g = {}
+            _th_g = _thr2.Thread(target=lambda: _box_g.setdefault(
+                "st", T.global_stats(tag="__lock_probe__")))
+            _th_g.start()
+            _hit_g = _ev_g.wait(5)
+            _got_g = T.CALC_LOCK.acquire(timeout=0.5) if _hit_g else False
+            if _got_g:
+                T.CALC_LOCK.release()
+            _go_g.set()
+            _th_g.join(10)
+        finally:
+            T._index_fingerprint = _orig_fp
+            _go_g.set()
+            T._GS_CACHE.pop("__lock_probe__", None)
+        check(_hit_g and _got_g and not _th_g.is_alive() and "st" in _box_g,
+              "global_stats 全库求和期间不持有 CALC_LOCK")
+
+        # 2) tool_stats_cached 聚合（锁外调 tool_stats）
+        _ev_t, _go_t = _thr2.Event(), _thr2.Event()
+        _orig_ts = T.tool_stats
+
+        def _ts_gate(*a, **kw):
+            _ev_t.set()
+            _go_t.wait(3)
+            return _orig_ts(*a, **kw)
+
+        T.tool_stats = _ts_gate
+        T.TOOL_CACHE.pop("|__lock_probe__", None)
+        try:
+            _box_t = {}
+            _th_t = _thr2.Thread(target=lambda: _box_t.setdefault(
+                "ts", T.tool_stats_cached(src="__lock_probe__", refresh=True)))
+            _th_t.start()
+            _hit_t = _ev_t.wait(5)
+            _got_t = T.CALC_LOCK.acquire(timeout=0.5) if _hit_t else False
+            if _got_t:
+                T.CALC_LOCK.release()
+            _go_t.set()
+            _th_t.join(10)
+        finally:
+            T.tool_stats = _orig_ts
+            _go_t.set()
+            T.TOOL_CACHE.pop("|__lock_probe__", None)
+        check(_hit_t and _got_t and not _th_t.is_alive() and "ts" in _box_t,
+              "tool_stats_cached 聚合期间不持有 CALC_LOCK")
+
+        # 3) rank_rows 构建全库行（指纹回填前）不在锁内
+        _ev_r, _go_r = _thr2.Event(), _thr2.Event()
+
+        def _fp_gate_r(idx):
+            _ev_r.set()
+            _go_r.wait(3)
+            return _orig_fp(idx)
+
+        T._RANK_CACHE.clear()
+        T._RANK_SORTED.clear()
+        T._index_fingerprint = _fp_gate_r
+        try:
+            _box_r = {}
+            _th_r = _thr2.Thread(target=lambda: _box_r.setdefault(
+                "r", T.rank_rows("call")))
+            _th_r.start()
+            _hit_r = _ev_r.wait(8)
+            _got_r = T.CALC_LOCK.acquire(timeout=0.5) if _hit_r else False
+            if _got_r:
+                T.CALC_LOCK.release()
+            _go_r.set()
+            _th_r.join(15)
+        finally:
+            T._index_fingerprint = _orig_fp
+            _go_r.set()
+        check(_hit_r and _got_r and not _th_r.is_alive()
+              and len(_box_r.get("r") or ()) > 0,
+              "rank_rows 构建全库行期间不持有 CALC_LOCK")
+
+        # 4) rank_sorted 全库排序（排序键首次取用时）不在锁内
+        _ev_s, _go_s = _thr2.Event(), _thr2.Event()
+        _orig_rsk = T.rank_sort_key
+
+        def _rsk_gate(what, sort, order="desc"):
+            kf = _orig_rsk(what, sort, order)
+            seen = [False]
+
+            def _wrapped(r):
+                if not seen[0]:
+                    seen[0] = True
+                    _ev_s.set()
+                    _go_s.wait(3)
+                return kf(r)
+            return _wrapped
+
+        T._RANK_SORTED.clear()
+        T.rank_sort_key = _rsk_gate
+        try:
+            _box_s = {}
+            _th_s = _thr2.Thread(target=lambda: _box_s.setdefault(
+                "r", T.rank_sorted("block", "count", "asc")))
+            _th_s.start()
+            _hit_s = _ev_s.wait(10)
+            _got_s = T.CALC_LOCK.acquire(timeout=0.5) if _hit_s else False
+            if _got_s:
+                T.CALC_LOCK.release()
+            _go_s.set()
+            _th_s.join(15)
+        finally:
+            T.rank_sort_key = _orig_rsk
+            _go_s.set()
+        check(_hit_s and _got_s and not _th_s.is_alive()
+              and len(_box_s.get("r") or ()) > 0,
+              "rank_sorted 全库排序期间不持有 CALC_LOCK")
+
+        # 5) /stats 与 /api/stats 的 global_stats 调用不在锁内，回填用短锁
+        for _label, _call in (
+                ("/stats", lambda: T.v_stats({})),
+                ("/api/stats", lambda: T.api_route("/api/stats", {}))):
+            _ev_a, _go_a = _thr2.Event(), _thr2.Event()
+
+            def _gs_gate(*a, **kw):
+                _ev_a.set()
+                _go_a.wait(3)
+                return _orig_gs(*a, **kw)
+
+            T.global_stats = _gs_gate
+            try:
+                _box_a = {}
+                _th_a = _thr2.Thread(target=lambda: _box_a.setdefault("r", _call()))
+                _th_a.start()
+                _hit_a = _ev_a.wait(10)
+                _got_a = T.CALC_LOCK.acquire(timeout=0.5) if _hit_a else False
+                if _got_a:
+                    T.CALC_LOCK.release()
+                _go_a.set()
+                _th_a.join(15)
+            finally:
+                T.global_stats = _orig_gs
+                _go_a.set()
+            check(_hit_a and _got_a and not _th_a.is_alive() and "r" in _box_a,
+                  "%s 调用 global_stats 时不在 CALC_LOCK 内" % _label)
+
         print("== 外部源缓存：WAL 追加必须让 Antigravity 重新解析 ==")
         import sqlite3
         import tempfile

@@ -1855,9 +1855,9 @@ def turn_brief(d, t):
             "cold": bool(first and (first["hit"] / first["pin"]) < 0.5)}
 
 
-def _pick_src(src):
-    """按平台筛会话；src 为空表示全部。"""
-    ss = STORE.sessions()
+def _pick_src(src, base=None):
+    """按平台筛会话；src 为空表示全部。base 可传入已取好的公开快照。"""
+    ss = STORE.sessions() if base is None else base
     if not src:
         return ss
     return [s for s in ss if (s.get("src") or "workbuddy") == src]
@@ -1886,29 +1886,36 @@ _GS_CACHE = OrderedDict()
 _GS_CACHE_MAX = 24      # LRU 上限：过滤组合多时不至于无限膨胀或整表抖动
 
 
-def global_stats(ss=None, tag=""):
+def global_stats(ss=None, tag="", base=None):
     """全库汇总。按「索引数据 + 平台 tag」缓存：数据没变就直接复用。
 
     一次全量要遍历上万次调用并逐次算价；/stats 与 /api/stats 是同一次计算的
     两个出口，不缓存等于每次打开都重算一遍。判据分两级：索引对象身份相同
     直接命中；对象被 60 秒 TTL 换掉但每个会话的指纹没变，也照样命中——
     否则「隔一分钟再打开」就要白算一遍全库（低内存机器上是 20 秒级）。
+
+    base 由调用方传入已取好的公开快照，避免再调一次 STORE.sessions() 触发
+    扫描；CALC_LOCK 只包 _GS_CACHE 的读写，求和计算在锁外完成。
     """
-    base = STORE.sessions()
+    base = STORE.sessions() if base is None else base
     ss = base if ss is None else ss
-    fp = None
-    hit = _GS_CACHE.get(tag)
-    if hit is not None:
-        if hit[0] is base:
+    with CALC_LOCK:
+        hit = _GS_CACHE.get(tag)
+        if hit is not None and hit[0] is base:
             _GS_CACHE.move_to_end(tag)
             return hit[2]
+    fp = None
+    if hit is not None:
         fp = _index_fingerprint(base)
         if hit[1] == fp:
             # 指纹一致 = 内容没变：复用结果，并把 value 改钉到当前索引对象，
             # 避免旧索引对象还被缓存引用着迟迟不释放。
-            _GS_CACHE[tag] = (base, fp, hit[2])
-            _GS_CACHE.move_to_end(tag)
-            return hit[2]
+            with CALC_LOCK:
+                cur = _GS_CACHE.get(tag)
+                if cur is not None and cur[1] == fp:
+                    _GS_CACHE[tag] = (base, fp, cur[2])
+                    _GS_CACHE.move_to_end(tag)
+                    return cur[2]
     out = {"sessions": len(ss), "workspaces": len(set(s["ws"] for s in ss)),
            "calls": 0, "turns": 0, "blocks": 0, "chars": 0,
            "visible_peak_sum": 0, "compactions": 0,
@@ -1966,10 +1973,15 @@ def global_stats(ss=None, tag=""):
     out["compose"] = dict(out["compose"])
     if fp is None:
         fp = _index_fingerprint(base)
-    _GS_CACHE[tag] = (base, fp, out)
-    _GS_CACHE.move_to_end(tag)
-    while len(_GS_CACHE) > _GS_CACHE_MAX:
-        _GS_CACHE.popitem(last=False)
+    with CALC_LOCK:
+        cur = _GS_CACHE.get(tag)
+        if cur is not None and cur[0] is base and cur[1] == fp:
+            _GS_CACHE.move_to_end(tag)
+            return cur[2]
+        _GS_CACHE[tag] = (base, fp, out)
+        _GS_CACHE.move_to_end(tag)
+        while len(_GS_CACHE) > _GS_CACHE_MAX:
+            _GS_CACHE.popitem(last=False)
     return out
 
 
@@ -3507,13 +3519,14 @@ def _tool_acc_row(tools, s, c):
     return t
 
 
-def tool_stats(sid=None, src=None):
+def tool_stats(sid=None, src=None, base=None):
     """按工具名聚合 token / 积分，按 shell 程序名聚合执行次数。
 
     优先读索引扫描时存下的行（rows_b / rows_c）：旧路径逐个 STORE.get 把全库
     ctx 顶进 LRU（本机 22.6 s / 481 MB）。只有索引里没行的旧会话才现解。
+    base 由调用方传入公开索引快照，避免重复取 STORE.sessions()。
     """
-    targets = [STORE.by_id(sid)] if sid else _pick_src(src)
+    targets = [STORE.by_id(sid)] if sid else _pick_src(src, base)
     tools, progs = {}, {}
     total_calls, total_credit = 0, 0.0
     cost_fn = pricing.cost_cny
@@ -3632,24 +3645,46 @@ TOOL_CACHE_TTL = 60
 
 
 def tool_stats_cached(sid=None, refresh=False, src=None):
-    """全库遍历较慢且结果稳定，缓存 60 秒（与会话索引同 TTL，支持指纹复用）。"""
+    """全库遍历较慢且结果稳定，缓存 60 秒（与会话索引同 TTL，支持指纹复用）。
+
+    快照与聚合都在锁外完成；CALC_LOCK 只包 TOOL_CACHE 的读写，
+    避免逐个解析旧会话或重算全库时把其它聚合请求堵在锁上。
+    """
     key = (sid or "") + "|" + (src or "")
     now = time.time()
+    # 单会话聚合只需轻索引即可定位，不必在冷启动时苦等全库 deep 扫描。
+    base = STORE.sessions(light_ok=bool(sid))
+    fp = None
+    ent = None
+    if not refresh:
+        with CALC_LOCK:
+            ent = TOOL_CACHE.get(key)
+        if ent is not None and now - ent[0] < TOOL_CACHE_TTL:
+            if ent[1] is base:
+                with CALC_LOCK:
+                    if TOOL_CACHE.get(key) is ent:
+                        TOOL_CACHE.move_to_end(key)
+                return ent[3]
+            fp = _index_fingerprint(base)
+            if ent[2] == fp:
+                with CALC_LOCK:
+                    if TOOL_CACHE.get(key) is ent:
+                        TOOL_CACHE[key] = (now, base, fp, ent[3])
+                        TOOL_CACHE.move_to_end(key)
+                return ent[3]
+    val = tool_stats(sid, src, base=base)
+    if fp is None:
+        fp = _index_fingerprint(base)
     with CALC_LOCK:
-        # 单会话聚合只需轻索引即可定位，不必在冷启动时苦等全库 deep 扫描。
-        base = STORE.sessions(light_ok=bool(sid))
-        if not refresh and key in TOOL_CACHE:
-            ent = TOOL_CACHE[key]
-            ts, index, fp, val = ent
-            if (index is base or fp == _index_fingerprint(base)) and now - ts < TOOL_CACHE_TTL:
-                TOOL_CACHE.move_to_end(key)
-                return val
-        val = tool_stats(sid, src)
-        TOOL_CACHE[key] = (now, base, _index_fingerprint(base), val)
+        cur = TOOL_CACHE.get(key)
+        if not refresh and cur is not None and cur[1] is base and cur[2] == fp:
+            TOOL_CACHE.move_to_end(key)
+            return cur[3]
+        TOOL_CACHE[key] = (now, base, fp, val)
         TOOL_CACHE.move_to_end(key)
         while len(TOOL_CACHE) > 8:
             TOOL_CACHE.popitem(last=False)
-        return val
+    return val
 
 
 def tool_calls(sid, tool, offset=0, limit=40, src=None, by_cost=False):
@@ -8197,17 +8232,16 @@ def v_stats(q):
     ss_all = STORE.sessions()
     ss = ss_all if not src else [s for s in ss_all
                                  if (s.get("src") or "workbuddy") == src]
-    with CALC_LOCK:
-        st = global_stats(ss, tag=src or "")
-        # 找一个「有压缩事件」的会话做示例链接。这里必须只看摘要：以前是
-        # STORE.get(s["id"])["compacts"] —— 预热改成只产摘要后，那等于把全库
-        # 逐个现解析（实测 /stats 首刷因此从 30 ms 涨到 2.46 s）。
-        compact_sid = ""
-        for s in ss:
-            dg = s.get("digest") or STORE.digest(s["id"])
-            if dg and dg["compactions"]:
-                compact_sid = s["id"]
-                break
+    st = global_stats(ss, tag=src or "", base=ss_all)
+    # 找一个「有压缩事件」的会话做示例链接。这里必须只看摘要：以前是
+    # STORE.get(s["id"])["compacts"] —— 预热改成只产摘要后，那等于把全库
+    # 逐个现解析（实测 /stats 首刷因此从 30 ms 涨到 2.46 s）。
+    compact_sid = ""
+    for s in ss:
+        dg = s.get("digest") or STORE.digest(s["id"])
+        if dg and dg["compactions"]:
+            compact_sid = s["id"]
+            break
     ms = int((time.time() - t0) * 1000)
     # 成本构成：命中率 96% 看着很健康，但缓存读便宜×量极大时仍是主要开销，
     # 只给一个总数会误导「没什么可优化」。三段各占百分比直接摆出来。
@@ -8301,111 +8335,130 @@ def rank_rows(what):
     块行 = (sid, 会话标题, 块号, 块对象, 估算 token, 被携带次数, day_key, src)；
     调用行 = (sid, 会话标题, 调用对象, day_key, canon_model, src)。行内只放引用与已算好的整数，
     展示 HTML 只为当前页拼装——全库 1.5 万块在排序阶段不生成任何字符串。
+
+    快照、构造与旧会话兜底解析都在锁外；CALC_LOCK 只包 _RANK_CACHE 的读写。
     """
+    ss = STORE.sessions()
+    key = (what, len(ss))
     with CALC_LOCK:
-        ss = STORE.sessions()
-        key = (what, len(ss))
         hit = _RANK_CACHE.get(key)
-        # 只把 id 存进 key 是不够的：旧索引列表一旦被回收，新列表可能分配到同一
-        # 地址，刷新后就会误命中旧结果。缓存 value 持有 ss 本身可杜绝 id 复用，
-        # `is ss` 再挡一层；把 id 放进 key 则相反——缓存钉住的旧 ss 永不回收，
-        # id 必然变，指纹兜底永远走不到（实测该分支是死的）。
-        if hit is not None and (hit[0] is ss or hit[2] == _index_fingerprint(ss)):
-            return hit[1]
-        rows = []
-        if what == "block":
-            day = G.day_key
-            append = rows.append
-            for s in ss:
-                s_id = s["id"]
-                title = s["title"] or s_id
-                src = s.get("src") or "workbuddy"
-                rb, uses = s.get("rows_b"), s.get("uses")
-                if rb is not None and uses is not None and len(uses) == len(rb):
-                    # 索引扫描时已经存好列式块行与携带次数，直接拼成排行行
-                    if isinstance(rb, G.BlockRows):
-                        b_e, b_n, b_ts = rb.e, rb.n, rb.ts
-                        _Ref = G._BlockRef
-                        prev_bkt = -1
-                        prev_day = ""
-                        for i in range(len(b_n)):
-                            ts = b_ts[i]
-                            if 100_000_000_000 < ts < 32_503_680_000_000:
-                                bkt = ts // 900_000
-                                if bkt != prev_bkt:
-                                    prev_bkt = bkt
-                                    prev_day = day(ts)
-                                dk = prev_day
-                            else:
-                                dk = day(ts) if ts else ""
-                            append((s_id, title, i, _Ref(rb, i),
-                                    b_e[i] or (b_n[i] // 3),
-                                    uses[i], dk, src))
-                    else:
-                        for i, b in enumerate(rb):
-                            append((s_id, title, i, b, b["e"] or (b["n"] // 3),
-                                    uses[i], day(b["ts"]), src))
-                    continue
-                d = STORE.get(s_id)
-                uses = block_use_counts(d)
-                for i, b in enumerate(d["ctx"]):
-                    est = b.get("e") or (b["n"] // 3)
-                    append((s_id, title, i, b, est, uses[i],
-                            day(b.get("ts")), src))
-        else:
-            day, canon = G.day_key, G.canon_model
-            canon_cache = {}
-            append = rows.append
-            for s in ss:
-                s_id = s["id"]
-                title = s["title"] or s_id
-                src = s.get("src") or "workbuddy"
-                rc = s.get("rows_c")
-                if rc is not None:
-                    if isinstance(rc, G.CallRows):
-                        c_ts, c_mod = rc.ts, rc.model
-                        _CRef = G._CallRef
-                        prev_bkt = -1
-                        prev_day = ""
-                        for i in range(len(c_ts)):
-                            raw_m = c_mod[i]
-                            cm = canon_cache.get(raw_m)
-                            if cm is None:
-                                cm = canon(raw_m)
-                                canon_cache[raw_m] = cm
-                            ts = c_ts[i]
-                            if 100_000_000_000 < ts < 32_503_680_000_000:
-                                bkt = ts // 900_000
-                                if bkt != prev_bkt:
-                                    prev_bkt = bkt
-                                    prev_day = day(ts)
-                                dk = prev_day
-                            else:
-                                dk = day(ts) if ts else ""
-                            append((s_id, title, _CRef(rc, i), dk,
-                                    cm, src))
-                    else:
-                        for c in rc:
-                            raw_m = c["model"]
-                            cm = canon_cache.get(raw_m)
-                            if cm is None:
-                                cm = canon(raw_m)
-                                canon_cache[raw_m] = cm
-                            append((s_id, title, c, day(c["ts"]), cm, src))
-                    continue
-                d = STORE.get(s_id)
-                for c in d["calls"]:
-                    raw_m = c.get("model")
-                    cm = canon_cache.get(raw_m)
-                    if cm is None:
-                        cm = canon(raw_m)
-                        canon_cache[raw_m] = cm
-                    append((s_id, title, c, day(c.get("ts")), cm, src))
+    # 只把 id 存进 key 是不够的：旧索引列表一旦被回收，新列表可能分配到同一
+    # 地址，刷新后就会误命中旧结果。缓存 value 持有 ss 本身可杜绝 id 复用，
+    # `is ss` 再挡一层；把 id 放进 key 则相反——缓存钉住的旧 ss 永不回收，
+    # id 必然变，指纹兜底永远走不到（实测该分支是死的）。
+    if hit is not None and hit[0] is ss:
+        return hit[1]
+    fp = None
+    if hit is not None:
+        fp = _index_fingerprint(ss)
+        if hit[2] == fp:
+            with CALC_LOCK:
+                cur = _RANK_CACHE.get(key)
+                if cur is not None:
+                    if cur[0] is ss:
+                        return cur[1]
+                    if cur[2] == fp:
+                        _RANK_CACHE[key] = (ss, cur[1], fp)
+                        return cur[1]
+    rows = []
+    if what == "block":
+        day = G.day_key
+        append = rows.append
+        for s in ss:
+            s_id = s["id"]
+            title = s["title"] or s_id
+            src = s.get("src") or "workbuddy"
+            rb, uses = s.get("rows_b"), s.get("uses")
+            if rb is not None and uses is not None and len(uses) == len(rb):
+                # 索引扫描时已经存好列式块行与携带次数，直接拼成排行行
+                if isinstance(rb, G.BlockRows):
+                    b_e, b_n, b_ts = rb.e, rb.n, rb.ts
+                    _Ref = G._BlockRef
+                    prev_bkt = -1
+                    prev_day = ""
+                    for i in range(len(b_n)):
+                        ts = b_ts[i]
+                        if 100_000_000_000 < ts < 32_503_680_000_000:
+                            bkt = ts // 900_000
+                            if bkt != prev_bkt:
+                                prev_bkt = bkt
+                                prev_day = day(ts)
+                            dk = prev_day
+                        else:
+                            dk = day(ts) if ts else ""
+                        append((s_id, title, i, _Ref(rb, i),
+                                b_e[i] or (b_n[i] // 3),
+                                uses[i], dk, src))
+                else:
+                    for i, b in enumerate(rb):
+                        append((s_id, title, i, b, b["e"] or (b["n"] // 3),
+                                uses[i], day(b["ts"]), src))
+                continue
+            d = STORE.get(s_id)
+            uses = block_use_counts(d)
+            for i, b in enumerate(d["ctx"]):
+                est = b.get("e") or (b["n"] // 3)
+                append((s_id, title, i, b, est, uses[i],
+                        day(b.get("ts")), src))
+    else:
+        day, canon = G.day_key, G.canon_model
+        canon_cache = {}
+        append = rows.append
+        for s in ss:
+            s_id = s["id"]
+            title = s["title"] or s_id
+            src = s.get("src") or "workbuddy"
+            rc = s.get("rows_c")
+            if rc is not None:
+                if isinstance(rc, G.CallRows):
+                    c_ts, c_mod = rc.ts, rc.model
+                    _CRef = G._CallRef
+                    prev_bkt = -1
+                    prev_day = ""
+                    for i in range(len(c_ts)):
+                        raw_m = c_mod[i]
+                        cm = canon_cache.get(raw_m)
+                        if cm is None:
+                            cm = canon(raw_m)
+                            canon_cache[raw_m] = cm
+                        ts = c_ts[i]
+                        if 100_000_000_000 < ts < 32_503_680_000_000:
+                            bkt = ts // 900_000
+                            if bkt != prev_bkt:
+                                prev_bkt = bkt
+                                prev_day = day(ts)
+                            dk = prev_day
+                        else:
+                            dk = day(ts) if ts else ""
+                        append((s_id, title, _CRef(rc, i), dk,
+                                cm, src))
+                else:
+                    for c in rc:
+                        raw_m = c["model"]
+                        cm = canon_cache.get(raw_m)
+                        if cm is None:
+                            cm = canon(raw_m)
+                            canon_cache[raw_m] = cm
+                        append((s_id, title, c, day(c["ts"]), cm, src))
+                continue
+            d = STORE.get(s_id)
+            for c in d["calls"]:
+                raw_m = c.get("model")
+                cm = canon_cache.get(raw_m)
+                if cm is None:
+                    cm = canon(raw_m)
+                    canon_cache[raw_m] = cm
+                append((s_id, title, c, day(c.get("ts")), cm, src))
+    if fp is None:
+        fp = _index_fingerprint(ss)
+    with CALC_LOCK:
+        cur = _RANK_CACHE.get(key)
+        if cur is not None and cur[0] is ss and cur[2] == fp:
+            return cur[1]
         if len(_RANK_CACHE) > 8:
             _RANK_CACHE.clear()
-        _RANK_CACHE[key] = (ss, rows, _index_fingerprint(ss))
-        return rows
-
+        _RANK_CACHE[key] = (ss, rows, fp)
+    return rows
 
 def rank_sort_key(what, sort, order="desc"):
     """降序靠取负；同值按块号 / 轮次稳定收尾，翻页时行序不会抖动。
@@ -8623,20 +8676,25 @@ def rank_sorted(what, sort, order="desc"):
 
     缓存锚定在 rank_rows(what) 的返回列表对象上：rank_rows 本身已经按索引对象
     身份 + 内容指纹双层复用，60 秒 TTL 刷新但数据未变时不再白排 9.5 万行。
+    排序在锁外完成，CALC_LOCK 只包 _RANK_SORTED 的读写。
     """
+    src_rows = rank_rows(what)
+    key = (what, sort, order)
     with CALC_LOCK:
-        src_rows = rank_rows(what)
-        key = (what, sort, order)
         hit = _RANK_SORTED.get(key)
         if hit is not None and hit[0] is src_rows:
             return hit[1]
-        rows = sorted(src_rows, key=rank_sort_key(what, sort, order))
+    rows = sorted(src_rows, key=rank_sort_key(what, sort, order))
+    with CALC_LOCK:
+        cur = _RANK_SORTED.get(key)
+        if cur is not None and cur[0] is src_rows:
+            return cur[1]
         # 2 个对象 × 3 个排序键 × 2 个方向 = 12 种组合，上限放到 12 才不会
         # 每加一个方向就整表清空、退化成每次重新排序（一次约 98 ms）。
         if len(_RANK_SORTED) > 12:
             _RANK_SORTED.clear()
         _RANK_SORTED[key] = (src_rows, rows)
-        return rows
+    return rows
 
 
 def v_rank(q):
@@ -10179,38 +10237,43 @@ def api_route(path, q):
             return json_bytes({"ok": False, "error": err}, 400)
         # 无筛选或仅 src 时沿用 HTML /stats 的 tag；带会话级筛选时用完整维度做键。
         tag = src if not (ws_f or dfrom or dto) else (src, ws_f, dfrom, dto)
-        with CALC_LOCK:
-            ss_all = STORE.sessions()
-            ss = ss_all
-            if src:
-                ss = [s for s in ss if (s.get("src") or "workbuddy") == src]
-            if ws_f:
-                ss = [s for s in ss if (s.get("ws") or "") == ws_f]
-            if dfrom or dto:
-                ss = _filter_sessions_mtime(ss, dfrom, dto)
-            st = global_stats(ss, tag=tag)
-            key = id(st)
+        ss_all = STORE.sessions()
+        ss = ss_all
+        if src:
+            ss = [s for s in ss if (s.get("src") or "workbuddy") == src]
+        if ws_f:
+            ss = [s for s in ss if (s.get("ws") or "") == ws_f]
+        if dfrom or dto:
+            ss = _filter_sessions_mtime(ss, dfrom, dto)
+        st = global_stats(ss, tag=tag, base=ss_all)
+        key = id(st)
+        with _API_CACHE_LOCK:
             hit = _API_STATS_CACHE.get(key)
             if hit is not None and hit[0] is st:
                 _API_STATS_CACHE.move_to_end(key)
                 return hit[1]
-            res = json_bytes(env(
-                st,
-                units=STATS_UNITS,
-                scope={
-                    "session_filters": {"src": src, "ws": ws_f,
-                                        "from": dfrom, "to": dto},
-                    "time_field": "session mtime (server local date, inclusive)",
-                    "call_time_filtered": False,
-                    "note": ("from/to filter sessions by mtime; every call in a "
-                             "matched session is aggregated, not only calls "
-                             "whose ts falls in the range"),
-                }))
+        res = json_bytes(env(
+            st,
+            units=STATS_UNITS,
+            scope={
+                "session_filters": {"src": src, "ws": ws_f,
+                                    "from": dfrom, "to": dto},
+                "time_field": "session mtime (server local date, inclusive)",
+                "call_time_filtered": False,
+                "note": ("from/to filter sessions by mtime; every call in a "
+                         "matched session is aggregated, not only calls "
+                         "whose ts falls in the range"),
+            }))
+        with _API_CACHE_LOCK:
+            hit = _API_STATS_CACHE.get(key)
+            if hit is not None and hit[0] is st:
+                _API_STATS_CACHE.move_to_end(key)
+                return hit[1]
             _API_STATS_CACHE[key] = (st, res)
             _API_STATS_CACHE.move_to_end(key)
             while len(_API_STATS_CACHE) > _API_STATS_CACHE_MAX:
                 _API_STATS_CACHE.popitem(last=False)
-            return res
+        return res
     if path == "/api/analytics/calls":
         obj, st = analytics_calls(q)
         return json_bytes(obj, st)
