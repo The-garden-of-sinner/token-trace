@@ -7046,11 +7046,22 @@ def v_index(q, can_manage=True):
         else:
             money_note = ""
         control = privacy_toggle(privacy_action, "workspace", name, name in rules.workspaces) if can_manage else ""
+        # 起始占位高度按该组实际行数估算：固定 260px 对长分组严重低估，会让
+        # content-visibility:auto 滚动时反复改高度；行高与 .session-row 的 54px 对齐。
+        est_h = 64  # 分组标题（padding 10×2 + 行高）与 .in 内边距
+        for s in items:
+            est_h += 54
+            kids_s = children_of.get(s["id"]) or []
+            if kids_s and not s.get("is_sub"):
+                est_h += 30  # 折叠条 subtree>summary；≤3 个默认展开
+                if len(kids_s) <= 3:
+                    est_h += 54 * len(kids_s)
         group_html.append(
-            '<div class="workspace-group">%s<details class="grp" open>'
+            '<div class="workspace-group" style="contain-intrinsic-size:auto %dpx">%s'
+            '<details class="grp" open>'
             '<summary>%s<small>%d 个会话%s%s%s</small></summary>'
             '<div class="in">%s</div></details></div>' %
-            (control, esc(name), n_all, money_note, part, kid_note, "".join(cards)))
+            (est_h, control, esc(name), n_all, money_note, part, kid_note, "".join(cards)))
     if group_html:
         body += '<div class="session-list">' + "".join(group_html) + '</div>'
     if total_shown > PAGE_SESSIONS:

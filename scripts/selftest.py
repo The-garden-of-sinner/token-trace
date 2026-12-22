@@ -1156,9 +1156,18 @@ def main():
                 has_pager = b'class="pager"' in h
                 check(len(h) <= MAX_HTML and has_pager == (n > T.PAGE_SESSIONS)
                       and rows <= T.PAGE_SESSIONS and h.count(b'class="session-list"') == 1
-                      and b'<div class="session-list"><div class="workspace-group">' in h,
+                      and b'<div class="session-list"><div class="workspace-group" style="contain-intrinsic-size:auto ' in h,
                       "放大索引 %3d 会话：首页 %5.1f KB / 本页 %d 行 / 分页=%s"
                       % (n, len(h) / 1024.0, rows, "有" if has_pager else "单页隐藏"))
+
+            # 长分组（32 个会话同工作区）：占位高度必须随行数增长，不能仍固定 260px。
+            T.STORE = _FakeStore([dict(_sess(i), ws="D:/ws/big") for i in range(32)])
+            h_big = T.v_index({})
+            m_big = re.search(
+                r'workspace-group" style="contain-intrinsic-size:auto (\d+)px"', h_big)
+            check(bool(m_big) and int(m_big.group(1)) >= 54 * 32,
+                  "长分组占位高度随会话数增长（%s px，不再固定 260px）"
+                  % (m_big.group(1) if m_big else "?"))
 
             T.STORE = _FakeStore([])
             h = T.v_index({})
