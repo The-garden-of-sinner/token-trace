@@ -2461,6 +2461,78 @@ def main():
                 _bad_sorts_ok = False
         check(_bad_sorts_ok, "非法 sort / order 与缺 sort 的 order 返回 400 + 错误信封")
 
+        print("== 宽表导出 format=csv|jsonl ==")
+        import csv as _csv
+        import io as _io
+        _exp_fields = "sid,seq,ts,model,is_sub"
+        st_csv, h_csv, b_csv = get_noredirect(
+            "/api/analytics/calls?format=csv&sort=ts&order=asc&limit=5&fields=" + _exp_fields)
+        _js_exp = json.loads(get("/api/analytics/calls?sort=ts&order=asc&limit=5&fields="
+                                 + _exp_fields)[1])["data"]
+        _csv_rows = list(_csv.reader(_io.StringIO(b_csv.decode("utf-8-sig"))))
+        _csv_ok = (st_csv == 200
+                   and h_csv.get("Content-Type", "").startswith("text/csv")
+                   and "attachment" in h_csv.get("Content-Disposition", "")
+                   and ".csv" in h_csv.get("Content-Disposition", "")
+                   and b_csv.startswith(b"\xef\xbb\xbf")
+                   and h_csv.get("X-Export-Truncated") == "true"
+                   and int(h_csv.get("X-Export-Count") or -1) == len(_js_exp) == 5
+                   and int(h_csv.get("X-Total-Count") or -1) == d["meta"]["total"]
+                   and _csv_rows and _csv_rows[0] == _exp_fields.split(",")
+                   and len(_csv_rows) == len(_js_exp) + 1)
+        if _csv_ok:
+            for _cr, _jr in zip(_csv_rows[1:], _js_exp):
+                _want = [str(_jr["sid"]), str(_jr["seq"]), str(_jr["ts"]),
+                         str(_jr["model"]),
+                         "true" if _jr["is_sub"] else "false"]
+                if _cr != _want:
+                    _csv_ok = False
+                    break
+        check(_csv_ok, "CSV 导出：BOM + 表头 + 与 JSON 行逐格一致，响应头给出计数/截断")
+
+        st_jl, h_jl, b_jl = get_noredirect(
+            "/api/analytics/calls?format=jsonl&sort=cost&limit=5&fields=seq,cost,rate,is_sub")
+        _jl_rows = [json.loads(x) for x in b_jl.decode("utf-8").splitlines() if x.strip()]
+        _js_jl = json.loads(get("/api/analytics/calls?sort=cost&limit=5"
+                                "&fields=seq,cost,rate,is_sub")[1])["data"]
+        check(st_jl == 200
+              and h_jl.get("Content-Type", "").startswith("application/x-ndjson")
+              and "attachment" in h_jl.get("Content-Disposition", "")
+              and ".jsonl" in h_jl.get("Content-Disposition", "")
+              and h_jl.get("X-Export-Count") == "5"
+              and h_jl.get("X-Export-Truncated") == "true"
+              and _jl_rows == _js_jl
+              and all(set(r) == {"seq", "cost", "rate", "is_sub"} for r in _jl_rows),
+              "JSONL 导出：每行一个 JSON 对象且与 JSON 行一致")
+
+        _st_ex, _b_ex = get("/api/sessions")
+        _ex_list = json.loads(_b_ex)["data"] if _st_ex == 200 else []
+        _exp_sid = (sorted(_ex_list, key=lambda x: x.get("calls") or 0)[0]["id"]
+                    if _ex_list else sid)
+        st_ej, h_ej, b_ej = get_noredirect(
+            "/api/analytics/calls?format=jsonl&sid=%s" % quote(_exp_sid, safe=""))
+        _e_lines = [x for x in b_ej.decode("utf-8").splitlines() if x.strip()]
+        _exp_total = int(h_ej.get("X-Total-Count") or -1)
+        check(st_ej == 200 and _exp_total == len(_e_lines)
+              and h_ej.get("X-Export-Count") == str(_exp_total)
+              and h_ej.get("X-Export-Truncated") == "false",
+              "导出默认返回该筛选下全部行（受上限约束），不传 limit 不被默认 200 截断")
+        st_eb, h_eb, b_eb = get_noredirect(
+            "/api/analytics/calls?format=csv&sid=%s" % quote(_exp_sid, safe=""))
+        _eb_rows = list(_csv.reader(_io.StringIO(b_eb.decode("utf-8-sig"))))
+        check(st_eb == 200 and len(_eb_rows) == _exp_total + 1
+              and len(_eb_rows[0]) == len(T.ANALYTICS_FIELDS),
+              "CSV 默认导出全列全行（行数=total+1 含表头）")
+
+        st_fb, b_fb = get("/api/analytics/calls?format=xml")
+        _fbj = json.loads(b_fb)
+        st_ef, h_ef, b_ef = get_noredirect("/api/analytics/calls?format=csv&fields=nope")
+        _efj = json.loads(b_ef)
+        check(st_fb == 400 and _fbj.get("ok") is False and _fbj.get("error")
+              and st_ef == 400 and _efj.get("ok") is False
+              and h_ef.get("Content-Type", "").startswith("application/json"),
+              "非法 format 或 fields 导出仍返回 400 + JSON 错误信封")
+
         print("== 衍生缓存 LRU ==")
         _saved_rel = T._SUBAGENT_REL_CACHE.copy()
         try:

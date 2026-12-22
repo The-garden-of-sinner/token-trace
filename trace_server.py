@@ -9780,6 +9780,7 @@ ANALYTICS_FIELDS = (
     "src", "is_sub", "root",
 )
 ANALYTICS_MAX_LIMIT = 500     # 与 API_MAX_LIMIT 对齐，避免一次序列化过大
+ANALYTICS_EXPORT_MAX = 100000 # csv / jsonl 导出的最大行数上限
 
 # /api/analytics/aggregate：分组维度与字段量纲
 AGG_DIMS = ("day", "week", "hour", "model", "ws", "tool", "src", "is_sub")
@@ -9841,12 +9842,8 @@ def _session_may_hit(s, lo, hi):
     return not ((hi is not None and a > hi) or (lo is not None and b < lo))
 
 
-def analytics_calls(q):
-    """跨会话扁平调用宽表，返回 (信封, HTTP 状态码)。
-
-    只读内存索引；过滤下推到会话级，且只物化 [offset, offset+limit) 这一段，
-    因此序列化开销随 limit 走而不是随全库调用数走。total 是过滤后的命中数。
-    """
+def _analytics_calls_env(q, max_limit=ANALYTICS_MAX_LIMIT, default_limit=200):
+    """跨会话扁平调用宽表的内部实现：返回 (信封, HTTP 状态码)。"""
     try:
         lo = _parse_bound(qstr(q, "from"))
         hi = _parse_bound(qstr(q, "to"), end=True)
@@ -9880,7 +9877,7 @@ def analytics_calls(q):
     if not order:
         order = "desc"
 
-    lim = min(ANALYTICS_MAX_LIMIT, qint(q, "limit", 200, 1))
+    lim = min(max_limit, qint(q, "limit", default_limit, 1))
     off = qint(q, "offset", 0, 0)
     mf = G.canon_model(qstr(q, "model").strip())
     wf = qstr(q, "ws").strip().lower()
@@ -10063,6 +10060,86 @@ def analytics_calls(q):
                          "row_count": len(rows),
                          "refreshed": refresh})
     return resp, 200
+
+
+def analytics_calls(q):
+    """跨会话扁平调用宽表，返回 (信封, HTTP 状态码)。
+
+    只读内存索引；过滤下推到会话级，且只物化 [offset, offset+limit) 这一段，
+    因此序列化开销随 limit 走而不是随全库调用数走。total 是过滤后的命中数。
+    """
+    return _analytics_calls_env(q)
+
+
+def _export_cell(v):
+    if v is None:
+        return ""
+    if v is True:
+        return "true"
+    if v is False:
+        return "false"
+    return v
+
+
+def _csv_chunks(rows, cols):
+    import csv
+    import io
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(cols)
+    yield ("\ufeff" + buf.getvalue()).encode("utf-8")
+    buf.seek(0)
+    buf.truncate(0)
+    n = 0
+    for r in rows:
+        w.writerow([_export_cell(r.get(c)) for c in cols])
+        n += 1
+        if n >= 500:
+            yield buf.getvalue().encode("utf-8")
+            buf.seek(0)
+            buf.truncate(0)
+            n = 0
+    tail = buf.getvalue()
+    if tail:
+        yield tail.encode("utf-8")
+
+
+def _jsonl_chunks(rows):
+    buf = []
+    for r in rows:
+        buf.append(json.dumps(r, ensure_ascii=False, default=str))
+        if len(buf) >= 200:
+            yield ("\n".join(buf) + "\n").encode("utf-8")
+            buf = []
+    if buf:
+        yield ("\n".join(buf) + "\n").encode("utf-8")
+
+
+def analytics_export(q, fmt):
+    """宽表 csv / jsonl 流式导出，返回 (状态码, ctype, 分块迭代器或错误体, 响应头)。"""
+    q2 = dict((k, v) for k, v in q.items() if k != "format")
+    resp, st = _analytics_calls_env(q2, max_limit=ANALYTICS_EXPORT_MAX,
+                                    default_limit=ANALYTICS_EXPORT_MAX)
+    if st != 200:
+        return json_bytes(resp, st)
+    rows, meta = resp["data"], resp["meta"]
+    cols = meta["fields"]
+    total = meta["total"]
+    exported = len(rows)
+    truncated = (meta.get("offset") or 0) + exported < total
+    ts = time.strftime("%Y%m%d-%H%M%S")
+    headers = (
+        ("Content-Disposition",
+         'attachment; filename="token-trace-calls-%s.%s"' % (ts, fmt)),
+        ("X-Total-Count", str(total)),
+        ("X-Export-Count", str(exported)),
+        ("X-Export-Truncated", "true" if truncated else "false"),
+        ("X-Export-Max", str(ANALYTICS_EXPORT_MAX)),
+    )
+    if fmt == "csv":
+        return 200, "text/csv; charset=utf-8", _csv_chunks(rows, cols), headers
+    return (200, "application/x-ndjson; charset=utf-8",
+            _jsonl_chunks(rows), headers)
 
 
 def _agg_week_key(day):
@@ -11009,6 +11086,12 @@ def api_route(path, q):
         obj, st = analytics_aggregate(q)
         return json_bytes(obj, st)
     if path == "/api/analytics/calls":
+        fmt = qstr(q, "format").strip().lower()
+        if fmt in ("csv", "jsonl"):
+            return analytics_export(q, fmt)
+        if fmt not in ("", "json"):
+            return json_bytes({"ok": False,
+                               "error": "unknown format: %s (allowed: json,csv,jsonl)" % fmt}, 400)
         obj, st = analytics_calls(q)
         return json_bytes(obj, st)
     if path == "/api/search":
@@ -11314,8 +11397,10 @@ ROUTE_SPEC = [
       "跨会话全量聚合（src / ws / from / to 会话级筛选；meta.units 给字段量纲，"
       "meta.scope 注明 from/to 按会话 mtime 筛整段会话）",
       "/api/stats"),
-    A("/api/analytics/calls?from=&to=&model=&ws=&tool=&sid=&fields=&sort=&order=&refresh=&offset=&limit=",
-      "跨会话扁平调用宽表：sid 精筛、is_sub/root 列、sort/order 排序（null 排最后）、refresh=1 强制重扫并在 meta 给出数据新鲜度（详见 docs/API.md）",
+    A("/api/analytics/calls?from=&to=&model=&ws=&tool=&sid=&fields=&sort=&order=&format=&refresh=&offset=&limit=",
+      "跨会话扁平调用宽表：sid 精筛、is_sub/root 列、sort/order 排序（null 排最后）、"
+      "format=csv|jsonl 流式导出（上限 %d 行）、refresh=1 强制重扫并在 meta 给出数据新鲜度（详见 docs/API.md）"
+      % ANALYTICS_EXPORT_MAX,
       "/api/analytics/calls?limit=3"),
     A("/api/analytics/aggregate?by=&from=&to=&model=&ws=&tool=&src=&sid=&is_sub=&billed_only=&offset=&limit=&refresh=",
       "服务端分组聚合：by 任选 day/week/hour/model/ws/tool/src/is_sub 组合；from/to 按调用 ts 过滤；"
@@ -11471,6 +11556,32 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(("%x\r\n" % len(part)).encode("ascii") + part + b"\r\n")
         self.wfile.flush()
 
+    def _reply_iter(self, status, ctype, chunks, headers=()):
+        """chunked 流式发送任意可迭代字节块（CSV / JSONL 导出用）。"""
+        try:
+            if getattr(self, "_head_only", False):
+                self._reply(status, ctype, b"", headers=headers)
+                return
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Cache-Control", "no-store")
+            for key, value in headers:
+                self.send_header(key, value)
+            if getattr(self, "_set_cookie", False):
+                self.send_header("Set-Cookie",
+                                 "trace_token=%s; Path=/; HttpOnly; SameSite=Strict" % TOKEN)
+            self.end_headers()
+            for part in chunks:
+                self._chunk(part)
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception:
+            traceback.print_exc()
+            self.close_connection = True
+
     def _reply_stream(self, status, ctype, first, follow):
         """先发头 + 页眉 + 骨架并 flush，正文算完再补第二段。
 
@@ -11562,6 +11673,7 @@ class Handler(BaseHTTPRequestHandler):
             cur_u = path + (("?" + urlencode(safe_q)) if safe_q else "")
             url_tok = CURRENT_URL.set(cur_u)
         stream = None
+        api_hdrs = ()
         try:
             try:
                 if path in ("/update-toggle", "/perf-toggle", "/check") and not self._same_origin_ok():
@@ -11644,7 +11756,12 @@ class Handler(BaseHTTPRequestHandler):
                         "application/json; charset=utf-8" if path.startswith("/api/")
                         else "text/html; charset=utf-8"), b""
                 elif path.startswith("/api/"):
-                    status, ctype, payload = api_route(path, q)
+                    _ares = api_route(path, q)
+                    if len(_ares) == 4:
+                        status, ctype, payload, api_hdrs = _ares
+                    else:
+                        status, ctype, payload = _ares
+                        api_hdrs = ()
                 else:
                     found = None
                     for pat, fn in HTML_ROUTES:
@@ -11865,6 +11982,7 @@ class Handler(BaseHTTPRequestHandler):
             if rules is not current:
                 # 隐私设置在请求过程中变了：流式已经发出页眉，改不了状态码，退回整页 409。
                 stream = None
+                api_hdrs = ()
                 if path.startswith("/api/"):
                     status, ctype, payload = json_bytes({"ok": False, "error": "privacy settings changed, retry"}, 409)
                 else:
@@ -11878,8 +11996,11 @@ class Handler(BaseHTTPRequestHandler):
                     (("Content-Disposition", 'attachment; filename="token-trace.html"'),)
                     if (standalone and qstr(q, "download") == "1"
                         and status == 200 and ctype.startswith("text/html"))
-                    else ())
-                self._reply(status, ctype, payload, headers=extra_hdrs)
+                    else api_hdrs)
+                if not isinstance(payload, (bytes, bytearray)):
+                    self._reply_iter(status, ctype, payload, headers=extra_hdrs)
+                else:
+                    self._reply(status, ctype, payload, headers=extra_hdrs)
         finally:
             if url_tok is not None:
                 CURRENT_URL.reset(url_tok)

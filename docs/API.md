@@ -94,9 +94,19 @@ HTTP 404。工作区默认规则覆盖该组的现有及后续会话。关闭会
 | `fields` | 全部 18 列 | 逗号分隔的列投影；非法列名返回 **400**（不静默忽略） |
 | `sort` | 不排序 | 按任一宽表列名排序（`ts` / `pin` / `hit` / `miss` / `pout` / `credit` / `cost` / `rate` / `seq` / `sid` / `model` / `tool` 等）；非法列名返回 **400** |
 | `order` | `desc` | `asc` / `desc`；仅在带 `sort` 时有效，非法值或单独传 `order` 返回 **400** |
-| `offset` / `limit` | `0` / `200` | `limit` 上限 **500**，超出自动夹到 500 |
+| `format` | `json` | `json` 返回统一信封；`csv` / `jsonl` 流式导出附件（见下）；其它值返回 **400** |
+| `offset` / `limit` | `0` / `200` | `limit` 上限 **500**（导出模式上限为 **100000**，默认导出全部匹配行），超出自动夹取 |
 
-非法 `from` / `to`、`from > to`、非法 `fields` / `sort` / `order` 都返回 400 + 错误信封。
+非法 `from` / `to`、`from > to`、非法 `fields` / `sort` / `order` / `format` 都返回 400 + 错误信封。
+
+**CSV / JSONL 导出**（`format=csv|jsonl`）：响应采用 `Transfer-Encoding: chunked` 流式发送，
+`Content-Disposition: attachment; filename="token-trace-calls-<时间>.<csv|jsonl>"`，
+并带 `X-Total-Count`（筛选后总行数）、`X-Export-Count`（本次导出行数）、
+`X-Export-Truncated`（`true`/`false`）、`X-Export-Max`（导出上限 100000）。
+CSV 为 UTF-8 带 BOM、首行表头（顺序与 `fields` 一致）、`null` 写空串、布尔写 `true`/`false`、
+换行 `\n`；JSONL（`application/x-ndjson`）每行一个 JSON 对象，字段与 `fields` 投影一致。
+导出仍先做完整参数校验，非法参数返回普通 400 JSON 错误信封；默认不传 `limit` 时导出全部匹配行
+（最多 100000 行，超出用 `X-Export-Truncated: true` 标明，可用 `offset`/`limit` 分批取）。
 
 排序结果稳定（同值保持默认遍历顺序），`null`（如 `pin=0` 时的 `rate`）无论升降序都排在
 **最后**（`meta.sort_nulls="last"`）；`meta.sort` / `meta.order` 回显生效参数，`meta.total`
@@ -317,7 +327,7 @@ by_model = df.groupby("model").agg(
 | 组 | 端点 |
 | --- | --- |
 | 全局 | `/api/health`（含可选 `index_cache` 状态）、`/api/sessions`（支持筛选 / 分页 / 投影，见下）、`/api/stats`（支持 `src` / `ws` / `from` / `to` 会话级筛选，`meta.units` + `meta.scope`，见下）、`/api/tools`（支持 `src`） |
-| 分析 | `/api/analytics/calls`（跨会话扁平宽表，见第 4 节）、`/api/analytics/aggregate`（服务端分组聚合，见第 4 节）、`/api/rank`（逐块 / 逐调用排行 JSON，见第 4 节）、`/api/schema`（字段字典，见第 4 节） |
+| 分析 | `/api/analytics/calls`（跨会话扁平宽表，支持 `format=csv\|jsonl` 流式导出，见第 4 节）、`/api/analytics/aggregate`（服务端分组聚合，见第 4 节）、`/api/rank`（逐块 / 逐调用排行 JSON，见第 4 节）、`/api/schema`（字段字典，见第 4 节） |
 | 单会话 | `/api/s/<sid>`、`/api/s/<sid>/diagnose`（诊断）、`.../calls`、`.../calls/<seq>`、`.../turns/<n>`、`.../trend`、`.../compact` |
 | 上下文块 | `/api/s/<sid>/calls/<seq>/context`、`.../blocks/<idx>`、`.../blocks/<idx>/users`、`.../blocks/<idx>/find` |
 | 输出 | `/api/s/<sid>/outputs/<seq>` |
@@ -436,15 +446,8 @@ token×携带次数的估算，**不是元**）。
 
 ## 8 规划中（尚未实现）
 
-以下端点沿用同一套信封 / 分页 / `ROUTE_SPEC`，不需要改动 20 个 HTML 路由：
-
-| 端点 | 用途 |
-| --- | --- |
-| `format=csv\|jsonl` | 让 BI / 流式读取直接吃，避免整包 JSON 解析 |
-
-原规划的时间序列 / 分组聚合已由 `/api/analytics/aggregate` 提供，`/api/rank` 与
-`/api/schema` 也已实现（见第 4 节）。在此之前，其余场景用宽表 + pandas 自己
-`groupby` 即可等价实现。
+原规划的时间序列 / 分组聚合由 `/api/analytics/aggregate` 提供，`/api/rank` 与
+`/api/schema` 及宽表 `format=csv|jsonl` 流式导出均已实现（见第 4 节），暂无待实现端点。
 
 ---
 
@@ -551,5 +554,6 @@ URL 与列表语义不变。
 | 2026-12-22（第四批） | `CallRows` 增加扫描期预计算的逐调用 `cost` 列（`array('d')`，与 `pricing.cost_cny` 同口径，旧 IPC pickle 可回退重算），`/tools`、`/api/tools`、`/api/analytics/calls`、`tool_calls` 直接读取，免去每次请求对全库 4.4 万次调用重复查定价表；自检新增逐行一致断言，535 → 536 项 |
 | 2026-12-22（第五批） | 新增 `/api/analytics/aggregate` 服务端分组聚合（`by` 8 维度、`from/to` 按调用 `ts`、`model/ws/tool/src/sid/is_sub/billed_only` 筛选、`meta.totals` 不受 `limit` 截断、`meta.units`/`meta.scope`、LRU 24 条缓存；缺 `rows_c` 的会话回退全文并计 `fallback_sessions`/`degraded`）；`ROUTE_SPEC` 39 → 40 条（20 HTML + 20 JSON）；自检新增 14 项聚合断言，共 551 项 |
 | 2026-12-22（第六批） | `/api/analytics/calls` 新增 `sort`（任一宽表列）与 `order`（默认 `desc`，`null` 始终排最后，`meta.sort/order/sort_nulls`），排序模式用紧凑元组收集过滤后行再稳定排序取页；`_RANK_CACHE` / `_RANK_SORTED` / `_RANK_FILT` / `_SUBAGENT_REL_CACHE` / `_OVERVIEW_CACHE` / `_HEATMAP_CACHE` 全部改为 `OrderedDict` LRU（溢出逐出最旧条目，不再整表 `clear()`），并统一由 `CALC_LOCK` 保护读写；自检新增 6 项排序 / 分页 / 非法参数 / LRU 断言，共 557 项 |
-| 2026-12-22（第七批） | 新增 `/api/rank` 排行 JSON 分页（复用 `/rank` 的筛选与缓存：`what=block|call`、`sort/order`、`k` 多值、`cx` 默认排除压缩摘要、本地日期闭区间 `from/to`、`offset/limit`、`refresh`；独立 JSON 格式化层、`meta.totals/units/zero_rows`、冷请求说明）；`ROUTE_SPEC` 40 → 41 条（20 HTML + 21 JSON）；自检新增 10 项排行断言，共 567 项 |
+| 2026-12-22（第七批） | 新增 `/api/rank` 排行 JSON 分页（复用 `/rank` 的筛选与缓存：`what=block\|call`、`sort/order`、`k` 多值、`cx` 默认排除压缩摘要、本地日期闭区间 `from/to`、`offset/limit`、`refresh`；独立 JSON 格式化层、`meta.totals/units/zero_rows`、冷请求说明）；`ROUTE_SPEC` 40 → 41 条（20 HTML + 21 JSON）；自检新增 10 项排行断言，共 567 项 |
 | 2026-12-22（第八批） | 新增 `/api/schema` 机器可读字段字典（宽表 18 列 / 聚合维度与指标 / 排行行字段的类型、单位、可空、说明，`/api/stats` 量纲表，以及由 `ROUTE_SPEC` 生成的端点清单）；自检校验 schema 与代码常量及实际返回逐字段一致；`ROUTE_SPEC` 41 → 42 条（20 HTML + 22 JSON）；自检新增 6 项 schema 一致性断言，共 573 项 |
+| 2026-12-22（第九批） | `/api/analytics/calls` 新增 `format=csv\|jsonl` 流式导出：chunked 分块发送、CSV UTF-8 BOM + 表头、JSONL 每行一个对象、`Content-Disposition` 与 `X-Total-Count`/`X-Export-Count`/`X-Export-Truncated`/`X-Export-Max` 响应头，导出上限 100000 行（默认导出全部匹配行），非法 format/fields 仍返回 JSON 400 错误信封；端点计数不变，自检新增 5 项导出断言，共 578 项 |
