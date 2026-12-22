@@ -205,7 +205,7 @@ by_model = df.groupby("model").agg(
 
 | 组 | 端点 |
 | --- | --- |
-| 全局 | `/api/health`（含可选 `index_cache` 状态）、`/api/sessions`（支持筛选 / 分页 / 投影，见下）、`/api/stats`（支持 `src`）、`/api/tools`（支持 `src`） |
+| 全局 | `/api/health`（含可选 `index_cache` 状态）、`/api/sessions`（支持筛选 / 分页 / 投影，见下）、`/api/stats`（支持 `src` / `ws` / `from` / `to` 会话级筛选，`meta.units` + `meta.scope`，见下）、`/api/tools`（支持 `src`） |
 | 单会话 | `/api/s/<sid>`、`/api/s/<sid>/diagnose`（诊断）、`.../calls`、`.../calls/<seq>`、`.../turns/<n>`、`.../trend`、`.../compact` |
 | 上下文块 | `/api/s/<sid>/calls/<seq>/context`、`.../blocks/<idx>`、`.../blocks/<idx>/users`、`.../blocks/<idx>/find` |
 | 输出 | `/api/s/<sid>/outputs/<seq>` |
@@ -230,6 +230,23 @@ by_model = df.groupby("model").agg(
 `fresh` / `cost`。`fresh = pin - hit`（未命中输入），`cost` 为元。工具名已归一：并行调用
 记成 `Bash×2` 的并入 `Bash`，`tool` 为空与字面量 `最终回答` 合并成 `最终回答`。
 它按工具归因未命中输入，与 `/stats` 页面上那张折叠表同源。
+
+### `/api/stats`：会话级筛选与 `meta.units`
+
+| 参数 | 默认 | 说明 |
+| --- | --- | --- |
+| `src` | 全部 | 平台精确匹配（`workbuddy` / `zcode` / `codex` / `dsh` / `antigravity`） |
+| `ws` | 不限 | 工作区路径**精确匹配**（不是子串） |
+| `from` / `to` | 不限 | `YYYY-MM-DD` 本地日期闭区间，按**会话 `mtime`**筛选 |
+
+非法 `from` / `to` 或 `from > to` 返回 **400** + 错误信封。筛选命中**整段会话**：
+区间之外发生的调用只要属于命中会话也计入，`meta.scope` 回显 `session_filters`、
+`time_field`（`session mtime`）并明确 `call_time_filtered: false`。
+
+`meta.units` 给出各字段量纲（`tokens` / `chars` / `count` / `ratio 0-1` /
+`points (WorkBuddy only)` / `CNY (list-price estimate)`）；嵌套字段用 `tools.*.cost`、
+`cold[].ts`、`costly_blocks[].cost` 这类路径表示（其中 `costly_blocks[].cost` 是
+token×携带次数的估算，**不是元**）。
 
 ### `/api/sessions`：筛选、分页与投影
 
@@ -417,3 +434,4 @@ URL 与列表语义不变。
 | 2026-12-14 v2.1.17 | 块行/调用行改列式存储并保持 dict 兼容视图；检索、工具统计与分析端点改走索引行；Antigravity protobuf 按字段挑选、紧凑 transcript 优先；JSON 端点与返回结构不变；自检 422 项 |
 | 2026-12-17 v2.1.18 | 检索与索引优化：4 KB Bloom 预筛、行级分块早停、默认 80 条（`limit` 可调至 500）/ 单会话默认 4 条（`per` 可调，`0` 不限）与分页、外部源摘要复用、`/find` 行缓存透传；静态 CSS 同源强缓存与流式骨架动画；新增可选 `--cache-db` SQLite 持久化缓存与 `/perf` 设置页（默认关闭、严格零写盘）；移除默认后台本地 Bloom 进程池，deep 约 18.6→13.5 s；JSON 端点与返回结构不变；自检 469 项全过 |
 | 2026-12-22 | 口径与边界收口：`/api/sessions[].cost` 改为与 `/api/stats` 同源的逐调用刊例价汇总（仅在索引无摘要时退回按模型占比估算），自检断言会话求和与 `/api/stats.cost`、逐调用 `pricing.cost_cny` 汇总一致；`/api/sessions` 的负数/非数字 `limit` 返回 400（不再静默夹成 0=全量），缓存改 LRU + 8 MB 总字节预算并复用 `_public_session_view()`；`/api/s/<sid>/diagnose` 的 `data_quality` 增加 `degraded`、`store_get` 改实测计数，并注明 `detail=1` 的全文解析耗时；`/api/analytics/calls` 聚合移出 `CALC_LOCK`（扫描快照前置，仅内存遍历）；首页工作区分组按实际会话数估算 `contain-intrinsic-size`（替代固定 260px）；文档计数同步为 39 条 ROUTE_SPEC（20 HTML + 19 JSON）、522 项自检 |
+| 2026-12-22（第二批） | `/api/stats` 新增 `ws` / `from` / `to` 会话级筛选（`from`/`to` 按会话 `mtime` 筛整段会话，`meta.scope` 明示 `call_time_filtered: false`）与 `meta.units` 字段量纲字典；`_GS_CACHE` / `_API_STATS_CACHE` 改 OrderedDict LRU，缓存键含筛选维度；首页子代理归属改按全量公开索引计算并缓存，筛选视图保留跨筛选父子关系与父标题；自检 522 → 529 项 |

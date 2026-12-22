@@ -25,7 +25,7 @@ import urllib.request
 from contextlib import contextmanager
 from http.client import HTTPConnection
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from unittest.mock import patch
 
 sys.dont_write_bytecode = True
@@ -925,6 +925,52 @@ def main():
               <= max(1e-9, abs(gs_d["cost"]) * 1e-9),
               "会话级 cost 求和与 /api/stats cost 同口径一致（¥%.4f）"
               % gs_d.get("cost", 0))
+        meta_g = json.loads(body_g)["meta"]
+        check(isinstance(meta_g.get("units"), dict)
+              and "CNY (list-price estimate)" in meta_g["units"].get("cost", "")
+              and meta_g["units"].get("pin") == "tokens"
+              and "NOT CNY" in meta_g["units"].get("costly_blocks[].cost", "")
+              and meta_g.get("scope", {}).get("call_time_filtered") is False,
+              "/api/stats meta.units 给出字段量纲，meta.scope 明确不含调用时间筛选")
+        ws_groups = {}
+        for _x in all_rows:
+            ws_groups.setdefault(_x.get("ws") or "", []).append(_x)
+        ws_pick = min(ws_groups, key=lambda w: len(ws_groups[w]))
+        exp_ws = ws_groups[ws_pick]
+        st_ws, b_ws = get("/api/stats?ws=" + quote(ws_pick, safe=""))
+        j_ws = json.loads(b_ws)
+        _exp_ws_cost = sum((x.get("cost") or 0.0) for x in exp_ws)
+        check(st_ws == 200
+              and j_ws["meta"]["scope"]["session_filters"]["ws"] == ws_pick
+              and j_ws["data"]["sessions"] == len(exp_ws)
+              and abs(j_ws["data"]["cost"] - _exp_ws_cost)
+              <= max(1e-9, abs(_exp_ws_cost) * 1e-9),
+              "/api/stats?ws= 精确筛选工作区并与 /api/sessions 金额对账（%d/%d 会话）"
+              % (len(exp_ws), n_all))
+        st_none, b_none = get("/api/stats?ws=__no_such_ws__")
+        j_none = json.loads(b_none)
+        check(st_none == 200 and j_none["data"]["sessions"] == 0
+              and j_none["data"]["pin"] == 0 and j_none["data"]["cost"] == 0,
+              "/api/stats?ws=不存在工作区返回 0 会话且不串用全库缓存")
+        _pick = max(all_rows, key=lambda x: x.get("mtime") or 0)
+        _day = time.strftime("%Y-%m-%d", time.localtime(_pick.get("mtime") or 0))
+        _lo, _hi = T._date_bounds_sec(_day, _day)
+        exp_day = [x for x in all_rows
+                   if _lo <= (x.get("mtime") or 0) < _hi]
+        st_day, b_day = get("/api/stats?from=%s&to=%s" % (_day, _day))
+        j_day = json.loads(b_day)
+        _exp_day_cost = sum((x.get("cost") or 0.0) for x in exp_day)
+        check(st_day == 200 and j_day["data"]["sessions"] == len(exp_day)
+              and abs(j_day["data"]["cost"] - _exp_day_cost)
+              <= max(1e-9, abs(_exp_day_cost) * 1e-9)
+              and j_day["meta"]["scope"]["session_filters"]["from"] == _day
+              and j_day["meta"]["scope"]["call_time_filtered"] is False,
+              "/api/stats?from/to= 按会话 mtime 筛选整段会话（%s，%d 会话）"
+              % (_day, len(exp_day)))
+        st_bd1, _ = get("/api/stats?from=not-a-date")
+        st_bd2, _ = get("/api/stats?from=2026-12-02&to=2026-12-01")
+        check(st_bd1 == 400 and st_bd2 == 400,
+              "/api/stats 非法日期与 from > to 返回 400（不静默忽略筛选）")
         wb0 = next((x for x in wb_rows if (x.get("cost") or 0) > 0), None)
         if wb0:
             sd0 = T.STORE.get(wb0["id"])
@@ -1932,8 +1978,29 @@ def main():
             check("<script" not in h and len(h.encode("utf-8")) <= MAX_HTML,
                   "子树仍是零脚本且未越过 200 KB")
             h2 = T.v_index({"ws": ["subagents"]})
-            check("未能定位父级" in h2,
-                  "筛选掉父会话后，子代理行仍标注未能定位父级")
+            check("未能定位父级" not in h2
+                  and "派生自「主会话」（父级不在本页）" in h2,
+                  "筛选掉父会话后，子代理仍按全量公开索引关联到父标题（不误标孤立）")
+            h3 = T.v_index({"ws": ["D:/ws/main"]})
+            check("1 个子代理" in h3 and "未能定位父级" not in h3,
+                  "筛选只保留父会话时仍显示子代理计数（全量索引关系）")
+            T._SUBAGENT_REL_CACHE.clear()
+            n_rel = {"n": 0}
+            _orig_rel = T.subagent_relations
+
+            def _spy_rel(ss):
+                n_rel["n"] += 1
+                return _orig_rel(ss)
+
+            T.subagent_relations = _spy_rel
+            try:
+                T.v_index({})
+                T.v_index({"ws": ["subagents"]})
+                T.v_index({"sort": ["calls"]})
+            finally:
+                T.subagent_relations = _orig_rel
+            check(n_rel["n"] == 1,
+                  "子代理关系按全量公开索引只算一次（切 ws/sort 复用缓存）")
         finally:
             T.STORE = orig_store
 

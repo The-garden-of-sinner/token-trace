@@ -1882,7 +1882,8 @@ def _drop_derived_caches():
         c.clear()
 
 
-_GS_CACHE = {}
+_GS_CACHE = OrderedDict()
+_GS_CACHE_MAX = 24      # LRU 上限：过滤组合多时不至于无限膨胀或整表抖动
 
 
 def global_stats(ss=None, tag=""):
@@ -1895,11 +1896,18 @@ def global_stats(ss=None, tag=""):
     """
     base = STORE.sessions()
     ss = base if ss is None else ss
+    fp = None
     hit = _GS_CACHE.get(tag)
     if hit is not None:
         if hit[0] is base:
+            _GS_CACHE.move_to_end(tag)
             return hit[2]
-        if hit[1] == _index_fingerprint(base):
+        fp = _index_fingerprint(base)
+        if hit[1] == fp:
+            # 指纹一致 = 内容没变：复用结果，并把 value 改钉到当前索引对象，
+            # 避免旧索引对象还被缓存引用着迟迟不释放。
+            _GS_CACHE[tag] = (base, fp, hit[2])
+            _GS_CACHE.move_to_end(tag)
             return hit[2]
     out = {"sessions": len(ss), "workspaces": len(set(s["ws"] for s in ss)),
            "calls": 0, "turns": 0, "blocks": 0, "chars": 0,
@@ -1956,9 +1964,12 @@ def global_stats(ss=None, tag=""):
     out["costly_blocks"].sort(key=lambda x: -x["cost"])
     out["costly_blocks"] = out["costly_blocks"][:20]
     out["compose"] = dict(out["compose"])
-    if len(_GS_CACHE) > 8:
-        _GS_CACHE.clear()
-    _GS_CACHE[tag] = (base, _index_fingerprint(base), out)
+    if fp is None:
+        fp = _index_fingerprint(base)
+    _GS_CACHE[tag] = (base, fp, out)
+    _GS_CACHE.move_to_end(tag)
+    while len(_GS_CACHE) > _GS_CACHE_MAX:
+        _GS_CACHE.popitem(last=False)
     return out
 
 
@@ -6049,16 +6060,20 @@ def subagent_relations(ss):
 _SUBAGENT_REL_CACHE = {}
 
 
-def _subagent_relations_cached(ss_all, shown, src, ws, sort, order):
-    """缓存首页子代理归属计算：全部 / WorkBuddy 切平台时避免每次重扫数百会话与 Agent 调用时间戳。"""
-    key = (id(ss_all), src, ws, sort, order)
+def _subagent_relations_cached(ss_all):
+    """按「全量公开索引对象」缓存子代理归属，切 src/ws/sort/order 不再重算。
+
+    关系基于全量公开索引计算：筛选视图里父在视图外时仍能标出真实父级，
+    子代理也不会被误标成孤立；隐私会话已由 STORE.sessions() 的公开视图剔除。
+    """
+    key = id(ss_all)
     hit = _SUBAGENT_REL_CACHE.get(key)
-    if hit is not None and hit[0] is ss_all:
+    if hit is not None and hit[0] is ss_all and hit[2] == len(ss_all):
         return hit[1]
-    res = subagent_relations(shown)
+    res = subagent_relations(ss_all)
     if len(_SUBAGENT_REL_CACHE) > 24:
         _SUBAGENT_REL_CACHE.clear()
-    _SUBAGENT_REL_CACHE[key] = (ss_all, res)
+    _SUBAGENT_REL_CACHE[key] = (ss_all, res, len(ss_all))
     return res
 
 
@@ -6875,9 +6890,9 @@ def v_index(q, can_manage=True):
     # 自己的按模型环 + 单条按天折线。KPI 与会话列表始终跟随筛选。
     body = ('<div class="hero">' + kpi(kpis, fs=21, pad=42, animate_values=True) +
             _index_overview_cached(ss_all, ss, focus=src) + '</div>')
-    # 子代理关系用全量 shown 算（父在第 1 页、子在第 2 页时也能标出归属）；按当前索引缓存，
-    # 避免「全部 / WorkBuddy」每次切平台重扫数百会话与子代理时间窗。
-    rel, _unmatched = _subagent_relations_cached(ss_all, shown, src, ws, sort, order)
+    # 子代理关系基于全量公开索引算（父/子在筛选视图或其它页时也保留归属）；按索引对象缓存，
+    # 切平台 / 工作区 / 排序不再重扫数百会话与子代理时间窗。
+    rel, _unmatched = _subagent_relations_cached(ss_all)
     sub_count = {k: len(v) for k, v in rel.items()}
     page_ids = set(s["id"] for s in page_items)
     parent_of, children_of, nested_ids = {}, {}, set()
@@ -6889,7 +6904,7 @@ def v_index(q, can_manage=True):
                 nested_ids.add(k["id"])
     need_titles = page_ids | {parent_of[sid] for sid in page_ids if sid in parent_of}
     ptitle = {s["id"]: "隐私会话" if rules.enabled(s) else s["title"]
-              for s in shown if s["id"] in need_titles}
+              for s in ss_all if s["id"] in need_titles}
     meta_warn = ""
     if any(not s.get("meta_ok", True) for s in ss):
         meta_warn = ('<div class="warn">workbuddy.db 未读到：会话标题与工作区已退回路径兜底；'
@@ -9755,10 +9770,60 @@ def json_bytes(obj, status=200):
 
 
 _API_SESSIONS_CACHE = OrderedDict()
-_API_STATS_CACHE = {}
+_API_STATS_CACHE = OrderedDict()
 _API_CACHE_LOCK = threading.Lock()
 _API_SESSIONS_CACHE_MAX = 16
 _API_SESSIONS_CACHE_BYTES = 8 * 1024 * 1024   # 总字节预算；超限按最旧条目逐出
+_API_STATS_CACHE_MAX = 24
+
+# /api/stats 的字段量纲字典：机器可读，避免调用方靠字段名猜单位。
+# 嵌套字段用 dotted / [] 路径；costly_blocks[].cost 是 token·次估算，不是元。
+STATS_UNITS = {
+    "sessions": "count",
+    "workspaces": "count",
+    "calls": "count",
+    "turns": "count",
+    "blocks": "count",
+    "compactions": "count",
+    "unpriced": "count",
+    "chars": "chars",
+    "visible_peak_sum": "chars",
+    "pin": "tokens",
+    "hit": "tokens",
+    "miss": "tokens",
+    "pout": "tokens",
+    "wb_miss": "tokens (WorkBuddy only)",
+    "credit": "points (WorkBuddy only)",
+    "rate": "ratio 0-1",
+    "unit_miss": "points per 10k miss tokens (WorkBuddy only)",
+    "cost": "CNY (list-price estimate)",
+    "cost_fresh": "CNY (list-price estimate)",
+    "cost_cache": "CNY (list-price estimate)",
+    "cost_out": "CNY (list-price estimate)",
+    "unit_cost_miss": "CNY per 10k miss tokens (list-price estimate)",
+    "compose.*": "chars",
+    "tools.*.calls": "count",
+    "tools.*.pin": "tokens",
+    "tools.*.hit": "tokens",
+    "tools.*.pout": "tokens",
+    "tools.*.fresh": "tokens",
+    "tools.*.cost": "CNY (list-price estimate)",
+    "cold[].ts": "unix_ms",
+    "cold[].pin": "tokens",
+    "cold[].hit": "tokens",
+    "cold[].rate": "ratio 0-1",
+    "cold[].credit": "points (WorkBuddy only)",
+    "cold[].cost": "CNY (list-price estimate)",
+    "top_calls[].pin": "tokens",
+    "top_calls[].rate": "ratio 0-1",
+    "top_calls[].credit": "points (WorkBuddy only)",
+    "top_calls[].cost": "CNY (list-price estimate)",
+    "top_blocks[].chars": "chars",
+    "costly_blocks[].est": "tokens (estimated per call)",
+    "costly_blocks[].users": "count (calls carrying the block)",
+    "costly_blocks[].cost": "tokens*count estimate (NOT CNY)",
+    "costly_blocks[].carry_tokens": "same as costly_blocks[].cost",
+}
 
 
 def _public_session_view(s, fields=None, compact=False):
@@ -9974,6 +10039,19 @@ def session_diagnose(sid, detail=False):
                           source="full" if detail else "digest+rows_c"))
 
 
+def _parse_date_filter(q):
+    """解析 from/to 的 YYYY-MM-DD；返回 (dfrom, dto, err)。"""
+    raw_from = qstr(q, "from").strip()
+    raw_to = qstr(q, "to").strip()
+    dfrom = _norm_date(raw_from)
+    dto = _norm_date(raw_to)
+    if (raw_from and not dfrom) or (raw_to and not dto):
+        return "", "", "invalid date (expected YYYY-MM-DD)"
+    if dfrom and dto and dfrom > dto:
+        return "", "", "from must not be later than to"
+    return dfrom, dto, ""
+
+
 def api_route(path, q):
     if path == "/api/health":
         # 探活严格非阻塞：既不等全量 deep，也不在冷启动首访时同步跑 4s 轻索引，
@@ -10018,14 +10096,9 @@ def api_route(path, q):
     if path == "/api/sessions":
         sessions = STORE.sessions(light_ok=True)
         src = qstr(q, "src").strip()
-        raw_from = qstr(q, "from").strip()
-        raw_to = qstr(q, "to").strip()
-        dfrom = _norm_date(raw_from)
-        dto = _norm_date(raw_to)
-        if (raw_from and not dfrom) or (raw_to and not dto):
-            return json_bytes({"ok": False, "error": "invalid date (expected YYYY-MM-DD)"}, 400)
-        if dfrom and dto and dfrom > dto:
-            return json_bytes({"ok": False, "error": "from must not be later than to"}, 400)
+        dfrom, dto, err = _parse_date_filter(q)
+        if err:
+            return json_bytes({"ok": False, "error": err}, 400)
         ws_f = qstr(q, "ws").strip()
         model_q = qstr(q, "model").strip()
         compact = qstr(q, "compact").strip() in ("1", "true", "yes")
@@ -10100,18 +10173,43 @@ def api_route(path, q):
         return res
     if path == "/api/stats":
         src = qstr(q, "src").strip()
+        ws_f = qstr(q, "ws").strip()
+        dfrom, dto, err = _parse_date_filter(q)
+        if err:
+            return json_bytes({"ok": False, "error": err}, 400)
+        # 无筛选或仅 src 时沿用 HTML /stats 的 tag；带会话级筛选时用完整维度做键。
+        tag = src if not (ws_f or dfrom or dto) else (src, ws_f, dfrom, dto)
         with CALC_LOCK:
             ss_all = STORE.sessions()
-            ss = ([s for s in ss_all if (s.get("src") or "workbuddy") == src]
-                  if src else ss_all)
-            st = global_stats(ss, tag=src)
-            hit = _API_STATS_CACHE.get(id(st))
+            ss = ss_all
+            if src:
+                ss = [s for s in ss if (s.get("src") or "workbuddy") == src]
+            if ws_f:
+                ss = [s for s in ss if (s.get("ws") or "") == ws_f]
+            if dfrom or dto:
+                ss = _filter_sessions_mtime(ss, dfrom, dto)
+            st = global_stats(ss, tag=tag)
+            key = id(st)
+            hit = _API_STATS_CACHE.get(key)
             if hit is not None and hit[0] is st:
+                _API_STATS_CACHE.move_to_end(key)
                 return hit[1]
-            res = json_bytes(env(st))
-            if len(_API_STATS_CACHE) > 12:
-                _API_STATS_CACHE.clear()
-            _API_STATS_CACHE[id(st)] = (st, res)
+            res = json_bytes(env(
+                st,
+                units=STATS_UNITS,
+                scope={
+                    "session_filters": {"src": src, "ws": ws_f,
+                                        "from": dfrom, "to": dto},
+                    "time_field": "session mtime (server local date, inclusive)",
+                    "call_time_filtered": False,
+                    "note": ("from/to filter sessions by mtime; every call in a "
+                             "matched session is aggregated, not only calls "
+                             "whose ts falls in the range"),
+                }))
+            _API_STATS_CACHE[key] = (st, res)
+            _API_STATS_CACHE.move_to_end(key)
+            while len(_API_STATS_CACHE) > _API_STATS_CACHE_MAX:
+                _API_STATS_CACHE.popitem(last=False)
             return res
     if path == "/api/analytics/calls":
         obj, st = analytics_calls(q)
@@ -10415,7 +10513,10 @@ ROUTE_SPEC = [
       "会话摘要：src / 会话 mtime 日期区间 / ws / 主模型筛选；limit=0 返回全部（保持兼容），"
       "可按 fields 投影或 compact=1 去 days/day_models；data 仍为 list，分页信息在 meta",
       "/api/sessions"),
-    A("/api/stats", "跨会话全量聚合", "/api/stats"),
+    A("/api/stats?src=&ws=&from=&to=",
+      "跨会话全量聚合（src / ws / from / to 会话级筛选；meta.units 给字段量纲，"
+      "meta.scope 注明 from/to 按会话 mtime 筛整段会话）",
+      "/api/stats"),
     A("/api/analytics/calls?from=&to=&model=&ws=&tool=&sid=&fields=&refresh=&offset=&limit=",
       "跨会话扁平调用宽表：sid 精筛、is_sub/root 列、refresh=1 强制重扫并在 meta 给出数据新鲜度（详见 docs/API.md）",
       "/api/analytics/calls?limit=3"),
