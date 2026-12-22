@@ -2677,6 +2677,13 @@ def main():
             check(len(_tr) == 2 and _tr[0]["pin"] == 1121
                   and _tr[1]["ts"] > _tr[0]["ts"] and _sig is not None,
                   "transcript 解析：token 三段相加、UTC 时间按行递增")
+            check(_tr[0]["model"] == "gemini-4-neon",
+                  "Antigravity 推理档位后缀 xhigh 归一到基础模型 gemini-4-neon")
+            check(_ag._base_model("gemini-4-neon-high") == "gemini-4-neon"
+                  and _ag._base_model("claude-sonnet-5-5-medium") == "claude-sonnet-5-5"
+                  and _ag._base_model("gemini-3.8-flash-n") == "gemini-3.8-flash-n"
+                  and _ag._base_model("gemini-3.8-flash-tiered") == "gemini-3.8-flash-tiered",
+                  "Antigravity 推理档位后缀归一，路由/计费后缀 -n/-tiered 保留")
             check(_ag._ts_utc("2026-11-27T02:00:00Z") > 0
                   and not _ag._ts_utc("bad-date"),
                   "transcript 时间戳：Z 结尾 UTC 可解析，坏值不抛异常")

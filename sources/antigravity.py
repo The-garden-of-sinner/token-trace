@@ -48,6 +48,17 @@ except ImportError:
 AG_HOME = os.environ.get("AG_HOME", os.path.expanduser("~/.gemini/antigravity"))
 _PREFIX = "antigravity://"
 _PARSED = {}          # path -> ((mtime_ns, size), 轻量结果)
+# Antigravity 会在模型名后拼推理档位（如 gemini-4-neon-high / -xhigh、
+# claude-sonnet-5-5-medium）。档位只是同一模型的一次调用配置，不是不同模型，
+# 解析时统一去掉，会话/首页/明细按基础模型聚合，价格仍按基础模型档位取。
+_EFFORT_SUFFIX_RE = re.compile(r"-(?:minimal|low|medium|high|xhigh)$", re.I)
+
+
+def _base_model(name):
+    s = (name or "").strip()
+    if not s:
+        return ""
+    return _EFFORT_SUFFIX_RE.sub("", s) or s
 
 
 def session_file_sigs(home=None):
@@ -372,7 +383,7 @@ def _gen_record(blob):
     e4 = f1.get(4)
     f4 = _proto_pick(e4[1], _F4_USAGE) if e4 and e4[0] == "b" else {}
     e19 = f1.get(19)
-    model = e19[1].decode("utf-8", "replace") if e19 and e19[0] == "b" else ""
+    model = _base_model(e19[1].decode("utf-8", "replace")) if e19 and e19[0] == "b" else ""
     uncached = f4[2][1] if 2 in f4 and f4[2][0] == "v" else 0
     out = f4[3][1] if 3 in f4 and f4[3][0] == "v" else 0
     cached = f4[5][1] if 5 in f4 and f4[5][0] == "v" else 0
@@ -535,7 +546,7 @@ def _transcript_calls(sid, home=None):
                     "pin": int(d.get("input_tokens") or 0) + hit,
                     "hit": hit,
                     "pout": int(d.get("output_tokens") or 0),
-                    "ts": ts, "model": d.get("model") or "",
+                    "ts": ts, "model": _base_model(d.get("model") or ""),
                     "tool": tool,
                 })
     except (OSError, UnicodeError):
