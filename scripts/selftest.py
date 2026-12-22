@@ -9,6 +9,7 @@
 退出码 0 = 全通过，1 = 有失败项。
 """
 
+import datetime
 import html
 import json
 import os
@@ -1252,6 +1253,21 @@ def main():
                   "分页第 1 页：分组标题用全量（60 个会话 · 90.0 分 · 本页 %d）" % n1)
             check(n2 > 0 and "60 个会话 · 90.0 分" in p1 and "本页 %d" % n2 in p1,
                   "分页第 2 页：标题口径一致（60 个会话 · 90.0 分 · 本页 %d）" % n2)
+
+            # 首页时间范围筛选：默认「全部」控件 + 自定义起止日历；筛选后 KPI / 列表跟随
+            _td = datetime.date.today()
+            _mon0 = _td.replace(day=1).isoformat()
+            _all = T.v_index({})
+            check('class="tb-time"' in _all and 'name="index-cal"' in _all
+                  and "全部" in _all and "起始日期" in _all and "结束日期" in _all,
+                  "首页工具条提供时间范围控件（默认全部 + 自定义起止日历，零脚本）")
+            future = T.v_index({"from": ["2099-01-01"], "to": ["2099-12-31"]})
+            check("0 个会话 · 点击会话进入完整调用轨迹" in future
+                  and 'class="session-list"' not in future,
+                  "首页自定义范围按会话 mtime 筛选，范围外无会话时 KPI 归零")
+            kept = T.v_index({"from": [_mon0], "to": [_td.isoformat()]})
+            check("from=" + _mon0 in kept and "to=" + _td.isoformat() in kept,
+                  "首页时间范围在排序 / 平台 / 清除链接中保留")
         finally:
             T.STORE = orig_store
 
@@ -1345,6 +1361,28 @@ def main():
               "本月未到与月初补位都只占位、不显示任何底色或边框")
         check('.cal-c.fut{background:transparent;box-shadow' not in T.CSS_VIZ,
               "未来日期不再画细边空心框，月末不会多出一片空心格")
+        # 自定义时间范围：月历按覆盖的自然月裁剪（<3 月按范围，>=3 月仍近 3 月）
+        _td = datetime.date.today()
+        _mon0 = _td.replace(day=1).strftime("%Y-%m")
+        _mon1 = (_td.replace(day=1) - datetime.timedelta(days=1)).strftime("%Y-%m")
+        _mon2 = (_td.replace(day=1) - datetime.timedelta(days=32)).replace(day=1).strftime("%Y-%m")
+        w1 = T._range_cal_window(_mon0 + "-01", _td.isoformat(), _td)
+        w2 = T._range_cal_window(_mon1 + "-15", _td.isoformat(), _td)
+        w4 = T._range_cal_window(_mon2 + "-01", _td.isoformat(), _td)
+        check(w1 is not None and len(w1[0]) == 1
+              and w2 is not None and len(w2[0]) == 2
+              and w4 is not None and len(w4[0]) == T.CAL_MONTHS
+              and T._range_cal_window("", "", _td) is None
+              and T._range_cal_window(_mon0 + "-01", "2099-12-31", _td)[1] <= _td,
+              "自定义时间范围月历窗口：不足 3 个自然月裁剪、≥3 仍 3 块、右端不过今天")
+        ov_r = T.index_overview(tri, dfrom=_mon0 + "-01", dto=_td.isoformat())
+        check(ov_r.count('<div class="cal-m">') == 1
+              and "近 1 个月" in ov_r and len(re.findall(r'<div class="cal-c', ov_r)) == 42,
+              "索引页月历跟随自定义范围裁剪为 1 个自然月（%d 格）"
+              % len(re.findall(r'<div class="cal-c', ov_r)))
+        ov_m = T.index_overview(tri, focus="zcode", dfrom=_mon1 + "-01", dto=_td.isoformat())
+        check(ov_m.count('<div class="cal-m">') == 2 and "近 2 个月" in ov_m,
+              "单平台月历同样跟随自定义范围裁剪（%d 块）" % ov_m.count('<div class="cal-m">'))
         fold = T._workspace_cell(tri, sum(s["pin"] for s in tri))
         check(fold.count('<span class="wsl l') == 3
               and '个 parent 目录' in fold and '个工作区' in fold

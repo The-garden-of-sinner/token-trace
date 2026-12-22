@@ -4762,7 +4762,11 @@ details.grp{animation:none}
  border:1px solid var(--line);border-radius:999px}
 .tb-clear:hover{color:var(--link-h);border-color:var(--accent)}
 .tb-meta{font-size:10.5px;color:var(--faint);white-space:nowrap}
+.tb-time{display:flex;justify-content:flex-end;margin:-6px 0 14px}
+.tb-time .sfilt-g{justify-content:flex-end}
 @media(max-width:900px){
+ .tb-time{justify-content:flex-start;margin:0 0 14px}
+ .tb-time .sfilt-g{justify-content:flex-start}
  .hero .kpi{grid-template-columns:repeat(3,1fr)}
  .hero .kpi>div:nth-child(3){border-right:0}
  .hero .kpi>div:nth-child(-n+3){border-bottom:1px solid var(--line2);padding-bottom:10px;margin-bottom:8px}
@@ -6332,7 +6336,47 @@ def _cal_window(per_day, today):
     return _month_list(month_end), month_end
 
 
-def _platform_charts(ss, total, raw_total):
+def _in_range_day(day, dfrom, dto):
+    """日期桶是否落在自定义时间范围 [dfrom, dto] 内。"""
+    return (not dfrom or day >= dfrom) and (not dto or day <= dto)
+
+
+def _range_cal_window(dfrom, dto, today):
+    """自定义时间范围对应的月历窗口（最多 CAL_MONTHS 个自然月）。
+
+    范围不足 3 个自然月时按实际覆盖的自然月裁剪；达到或超过 3 个时只留最近
+    3 个自然月。右端不越过今天。无自定义范围返回 None，沿用 _cal_window 默认逻辑。
+    """
+    dfrom, dto = _norm_date(dfrom), _norm_date(dto)
+    if not dfrom and not dto:
+        return None
+    hi_s = min(dto or today.isoformat(), today.isoformat())
+    try:
+        y1, m1 = int(hi_s[:4]), int(hi_s[5:7])
+        right = datetime.date(y1, m1, calendar.monthrange(y1, m1)[1])
+        if right > today:
+            right = today
+        if dfrom:
+            y0, m0 = int(dfrom[:4]), int(dfrom[5:7])
+            if (y0, m0) > (y1, m1):
+                return None
+        else:
+            y0, m0 = _month_list(right, CAL_MONTHS)[0]
+    except (ValueError, TypeError):
+        return None
+    months = []
+    y, m = y0, m0
+    while (y, m) <= (y1, m1) and len(months) < 1200:
+        months.append((y, m))
+        m += 1
+        if m == 13:
+            y, m = y + 1, 1
+    if len(months) > CAL_MONTHS:
+        months = months[-CAL_MONTHS:]
+    return months, right
+
+
+def _platform_charts(ss, total, raw_total, dfrom="", dto=""):
     """「全部」视图：按平台拼接环 + 三平台三色折线。"""
     # 1) 按平台：输入 token 拼接环。三个平台各占一段，不再把 WorkBuddy 的
     #    模型分布和 Codex/ZCode 混进同一个「跨平台全量聚合模型」环。
@@ -6377,10 +6421,11 @@ def _platform_charts(ss, total, raw_total):
     per_day = {}
     for k, days in _by_day(ss, key_of).items():
         for d, v in days.items():
-            if v > 0:
+            if v > 0 and _in_range_day(d, dfrom, dto):
                 b = per_day.setdefault(d, {})
                 b[k] = b.get(k, 0.0) + v
-    months, right = _cal_window(per_day, today)
+    win = _range_cal_window(dfrom, dto, today)
+    months, right = win if win is not None else _cal_window(per_day, today)
     heat, peak = _cal_block(per_day, months, right, "var(--accent)",
                             dict(PLAT_NAME, other="其他"))
     axis = ('<div class="ovaxis"><span>%d年%d月起</span>'
@@ -6457,7 +6502,7 @@ def _workspace_cell(ss, total):
     return ws_cell
 
 
-def _model_charts(ss, total, raw_total, focus=""):
+def _model_charts(ss, total, raw_total, focus="", dfrom="", dto=""):
     """单平台视图：接多平台前的口径——按模型输入 token 环 + 按天单条折线。"""
     by_model = Counter()
     for s in ss:
@@ -6506,7 +6551,10 @@ def _model_charts(ss, total, raw_total, focus=""):
         if c:
             canon_disp[c] = nm
     per_day = _by_day_model(ss, canon_disp)
-    months, right = _cal_window(per_day, today)
+    if dfrom or dto:
+        per_day = dict((d, v) for d, v in per_day.items() if _in_range_day(d, dfrom, dto))
+    win = _range_cal_window(dfrom, dto, today)
+    months, right = win if win is not None else _cal_window(per_day, today)
     heat, peak = _cal_block(per_day, months, right,
                             PLAT_COLOR.get(focus, "var(--accent)"),
                             unit="模型" if usable else None)
@@ -6546,21 +6594,22 @@ def _overview_shell(cell, ovt1, ovt2, line, axis, ws_cell, note):
 _OVERVIEW_CACHE = OrderedDict()
 
 
-def _index_overview_cached(ss_all, ss, focus=""):
-    """首页全库画像按 (索引对象身份, 平台筛选, 本地日期) 缓存。
+def _index_overview_cached(ss_all, ss, focus="", dfrom="", dto=""):
+    """首页全库画像按 (索引对象身份, 平台筛选, 时间范围, 本地日期) 缓存。
 
     索引刷新 / 后台全量 swap / 隐私规则变更都会产生新的 ss_all 对象，
     不会出现陈旧内容；命中时省去 3 个月 126 格日历 strftime 与 SVG 拼接。
     LRU 上限 16，超出逐出最旧条目而不是整表清空。
     """
     today = time.strftime("%Y-%m-%d")
-    key = (id(ss_all), focus, today)
+    key = (id(ss_all), focus, dfrom, dto, today)
     with CALC_LOCK:
         hit = _OVERVIEW_CACHE.get(key)
         if hit is not None and hit[0] is ss_all:
             _OVERVIEW_CACHE.move_to_end(key)
             return hit[1]
-    html_out = index_overview(ss_all if not focus else ss, focus=focus)
+    html_out = index_overview(ss_all if not focus else ss, focus=focus,
+                              dfrom=dfrom, dto=dto)
     with CALC_LOCK:
         cur = _OVERVIEW_CACHE.get(key)
         if cur is not None and cur[0] is ss_all:
@@ -6597,7 +6646,7 @@ def _activity_heatmap_cached(ss_all, ss, src=""):
     return html_out
 
 
-def index_overview(ss, focus=""):
+def index_overview(ss, focus="", dfrom="", dto=""):
     """首页画像分发：全部 = 平台拼接环 + 三色线；单平台 = 模型环 + 按天单线。
 
     只消费 STORE.sessions() 已缓存的索引字段，不解析会话全文、不新增一次
@@ -6610,12 +6659,14 @@ def index_overview(ss, focus=""):
     total = raw_total or 1
     ws_cell = _workspace_cell(ss, total)
     if focus:
-        donut, legend, line, axis, ovt2 = _model_charts(ss, total, raw_total, focus)
+        donut, legend, line, axis, ovt2 = _model_charts(ss, total, raw_total, focus,
+                                                        dfrom=dfrom, dto=dto)
         cell = _donut_cell(donut, legend, total, "会话记录未写模型名，此图暂不可用")
         label = PLAT_NAME.get(focus, focus)
         return _overview_shell(cell, "按模型 · 输入 token", ovt2, line, axis,
                                ws_cell, "输入 token 口径 · %s 平台内 · 只读索引" % esc(label))
-    donut, legend, line, axis, ovt2 = _platform_charts(ss, total, raw_total)
+    donut, legend, line, axis, ovt2 = _platform_charts(ss, total, raw_total,
+                                                       dfrom=dfrom, dto=dto)
     cell = _donut_cell(donut, legend, total, "暂无输入 token 记录，此图暂不可用")
     return _overview_shell(cell, "按平台 · 输入 token", ovt2, line, axis,
                            ws_cell, "输入 token 口径 · 按平台拆分 · 只读索引")
@@ -6853,7 +6904,7 @@ def human_size(n):
     return "%.0f KB" % (n / 1024.0)
 
 
-INDEX_FILTERS = ("src", "ws", "sort", "order", "p")
+INDEX_FILTERS = ("src", "ws", "sort", "order", "from", "to", "p")
 
 
 def index_query(q):
@@ -6905,6 +6956,12 @@ def privacy_password_page(target, key, filters, message, prompt):
 def v_index(q, can_manage=True):
     want_refresh = qstr(q, "refresh") == "1"
     ss_all = STORE.sessions(refresh=want_refresh, light_ok=True, stale_ok=not want_refresh)
+    dfrom = _norm_date(qstr(q, "from"))
+    dto = _norm_date(qstr(q, "to"))
+    # 按会话 mtime 筛整段会话（与 /stats?from/to 同口径，call_time_filtered=false），
+    # KPI / 会话列表 / 环图 / 月历热力图全部跟随同一筛选，避免各区块口径分叉。
+    if dfrom or dto:
+        ss_all = _filter_sessions_mtime(ss_all, dfrom, dto)
     rules = STORE.privacy
     filter_query = index_query(q)
     privacy_action = "/session-privacy" + ("?" + filter_query if filter_query else "")
@@ -6955,7 +7012,7 @@ def v_index(q, can_manage=True):
     # 「全部」用全量会话画平台拼接环 + 三色线；切到单个平台则回到该平台
     # 自己的按模型环 + 单条按天折线。KPI 与会话列表始终跟随筛选。
     body = ('<div class="hero">' + kpi(kpis, fs=21, pad=42, animate_values=True) +
-            _index_overview_cached(ss_all, ss, focus=src) + '</div>')
+            _index_overview_cached(ss_all, ss, focus=src, dfrom=dfrom, dto=dto) + '</div>')
     # 子代理关系基于全量公开索引算（父/子在筛选视图或其它页时也保留归属）；按索引对象缓存，
     # 切平台 / 工作区 / 排序不再重扫数百会话与子代理时间窗。
     rel, _unmatched = _subagent_relations_cached(ss_all)
@@ -6993,6 +7050,10 @@ def v_index(q, can_manage=True):
             qs.append(("src", src))
         if ws:
             qs.append(("ws", ws))
+        if dfrom:
+            qs.append(("from", dfrom))
+        if dto:
+            qs.append(("to", dto))
         arrow = (" ↑" if asc else " ↓") if cur else ""
         return ('<a class="%s" href="/?%s" title="%s（点击切换正序 / 倒序）">%s%s</a>' %
                 ("on" if cur else "", urlencode(qs),
@@ -7003,15 +7064,26 @@ def v_index(q, can_manage=True):
         clear_q.append(("order", "asc"))
     if src:
         clear_q.append(("src", src))
+    if dfrom:
+        clear_q.append(("from", dfrom))
+    if dto:
+        clear_q.append(("to", dto))
     clear_href = "/?" + urlencode(clear_q) if clear_q else "/"
     clear_ws = (('<a class="tb-clear" href="%s">清除工作区筛选：%s ✕</a>' %
                  (esc(clear_href), esc(ws))) if ws else "")
+    # 时间范围控件：复用搜索页那套零脚本日历（预设 + 自定义起止），默认「全部」。
+    # 链接保留当前平台 / 工作区 / 排序，切日期不丢其它筛选；翻月状态 cal/calfield 一并透传。
+    time_base = dict((k, qstr(q, k)) for k in ("src", "ws", "sort", "order")
+                     if qstr(q, k))
+    time_ctrl = _search_time_controls(q, "/", time_base, dfrom, dto,
+                                      group_name="index-cal")
     # 平台切换挂到大标题同一栏（header 里的 .platbar）；只在检测到外部源时出现。
     # 本机没有某个平台的会话时（没装、或还没写过记录），那一项不再可点：
     # 渲染成置灰的 span 并挂 title 说明，避免点进去看到一页空白。
     plat = plat_switch(ss_all, src, "/",
                        keep=(("sort", "" if sort == "mtime" else sort),
-                             ("order", "asc" if asc else "")))
+                             ("order", "asc" if asc else ""),
+                             ("from", dfrom), ("to", dto)))
     src_bytes = sum(s.get("source_bytes", 0) for s in ss)
     body += ('<div class="toolbar"><nav class="tb-nav">'
              '<a href="/tools">工具与命令</a>'
@@ -7021,9 +7093,10 @@ def v_index(q, can_manage=True):
              '<a href="/?refresh=1">刷新</a>%s</nav>'
              '<div class="tb-sort">%s<span class="tb-lab">排序</span>'
              '<span class="tb-seg">%s</span></div>'
-             '<span class="tb-meta">源文件 %s · 只读</span></div>' %
+             '<span class="tb-meta">源文件 %s · 只读</span></div>'
+             '<div class="tb-time">%s</div>' %
              (monitor_link(), clear_ws, sort_links,
-              human_size(src_bytes) if src_bytes else "体积未知"))
+              human_size(src_bytes) if src_bytes else "体积未知", time_ctrl))
 
     groups = OrderedDict()
     for s in page_items:
@@ -7146,12 +7219,14 @@ def v_index(q, can_manage=True):
     if group_html:
         body += '<div class="session-list">' + "".join(group_html) + '</div>'
     if total_shown > PAGE_SESSIONS:
-        page_q = {k: v for k, v in q.items() if k not in ("_upd", "_desktop", "_privacy_changed")}
+        page_q = {k: v for k, v in q.items()
+                  if k not in ("_upd", "_desktop", "_privacy_changed", "cal", "calfield")}
         body += pager("/", page_q, pg, PAGE_SESSIONS, total_shown, "个会话")
     # 元数据降级提示放在列表之后：它不影响会话列表本身，不该抢占首屏
     body += meta_warn
+    rng_sub = ("%s ~ %s · " % (dfrom or "最早", dto or "今天")) if (dfrom or dto) else ""
     return page("会话索引", [("索引", "")], body,
-                sub="%d 个会话 · 点击会话进入完整调用轨迹" % total_shown,
+                sub="%s%d 个会话 · 点击会话进入完整调用轨迹" % (rng_sub, total_shown),
                 need=("index",), topbar=plat, with_motion=qstr(q, "_privacy_changed") != "1")
 
 
