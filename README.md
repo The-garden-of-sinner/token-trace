@@ -85,7 +85,7 @@ curl "http://127.0.0.1:8765/api/s/<sid>/blocks/<idx>?full=1"
 | **0 个第三方依赖** | 只用 Python 标准库；zstd 走 ctypes 调系统 libzstd，找不到再退命令行 | deb 只声明 `python3 (>= 3.8)` 依赖；运行时不下载包 |
 | **0 次构建** | 直接运行仓库里的源码 | 改一行源码，刷新即生效；没有需要升级的运行时依赖 |
 | **默认读取不写盘** | 源数据只读，查询和渲染不落缓存；可选 `--cache-db` 仅写独立 SQLite 缓存文件（默认关闭） | 设置隐私规则或密码时保存本机配置 |
-| **每请求只返回一屏** | 正文不进列表；翻页、点块、看全文都是一次新请求 | 本机 92 个会话的首页 63.8 KB |
+| **每请求只返回一屏** | 正文不进列表；翻页、点块、看全文都是一次新请求 | 本机当前库首页 79.3 KB（2026-12-22） |
 
 每次点击都是一次完整请求，热态响应 3–40 ms（[实测](docs/BENCHMARKS.md)）。
 
@@ -114,7 +114,7 @@ curl "http://127.0.0.1:8765/api/s/<sid>/blocks/<idx>?full=1"
 **Linux（Debian / Ubuntu / 银河麒麟 / 统信 UOS / Deepin）**
 
 ```bash
-V=2.1.5   # 换成 Release 页上的最新版本号
+V=2.1.18  # 换成 Release 页上的最新版本号
 curl -fLO "https://github.com/The-garden-of-sinner/token-trace/releases/download/v$V/token-trace_${V}_all.deb"
 sudo dpkg -i "token-trace_${V}_all.deb"
 token-trace                     # 起服务并自动打开浏览器
