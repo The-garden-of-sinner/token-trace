@@ -4,7 +4,7 @@
 **字段字典、量纲、取数范式与扩展性说明**。
 
 > **适用范围**：`v2.1.1` 及以上（分析端点自该版本起进入 Release）。当前 v2.1.18，20 个
-> HTML 页面 / 20 个 JSON 端点；`v2.1.1` 之前没有 `/api/analytics/calls`，端点也更少。
+> HTML 页面 / 21 个 JSON 端点；`v2.1.1` 之前没有 `/api/analytics/calls`，端点也更少。
 > 任何版本都以服务自身的 `/api` 页为实时清单。
 
 ---
@@ -219,6 +219,40 @@ GET /api/analytics/aggregate?by=day,model&limit=2
 在 `by` 维度里含 `week` 时，同时按周一汇总；`hour` 适合排查短时突发。只要总量统计，
 可以直接读 `meta.totals` 而不分页。
 
+### 逐块 / 逐调用排行导出：`GET /api/rank`
+
+`/rank` HTML 页的 JSON 对应端点，复用同一套排行索引、筛选与缓存，但行对象由独立的
+格式化层输出（不拼 HTML），适合导出「最贵 / 最常被携带的块」与「单次调用 token 排行」。
+
+| 参数 | 默认 | 说明 |
+| --- | --- | --- |
+| `what` | `block` | `block`（上下文块）或 `call`（模型调用）；非法值返回 **400** |
+| `sort` | `token` | 块：`token` / `count`（被携带次数）/ `product`（token×次数）；调用：`token`（合计）/ `in` / `out` |
+| `order` | `desc` | `asc` / `desc`；正序时用量为 0 的行压到末尾，数量见 `meta.zero_rows` |
+| `k` | 不限 | 逗号分隔多值筛选（块按种类 `tool_result`/`injected`/`user`/`tool_call`/`assistant`，调用按模型归一键如 `deepseek-v4.1-flash`）；可同时传多个取并集，非法值返回 **400** |
+| `from` / `to` | 不限 | `YYYY-MM-DD` 本地日期闭区间，按块写入时间 / 调用时间筛选；非法日期或 `from > to` 返回 **400** |
+| `cx` | `0` | 块排行默认排除「压缩摘要」块；`cx=1` 纳入；其它值返回 **400** |
+| `src` | 不限 | 平台精确匹配 |
+| `offset` / `limit` | `0` / `100` | `limit` 上限 **500** |
+| `refresh` | `0` | `1` 时重扫源索引并跳过排行缓存的旧结果 |
+
+块排行每行字段：`rank`（全局 1 起名次）、`sid`、`title`、`idx`（块号）、`kind`、`label`、
+`ts`、`day`、`est`（估算 token）、`users`（被携带次数）、`product = est * users`、
+`metric`（当前排序键对应值）、`share`（`metric / meta.totals.max_metric`，0–1）、`src`。
+调用排行每行字段：`rank`、`sid`、`title`、`seq`、`model`、`model_key`（归一键，供 `k=` 使用）、
+`tool`、`ts`、`day`、`pin`、`pout`、`total = pin + pout`、`turn`、`metric`、`share`、`src`。
+
+`meta` 含 `what` / `sort` / `order` / `k`（规范化后的列表）/ `from` / `to` / `cx` / `src`、
+分页 `total` / `offset` / `limit` / `next`（`next` 保留全部筛选与排序参数）、`zero_rows`、
+`totals`（块：`blocks` / `archived_tokens` / `carried_tokens` / `carried` / `max_metric`；
+调用：`calls` / `tokens` / `pin` / `pout` / `max_metric`）、`units`、`ts_unit`、
+`date_tz`、`indexed_at` / `source_mtime_max` / `data_as_of` / `refreshed`。
+
+> **冷请求说明**：首次访问某个 `(what, sort, order)` 组合时，服务端需要构建全库排行行
+> 并对全库排序（真实大库实测 `rank_rows` 约 0.25 s、块排序约 0.41 s、调用排序约 0.17 s），
+> 之后翻页、换筛选或切回相同参数都命中缓存（毫秒级）；`limit` 只控制返回行数，不减少
+> 首次构建成本。`meta.total` 是筛选后的全量行数。
+
 ---
 
 ## 5 取数示例
@@ -267,7 +301,7 @@ by_model = df.groupby("model").agg(
 | 组 | 端点 |
 | --- | --- |
 | 全局 | `/api/health`（含可选 `index_cache` 状态）、`/api/sessions`（支持筛选 / 分页 / 投影，见下）、`/api/stats`（支持 `src` / `ws` / `from` / `to` 会话级筛选，`meta.units` + `meta.scope`，见下）、`/api/tools`（支持 `src`） |
-| 分析 | `/api/analytics/calls`（跨会话扁平宽表，见第 4 节）、`/api/analytics/aggregate`（服务端分组聚合，见第 4 节） |
+| 分析 | `/api/analytics/calls`（跨会话扁平宽表，见第 4 节）、`/api/analytics/aggregate`（服务端分组聚合，见第 4 节）、`/api/rank`（逐块 / 逐调用排行 JSON，见第 4 节） |
 | 单会话 | `/api/s/<sid>`、`/api/s/<sid>/diagnose`（诊断）、`.../calls`、`.../calls/<seq>`、`.../turns/<n>`、`.../trend`、`.../compact` |
 | 上下文块 | `/api/s/<sid>/calls/<seq>/context`、`.../blocks/<idx>`、`.../blocks/<idx>/users`、`.../blocks/<idx>/find` |
 | 输出 | `/api/s/<sid>/outputs/<seq>` |
@@ -283,7 +317,7 @@ by_model = df.groupby("model").agg(
 它排的是「重复携带的累计量」，不是账单；
 更多细节参阅 [LIMITS.md](LIMITS.md) 第 23 条。块级 `ts` / `e` 目前只供 HTML 展示，
 `.../calls/<seq>/context` 与 `.../blocks/<idx>` 的返回结构并未改变，
-分析程序不必为此改解析代码。`/rank` 是纯 HTML 页面，没有对应的 JSON 端点。
+分析程序不必为此改解析代码。`/rank` 页面另提供对应的 JSON 导出 `/api/rank`（见第 4 节）。
 
 `/api/stats` 另给出成本三段拆分：`cost_fresh`（未命中输入）/ `cost_cache`（缓存命中读取）/
 `cost_out`（输出），三者之和等于 `cost`。命中率 96% 时缓存读仍可能是主要开销。
@@ -501,3 +535,4 @@ URL 与列表语义不变。
 | 2026-12-22（第四批） | `CallRows` 增加扫描期预计算的逐调用 `cost` 列（`array('d')`，与 `pricing.cost_cny` 同口径，旧 IPC pickle 可回退重算），`/tools`、`/api/tools`、`/api/analytics/calls`、`tool_calls` 直接读取，免去每次请求对全库 4.4 万次调用重复查定价表；自检新增逐行一致断言，535 → 536 项 |
 | 2026-12-22（第五批） | 新增 `/api/analytics/aggregate` 服务端分组聚合（`by` 8 维度、`from/to` 按调用 `ts`、`model/ws/tool/src/sid/is_sub/billed_only` 筛选、`meta.totals` 不受 `limit` 截断、`meta.units`/`meta.scope`、LRU 24 条缓存；缺 `rows_c` 的会话回退全文并计 `fallback_sessions`/`degraded`）；`ROUTE_SPEC` 39 → 40 条（20 HTML + 20 JSON）；自检新增 14 项聚合断言，共 551 项 |
 | 2026-12-22（第六批） | `/api/analytics/calls` 新增 `sort`（任一宽表列）与 `order`（默认 `desc`，`null` 始终排最后，`meta.sort/order/sort_nulls`），排序模式用紧凑元组收集过滤后行再稳定排序取页；`_RANK_CACHE` / `_RANK_SORTED` / `_RANK_FILT` / `_SUBAGENT_REL_CACHE` / `_OVERVIEW_CACHE` / `_HEATMAP_CACHE` 全部改为 `OrderedDict` LRU（溢出逐出最旧条目，不再整表 `clear()`），并统一由 `CALC_LOCK` 保护读写；自检新增 6 项排序 / 分页 / 非法参数 / LRU 断言，共 557 项 |
+| 2026-12-22（第七批） | 新增 `/api/rank` 排行 JSON 分页（复用 `/rank` 的筛选与缓存：`what=block|call`、`sort/order`、`k` 多值、`cx` 默认排除压缩摘要、本地日期闭区间 `from/to`、`offset/limit`、`refresh`；独立 JSON 格式化层、`meta.totals/units/zero_rows`、冷请求说明）；`ROUTE_SPEC` 40 → 41 条（20 HTML + 21 JSON）；自检新增 10 项排行断言，共 567 项 |

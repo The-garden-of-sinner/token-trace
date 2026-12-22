@@ -9105,6 +9105,153 @@ def v_rank(q):
                 topbar=plat_switch(STORE.sessions(), src, "/rank", keep=topbar_keep))
 
 
+RANK_DEFAULT_LIMIT = 100
+RANK_MAX_LIMIT = 500
+RANK_UNITS = {
+    "block": {
+        "ts": "unix_ms",
+        "est": "tokens (estimate)",
+        "users": "count",
+        "product": "tokens*count (est * users)",
+        "metric": "tokens / count / tokens*count depending on sort",
+        "share": "ratio 0-1 (metric / max_metric)",
+    },
+    "call": {
+        "ts": "unix_ms",
+        "pin": "tokens",
+        "pout": "tokens",
+        "total": "tokens",
+        "metric": "tokens (total / pin / pout depending on sort)",
+        "share": "ratio 0-1 (metric / max_metric)",
+    },
+}
+
+
+def _rank_norm_date(raw, field):
+    raw = (raw or "").strip()
+    if not raw:
+        return ""
+    try:
+        return datetime.datetime.strptime(raw, "%Y-%m-%d").strftime("%Y-%m-%d")
+    except ValueError:
+        raise ValueError("invalid %s (expected YYYY-MM-DD): %s" % (field, raw))
+
+
+def analytics_rank(q):
+    """逐块 / 逐调用排行的 JSON 导出，复用 /rank 的筛选、排序与缓存。
+
+    冷请求首次需要构建全库排行行（rank_rows）并对当前 (what, sort, order)
+    排序（rank_sorted），真实大库约百毫秒到数百毫秒；之后翻页、换筛选或
+    切回同参数均命中缓存。JSON 行由独立格式化层生成，不改 HTML 渲染。
+    """
+    what = qstr(q, "what", "block").strip()
+    if what not in RANK_WHAT:
+        return ({"ok": False,
+                 "error": "invalid what: %s (allowed: %s)"
+                          % (what, ",".join(RANK_WHAT))}, 400)
+    sorts = RANK_SORT[what]
+    sort = qstr(q, "sort", sorts[0]).strip()
+    if sort not in sorts:
+        return ({"ok": False,
+                 "error": "invalid sort for %s: %s (allowed: %s)"
+                          % (what, sort, ",".join(sorts))}, 400)
+    order = qstr(q, "order", "desc").strip().lower() or "desc"
+    if order not in ("asc", "desc"):
+        return {"ok": False, "error": "invalid order: %s (allowed: asc, desc)" % order}, 400
+    try:
+        dfrom = _rank_norm_date(qstr(q, "from"), "from")
+        dto = _rank_norm_date(qstr(q, "to"), "to")
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}, 400
+    if dfrom and dto and dfrom > dto:
+        return {"ok": False, "error": "from must not be later than to"}, 400
+    cx_raw = qstr(q, "cx", "").strip().lower()
+    if cx_raw not in ("", "0", "1"):
+        return {"ok": False, "error": "invalid cx: %s (allowed: 0, 1)" % cx_raw}, 400
+    show_compact = cx_raw == "1"
+
+    src = qstr(q, "src", "").strip()
+    valid_kinds = (list(ORDER) if what == "block"
+                   else sorted(model_display_map()))
+    raw_k = qstr(q, "k", "").strip()
+    toks = [x.strip() for x in raw_k.split(",") if x.strip()]
+    bad_k = [x for x in toks if x not in valid_kinds]
+    if bad_k:
+        return ({"ok": False,
+                 "error": "unknown k: %s (allowed: %s)"
+                          % (",".join(bad_k), ",".join(valid_kinds))}, 400)
+    picked = set(toks)
+    kinds = [x for x in valid_kinds if x in picked]
+    kind = ",".join(kinds)
+
+    off = qint(q, "offset", 0, 0)
+    lim = min(RANK_MAX_LIMIT, qint(q, "limit", RANK_DEFAULT_LIMIT, 1))
+    refresh = qstr(q, "refresh") == "1"
+    sessions = STORE.sessions(refresh=refresh)
+    rows, zero_rows, agg = rank_view(what, sort, order, kind, dfrom, dto,
+                                     (what == "block" and not show_compact), src)
+    total = len(rows)
+    shown = rows[off:off + lim]
+    mx = agg["mx"] or 1
+    out = []
+    if what == "block":
+        for n, r in enumerate(shown, off + 1):
+            sid, title, idx, b = r[0], r[1], r[2], r[3]
+            est, users = r[4], r[5]
+            day_v = r[6] if len(r) > 6 else ""
+            src_v = r[7] if len(r) > 7 else ""
+            metric = rank_metric(what, sort, r)
+            out.append({
+                "rank": n, "sid": sid, "title": title, "idx": idx,
+                "kind": b.get("k") or "", "label": b.get("l") or "",
+                "ts": b.get("ts") or 0, "day": day_v,
+                "est": est, "users": users, "product": est * users,
+                "metric": metric, "share": round(metric / mx, 6),
+                "src": src_v,
+            })
+        totals = {"blocks": total, "archived_tokens": agg["a"],
+                  "carried_tokens": agg["b"], "carried": agg["c"],
+                  "max_metric": mx}
+    else:
+        for n, r in enumerate(shown, off + 1):
+            sid, title, c = r[0], r[1], r[2]
+            day_v = r[3] if len(r) > 3 else ""
+            cm = r[4] if len(r) > 4 else ""
+            src_v = r[5] if len(r) > 5 else ""
+            pin = c.get("pin") or 0
+            pout = c.get("pout") or 0
+            metric = rank_metric(what, sort, r)
+            out.append({
+                "rank": n, "sid": sid, "title": title,
+                "seq": c.get("seq"),
+                "model": display_model(c.get("model") or ""),
+                "model_key": cm, "tool": c.get("tool") or "",
+                "ts": c.get("ts") or 0, "day": day_v,
+                "pin": pin, "pout": pout, "total": pin + pout,
+                "turn": c.get("turn", 0),
+                "metric": metric, "share": round(metric / mx, 6),
+                "src": src_v,
+            })
+        totals = {"calls": total, "tokens": agg["a"], "pin": agg["b"],
+                  "pout": agg["c"], "max_metric": mx}
+    q_next = dict((k, v) for k, v in q.items() if k != "refresh")
+    resp = paged(out, total, off, lim, "/api/rank", q_next)
+    latest = max((x.get("mtime") or 0) for x in sessions) if sessions else 0
+    resp["meta"].update({
+        "what": what, "sort": sort, "order": order,
+        "k": kinds, "from": dfrom, "to": dto,
+        "cx": bool(show_compact and what == "block"), "src": src,
+        "zero_rows": zero_rows, "totals": totals, "units": RANK_UNITS[what],
+        "ts_unit": "unix_ms", "date_tz": "server local time",
+        "model_key": ("canon_model key" if what == "call" else ""),
+        "indexed_at": round(STORE._index_at, 3),
+        "source_mtime_max": round(latest, 3),
+        "data_as_of": fmt_ts(latest * 1000, "%Y-%m-%d %H:%M:%S", ""),
+        "refreshed": refresh,
+    })
+    return resp, 200
+
+
 _PERF_ERR_MSG = {
     "forbid_dir": "缓存路径不能位于项目源码目录或会话只读数据目录内，请改选系统缓存目录或其它独立目录。",
     "bad_path": "缓存路径格式无效，请输入合法的目录或 .sqlite 文件路径。",
@@ -10727,6 +10874,9 @@ def api_route(path, q):
             while len(_API_STATS_CACHE) > _API_STATS_CACHE_MAX:
                 _API_STATS_CACHE.popitem(last=False)
         return res
+    if path == "/api/rank":
+        obj, st = analytics_rank(q)
+        return json_bytes(obj, st)
     if path == "/api/analytics/aggregate":
         obj, st = analytics_aggregate(q)
         return json_bytes(obj, st)
@@ -11043,6 +11193,10 @@ ROUTE_SPEC = [
       "服务端分组聚合：by 任选 day/week/hour/model/ws/tool/src/is_sub 组合；from/to 按调用 ts 过滤；"
       "limit 只截断 rows，meta.totals 为全量合计并带 total_groups/truncated/fallback_sessions",
       "/api/analytics/aggregate?by=day,model&limit=5"),
+    A("/api/rank?what=&sort=&order=&k=&from=&to=&cx=&src=&offset=&limit=&refresh=",
+      "逐块 / 逐调用排行的 JSON 分页：what=block|call，k 多值筛选，cx=1 纳入压缩摘要（默认排除），"
+      "本地日期闭区间 from/to，share 为该行 metric/最大 metric；冷请求首次构建并排序全库排行",
+      "/api/rank"),
     A("/api/s/<sid>", "单会话全量统计 + 每一轮摘要", "/api/s/{sid}"),
     A("/api/s/<sid>/diagnose?detail=0",
       "会话诊断：最近/前次计费调用命中率对比、冷启动骤降与摘要；detail=0 纯内存 0 次全文解析，"

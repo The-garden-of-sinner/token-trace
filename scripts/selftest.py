@@ -2647,6 +2647,117 @@ def main():
         check(_fb is True,
               "rows_c 缺失的会话回退全文并计入 fallback_sessions / degraded，合计不变")
 
+        print("== 排行 JSON /api/rank ==")
+        st_rk, b_rk = get("/api/rank?limit=5")
+        d_rk = json.loads(b_rk)
+        _rk_keys = {"rank", "sid", "title", "idx", "kind", "label", "ts",
+                    "day", "est", "users", "product", "metric", "share", "src"}
+        check(st_rk == 200 and d_rk.get("ok") is True
+              and d_rk["meta"]["what"] == "block"
+              and d_rk["meta"]["sort"] == "token"
+              and d_rk["meta"]["order"] == "desc"
+              and len(d_rk["data"]) <= 5
+              and all(set(r) == _rk_keys for r in d_rk["data"])
+              and all(r["rank"] == i + 1 and r["product"] == r["est"] * r["users"]
+                      and 0 <= r["share"] <= 1
+                      for i, r in enumerate(d_rk["data"])),
+              "默认块排行 JSON：字段完整、rank 连续、product=est*users、share∈[0,1]")
+        check((not d_rk["meta"]["cx"])
+              and all(not (r["label"] or "").startswith("压缩摘要")
+                      for r in d_rk["data"]),
+              "块排行默认排除压缩摘要（meta.cx=false）")
+        st_rkc, b_rkc = get("/api/rank?cx=1&limit=5")
+        d_rkc = json.loads(b_rkc)
+        check(st_rkc == 200 and d_rkc["meta"]["cx"] is True
+              and d_rkc["meta"]["total"] >= d_rk["meta"]["total"],
+              "cx=1 纳入压缩摘要，total 不小于默认视图")
+
+        st_rk2, b_rk2 = get("/api/rank?what=call&sort=token&limit=5")
+        d_rk2 = json.loads(b_rk2)
+        _rk2_keys = {"rank", "sid", "title", "seq", "model", "model_key",
+                     "tool", "ts", "day", "pin", "pout", "total", "turn",
+                     "metric", "share", "src"}
+        _tot2 = [r["total"] for r in d_rk2["data"]]
+        check(st_rk2 == 200 and d_rk2["meta"]["what"] == "call"
+              and d_rk2["meta"]["totals"]["calls"] == d_rk2["meta"]["total"]
+              and all(set(r) == _rk2_keys and r["total"] == r["pin"] + r["pout"]
+                      and r["metric"] == r["total"] for r in d_rk2["data"])
+              and all(_tot2[i] >= _tot2[i + 1] for i in range(len(_tot2) - 1)),
+              "调用排行 JSON：total=pin+pout、metric 与排序键一致且降序")
+        st_rk3, b_rk3 = get("/api/rank?what=call&sort=in&order=asc&limit=10")
+        d_rk3 = json.loads(b_rk3)
+        _ins = [r["pin"] for r in d_rk3["data"]]
+        check(st_rk3 == 200 and d_rk3["meta"]["order"] == "asc"
+              and all(r["metric"] == r["pin"] for r in d_rk3["data"])
+              and all(_ins[i] <= _ins[i + 1] for i in range(len(_ins) - 1)),
+              "调用排行 sort=in&order=asc 正序并正确落到 metric=pin")
+        st_rk4, b_rk4 = get("/api/rank?what=call&sort=token&offset=2&limit=2")
+        d_rk4 = json.loads(b_rk4)
+        check(st_rk4 == 200 and len(d_rk4["data"]) <= 2
+              and all(r["rank"] in (3, 4) for r in d_rk4["data"])
+              and ("what=call" in (d_rk2["meta"].get("next") or "")
+                   if d_rk2["meta"]["total"] > 5 else True),
+              "排行 JSON offset/limit 分页且 meta.next 保留参数")
+
+        _pick_k = next((r["model_key"] for r in d_rk2["data"] if r["model_key"]), "")
+        if _pick_k:
+            st_rkk, b_rkk = get("/api/rank?what=call&k=%s&limit=100"
+                                % quote(_pick_k, safe=""))
+            d_rkk = json.loads(b_rkk)
+            _k_ok = (st_rkk == 200 and d_rkk["meta"]["k"] == [_pick_k]
+                     and d_rkk["data"]
+                     and all(r["model_key"] == _pick_k for r in d_rkk["data"])
+                     and d_rkk["meta"]["total"] <= d_rk2["meta"]["total"])
+        else:
+            _k_ok = False
+        _multi_k = []
+        for _r in d_rk["data"]:
+            if _r["kind"] and _r["kind"] not in _multi_k:
+                _multi_k.append(_r["kind"])
+        _k2_ok = False
+        if _multi_k:
+            _st_k2, _b_k2 = get("/api/rank?k=%s&limit=100"
+                                % ",".join(quote(x, safe="") for x in _multi_k))
+            _d_k2 = json.loads(_b_k2)
+            _k2_ok = (_st_k2 == 200
+                      and _d_k2["meta"]["k"] == sorted(_multi_k, key=T.ORDER.index)
+                      and all(r["kind"] in _multi_k for r in _d_k2["data"])
+                      and _d_k2["meta"]["total"] >= len(d_rk["data"]))
+        check(_k_ok and _k2_ok, "k 单值与逗号多值筛选生效并回显规范化 k 列表")
+
+        _rk_day = d_rk2["data"][0]["day"] if d_rk2["data"] else ""
+        _day_ok = False
+        if _rk_day:
+            _st_d1, _b_d1 = get("/api/rank?what=call&from=%s&to=%s&limit=500"
+                                % (_rk_day, _rk_day))
+            _d_d1 = json.loads(_b_d1)
+            _st_d2, _b_d2 = get("/api/analytics/aggregate?by=day&from=%s&to=%s&limit=1"
+                                % (_rk_day, _rk_day))
+            _d_d2 = json.loads(_b_d2)
+            _day_ok = (_st_d1 == 200 and _st_d2 == 200
+                       and _d_d1["data"]
+                       and all(r["day"] == _rk_day for r in _d_d1["data"])
+                       and _d_d1["meta"]["total"] == _d_d2["meta"]["totals"]["calls"])
+        check(_day_ok, "本地日期闭区间 from/to 与聚合端点同日调用数一致")
+
+        _bad_rks = [
+            "/api/rank?what=foo",
+            "/api/rank?what=block&sort=in",
+            "/api/rank?order=sideways",
+            "/api/rank?from=bad",
+            "/api/rank?from=2026-12-20&to=2026-12-01",
+            "/api/rank?what=call&k=no-such-model",
+            "/api/rank?cx=maybe",
+        ]
+        _bad_rks_ok = True
+        for _u in _bad_rks:
+            _s, _b = get(_u)
+            _obj = json.loads(_b)
+            if not (_s == 400 and _obj.get("ok") is False
+                    and isinstance(_obj.get("error"), str)):
+                _bad_rks_ok = False
+        check(_bad_rks_ok, "排行 JSON 非法 what/sort/order/日期/k/cx 返回 400 + 错误信封")
+
         print("== 三桶字段 / sid 精筛 / 数据新鲜度 ==")
         st_s, b_s = get("/api/sessions")
         sess_s = json.loads(b_s)["data"]
