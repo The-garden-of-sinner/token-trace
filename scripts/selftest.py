@@ -2406,6 +2406,166 @@ def main():
               and len(json.loads(b7)["data"]) <= T.ANALYTICS_MAX_LIMIT,
               "limit 超上限被夹到 %d" % T.ANALYTICS_MAX_LIMIT)
 
+        print("== 服务端分组聚合 /api/analytics/aggregate ==")
+        st_ag, b_ag = get("/api/analytics/aggregate?by=model&limit=1000")
+        ag = json.loads(b_ag)
+        _ag_fields = {"calls", "pin", "hit", "miss", "pout", "credit",
+                      "cost", "unpriced", "rate", "avg_pin"}
+        check(st_ag == 200 and ag.get("ok") is True
+              and ag["meta"]["by"] == ["model"]
+              and ag["meta"]["units"]["cost"] == T.AGG_UNITS["cost"]
+              and set(ag["meta"]["fields"]) == _ag_fields
+              and ag["data"]
+              and all(set(r) == (_ag_fields | {"model"}) for r in ag["data"]),
+              "聚合端点返回统一信封、分组键 + 指标字段与 meta.units/fields")
+        _tot = ag["meta"]["totals"]
+        _rows_ok = all(
+            r["calls"] > 0 and r["miss"] == r["pin"] - r["hit"]
+            and (abs(r["rate"] - r["hit"] / r["pin"]) < 1e-12
+                 if r["pin"] else r["rate"] is None)
+            and abs(r["avg_pin"] - r["pin"] / r["calls"]) < 1e-12
+            for r in ag["data"])
+        _sum_ok = all(
+            _tot[k] == sum(r[k] for r in ag["data"])
+            for k in ("calls", "pin", "hit", "miss", "pout", "unpriced"))
+        check(_rows_ok and _sum_ok,
+              "每组 miss/rate/avg_pin 自洽，组求和等于 meta.totals")
+        check(ag["meta"]["total_groups"] == len(ag["data"])
+              and ag["meta"]["truncated"] is False
+              and ag["meta"]["has_more"] is False,
+              "limit 足够时返回全部分组，truncated/has_more 为 false")
+
+        st_lim, b_lim = get("/api/analytics/aggregate?by=model&limit=1")
+        ag_lim = json.loads(b_lim)
+        _more = ag["meta"]["total_groups"] > 1
+        check(st_lim == 200 and len(ag_lim["data"]) == 1
+              and ag_lim["data"] == ag["data"][:1]
+              and ag_lim["meta"]["limit"] == 1
+              and ag_lim["meta"]["total_groups"] == ag["meta"]["total_groups"]
+              and ag_lim["meta"]["has_more"] is _more
+              and ag_lim["meta"]["truncated"] is _more
+              and ag_lim["meta"]["totals"] == _tot,
+              "limit 只截断 rows，不影响 meta.totals / total_groups，并声明 has_more/truncated")
+        st_off, b_off = get("/api/analytics/aggregate?by=model&offset=1&limit=1")
+        ag_off = json.loads(b_off)
+        check(st_off == 200 and ag_off["meta"]["offset"] == 1
+              and ag_off["data"] == ag["data"][1:2],
+              "offset 在排序后的分组上分页")
+        st_dm, b_dm = get("/api/analytics/aggregate?by=day,model&limit=5")
+        ag_dm = json.loads(b_dm)
+        check(st_dm == 200 and ag_dm["meta"]["by"] == ["day", "model"]
+              and len(ag_dm["data"]) <= 5
+              and all(set(r) == (_ag_fields | {"day", "model"})
+                      for r in ag_dm["data"]),
+              "多维度 by=day,model 每行给出各维度键")
+
+        st_agd, b_agd = get("/api/analytics/aggregate?by=day&from=%s&to=%s&limit=1000"
+                            % (any_date, any_date))
+        ag_d = json.loads(b_agd)
+        check(st_agd == 200 and ag_d["meta"]["totals"]["calls"] == expected
+              and all(r["day"] == any_date for r in ag_d["data"])
+              and ag_d["meta"]["scope"]["time_field"].startswith("call ts")
+              and ag_d["meta"]["scope"]["call_time_filtered"] is True
+              and ag_d["meta"]["scope"]["session_time_filtered"] is False,
+              "from/to 按调用 ts 过滤，与 /api/analytics/calls 单日总数一致"
+              "（%s：%d 条）" % (any_date, expected))
+        st_agw, b_agw = get("/api/analytics/aggregate?by=week&limit=1000")
+        ag_w = json.loads(b_agw)
+        check(st_agw == 200 and ag_w["meta"]["week_start"] == "monday"
+              and ag_w["data"]
+              and all(not r["week"] or
+                      T.datetime.date.fromisoformat(r["week"]).weekday() == 0
+                      for r in ag_w["data"])
+              and ag_w["meta"]["totals"]["calls"] == _tot["calls"],
+              "week 分组键为所在周周一且总量与 model 分组一致")
+        st_agh, b_agh = get("/api/analytics/aggregate?by=hour&limit=5")
+        ag_h = json.loads(b_agh)
+        check(st_agh == 200
+              and ag_h["meta"]["hour_format"].startswith("YYYY-MM-DD HH:00")
+              and len(ag_h["data"]) <= 5
+              and all(not r["hour"] or
+                      re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:00$", r["hour"])
+                      for r in ag_h["data"]),
+              "hour 分组键为本地 YYYY-MM-DD HH:00 且 meta 声明小时格式")
+        st_agsub, b_agsub = get("/api/analytics/aggregate?by=is_sub&limit=10")
+        ag_sub = json.loads(b_agsub)
+        check(st_agsub == 200 and ag_sub["data"]
+              and all(isinstance(r["is_sub"], bool) for r in ag_sub["data"])
+              and sum(r["calls"] for r in ag_sub["data"]) == _tot["calls"],
+              "is_sub 分组键为布尔且各组求和等于总量")
+
+        _agg_sid = None
+        _st_sa, _b_sa = get("/api/sessions")
+        _sess_sa = json.loads(_b_sa)["data"] if _st_sa == 200 else []
+        for _sx in sorted(_sess_sa, key=lambda x: x.get("calls") or 0)[:5]:
+            _stx, _bx = get("/api/analytics/calls?sid=%s&limit=1&fields=pin"
+                            % _sx["id"])
+            if _stx == 200 and json.loads(_bx)["meta"]["total"] <= T.ANALYTICS_MAX_LIMIT:
+                _agg_sid = _sx["id"]
+                break
+        _agg_pair = False
+        if _agg_sid:
+            _st1, _b1 = get("/api/analytics/aggregate?by=src&sid=%s&limit=10" % _agg_sid)
+            _st2, _b2 = get("/api/analytics/calls?sid=%s&limit=500"
+                            "&fields=pin,hit,pout,credit,cost" % _agg_sid)
+            if _st1 == 200 and _st2 == 200:
+                _a1 = json.loads(_b1)
+                _c2 = json.loads(_b2)
+                _r2 = _c2["data"]
+                _t2 = _a1["meta"]["totals"]
+                _agg_pair = (
+                    _t2["calls"] == _c2["meta"]["total"] == len(_r2)
+                    and _t2["pin"] == sum(r["pin"] for r in _r2)
+                    and _t2["hit"] == sum(r["hit"] for r in _r2)
+                    and _t2["pout"] == sum(r["pout"] for r in _r2)
+                    and abs(_t2["credit"] - sum(r["credit"] for r in _r2)) < 1e-3
+                    and abs(_t2["cost"] - sum(r["cost"] for r in _r2)) < 0.01)
+                _st3, _b3 = get("/api/analytics/aggregate?by=src&sid=%s"
+                                "&billed_only=1&limit=10" % _agg_sid)
+                _a3 = json.loads(_b3)
+                _billed = sum(1 for r in _r2 if (r["credit"] > 0 or r["cost"] > 0))
+                _agg_pair = _agg_pair and _st3 == 200 \
+                    and _a3["meta"]["totals"]["calls"] == _billed
+        check(_agg_pair,
+              "聚合 totals 与 /api/analytics/calls 明细逐列求和一致，billed_only 只保留计费调用")
+        _bad_aggs = [
+            "/api/analytics/aggregate?by=foo",
+            "/api/analytics/aggregate?by=",
+            "/api/analytics/aggregate?from=bad",
+            "/api/analytics/aggregate?from=2026-12-20&to=2026-12-01",
+            "/api/analytics/aggregate?billed_only=maybe",
+            "/api/analytics/aggregate?is_sub=maybe",
+        ]
+        _bad_ok = True
+        for _u in _bad_aggs:
+            _s, _b = get(_u)
+            _obj = json.loads(_b)
+            if not (_s == 400 and _obj.get("ok") is False
+                    and isinstance(_obj.get("error"), str)):
+                _bad_ok = False
+        check(_bad_ok, "非法 by / from-to / billed_only / is_sub 返回 400 + 错误信封")
+
+        _fb = None
+        _rc_sess = next((s for s in T.STORE.sessions()
+                         if isinstance(s.get("rows_c"), T.G.CallRows)), None)
+        if _rc_sess is not None:
+            _base_fb, _st_base = T.analytics_aggregate({"by": ["is_sub"], "limit": ["11"]})
+            _saved_rows = _rc_sess["rows_c"]
+            try:
+                _rc_sess["rows_c"] = None
+                _resp_fb, _st_fb = T.analytics_aggregate(
+                    {"by": ["is_sub"], "limit": ["10"], "offset": ["0"]})
+                _fb = (_st_base == 200 and _st_fb == 200
+                       and _resp_fb["meta"]["fallback_sessions"]
+                       == _base_fb["meta"]["fallback_sessions"] + 1
+                       and _resp_fb["meta"]["degraded"] is True
+                       and _resp_fb["meta"]["totals"] == _base_fb["meta"]["totals"])
+            finally:
+                _rc_sess["rows_c"] = _saved_rows
+                T._AGG_CACHE.clear()
+        check(_fb is True,
+              "rows_c 缺失的会话回退全文并计入 fallback_sessions / degraded，合计不变")
+
         print("== 三桶字段 / sid 精筛 / 数据新鲜度 ==")
         st_s, b_s = get("/api/sessions")
         sess_s = json.loads(b_s)["data"]
@@ -2999,6 +3159,12 @@ def main():
         check("%d 列，含" % len(T.ANALYTICS_FIELDS) in docs and "四个源" not in docs,
               "文档里的宽表列数与数据源表述与代码一致（%d 列 / 五源）"
               % len(T.ANALYTICS_FIELDS))
+        _api_n = sum(1 for r in T.ROUTE_SPEC if r["kind"] == "api")
+        check(("%d 条" % len(T.ROUTE_SPEC)) in docs
+              and ("%d 个 JSON 端点" % _api_n) in docs
+              and "/api/analytics/aggregate" in docs,
+              "文档端点计数与 ROUTE_SPEC 一致（%d 条 / %d 个 JSON 端点）"
+              % (len(T.ROUTE_SPEC), _api_n))
         check(len(rd.encode()) < 40 * 1024,
               "README 保持入口页体量（< 40 KB，实际 %.1f KB）"
               % (len(rd.encode()) / 1024.0))

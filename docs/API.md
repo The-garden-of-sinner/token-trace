@@ -4,7 +4,7 @@
 **字段字典、量纲、取数范式与扩展性说明**。
 
 > **适用范围**：`v2.1.1` 及以上（分析端点自该版本起进入 Release）。当前 v2.1.18，20 个
-> HTML 页面 / 19 个 JSON 端点；`v2.1.1` 之前没有 `/api/analytics/calls`，端点也更少。
+> HTML 页面 / 20 个 JSON 端点；`v2.1.1` 之前没有 `/api/analytics/calls`，端点也更少。
 > 任何版本都以服务自身的 `/api` 页为实时清单。
 
 ---
@@ -158,6 +158,59 @@ HTTP 404。工作区默认规则覆盖该组的现有及后续会话。关闭会
 两者相差过大说明源数据已追加而索引尚未重建，取数前加 `refresh=1`。
 `/api/sessions` 也新增 `hit` / `miss` / `rate`（`pin=0` 时 `rate=0`，不是 `null`）。
 
+### 服务端分组聚合：`GET /api/analytics/aggregate`
+
+把宽表的 `groupby().sum()` 下推到服务端一次遍历完成，避免客户端翻完所有分页再聚合。
+`data` 是分组结果数组，每行 = 分组维度键 + 指标字段；`meta.totals` 是过滤后的全量合计。
+
+| 参数 | 默认 | 说明 |
+| --- | --- | --- |
+| `by` | `day,model` | 逗号分隔分组维度：`day` / `week` / `hour` / `model` / `ws` / `tool` / `src` / `is_sub`；重复或非法维度返回 **400** |
+| `from` / `to` | 不限 | `YYYY-MM-DD`（服务器本地时区）或 Unix 秒 / 毫秒数字，按**调用 `ts`** 过滤（闭区间，与 `/api/analytics/calls` 一致；不同于 `/api/stats` 按会话 `mtime` 筛整段会话） |
+| `model` | 不限 | 按模型归一键匹配（`canon_model`，展示名忽略大小写与 `-`/`_`） |
+| `ws` / `tool` | 不限 | 小写子串匹配工作区路径 / 工具名 |
+| `src` | 不限 | 平台精确匹配 |
+| `sid` | 不限 | 精确匹配单个会话；命中隐私会话返回 **404** |
+| `is_sub` | 不限 | `1/0/true/false` 筛选子代理会话；`any` 或留空=不筛 |
+| `billed_only` | `0` | `1` 时只统计 `credit > 0` 或 `cost > 0` 的计费调用；其它值返回 **400** |
+| `offset` / `limit` | `0` / `200` | 对排序后的分组分页；`limit` 上限 **1000** |
+| `refresh` | `0` | `1` 时重扫并跳过聚合读缓存 |
+
+指标字段（每行与 `meta.totals` 同结构）：`calls` / `pin` / `hit` / `miss` / `pout` /
+`credit` / `cost` / `unpriced` / `rate` / `avg_pin`。
+`unpriced` 是无法按刊例价定价（`cost=0`）的调用数；`rate = hit / pin` 在 `pin=0` 时为
+`null`，`avg_pin = pin / calls` 在 `calls=0` 时为 `null`；`credit` / `cost` 保留 6 位小数。
+
+分组键格式：`day` 为 `YYYY-MM-DD`、`week` 为所在周**周一**日期（`meta.week_start="monday"`）、
+`hour` 为 `YYYY-MM-DD HH:00`（本地时间）、`model` 为全库统一展示名、`is_sub` 为布尔。
+各行按分组键元组**字典序升序**。
+
+`meta` 除 `by` / `offset` / `limit` / `total_groups` / `has_more` / `truncated` /
+`fields` / `units` 外还包含：
+
+- `totals`：过滤后的全量合计，**不受 `limit` 截断影响**（即使 `truncated=true`）。
+- `scope`：回显全部筛选条件与时间口径；`call_time_filtered: true`、
+  `session_time_filtered: false`，并注明与 `/api/stats` 的差别。
+- `fallback_sessions` / `degraded`：索引缺少列式调用行的会话会回退解析全文并计入
+  `fallback_sessions`，非 0 时 `degraded=true`（合计仍准确）。
+- `ts_unit: "unix_ms"`、`date_tz`、`hour_format`、`model_key`，以及
+  `indexed_at` / `source_mtime_max` / `data_as_of` / `refreshed` 新鲜度字段。
+- 聚合结果按「参数 + 会话快照身份 / 会话数」缓存（LRU 24 条），`refresh=1` 跳过读缓存。
+
+```json
+GET /api/analytics/aggregate?by=day,model&limit=2
+{
+  "ok": true,
+  "data": [
+    {"day": "2026-12-16", "model": "DeepSeek-V4.1-Flash", "calls": 12, "pin": 34000, "hit": 30000, "miss": 4000, "pout": 1200, "credit": 2.1, "cost": 0.42, "unpriced": 0, "rate": 0.8823529411764706, "avg_pin": 2833.3333333333335}
+  ],
+  "meta": {"by": ["day", "model"], "total_groups": 5, "offset": 0, "limit": 2, "has_more": true, "truncated": true, "totals": {"calls": 54, "pin": 54000, "hit": 48000, "miss": 6000, "pout": 2400, "credit": 12.34, "cost": 10.602705, "unpriced": 0, "rate": 0.8888888888888888, "avg_pin": 1000.0}, "units": {"calls": "count", "cost": "CNY (list-price estimate)", "...": "..."}, "scope": {"time_field": "call ts (server local date, inclusive)", "call_time_filtered": true, "session_time_filtered": false}, "fallback_sessions": 0, "degraded": false}
+}
+```
+
+在 `by` 维度里含 `week` 时，同时按周一汇总；`hour` 适合排查短时突发。只要总量统计，
+可以直接读 `meta.totals` 而不分页。
+
 ---
 
 ## 5 取数示例
@@ -206,6 +259,7 @@ by_model = df.groupby("model").agg(
 | 组 | 端点 |
 | --- | --- |
 | 全局 | `/api/health`（含可选 `index_cache` 状态）、`/api/sessions`（支持筛选 / 分页 / 投影，见下）、`/api/stats`（支持 `src` / `ws` / `from` / `to` 会话级筛选，`meta.units` + `meta.scope`，见下）、`/api/tools`（支持 `src`） |
+| 分析 | `/api/analytics/calls`（跨会话扁平宽表，见第 4 节）、`/api/analytics/aggregate`（服务端分组聚合，见第 4 节） |
 | 单会话 | `/api/s/<sid>`、`/api/s/<sid>/diagnose`（诊断）、`.../calls`、`.../calls/<seq>`、`.../turns/<n>`、`.../trend`、`.../compact` |
 | 上下文块 | `/api/s/<sid>/calls/<seq>/context`、`.../blocks/<idx>`、`.../blocks/<idx>/users`、`.../blocks/<idx>/find` |
 | 输出 | `/api/s/<sid>/outputs/<seq>` |
@@ -328,11 +382,11 @@ token×携带次数的估算，**不是元**）。
 
 | 端点 | 用途 |
 | --- | --- |
-| `/api/analytics/timeseries?by=day\|model\|ws&metric=...` | 直接消费索引里已有的 `days`，省去客户端聚合 |
 | `/api/schema` | 机器可读字段字典（目前 `meta.fields` 只给列名，不给类型/单位） |
 | `format=csv\|jsonl` | 让 BI / 流式读取直接吃，避免整包 JSON 解析 |
 
-在此之前，用宽表 + pandas 自己 `groupby` 即可等价实现。
+原规划的时间序列 / 分组聚合已由 `/api/analytics/aggregate` 提供（见第 4 节）。
+在此之前，其余场景用宽表 + pandas 自己 `groupby` 即可等价实现。
 
 ---
 
@@ -437,3 +491,4 @@ URL 与列表语义不变。
 | 2026-12-22（第二批） | `/api/stats` 新增 `ws` / `from` / `to` 会话级筛选（`from`/`to` 按会话 `mtime` 筛整段会话，`meta.scope` 明示 `call_time_filtered: false`）与 `meta.units` 字段量纲字典；`_GS_CACHE` / `_API_STATS_CACHE` 改 OrderedDict LRU，缓存键含筛选维度；首页子代理归属改按全量公开索引计算并缓存，筛选视图保留跨筛选父子关系与父标题；自检 522 → 529 项 |
 | 2026-12-22（第三批） | 收窄 `CALC_LOCK`：`global_stats`（`base` 快照外置）、`v_stats`、`/api/stats`、`tool_stats_cached`（透传 `base` 到 `tool_stats` / `_pick_src`）、`rank_rows`、`rank_sorted` 的快照与重算全部移到锁外，锁只包缓存读写并保留「对象身份 + 内容指纹」双校验；自检新增并发锁持有探测（6 项），529 → 535 项 |
 | 2026-12-22（第四批） | `CallRows` 增加扫描期预计算的逐调用 `cost` 列（`array('d')`，与 `pricing.cost_cny` 同口径，旧 IPC pickle 可回退重算），`/tools`、`/api/tools`、`/api/analytics/calls`、`tool_calls` 直接读取，免去每次请求对全库 4.4 万次调用重复查定价表；自检新增逐行一致断言，535 → 536 项 |
+| 2026-12-22（第五批） | 新增 `/api/analytics/aggregate` 服务端分组聚合（`by` 8 维度、`from/to` 按调用 `ts`、`model/ws/tool/src/sid/is_sub/billed_only` 筛选、`meta.totals` 不受 `limit` 截断、`meta.units`/`meta.scope`、LRU 24 条缓存；缺 `rows_c` 的会话回退全文并计 `fallback_sessions`/`degraded`）；`ROUTE_SPEC` 39 → 40 条（20 HTML + 20 JSON）；自检新增 14 项聚合断言，共 551 项 |

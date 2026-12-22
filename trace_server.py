@@ -1878,7 +1878,8 @@ def _drop_derived_caches():
     """
     for c in (_GS_CACHE, _RANK_CACHE, _RANK_SORTED, _RANK_FILT,
               TOOL_CACHE, _OVERVIEW_CACHE, _HEATMAP_CACHE,
-              _SUBAGENT_REL_CACHE, _API_SESSIONS_CACHE, _API_STATS_CACHE):
+              _SUBAGENT_REL_CACHE, _API_SESSIONS_CACHE, _API_STATS_CACHE,
+              _AGG_CACHE):
         c.clear()
 
 
@@ -9591,6 +9592,25 @@ ANALYTICS_FIELDS = (
 )
 ANALYTICS_MAX_LIMIT = 500     # 与 API_MAX_LIMIT 对齐，避免一次序列化过大
 
+# /api/analytics/aggregate：分组维度与字段量纲
+AGG_DIMS = ("day", "week", "hour", "model", "ws", "tool", "src", "is_sub")
+AGG_MAX_LIMIT = 1000
+AGG_DEFAULT_LIMIT = 200
+AGG_UNITS = {
+    "calls": "count",
+    "pin": "tokens",
+    "hit": "tokens",
+    "miss": "tokens",
+    "pout": "tokens",
+    "credit": "points (WorkBuddy only)",
+    "cost": "CNY (list-price estimate)",
+    "unpriced": "count (calls whose model cannot be priced; cost=0)",
+    "rate": "ratio 0-1 or null when pin=0",
+    "avg_pin": "tokens per call or null when calls=0",
+}
+_AGG_CACHE = OrderedDict()
+_AGG_CACHE_MAX = 24
+
 
 def _parse_bound(raw, end=False):
     """from/to 边界：YYYY-MM-DD（服务器本地时区）或 Unix 秒 / 毫秒数字。"""
@@ -9819,6 +9839,363 @@ def analytics_calls(q):
                          "data_as_of": fmt_ts(latest * 1000, "%Y-%m-%d %H:%M:%S", ""),
                          "row_count": len(rows),
                          "refreshed": refresh})
+    return resp, 200
+
+
+def _agg_week_key(day):
+    """YYYY-MM-DD -> 所在周周一日期（周一为一周起点）。"""
+    if not day:
+        return ""
+    try:
+        d = datetime.date.fromisoformat(day)
+    except ValueError:
+        return ""
+    return (d - datetime.timedelta(days=d.weekday())).isoformat()
+
+
+def _agg_hour_key(ts):
+    """调用 ts -> 本地小时键 YYYY-MM-DD HH:00；无效值返回空串。"""
+    if type(ts) is int and 100_000_000_000 < ts < 32_503_680_000_000:
+        try:
+            return time.strftime("%Y-%m-%d %H:00", time.localtime(ts / 1000.0))
+        except (OverflowError, OSError, ValueError):
+            return ""
+    return fmt_ts(ts, "%Y-%m-%d %H:00", "")
+
+
+def analytics_aggregate(q):
+    """服务端分组聚合，返回 (信封, HTTP 状态码)。
+
+    把宽表 /api/analytics/calls 的聚合下推：一次遍历内存行并分组，避免客户端
+    翻页拉全量再聚合。from/to 筛的是**调用 ts**（与宽表一致；不同于 /api/stats
+    按会话 mtime 筛整段会话）。rows 按分组键字典序升序；limit 只截断 rows，
+    meta.totals 始终是过滤后的全量合计，meta.total_groups / truncated 说明截断。
+    """
+    raw_from = qstr(q, "from").strip()
+    raw_to = qstr(q, "to").strip()
+    try:
+        lo = _parse_bound(raw_from)
+        hi = _parse_bound(raw_to, end=True)
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}, 400
+    if lo is not None and hi is not None and lo > hi:
+        return {"ok": False, "error": "from must not be later than to"}, 400
+
+    by_raw = qstr(q, "by", "day,model")
+    by_dims = []
+    for tok in by_raw.split(","):
+        d = tok.strip()
+        if d not in AGG_DIMS or d in by_dims:
+            return ({"ok": False,
+                     "error": "invalid by: %s (allowed: %s)"
+                              % (by_raw, ",".join(AGG_DIMS))}, 400)
+        by_dims.append(d)
+    if not by_dims:
+        return {"ok": False, "error": "by must not be empty"}, 400
+
+    def _flag(key, allow_none=False):
+        raw = qstr(q, key).strip().lower()
+        if raw in ("", "any"):
+            return (None, "") if allow_none else (False, "")
+        if raw in ("1", "true", "yes"):
+            return True, ""
+        if raw in ("0", "false", "no"):
+            return False, ""
+        return None, "invalid %s (expected 1/0/true/false)" % key
+
+    is_sub_f, err = _flag("is_sub", allow_none=True)
+    if err:
+        return {"ok": False, "error": err}, 400
+    billed_only, err = _flag("billed_only")
+    if err:
+        return {"ok": False, "error": err}, 400
+
+    refresh = qstr(q, "refresh") == "1"
+    mf = G.canon_model(qstr(q, "model").strip())
+    wf = qstr(q, "ws").strip().lower()
+    tf = qstr(q, "tool").strip().lower()
+    src_f = qstr(q, "src").strip()
+    sid_f = qstr(q, "sid").strip()
+    lim = min(AGG_MAX_LIMIT, qint(q, "limit", AGG_DEFAULT_LIMIT, 1))
+    off = qint(q, "offset", 0, 0)
+
+    ckey = (tuple(by_dims), off, lim, lo, hi, mf, wf, tf, src_f, sid_f,
+            is_sub_f, billed_only)
+    sessions = STORE.sessions(refresh=refresh)
+    scope = PUBLIC_VIEW.get()
+    if sid_f and scope is not None and any(
+            s["id"] == sid_f and scope["rules"].enabled(s)
+            for s in STORE.sessions(all_sessions=True)):
+        return {"ok": False, "error": "unknown session: " + sid_f}, 404
+    if not refresh:
+        with _API_CACHE_LOCK:
+            ent = _AGG_CACHE.get(ckey)
+            if ent is not None and ent[0] is sessions and ent[1] == len(sessions):
+                _AGG_CACHE.move_to_end(ckey)
+                return ent[2], 200
+
+    by_set = set(by_dims)
+    need_day = "day" in by_set
+    need_week = "week" in by_set
+    need_hour = "hour" in by_set
+    need_model = "model" in by_set
+    mod_cache = {}
+    unpriced_cache = {}
+    week_cache = {}
+    canon_fn = G.canon_model
+    disp_fn = display_model
+    cost_fn = pricing.cost_cny
+
+    def _mod_info(raw_m):
+        v = mod_cache.get(raw_m)
+        if v is None:
+            dm = disp_fn(raw_m)
+            v = (dm, canon_fn(dm))
+            mod_cache[raw_m] = v
+        return v
+
+    groups = {}
+    # totals 各列：calls / pin / hit / pout / credit / cost / unpriced
+    tot = [0, 0, 0, 0, 0.0, 0.0, 0]
+    fallback_sessions = 0
+    for s in sessions:
+        s_src = s.get("src") or "workbuddy"
+        if src_f and s_src != src_f:
+            continue
+        s_id = s["id"]
+        if sid_f and s_id != sid_f:
+            continue
+        s_sub = bool(s.get("is_sub"))
+        if is_sub_f is not None and s_sub != is_sub_f:
+            continue
+        s_ws = s.get("ws") or ""
+        if wf and wf not in s_ws.lower():
+            continue
+        if not _session_may_hit(s, lo, hi):
+            continue
+        rc = s.get("rows_c")
+        if isinstance(rc, G.CallRows):
+            n_calls = len(rc)
+            c_pin, c_hit, c_pout = rc.pin, rc.hit, rc.pout
+            c_ts, c_mod, c_tool = rc.ts, rc.model, rc.tool
+            c_cr, c_cost = rc.credit, rc.cost
+            for i in range(n_calls):
+                ts = c_ts[i]
+                if (lo is not None and ts < lo) or (hi is not None and ts > hi):
+                    continue
+                raw_m = c_mod[i]
+                if mf:
+                    dm, cm = _mod_info(raw_m)
+                    if cm != mf:
+                        continue
+                else:
+                    dm = None
+                tool = c_tool[i]
+                if tf and tf not in tool.lower():
+                    continue
+                cr = c_cr[i]
+                cost = c_cost[i]
+                if billed_only and not (cr > 0 or cost > 0):
+                    continue
+                pin, hit, pout = c_pin[i], c_hit[i], c_pout[i]
+                unp = unpriced_cache.get(raw_m)
+                if unp is None:
+                    unp = cost_fn(raw_m, 0, 0, 0) is None
+                    unpriced_cache[raw_m] = unp
+                if need_model and dm is None:
+                    dm = _mod_info(raw_m)[0]
+                dk = G.day_key(ts) if (need_day or need_week) else ""
+                wk = ""
+                if need_week:
+                    wk = week_cache.get(dk)
+                    if wk is None:
+                        wk = week_cache[dk] = _agg_week_key(dk)
+                hr = _agg_hour_key(ts) if need_hour else ""
+                parts = []
+                for d in by_dims:
+                    if d == "day":
+                        parts.append(dk)
+                    elif d == "week":
+                        parts.append(wk)
+                    elif d == "hour":
+                        parts.append(hr)
+                    elif d == "model":
+                        parts.append(dm)
+                    elif d == "ws":
+                        parts.append(s_ws)
+                    elif d == "tool":
+                        parts.append(tool)
+                    elif d == "src":
+                        parts.append(s_src)
+                    else:
+                        parts.append(s_sub)
+                gk = tuple(parts)
+                g = groups.get(gk)
+                if g is None:
+                    g = groups[gk] = [0, 0, 0, 0, 0.0, 0.0, 0]
+                g[0] += 1
+                g[1] += pin
+                g[2] += hit
+                g[3] += pout
+                g[4] += cr
+                g[5] += cost
+                if unp:
+                    g[6] += 1
+                tot[0] += 1
+                tot[1] += pin
+                tot[2] += hit
+                tot[3] += pout
+                tot[4] += cr
+                tot[5] += cost
+                if unp:
+                    tot[6] += 1
+            continue
+        if rc is not None:
+            calls = rc
+        else:
+            calls = STORE.get(s_id)["calls"]
+            fallback_sessions += 1
+        for c in calls:
+            ts = c.get("ts") or 0
+            if lo is not None or hi is not None:
+                try:
+                    tsf = float(ts)
+                except (TypeError, ValueError):
+                    tsf = 0.0
+                if ((lo is not None and tsf < lo)
+                        or (hi is not None and tsf > hi)):
+                    continue
+            raw_m = c.get("model") or ""
+            if mf:
+                dm, cm = _mod_info(raw_m)
+                if cm != mf:
+                    continue
+            else:
+                dm = None
+            tool = c.get("tool") or ""
+            if tf and tf not in tool.lower():
+                continue
+            pin = int(c.get("pin") or 0)
+            hit = int(c.get("hit") or 0)
+            pout = int(c.get("pout") or 0)
+            cr = float(c.get("credit") or 0)
+            cost = cost_fn(raw_m, pin, hit, pout) or 0.0
+            if billed_only and not (cr > 0 or cost > 0):
+                continue
+            unp = unpriced_cache.get(raw_m)
+            if unp is None:
+                unp = cost_fn(raw_m, 0, 0, 0) is None
+                unpriced_cache[raw_m] = unp
+            if need_model and dm is None:
+                dm = _mod_info(raw_m)[0]
+            dk = G.day_key(ts) if (need_day or need_week) else ""
+            wk = ""
+            if need_week:
+                wk = week_cache.get(dk)
+                if wk is None:
+                    wk = week_cache[dk] = _agg_week_key(dk)
+            hr = _agg_hour_key(ts) if need_hour else ""
+            parts = []
+            for d in by_dims:
+                if d == "day":
+                    parts.append(dk)
+                elif d == "week":
+                    parts.append(wk)
+                elif d == "hour":
+                    parts.append(hr)
+                elif d == "model":
+                    parts.append(dm)
+                elif d == "ws":
+                    parts.append(s_ws)
+                elif d == "tool":
+                    parts.append(tool)
+                elif d == "src":
+                    parts.append(s_src)
+                else:
+                    parts.append(s_sub)
+            gk = tuple(parts)
+            g = groups.get(gk)
+            if g is None:
+                g = groups[gk] = [0, 0, 0, 0, 0.0, 0.0, 0]
+            g[0] += 1
+            g[1] += pin
+            g[2] += hit
+            g[3] += pout
+            g[4] += cr
+            g[5] += cost
+            if unp:
+                g[6] += 1
+            tot[0] += 1
+            tot[1] += pin
+            tot[2] += hit
+            tot[3] += pout
+            tot[4] += cr
+            tot[5] += cost
+            if unp:
+                tot[6] += 1
+
+    def _agg_metrics(g):
+        calls, pin, hit, pout, cr, cost, unp = g
+        return {
+            "calls": calls, "pin": pin, "hit": hit, "miss": pin - hit,
+            "pout": pout, "credit": round(cr, 6), "cost": round(cost, 6),
+            "unpriced": unp,
+            "rate": (hit / pin) if pin else None,
+            "avg_pin": (pin / calls) if calls else None,
+        }
+
+    ksorted = sorted(groups)
+    total_groups = len(ksorted)
+    rows = []
+    for k in ksorted[off:off + lim]:
+        row = dict(zip(by_dims, k))
+        row.update(_agg_metrics(groups[k]))
+        rows.append(row)
+    latest = max((x.get("mtime") or 0) for x in sessions) if sessions else 0
+    meta = {
+        "by": list(by_dims),
+        "total_groups": total_groups,
+        "offset": off,
+        "limit": lim,
+        "has_more": off + len(rows) < total_groups,
+        "truncated": len(rows) < total_groups,
+        "totals": _agg_metrics(tot),
+        "units": AGG_UNITS,
+        "fields": ["calls", "pin", "hit", "miss", "pout", "credit",
+                   "cost", "unpriced", "rate", "avg_pin"],
+        "scope": {
+            "filters": {"src": src_f, "ws": wf, "model": mf, "tool": tf,
+                        "sid": sid_f, "is_sub": is_sub_f,
+                        "billed_only": billed_only,
+                        "from": raw_from, "to": raw_to},
+            "time_field": "call ts (server local date, inclusive)",
+            "call_time_filtered": True,
+            "session_time_filtered": False,
+            "note": ("from/to filter individual calls by ts; /api/stats "
+                     "from/to filter whole sessions by mtime instead"),
+        },
+        "ts_unit": "unix_ms",
+        "date_tz": "server local time",
+        "week_start": "monday",
+        "hour_format": "YYYY-MM-DD HH:00 (server local time)",
+        "model_key": "providerData.model（全库统一展示名）",
+        "fallback_sessions": fallback_sessions,
+        "degraded": fallback_sessions > 0,
+        "indexed_at": round(STORE._index_at, 3),
+        "source_mtime_max": round(latest, 3),
+        "data_as_of": fmt_ts(latest * 1000, "%Y-%m-%d %H:%M:%S", ""),
+        "refreshed": refresh,
+    }
+    resp = env(rows, **meta)
+    with _API_CACHE_LOCK:
+        ent = _AGG_CACHE.get(ckey)
+        if ent is not None and ent[0] is sessions and ent[1] == len(sessions):
+            _AGG_CACHE.move_to_end(ckey)
+            return ent[2], 200
+        _AGG_CACHE[ckey] = (sessions, len(sessions), resp)
+        _AGG_CACHE.move_to_end(ckey)
+        while len(_AGG_CACHE) > _AGG_CACHE_MAX:
+            _AGG_CACHE.popitem(last=False)
     return resp, 200
 
 
@@ -10274,6 +10651,9 @@ def api_route(path, q):
             while len(_API_STATS_CACHE) > _API_STATS_CACHE_MAX:
                 _API_STATS_CACHE.popitem(last=False)
         return res
+    if path == "/api/analytics/aggregate":
+        obj, st = analytics_aggregate(q)
+        return json_bytes(obj, st)
     if path == "/api/analytics/calls":
         obj, st = analytics_calls(q)
         return json_bytes(obj, st)
@@ -10583,6 +10963,10 @@ ROUTE_SPEC = [
     A("/api/analytics/calls?from=&to=&model=&ws=&tool=&sid=&fields=&refresh=&offset=&limit=",
       "跨会话扁平调用宽表：sid 精筛、is_sub/root 列、refresh=1 强制重扫并在 meta 给出数据新鲜度（详见 docs/API.md）",
       "/api/analytics/calls?limit=3"),
+    A("/api/analytics/aggregate?by=&from=&to=&model=&ws=&tool=&src=&sid=&is_sub=&billed_only=&offset=&limit=&refresh=",
+      "服务端分组聚合：by 任选 day/week/hour/model/ws/tool/src/is_sub 组合；from/to 按调用 ts 过滤；"
+      "limit 只截断 rows，meta.totals 为全量合计并带 total_groups/truncated/fallback_sessions",
+      "/api/analytics/aggregate?by=day,model&limit=5"),
     A("/api/s/<sid>", "单会话全量统计 + 每一轮摘要", "/api/s/{sid}"),
     A("/api/s/<sid>/diagnose?detail=0",
       "会话诊断：最近/前次计费调用命中率对比、冷启动骤降与摘要；detail=0 纯内存 0 次全文解析，"

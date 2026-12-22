@@ -33,7 +33,7 @@ flowchart TB
 
     subgraph L3["③ 输出层"]
         H["HTML 渲染层<br/>page() 统一外壳 · 10–67 KB/页<br/>零 script · a href + details"]
-        I["JSON API 层<br/>19 个端点 · {ok, data, meta}<br/>offset/limit 分页 · Range 语义"]
+        I["JSON API 层<br/>20 个端点 · {ok, data, meta}<br/>offset/limit 分页 · Range 语义"]
     end
 
     H --> J["浏览器（零 JS / 零构建）· 脚本 curl"]

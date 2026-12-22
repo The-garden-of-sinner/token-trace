@@ -27,20 +27,20 @@
 
 ## 路由声明与自检
 
-`trace_server.py` 里的 `ROUTE_SPEC` 是 **39 条**（20 HTML + 19 JSON）路由 / 端点的单一事实源。
+`trace_server.py` 里的 `ROUTE_SPEC` 是 **40 条**（20 HTML + 20 JSON）路由 / 端点的单一事实源。
 每条声明带 `pattern`（HTML 正则）、`view`（处理函数）、`route`（文档路径）、
 `doc`（说明）与 `sample`（自检样例）；`HTML_ROUTES` 分发表和 `/api` 文档页的两张表
 都从它生成。新增端点只改这一处，分发与文档表同步生成。
 
 ```bash
-python3 -B scripts/selftest.py                    # 536 项检查
+python3 -B scripts/selftest.py                    # 551 项检查
 TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 ```
 
 自检脚本起临时服务（默认 8899）后依次核对：声明无重复且与分发逐条一致、
 全部 view 可调用、20 个 HTML 路由的状态码 / 单页 ≤ 200 KB / 严格零脚本
 （`<script>`、内联事件、`javascript:`、外链资源与 `<link>` 全为 0）/ 页脚体积与
-实际响应一致、19 个 API 的 `{ok:true}` 信封、`/api` 文档覆盖全部声明、
+实际响应一致、20 个 API 的 `{ok:true}` 信封、`/api` 文档覆盖全部声明、
 **压缩感知专项**（方向一致、旧块仍可打开、区间外返回 `None`、
 真实 `pin` 不受影响、未压缩会话 `vf` 全 0）、7 个分页路由 `p=999` 不出现空表、
 首页放大索引 33 / 132 / 400 会话均 ≤ 200 KB、空库首页样式完整、
@@ -48,7 +48,7 @@ TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 只读查询不写盘与 `write_files=false`。结束自动 `POST /shutdown` 退出，
 有失败返回 1。分页统一走 `clamp_p()`，与 `pager()` 同步夹取页码。
 
-实测本机一次跑完 **536 项全绿**，20 条 HTML 路由全部 200、零脚本，单页均 ≤ 200 KB 硬闸。
+实测本机一次跑完 **551 项全绿**，20 条 HTML 路由全部 200、零脚本，单页均 ≤ 200 KB 硬闸。
 其中「真实累计输入 token」一项改为在主进程独立累加 `rawUsage` 原值后与 `build()` 结果比对：
 早期版本拿服务子进程与主进程的两次解析互比，遇到会话文件正在写入时会偶发误报，
 现在既不受数据漂移影响，也真正验证了「压缩修正没有改动真实账单」。
