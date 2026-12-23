@@ -182,8 +182,10 @@ switch ($Action) {
             $r = Invoke-Local -Uri "$Base/api/health" -TimeoutMs 2000
             Write-Host "运行中：$Base"
             if ($r) { Write-Host $r.Body }
+            exit 0
         } else {
             Write-Host "未运行：$Base"
+            exit 1
         }
     }
 }

@@ -105,6 +105,12 @@ def main():
         path = os.path.join(docs, name)
         if os.path.isfile(path):
             data_files.append(("usr/share/token-trace/docs/" + name, read("docs/" + name), 0o644))
+    skills = os.path.join(BASE, "skills", "token-trace")
+    for name in sorted(os.listdir(skills)):
+        path = os.path.join(skills, name)
+        if os.path.isfile(path):
+            data_files.append(("usr/share/token-trace/skills/token-trace/" + name,
+                               read("skills/token-trace/" + name), 0o644))
     data_files.append(("usr/share/applications/token-trace.desktop",
                        desktop.encode("utf-8"), 0o644))
     data_files.append(("usr/share/icons/hicolor/256x256/apps/token-trace.png",

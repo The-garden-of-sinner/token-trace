@@ -477,6 +477,33 @@ def test_stop_launcher():
                   "指定端口停止请求返回 %s 时，启动器反馈正确且不按进程名发送信号" % code)
 
 
+def test_status_launcher():
+    if os.name != "posix":
+        return
+    with tempfile.TemporaryDirectory(prefix="tt-status-test-") as tmp:
+        root = Path(tmp)
+        curl = root / "curl"
+        curl.write_text(
+            "#!/bin/sh\n"
+            "case \"$TEST_MODE\" in\n"
+            "  ok) printf 'HTTP/1.1 200 OK\\r\\nServer: TokenTrace/2.1.19\\r\\n\\r\\nok\\n__HTTP__200' ;;\n"
+            "  foreign) printf 'HTTP/1.1 200 OK\\r\\nServer: nginx\\r\\n\\r\\nok\\n__HTTP__200' ;;\n"
+            "  token) printf 'HTTP/1.1 403 Forbidden\\r\\nServer: TokenTrace/2.1.19\\r\\n\\r\\n\\n__HTTP__403' ;;\n"
+            "  down) printf '\\n__HTTP__000' ;;\n"
+            "esac\n", encoding="ascii")
+        curl.chmod(0o700)
+        env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], TRACE_TOKEN="")
+        for mode, expected, keyword in (("ok", 0, "正在运行"), ("foreign", 1, "其它服务"),
+                                        ("token", 1, "TRACE_TOKEN"), ("down", 1, "未连接")):
+            env["TEST_MODE"] = mode
+            result = subprocess.run(["bash", os.path.join(ROOT, "start.sh"), "status"], env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=5)
+            out = result.stdout.decode("utf-8", "replace")
+            check(result.returncode == expected and keyword in out,
+                  "start.sh status 在 %s 情形返回 %d 并给出对应提示（实际 %d：%s）"
+                  % (mode, expected, result.returncode, out.strip()))
+
+
 def test_light_index():
     """轻索引（首页两段式）与全量解析的索引字段必须逐项一致。
 
@@ -659,6 +686,7 @@ def main():
     test_light_index()
     test_session_data()
     test_stop_launcher()
+    test_status_launcher()
     test_desktop_launcher()
 
     print("== 发行脚本：版本号校验 ==")
@@ -667,6 +695,9 @@ def main():
                          timeout=60)
     check(bad.returncode != 0,
           "build_deb.py 拒绝带路径的版本号，不会写出 dist/（exit=%d）" % bad.returncode)
+    check(all("skills/token-trace" in open(os.path.join(ROOT, name), encoding="utf-8").read()
+              for name in ("scripts/build_deb.sh", "scripts/build_deb.py")),
+          "deb 两条构建路径（dpkg-deb / 纯 Python）都会打包 agent 技能")
 
     print("== 时间戳跨平台（Windows CRT 越界保护）==")
     check(T.fmt_ts(1780000000000).startswith("2026-"),
@@ -845,6 +876,19 @@ def main():
         check(ready, "端口 %d 服务就绪" % PORT)
         if not ready:
             return
+
+        live = subprocess.run(["bash", os.path.join(ROOT, "start.sh"), "status"], cwd=ROOT,
+                              env=dict(os.environ, TRACE_PORT=str(PORT), TRACE_TOKEN=""),
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
+        check(live.returncode == 0,
+              "start.sh status 识别运行中的临时服务并返回 0（Server 头校验匹配实际服务）")
+        with socket.socket() as probe_sock:
+            probe_sock.bind(("127.0.0.1", 0))
+            dead_port = probe_sock.getsockname()[1]
+        dead = subprocess.run(["bash", os.path.join(ROOT, "start.sh"), "status"], cwd=ROOT,
+                              env=dict(os.environ, TRACE_PORT=str(dead_port), TRACE_TOKEN=""),
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
+        check(dead.returncode == 1, "start.sh status 对未监听端口返回 1")
 
         st, body = get("/api/sessions")
         sessions = json.loads(body)["data"]
@@ -3526,6 +3570,23 @@ def main():
         missing = [m for m in re.findall(r"\]\((docs/[\w./-]+\.md)\)", rd)
                    if not os.path.exists(os.path.join(ROOT, m))]
         check(not missing, "README 指向的文档都存在（%s）" % (missing or "无缺失"))
+        skill_path = os.path.join(ROOT, "skills", "token-trace", "SKILL.md")
+        skill = open(skill_path, encoding="utf-8").read() if os.path.isfile(skill_path) else ""
+        api_routes = {r["route"].split("?")[0] for r in T.ROUTE_SPEC if r["kind"] == "api"}
+        skill_paths = set(re.findall(r"/api/[A-Za-z0-9_<>/.-]+", skill)) - {"/api"}
+        unknown = sorted(p for p in skill_paths if p not in api_routes)
+        check(skill.startswith("---\nname: token-trace\n")
+              and "TRACE_PORT" in skill and "Server: TokenTrace/" in skill
+              and "TRACE_NO_BROWSER=1" in skill,
+              "agent 技能含 frontmatter，并写清探活依据（TRACE_PORT / Server 头）与无头启动")
+        check(len(skill_paths) >= 8 and not unknown,
+              "skill 引用的 %d 条 API 路径都在 ROUTE_SPEC 中%s"
+              % (len(skill_paths), "" if not unknown else "；未知：" + ", ".join(unknown)))
+        usg = open(os.path.join(ddir, "USAGE.md"), encoding="utf-8").read()
+        check("skills/token-trace/SKILL.md" in rd and "skills/token-trace/SKILL.md" in usg
+              and all(os.path.exists(os.path.join(ROOT, p))
+                      for p in re.findall(r"\]\((skills/[\w./-]+)\)", rd)),
+              "README / USAGE 提到技能文件且链接存在")
         svg = open(os.path.join(ROOT, "docs", "architecture.svg"),
                    encoding="utf-8").read()
         check("Antigravity" in svg and "四个只读数据源" not in svg,

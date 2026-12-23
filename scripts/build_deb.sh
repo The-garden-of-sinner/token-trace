@@ -44,6 +44,10 @@ install -m 644 "$ROOT/assets/token-trace.png" \
 # README 用相对路径引用架构图，docs/ 必须一起打包，否则离线阅读会裂图
 mkdir -p "$STAGE/usr/share/$PKG/docs"
 install -m 644 "$ROOT/docs/"* "$STAGE/usr/share/$PKG/docs/"
+# Agent 技能随包携带，供支持 SKILL.md 约定的客户端读取（不写入用户目录）
+mkdir -p "$STAGE/usr/share/$PKG/skills/token-trace"
+install -m 644 "$ROOT/skills/token-trace/SKILL.md" \
+         "$STAGE/usr/share/$PKG/skills/token-trace/SKILL.md"
 
 # ---- 系统级启动器：幂等、自动开浏览器、支持 stop / status
 cat > "$STAGE/usr/bin/$PKG" <<'LAUNCHER'
@@ -67,8 +71,33 @@ case "${1:-}" in
         exit 0
         ;;
     status)
-        python3 -c "import urllib.request;print(urllib.request.urlopen('$URL/api/health',timeout=2).read().decode())" 2>/dev/null || echo "Not running on port $PORT."
-        exit 0
+        # 探活并确认响应来自 Token 轨迹：0=运行中，1=未运行 / 端口被其它程序占用 / 令牌不符。
+        python3 - "$URL/api/health" "${TRACE_TOKEN:-}" "$PORT" <<'PY'
+import http.client, sys
+from urllib.parse import urlsplit
+u = urlsplit(sys.argv[1])
+token, port = sys.argv[2], sys.argv[3]
+conn = http.client.HTTPConnection(u.hostname, u.port, timeout=2)
+try:
+    conn.request("GET", u.path, headers={"Authorization": "Bearer " + token} if token else {})
+    res = conn.getresponse()
+    server = res.getheader("Server") or ""
+except OSError:
+    print("未连接到端口 %s 上的 Token 轨迹服务（可用 TRACE_NO_BROWSER=1 token-trace 启动）。" % port,
+          file=sys.stderr)
+    sys.exit(1)
+finally:
+    conn.close()
+if not server.startswith("TokenTrace/"):
+    print("端口 %s 被其它服务占用（不是 Token 轨迹）。" % port, file=sys.stderr)
+    sys.exit(1)
+if res.status != 200:
+    print("Token 轨迹服务响应异常（HTTP %d），请检查端口和访问令牌（TRACE_TOKEN）。" % res.status,
+          file=sys.stderr)
+    sys.exit(1)
+print("Token 轨迹服务正在运行（%s://%s:%s）" % (u.scheme, u.hostname, u.port))
+PY
+        exit $?
         ;;
 esac
 

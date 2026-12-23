@@ -40,16 +40,26 @@
 
 ## JSON API
 
+> 下表与示例默认服务已在 `127.0.0.1:8765` 运行且未设令牌。Agent / 脚本首次接入先探活：
+> `GET /api/health` 返回 200 且响应头 `Server: TokenTrace/` 才算本服务；端口取 `TRACE_PORT`，
+> 设了 `TRACE_TOKEN` 要带 `Authorization: Bearer`，curl 加 `--noproxy '*'`。未运行用
+> `TRACE_NO_BROWSER=1 ./start.sh`（deb 为 `TRACE_NO_BROWSER=1 token-trace`）拉起；仍不通就停下，
+> 不要擅自换端口另起实例。完整步骤见 [API.md §2](API.md#2-快速开始)。
+
 统一信封 `{"ok":true,"data":...,"meta":{...}}`；出错是 `{"ok":false,"error":"..."}` 加 4xx/5xx。
 分页统一 `offset` / `limit`，`meta` 给 `total` / `offset` / `limit`，有下一页时给 `next` 完整 URL。
 
-> 更多细节参阅 **[API.md](API.md)**：字段字典、时间戳量纲、pandas 示例与扩展性评估。
+> 更多细节参阅 **[API.md](API.md)**：字段字典、时间戳量纲、pandas 示例与扩展性评估；
+> 实时端点与字段以服务自身的 `/api` 页和 `GET /api/schema` 为准。
 
 | 端点 | 说明 |
 | --- | --- |
 | `GET /api/health` | 状态、`pid`、`rss_mb`、`uptime_s`、`version`、`update.state`、会话数、缓存数、`write_files=false`、同机监视器 `monitor=up\|down\|disabled` |
 | `GET /api/sessions` | 全部会话摘要（含 `hit` / `miss` / `rate`） |
 | `GET /api/stats` | 跨会话全量聚合 |
+| `GET /api/analytics/aggregate?by=&from=&to=&model=&ws=&tool=&src=&sid=&is_sub=&billed_only=&offset=&limit=&refresh=` | 服务端分组聚合：`by` 任选 `day` / `week` / `hour` / `model` / `ws` / `tool` / `src` / `is_sub` 组合；`meta.totals` 为全量合计 |
+| `GET /api/rank?what=&sort=&order=&k=&from=&to=&cx=&src=&offset=&limit=&refresh=` | 逐块 / 逐调用排行的 JSON 分页：`what=block\|call`，`share` 为该行 metric / 最大 metric |
+| `GET /api/schema` | 机器可读字段字典：宽表列 / 聚合维度与指标 / 排行行字段的类型、单位、可空与端点清单 |
 | `GET /api/analytics/calls?from=&to=&model=&ws=&tool=&sid=&fields=&refresh=&offset=&limit=` | 跨会话扁平调用宽表（18 列，含 `is_sub` / `root`；`sid` 精筛、`refresh=1` 强制重扫并给出数据新鲜度；字段与量纲见 [API.md](API.md)） |
 | `GET /api/s/<sid>` | 会话统计 + 每轮摘要 + 冷启动调用号 |
 | `GET /api/s/<sid>/calls?offset=&limit=&turn=` | 调用列表（不含正文） |
@@ -104,6 +114,26 @@ curl -s "http://127.0.0.1:8765/api/s/<sid>/compact"
 
 `/health`（纯文本 `ok`）、`HEAD`、404 / 500 都按 HTTP 语义处理；响应带
 `Cache-Control: no-store`，源文件改了刷新即可看到新数据，不会拿到陈旧页。
+
+## Agent 接入（skill）
+
+仓库提供可直接加载的技能：[`skills/token-trace/SKILL.md`](../skills/token-trace/SKILL.md)，把「先探活 →
+无头拉起 → 按场景选端点 → 口径与隐私约束」固化为流程；deb 安装版同文件位于
+`/usr/share/token-trace/skills/token-trace/SKILL.md`。
+
+WorkBuddy 用户级安装（软链，跟随仓库更新）：
+
+```bash
+ln -s "$PWD/skills/token-trace" ~/.workbuddy/skills/token-trace
+```
+
+其它支持 `SKILL.md` 目录约定的 Agent 平台把该目录放进各自的 skills 目录即可。技能不复制字段表，
+契约以服务自身的 `/api` / `GET /api/schema` 与 [API.md](API.md) 为准。
+
+启动 / 探活命令速查：`./start.sh status`（0=运行中，1=未运行 / 端口异常）、
+`TRACE_NO_BROWSER=1 ./start.sh`（无头、幂等启动）、`./start.sh stop`；deb 安装版对应
+`token-trace status` / `TRACE_NO_BROWSER=1 token-trace` / `token-trace stop`；Windows 源码
+`.\windows\start.ps1 status`（同样 0/1 退出码）与 `.\windows\start.ps1 start -NoBrowser`。
 
 ## 配置
 

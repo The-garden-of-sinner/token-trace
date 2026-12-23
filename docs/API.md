@@ -23,6 +23,38 @@
 
 ## 2 快速开始
 
+### 先确认服务可达（Agent / 脚本接入必读）
+
+下文示例默认服务已在 `127.0.0.1:8765` 运行。Agent 或自动化脚本不要假设端口一定通，按以下顺序：
+
+1. **端口与令牌**：端口取 `TRACE_PORT`（缺省 `8765`），base 为 `http://127.0.0.1:$PORT`；
+   `TRACE_TOKEN` 非空时每个请求加 `Authorization: Bearer $TRACE_TOKEN`。
+2. **探活**：`GET $BASE/api/health` 返回 **200** 且响应头 **`Server: TokenTrace/`** 才算本服务
+   （只看 200 会把占用端口的其它程序误认成 token-trace）。本机请求绕代理：curl 加 `--noproxy '*'`。
+3. **没起再拉起**（无头、幂等，不弹浏览器）：
+
+   | 环境 | 启动 | 探活 / 状态 |
+   | --- | --- | --- |
+   | Linux 源码 checkout | `TRACE_NO_BROWSER=1 ./start.sh` | `./start.sh status` |
+   | Linux deb 安装 | `TRACE_NO_BROWSER=1 token-trace` | `token-trace status` |
+   | Windows 源码 | `.\windows\start.ps1 start -NoBrowser` | `.\windows\start.ps1 status` |
+   | Windows 单文件 | 请用户双击 `TokenTrace.bat`（会开浏览器） | `.\TokenTrace.bat status`（仅打印） |
+
+   `start.sh` / `token-trace` / `start.ps1 status` 退出码 0 表示确认运行中，1 表示未运行或异常。
+4. **仍不通就停下报告用户**：可能端口被其它程序占用或 `TRACE_TOKEN` 不一致；**不要擅自换端口另起实例**
+   （会重复扫描，并与既有实例共用隐私配置）。
+5. 服务无访问默认 10 小时后自动停止（`--idle-timeout`），长任务每次用前重新探活。
+   `start.sh` / `token-trace` 发现源码更新时会重启旧实例；只读查询时不要无故改动源码。
+
+```bash
+PORT="${TRACE_PORT:-8765}"
+# 设了 TRACE_TOKEN 时再加：-H "Authorization: Bearer $TRACE_TOKEN"
+curl --noproxy '*' -sS -D - -o /dev/null "http://127.0.0.1:$PORT/api/health"
+# 期望：HTTP/1.1 200 OK 且响应头含 Server: TokenTrace/<版本>
+```
+
+### 启动与首个请求
+
 ```bash
 # 启动（默认 127.0.0.1:8765）
 cd token-trace && ./start.sh
@@ -30,10 +62,10 @@ cd token-trace && ./start.sh
 python3 -B trace_server.py --port 8765 --warm
 
 # 探活
-curl -s http://127.0.0.1:8765/api/health
+curl --noproxy '*' -sS http://127.0.0.1:8765/api/health
 
 # 取一页调用宽表
-curl -s "http://127.0.0.1:8765/api/analytics/calls?limit=3" | python3 -m json.tool
+curl --noproxy '*' -sS "http://127.0.0.1:8765/api/analytics/calls?limit=3" | python3 -m json.tool
 ```
 
 **鉴权**：默认只监听 loopback、无鉴权。绑定非本机地址（`--host`）时**必须**配 `--token`，
