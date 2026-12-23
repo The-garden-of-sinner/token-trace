@@ -88,6 +88,7 @@ if /i "%~1"=="privacy-password" goto privacy_password
 if /i "%~1"=="shortcut" goto shortcut
 if /i "%~1"=="stop" goto stop
 if /i "%~1"=="status" goto status
+if /i "%~1"=="start" goto start_headless
 
 echo(
 echo   Token Trace v%VER%  -  local token trajectory viewer
@@ -95,21 +96,35 @@ echo   ---------------------------------------------------------
 echo(
 
 rem Already running? Just open the browser, never start a second process.
-%PYEXE% %PYARGS% -c "import urllib.request,os,sys;tk=os.environ.get('TRACE_TOKEN','');req=urllib.request.Request('http://127.0.0.1:%PORT%/health');tk and req.add_header('Authorization','Bearer '+tk);sys.exit(0 if urllib.request.urlopen(req,timeout=1).read().strip()==b'ok' else 1)" >nul 2>&1
+call :service_running
 if not errorlevel 1 goto open
+call :start_service
+if errorlevel 1 exit /b 1
+goto open
 
+:start_headless
+rem Start the service without opening a browser (for agents / automation).
+call :start_service
+exit /b %ERRORLEVEL%
+
+:service_running
+%PYEXE% %PYARGS% -c "import urllib.request,os,sys;tk=os.environ.get('TRACE_TOKEN','');req=urllib.request.Request('http://127.0.0.1:%PORT%/health');tk and req.add_header('Authorization','Bearer '+tk);sys.exit(0 if urllib.request.urlopen(req,timeout=1).read().strip()==b'ok' else 1)" >nul 2>&1
+exit /b %ERRORLEVEL%
+
+:start_service
+call :service_running
+if not errorlevel 1 exit /b 0
 call :extract
 if errorlevel 1 exit /b 1
-
 if defined TRACE_TOKEN (set "TOKEN_ARG=--token %TRACE_TOKEN%") else (set "TOKEN_ARG=")
 start "Token Trace" /MIN %PYEXE% %PYARGS% "%APPDIR%\launcher.py" --port %PORT% %TOKEN_ARG%
 %PYEXE% %PYARGS% "%APPDIR%\launcher.py" --wait-ready %PORT% >nul 2>&1
-if errorlevel 1 goto failwait
-goto open
-
-:failwait
-echo Service did not become ready on port %PORT%. Try "status" or check the minimized window.
-exit /b 1
+if errorlevel 1 (
+    echo Service did not become ready on port %PORT%. Try "status" or check the minimized window.
+    exit /b 1
+)
+echo Service ready on port %PORT%.
+exit /b 0
 
 :open
 set "OPEN_URL=%URL%/"
@@ -125,7 +140,7 @@ exit /b 0
 
 :status
 %PYEXE% %PYARGS% -c "import urllib.request,os;tk=os.environ.get('TRACE_TOKEN','');req=urllib.request.Request('http://127.0.0.1:%PORT%/api/health');tk and req.add_header('Authorization','Bearer '+tk);print(urllib.request.urlopen(req,timeout=2).read().decode())" 2>nul
-if errorlevel 1 echo Not running on port %PORT%.
+if errorlevel 1 (echo Not running on port %PORT%.& exit /b 1)
 exit /b 0
 
 :version
@@ -144,8 +159,9 @@ echo(
 echo Usage: TokenTrace.bat [command]
 echo(
 echo   (no arg)   Start the service and open the browser
+echo   start      Start the service without opening a browser
 echo   stop       Stop the service on the current port
-echo   status     Print /api/health as JSON
+echo   status     Print /api/health as JSON (exit 1 if not running)
 echo   privacy-password   Set or change the local privacy password
 echo   shortcut   Create Desktop + Start Menu shortcuts with the app icon
 echo   version    Print the version

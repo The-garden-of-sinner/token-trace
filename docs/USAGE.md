@@ -117,9 +117,9 @@ curl -s "http://127.0.0.1:8765/api/s/<sid>/compact"
 
 ## Agent 接入（skill）
 
-仓库提供可直接加载的技能：[`skills/token-trace/SKILL.md`](../skills/token-trace/SKILL.md)，把「先探活 →
+`token-trace` 简称 `tt`。仓库提供可直接加载的技能：[`skills/token-trace/SKILL.md`](../skills/token-trace/SKILL.md)，把「先探活 →
 无头拉起 → 按场景选端点 → 口径与隐私约束」固化为流程；deb 安装版同文件位于
-`/usr/share/token-trace/skills/token-trace/SKILL.md`。
+`/usr/share/token-trace/skills/token-trace/SKILL.md`。用户可直接说「用 `tt` 读一下 Codex 做的 XXX，然后接着往下改」。
 
 WorkBuddy 用户级安装（软链，跟随仓库更新）：
 
@@ -133,7 +133,8 @@ ln -s "$PWD/skills/token-trace" ~/.workbuddy/skills/token-trace
 启动 / 探活命令速查：`./start.sh status`（0=运行中，1=未运行 / 端口异常）、
 `TRACE_NO_BROWSER=1 ./start.sh`（无头、幂等启动）、`./start.sh stop`；deb 安装版对应
 `token-trace status` / `TRACE_NO_BROWSER=1 token-trace` / `token-trace stop`；Windows 源码
-`.\windows\start.ps1 status`（同样 0/1 退出码）与 `.\windows\start.ps1 start -NoBrowser`。
+`.\windows\start.ps1 status`（同样 0/1 退出码）与 `.\windows\start.ps1 start -NoBrowser`，
+Windows 单文件版 `.\TokenTrace.bat status` / `.\TokenTrace.bat start`。
 
 ## 配置
 

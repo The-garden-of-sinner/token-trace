@@ -698,6 +698,11 @@ def main():
     check(all("skills/token-trace" in open(os.path.join(ROOT, name), encoding="utf-8").read()
               for name in ("scripts/build_deb.sh", "scripts/build_deb.py")),
           "deb 两条构建路径（dpkg-deb / 纯 Python）都会打包 agent 技能")
+    bat_src = open(os.path.join(ROOT, "scripts", "build_win_bat.py"), encoding="utf-8").read()
+    check('if /i "%~1"=="start" goto start_headless' in bat_src
+          and ":start_service" in bat_src
+          and "if errorlevel 1 (echo Not running on port %PORT%.& exit /b 1)" in bat_src,
+          "Windows 单文件 bat 支持无头 start 与 status 退出码")
 
     print("== 时间戳跨平台（Windows CRT 越界保护）==")
     check(T.fmt_ts(1780000000000).startswith("2026-"),
@@ -3587,6 +3592,8 @@ def main():
               and all(os.path.exists(os.path.join(ROOT, p))
                       for p in re.findall(r"\]\((skills/[\w./-]+)\)", rd)),
               "README / USAGE 提到技能文件且链接存在")
+        check("`tt`" in rd and "`tt`" in skill and "简称" in skill,
+              "README 与 skill 统一声明 tt 别名")
         svg = open(os.path.join(ROOT, "docs", "architecture.svg"),
                    encoding="utf-8").read()
         check("Antigravity" in svg and "四个只读数据源" not in svg,

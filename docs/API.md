@@ -38,9 +38,9 @@
    | Linux 源码 checkout | `TRACE_NO_BROWSER=1 ./start.sh` | `./start.sh status` |
    | Linux deb 安装 | `TRACE_NO_BROWSER=1 token-trace` | `token-trace status` |
    | Windows 源码 | `.\windows\start.ps1 start -NoBrowser` | `.\windows\start.ps1 status` |
-   | Windows 单文件 | 请用户双击 `TokenTrace.bat`（会开浏览器） | `.\TokenTrace.bat status`（仅打印） |
+   | Windows 单文件 | `.\TokenTrace.bat start` | `.\TokenTrace.bat status` |
 
-   `start.sh` / `token-trace` / `start.ps1 status` 退出码 0 表示确认运行中，1 表示未运行或异常。
+   四种环境的 status 退出码 0 表示确认运行中，1 表示未运行或异常。
 4. **仍不通就停下报告用户**：可能端口被其它程序占用或 `TRACE_TOKEN` 不一致；**不要擅自换端口另起实例**
    （会重复扫描，并与既有实例共用隐私配置）。
 5. 服务无访问默认 10 小时后自动停止（`--idle-timeout`），长任务每次用前重新探活。

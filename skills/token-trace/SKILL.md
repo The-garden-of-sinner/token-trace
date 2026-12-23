@@ -1,12 +1,12 @@
 ---
 name: token-trace
-description: 通过本机 token-trace 只读 JSON API 回溯 WorkBuddy / Codex / ZCode / DSH / Antigravity 会话：跨会话接续、跨 Agent 评审意见读取、上下文压缩后找回原文、逐调用 token / 积分 / 成本与缓存命中查询。用户提到 token-trace、8765、查会话用量或成本、让 Agent 接手其它会话工作时使用。
+description: 通过本机 token-trace（简称 `tt`）只读 JSON API 回溯 WorkBuddy / Codex / ZCode / DSH / Antigravity 会话：跨会话接续、跨 Agent 评审意见读取、上下文压缩后找回原文、逐调用 token / 积分 / 成本与缓存命中查询。用户提到 token-trace、`tt`、8765、查会话用量或成本、让 Agent 读一下某平台做的 XXX 并接着改时使用。
 ---
 
-# Token 轨迹（token-trace）
+# Token 轨迹（token-trace，简称 `tt`）
 
 把本机会话记录还原成逐次调用的轨迹，供 Agent 按需读取，代替把整段历史复制进提示词或往仓库写
-review / 交接文档。**先确认服务可达，再取数**；全程只读本机 `127.0.0.1`。
+review / 交接文档。用户说「用 `tt` 读一下…」即指本工具。**先确认服务可达，再取数**；全程只读本机 `127.0.0.1`。
 
 ## 接入：先探活，不要假设 8765 已在运行
 
@@ -23,7 +23,7 @@ review / 交接文档。**先确认服务可达，再取数**；全程只读本�
    - Linux 源码：`TRACE_NO_BROWSER=1 ./start.sh`（先看状态用 `./start.sh status`，退出码 0=运行中）
    - Linux deb 安装：`TRACE_NO_BROWSER=1 token-trace`（状态用 `token-trace status`）
    - Windows 源码：`.\windows\start.ps1 start -NoBrowser`（状态用 `.\windows\start.ps1 status`）
-   - Windows 单文件：`.\TokenTrace.bat status` 查看；无无头启动入口，请用户双击 `TokenTrace.bat` 后再探活。
+   - Windows 单文件：`.\TokenTrace.bat start` 无头拉起（`.\TokenTrace.bat status` 查看，退出码 0=运行中）。
    `start.sh` / `token-trace` 发现源码更新时会重启已有实例；只做查询时别改 token-trace 源码。
 4. **仍不通就停下向用户报告**：可能是端口被其它程序占用或 `TRACE_TOKEN` 不符。**不要擅自换端口
    另起实例**（会重复扫描，并与既有实例共用隐私配置且状态分叉）。
