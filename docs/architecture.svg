@@ -1,10 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 660" width="1000" height="660" role="img" aria-label="Token 轨迹架构图：五个只读数据源经 bridge 归一，进入数据层与计算层，最后渲染成一屏 HTML 或一条 JSON">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 660" width="1000" height="660" role="img" aria-label="Token 轨迹架构图：五个只读数据源经 bridge 归一，进入数据层与计算层，最后渲染成一屏可视化 HTML 或一条 JSON">
   <title>Token 轨迹 · 架构</title>
   <desc>WorkBuddy / Codex / ZCode / DSH / Antigravity 五个只读数据源经 sources/bridge.py 归一到同一套块与调用模型，由数据层与计算层处理后，每请求只返回一屏 HTML 或一条 JSON。</desc>
   <defs>
     <marker id="arw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path class="arw" d="M0 0 L10 5 L0 10 Z"/>
     </marker>
+    <filter id="sh" x="-4%" y="-12%" width="108%" height="132%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#1f2328" flood-opacity=".12"/>
+    </filter>
+    <filter id="shd" x="-4%" y="-12%" width="108%" height="132%">
+      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#000000" flood-opacity=".45"/>
+    </filter>
   </defs>
   <style>
     .t{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans CJK SC","Microsoft YaHei",sans-serif;fill:#1f2328}
@@ -20,6 +26,11 @@
     .pill{fill:#ffffff;stroke:#d0d7de}
     .term{fill:#f6f8fa;stroke:#57606a}
     .arw{fill:#8c959f}
+    .cbg{fill:#eef2f6;stroke:#ced4da}
+    .code,.chiptext,.pillcode{font-family:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;fill:#0550ae}
+    .code{font-size:11.5px}
+    .chiptext{font-size:11px}
+    .shadow{filter:url(#sh)}
     .h1{font-size:22px;font-weight:700}
     .h2{font-size:15px;font-weight:700}
     .b{font-size:13px;font-weight:600}
@@ -41,6 +52,9 @@
       .red{fill:#4a1414;stroke:#f85149}
       .pill{fill:#161b22;stroke:#30363d}
       .term{fill:#161b22;stroke:#6e7681}
+      .cbg{fill:#21262d;stroke:#3d444d}
+      .code,.chiptext,.pillcode{fill:#79c0ff}
+      .shadow{filter:url(#shd)}
     }
   </style>
 
@@ -53,37 +67,37 @@
 
   <!-- 数据源 -->
   <text class="t sub xs" x="60" y="94">数据源（只读）</text>
-  <text class="t sub xs" x="960" y="94" text-anchor="end">五个路径可由环境变量覆盖；单源解析失败只跳过该源</text>
+  <text class="t sub xs" x="960" y="94" text-anchor="end">路径可由环境变量覆盖；单源解析失败只跳过该源</text>
 
-  <rect class="blue" x="60" y="102" width="168" height="80" rx="10" stroke-width="1.5"/>
-  <text class="t b" x="72" y="126">WorkBuddy</text>
-  <text class="t sub xs mono" x="72" y="146">projects/**/*.jsonl</text>
-  <text class="t sub xs mono" x="72" y="162">+ workbuddy.db</text>
-  <text class="t sub xs" x="72" y="176">token · 积分 · 上下文块</text>
+  <rect class="blue shadow" x="60" y="102" width="168" height="80" rx="10" stroke-width="1.5"/>
+  <text class="t b" x="144" y="126" text-anchor="middle">WorkBuddy</text>
+  <text class="t sub xs mono" x="144" y="146" text-anchor="middle">projects/**/*.jsonl</text>
+  <text class="t sub xs mono" x="144" y="162" text-anchor="middle">+ workbuddy.db</text>
+  <text class="t sub xs" x="144" y="176" text-anchor="middle">token · 积分 · 上下文块</text>
 
-  <rect class="blue" x="243" y="102" width="168" height="80" rx="10" stroke-width="1.5"/>
-  <text class="t b" x="255" y="126">Codex</text>
-  <text class="t sub xs mono" x="255" y="146">sessions/**/rollout-*</text>
-  <text class="t sub xs mono" x="255" y="162">.jsonl / .zst</text>
-  <text class="t sub xs" x="255" y="176">token · 工具 · 轮次</text>
+  <rect class="blue shadow" x="243" y="102" width="168" height="80" rx="10" stroke-width="1.5"/>
+  <text class="t b" x="327" y="126" text-anchor="middle">Codex</text>
+  <text class="t sub xs mono" x="327" y="146" text-anchor="middle">sessions/**/rollout-*</text>
+  <text class="t sub xs mono" x="327" y="162" text-anchor="middle">.jsonl / .zst</text>
+  <text class="t sub xs" x="327" y="176" text-anchor="middle">token · 工具 · 轮次</text>
 
-  <rect class="blue" x="426" y="102" width="168" height="80" rx="10" stroke-width="1.5"/>
-  <text class="t b" x="438" y="126">ZCode</text>
-  <text class="t sub xs mono" x="438" y="146">cli/db/db.sqlite</text>
-  <text class="t sub xs mono" x="438" y="162">+ model-io-*.jsonl</text>
-  <text class="t sub xs" x="438" y="176">token · 工具 · 会话</text>
+  <rect class="blue shadow" x="426" y="102" width="168" height="80" rx="10" stroke-width="1.5"/>
+  <text class="t b" x="510" y="126" text-anchor="middle">ZCode</text>
+  <text class="t sub xs mono" x="510" y="146" text-anchor="middle">cli/db/db.sqlite</text>
+  <text class="t sub xs mono" x="510" y="162" text-anchor="middle">+ model-io-*.jsonl</text>
+  <text class="t sub xs" x="510" y="176" text-anchor="middle">token · 工具 · 会话</text>
 
-  <rect class="blue" x="609" y="102" width="168" height="80" rx="10" stroke-width="1.5"/>
-  <text class="t b" x="621" y="126">DSH</text>
-  <text class="t sub xs mono" x="621" y="146">sessions/**/session.v4</text>
-  <text class="t sub xs mono" x="621" y="162">.jsonl.zstd（多帧）</text>
-  <text class="t sub xs" x="621" y="176">usage · 事件流</text>
+  <rect class="blue shadow" x="609" y="102" width="168" height="80" rx="10" stroke-width="1.5"/>
+  <text class="t b" x="693" y="126" text-anchor="middle">DSH</text>
+  <text class="t sub xs mono" x="693" y="146" text-anchor="middle">sessions/**/session.v4</text>
+  <text class="t sub xs mono" x="693" y="162" text-anchor="middle">.jsonl.zstd（多帧）</text>
+  <text class="t sub xs" x="693" y="176" text-anchor="middle">usage · 事件流</text>
 
-  <rect class="blue" x="792" y="102" width="168" height="80" rx="10" stroke-width="1.5"/>
-  <text class="t b" x="804" y="126">Antigravity</text>
-  <text class="t sub xs mono" x="804" y="146">conversations/*.db</text>
-  <text class="t sub xs mono" x="804" y="162">+ transcript_full</text>
-  <text class="t sub xs" x="804" y="176">token · protobuf 遥测</text>
+  <rect class="blue shadow" x="792" y="102" width="168" height="80" rx="10" stroke-width="1.5"/>
+  <text class="t b" x="876" y="126" text-anchor="middle">Antigravity</text>
+  <text class="t sub xs mono" x="876" y="146" text-anchor="middle">conversations/*.db</text>
+  <text class="t sub xs mono" x="876" y="162" text-anchor="middle">+ transcript_full</text>
+  <text class="t sub xs" x="876" y="176" text-anchor="middle">token · protobuf 遥测</text>
 
   <!-- 汇入 bridge -->
   <path class="line" d="M144 182 V198"/>
@@ -94,17 +108,19 @@
   <path class="line" d="M144 198 H876"/>
   <path class="line" d="M500 198 V204" marker-end="url(#arw)"/>
 
-  <rect class="pill" x="60" y="204" width="900" height="54" rx="10" stroke-width="1.4"/>
-  <text class="t b" x="78" y="226">sources/bridge.py　统一入口</text>
-  <text class="t sub s" x="78" y="245">scan_all() 合并五源摘要 · build(&lt;src&gt;://&lt;sid&gt;) 分发；下游不感知原始格式</text>
+  <rect class="pill shadow" x="60" y="204" width="900" height="54" rx="10" stroke-width="1.4"/>
+  <rect class="cbg" x="410" y="211" width="132" height="20" rx="4" stroke-width=".9"/>
+  <text class="t chiptext" x="476" y="225" text-anchor="middle">sources/bridge.py</text>
+  <text class="t b" x="552" y="226">统一入口</text>
+  <text class="t sub s" x="78" y="245"><tspan class="code">scan_all()</tspan> 合并五源摘要 · <tspan class="code">build(&lt;src&gt;://&lt;sid&gt;)</tspan> 分发；下游不感知原始格式</text>
   <text class="t sub xs" x="942" y="245" text-anchor="end">zstd 走 ctypes</text>
 
   <path class="line" d="M500 258 V282" marker-end="url(#arw)"/>
-  <text class="t sub xs" x="516" y="276">归一成同一套 ctx[] / calls[]</text>
+  <text class="t sub xs" x="516" y="276">归一为同一套 ctx[] / calls[]</text>
 
   <!-- 数据层 -->
-  <rect class="purple" x="60" y="286" width="900" height="100" rx="12" stroke-width="1.5"/>
-  <text class="t h2" x="80" y="312">① 数据层　build(path) 构建块序列 · Store 常驻</text>
+  <rect class="purple shadow" x="60" y="286" width="900" height="100" rx="12" stroke-width="1.5"/>
+  <text class="t h2" x="510" y="312" text-anchor="middle">① 数据层 · <tspan class="code">build(path)</tspan> 构建块序列 · <tspan class="code">Store</tspan> 常驻</text>
   <rect class="pill" x="80" y="324" width="264" height="50" rx="8" stroke-width="1"/>
   <text class="t n" x="212" y="345" text-anchor="middle">全文常驻 · 每块一个 URL</text>
   <text class="t sub xs" x="212" y="363" text-anchor="middle">按片读取，12 000 字/片，无截断</text>
@@ -119,8 +135,8 @@
   <text class="t sub xs" x="516" y="404">一次解析，同时构建派生索引</text>
 
   <!-- 计算层 -->
-  <rect class="amber" x="60" y="414" width="900" height="96" rx="12" stroke-width="1.5"/>
-  <text class="t h2" x="80" y="440">② 计算层　聚合与检索在后端，页面只取一屏</text>
+  <rect class="amber shadow" x="60" y="414" width="900" height="96" rx="12" stroke-width="1.5"/>
+  <text class="t h2" x="510" y="440" text-anchor="middle">② 计算层 · 聚合与检索在后端</text>
   <g class="pill" stroke-width="1">
     <rect x="80" y="450" width="206" height="24" rx="12"/>
     <rect x="298" y="450" width="206" height="24" rx="12"/>
@@ -131,7 +147,7 @@
     <rect x="516" y="478" width="206" height="24" rx="12"/>
     <rect x="734" y="478" width="206" height="24" rx="12"/>
   </g>
-  <g class="t s" text-anchor="middle">
+  <g class="t s pillcode" text-anchor="middle">
     <text x="183" y="466">call_state · O(1)</text>
     <text x="401" y="466">call_outline</text>
     <text x="619" y="466">block_users · 二分</text>
@@ -146,16 +162,14 @@
   <path class="line" d="M500 510 V528 H270 V546" marker-end="url(#arw)"/>
   <path class="line" d="M500 510 V528 H730 V546" marker-end="url(#arw)"/>
 
-  <!-- 渲染层 / API 层 -->
-  <rect class="green" x="60" y="550" width="420" height="86" rx="12" stroke-width="1.5"/>
-  <text class="t h2" x="80" y="576">③ HTML 页面　供人直接阅读</text>
-  <text class="t sub s" x="80" y="596">page() 统一外壳 · 按页注入 CSS</text>
+  <!-- 可视化页面 / API 层 -->
+  <rect class="green shadow" x="60" y="550" width="420" height="86" rx="12" stroke-width="1.5"/>
+  <text class="t h2" x="270" y="576" text-anchor="middle">③ 可视化页面</text>
+  <text class="t sub s" x="80" y="596"><tspan class="code">page()</tspan> 统一外壳 · 按页注入 CSS</text>
   <text class="t sub s" x="80" y="614">每页 10–65 KB　&lt;a href&gt; + &lt;details&gt;</text>
 
-  <rect class="red" x="540" y="550" width="420" height="86" rx="12" stroke-width="1.5"/>
-  <text class="t h2" x="560" y="576">③ JSON API　供 Agent 与程序调用</text>
-  <text class="t sub s" x="560" y="596">22 个只读端点 · {ok, data, meta}</text>
-  <text class="t sub s" x="560" y="614">offset/limit 分页 · /api 文档由 ROUTE_SPEC 生成</text>
-
-  <text class="t sub xs" x="500" y="652" text-anchor="middle">浏览器每请求只取一屏：0 个 &lt;script&gt;、0 个外链　|　仅 Python 3.8+ 标准库　|　默认不写盘</text>
+  <rect class="red shadow" x="540" y="550" width="420" height="86" rx="12" stroke-width="1.5"/>
+  <text class="t h2" x="750" y="576" text-anchor="middle">③ 只读 JSON API</text>
+  <text class="t sub s" x="560" y="596">22 个端点 · {ok, data, meta}</text>
+  <text class="t sub s" x="560" y="614"><tspan class="code">offset/limit</tspan> 分页 · /api 文档由 <tspan class="code">ROUTE_SPEC</tspan> 生成</text>
 </svg>

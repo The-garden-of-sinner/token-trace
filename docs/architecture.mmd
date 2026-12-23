@@ -32,8 +32,8 @@ flowchart TB
     G -->|一条 JSON| I
 
     subgraph L3["③ 输出层"]
-        H["HTML 页面 · 供人直接阅读<br/>page() 统一外壳 · 10–65 KB/页<br/>零 script · a href + details"]
-        I["JSON API · 供 Agent 与程序调用<br/>22 个只读端点 · {ok, data, meta}<br/>offset/limit 分页 · Range 语义"]
+        H["可视化页面<br/>page() 统一外壳 · 10–65 KB/页<br/>零 script · a href + details"]
+        I["只读 JSON API<br/>22 个端点 · {ok, data, meta}<br/>offset/limit 分页 · Range 语义"]
     end
 
     H --> J["浏览器 · Agent · 数据分析程序"]

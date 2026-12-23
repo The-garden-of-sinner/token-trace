@@ -3601,9 +3601,13 @@ def main():
                    encoding="utf-8").read()
         check("Antigravity" in svg and "四个只读数据源" not in svg,
               "架构图包含 Antigravity（五源）")
-        check("供人直接阅读" in svg and "供 Agent 与程序调用" in svg
-              and not any(x in svg for x in ("重活全在后端", "原文一字不丢", "照样能用")),
-              "架构图标明页面与 API 两类入口且文风对齐 README")
+        check("可视化页面" in svg and "只读 JSON API" in svg
+              and 'id="sh"' in svg and 'class="code"' in svg
+              and not any(x in svg for x in ("重活全在后端", "原文一字不丢", "照样能用", "提供供")),
+              "架构图标题居中、带阴影与代码样式，标明页面与 API 两类入口")
+        check("提供供" not in rd and "供人" not in rd
+              and "分析一下哪些插件" in rd and "积分消耗" in rd,
+              "README 无重复「供」与「供人」表述，含分析类使用场景")
         check(rd.index("## 快速开始") < rd.index("## 给 Agent 读取会话")
               < rd.index("## 安装与启动") and "见[安装与启动](#安装与启动)" in rd,
               "README 快速开始置顶、详细安装章节后移并互相引用")
