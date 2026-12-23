@@ -4013,12 +4013,12 @@ h3{font-size:12.5px;font-weight:500;margin:18px 0 7px;color:var(--fg)}
 .kpi>div:nth-child(6) b.kpi-value{animation-delay:.1s}
 .kpi>div:nth-child(n+7) b.kpi-value{animation-delay:.12s}
 .hero .kpi b.kpi-value{animation:none}
-.kpi span{font-size:10.5px;letter-spacing:.04em;color:var(--muted);display:block;
- overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* KPI 标签前的小图标盒：沿用 /perf 的线性 SVG 风格，17px 方块 + 语义色 */
-.kpi-lb{display:inline-flex;align-items:center;gap:5px}
+.kpi span{font-size:11.5px;line-height:1.4;letter-spacing:.02em;color:var(--muted);
+ display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* KPI 标签前的小图标盒：沿用 /perf 的线性 SVG 风格，与文字留出呼吸间距 */
+.kpi-lb{display:inline-flex;align-items:center;justify-content:center;gap:8px}
 .kpi-ic{display:inline-flex;align-items:center;justify-content:center;flex:none;
- width:17px;height:17px;border-radius:5px;background:var(--track);
+ width:18px;height:18px;border-radius:5px;background:var(--track);
  color:var(--kc,var(--accent-d))}
 .kpi-ic svg{width:11px;height:11px}
 .hero .kpi-ic{width:18px;height:18px;border-radius:6px}
@@ -4443,10 +4443,18 @@ CSS_VIZ = """
 .donut{width:112px;height:112px;display:block}
 .donut circle,.donut path{fill:none;stroke-width:5.2}
 .donut .trk{stroke:var(--track)}
-/* 环弧入场只做轻量淡入：原先的 clip-path 多边形扫圈在切换时间 / 平台时
-   会从圆心切出楔形，看起来像环形图粘连或变形。 */
-.donut-arcs{animation:tt-ring-sweep .3s .06s var(--ease-in) backwards}
-@keyframes tt-ring-sweep{from{opacity:.2}to{opacity:1}}
+/* 顶边的首尾两段分别加速和减速。中间三段等速走过边界，裁剪始终沿固定弧段。 */
+.donut-arcs{animation:tt-ring-sweep .52s .16s linear backwards}
+@keyframes tt-ring-sweep{
+ 0%{clip-path:polygon(50% 50%,50% 0,50% 0,50% 0,50% 0,50% 0,50% 0) view-box;
+  animation-timing-function:cubic-bezier(.33,0,.67,.34)}
+ 20%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 0,100% 0,100% 0,100% 0) view-box}
+ 40%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 100%,100% 100%,100% 100%,100% 100%) view-box}
+ 60%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 100%,0 100%,0 100%,0 100%) view-box}
+ 80%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 100%,0 100%,0 0,0 0) view-box;
+  animation-timing-function:cubic-bezier(.33,.66,.67,1)}
+ 100%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 100%,0 100%,0 0,50% 0) view-box}
+}
 .donut-wrap .ctr{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none}
 .donut-wrap .ctr b{font-size:16px;font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums;white-space:nowrap}
 .donut-wrap .ctr span{font-size:10px;color:var(--faint)}
@@ -4673,11 +4681,13 @@ details.grp{animation:none}
  background:var(--panel2);border:1px solid var(--line);border-radius:11px;
  box-shadow:inset 0 1px 0 rgba(255,255,255,.75),0 1px 2px rgba(44,42,38,.045);padding:15px 4px 16px}
 .hero .kpi>div{background:transparent;border:0;border-right:1px solid var(--line2);
- border-radius:0;min-width:0;padding:2px 18px;box-shadow:none}
+ border-radius:0;min-width:0;padding:4px 12px;box-shadow:none;
+ align-items:center;text-align:center;gap:6px}
 .hero .kpi>div:last-child{border-right:0}
 .hero .kpi b{font-size:22px;font-weight:600;letter-spacing:-.025em;line-height:1.3;color:var(--fg)}
 .hero .kpi .kpi-value{width:max-content;max-width:100%}
-.hero .kpi span{font-size:10.5px;letter-spacing:.05em;color:var(--faint)}
+.hero .kpi span{font-size:11.5px;line-height:1.4;letter-spacing:.02em;
+ color:var(--muted);font-weight:500}
 .hero .viz{background:var(--panel);border:1px solid var(--line2);
  border-radius:11px;box-shadow:inset 0 1px 0 rgba(255,255,255,.55);margin:0;padding:16px 18px 18px}
 @media(prefers-color-scheme:dark){
@@ -4700,7 +4710,7 @@ details.grp{animation:none}
 .ovgrid .donut-row{gap:10px;flex:1;align-items:center;flex-wrap:nowrap}
 .ovgrid .donut-wrap,.ovgrid .donut{width:84px;height:84px}
 /* 首开扫圈略短于切页 480ms 过渡，保证过渡结束时动画必然已走完不会重播 */
-.ovgrid .donut-arcs{animation-duration:.28s;animation-delay:0s}
+.ovgrid .donut-arcs{animation-duration:.46s;animation-delay:0s}
 .ovgrid .donut-wrap .ctr b{font-size:13px}
 .ovgrid .slice{min-width:0;flex:1}
 .ovgrid .sl{font-size:10.5px;padding:3.5px 0;gap:6px}
@@ -5717,7 +5727,7 @@ KPI_ICONS = {
 }
 
 
-def kpi_weights(items, cols, fs=18, pad=32, last_span=1):
+def kpi_weights(items, cols, fs=18, pad=32, last_span=1, icon_pad=0):
     """按内容宽度给每列一个 fr 权重，替代「每格一样宽」。
 
     「会话 11」只要 60 px，而「177,353,380 token」要 160 px；等分的结果就是
@@ -5728,7 +5738,7 @@ def kpi_weights(items, cols, fs=18, pad=32, last_span=1):
     need = [0.0] * cols
     last_i = len(items) - 1
     for i, (k, v) in enumerate(items):
-        n = max(_text_px(str(v), fs), _text_px(str(k), 10.5)) + pad
+        n = max(_text_px(str(v), fs), _text_px(str(k), 11.5) + icon_pad) + pad
         if i == last_i and last_span > 1:
             per = n / float(last_span)
             start = i % cols
@@ -5770,7 +5780,8 @@ def kpi(items, fs=18, pad=32, animate_values=False, icons=False):
         cells.append('<div%s><b%s>%s</b><span>%s</span></div>' %
                      (span_attr, attrs, esc(value), lb))
     kpi_attr = ' data-anim="1"' if animate_values else ''
-    return ('<div class="kpi"%s style="--kcols:%s">' % (kpi_attr, kpi_weights(items, cols, fs, pad, last_span))
+    return ('<div class="kpi"%s style="--kcols:%s">' %
+            (kpi_attr, kpi_weights(items, cols, fs, pad, last_span, 22 if icons else 0))
             + "".join(cells) + '</div>')
 
 
