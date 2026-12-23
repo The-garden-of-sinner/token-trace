@@ -27,9 +27,11 @@
     .term{fill:#f6f8fa;stroke:#57606a}
     .arw{fill:#8c959f}
     .cbg{fill:#eef2f6;stroke:#ced4da}
+    .codebg{fill:#eef2f6;stroke:#ced4da;stroke-width:.9}
     .code,.chiptext,.pillcode{font-family:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;fill:#0550ae}
     .code{font-size:11.5px}
     .chiptext{font-size:11px}
+    .pillcode{font-size:11px}
     .shadow{filter:url(#sh)}
     .h1{font-size:22px;font-weight:700}
     .h2{font-size:15px;font-weight:700}
@@ -53,6 +55,7 @@
       .pill{fill:#161b22;stroke:#30363d}
       .term{fill:#161b22;stroke:#6e7681}
       .cbg{fill:#21262d;stroke:#3d444d}
+      .codebg{fill:#21262d;stroke:#3d444d}
       .code,.chiptext,.pillcode{fill:#79c0ff}
       .shadow{filter:url(#shd)}
     }
@@ -71,32 +74,28 @@
 
   <rect class="blue shadow" x="60" y="102" width="168" height="80" rx="10" stroke-width="1.5"/>
   <text class="t b" x="144" y="126" text-anchor="middle">WorkBuddy</text>
-  <text class="t sub xs mono" x="144" y="146" text-anchor="middle">projects/**/*.jsonl</text>
-  <text class="t sub xs mono" x="144" y="162" text-anchor="middle">+ workbuddy.db</text>
+  <rect class="codebg" x="92.50" y="136.40" width="103.00" height="14.50" rx="3.5"/><text class="t code" x="144.00" y="146.00" text-anchor="middle" style="font-size:10.0px">projects/**/*.jsonl</text>
+  <rect class="codebg" x="105.00" y="152.40" width="78.00" height="14.50" rx="3.5"/><text class="t code" x="144.00" y="162.00" text-anchor="middle" style="font-size:10.0px">+ workbuddy.db</text>
   <text class="t sub xs" x="144" y="176" text-anchor="middle">token · 积分 · 上下文块</text>
-
   <rect class="blue shadow" x="243" y="102" width="168" height="80" rx="10" stroke-width="1.5"/>
   <text class="t b" x="327" y="126" text-anchor="middle">Codex</text>
-  <text class="t sub xs mono" x="327" y="146" text-anchor="middle">sessions/**/rollout-*</text>
-  <text class="t sub xs mono" x="327" y="162" text-anchor="middle">.jsonl / .zst</text>
+  <rect class="codebg" x="270.50" y="136.40" width="113.00" height="14.50" rx="3.5"/><text class="t code" x="327.00" y="146.00" text-anchor="middle" style="font-size:10.0px">sessions/**/rollout-*</text>
+  <rect class="codebg" x="293.00" y="152.40" width="68.00" height="14.50" rx="3.5"/><text class="t code" x="327.00" y="162.00" text-anchor="middle" style="font-size:10.0px">.jsonl[.zst]</text>
   <text class="t sub xs" x="327" y="176" text-anchor="middle">token · 工具 · 轮次</text>
-
   <rect class="blue shadow" x="426" y="102" width="168" height="80" rx="10" stroke-width="1.5"/>
   <text class="t b" x="510" y="126" text-anchor="middle">ZCode</text>
-  <text class="t sub xs mono" x="510" y="146" text-anchor="middle">cli/db/db.sqlite</text>
-  <text class="t sub xs mono" x="510" y="162" text-anchor="middle">+ model-io-*.jsonl</text>
+  <rect class="codebg" x="466.00" y="136.40" width="88.00" height="14.50" rx="3.5"/><text class="t code" x="510.00" y="146.00" text-anchor="middle" style="font-size:10.0px">cli/db/db.sqlite</text>
+  <rect class="codebg" x="461.00" y="152.40" width="98.00" height="14.50" rx="3.5"/><text class="t code" x="510.00" y="162.00" text-anchor="middle" style="font-size:10.0px">+ model-io-*.jsonl</text>
   <text class="t sub xs" x="510" y="176" text-anchor="middle">token · 工具 · 会话</text>
-
   <rect class="blue shadow" x="609" y="102" width="168" height="80" rx="10" stroke-width="1.5"/>
   <text class="t b" x="693" y="126" text-anchor="middle">DSH</text>
-  <text class="t sub xs mono" x="693" y="146" text-anchor="middle">sessions/**/session.v4</text>
-  <text class="t sub xs mono" x="693" y="162" text-anchor="middle">.jsonl.zstd（多帧）</text>
-  <text class="t sub xs" x="693" y="176" text-anchor="middle">usage · 事件流</text>
-
+  <rect class="codebg" x="661.50" y="136.40" width="63.00" height="14.50" rx="3.5"/><text class="t code" x="693.00" y="146.00" text-anchor="middle" style="font-size:10.0px">sessions/**</text>
+  <rect class="codebg" x="636.50" y="152.40" width="113.00" height="14.50" rx="3.5"/><text class="t code" x="693.00" y="162.00" text-anchor="middle" style="font-size:10.0px">session.v4.jsonl.zstd</text>
+  <text class="t sub xs" x="693" y="176" text-anchor="middle">usage · 多帧事件流</text>
   <rect class="blue shadow" x="792" y="102" width="168" height="80" rx="10" stroke-width="1.5"/>
   <text class="t b" x="876" y="126" text-anchor="middle">Antigravity</text>
-  <text class="t sub xs mono" x="876" y="146" text-anchor="middle">conversations/*.db</text>
-  <text class="t sub xs mono" x="876" y="162" text-anchor="middle">+ transcript_full</text>
+  <rect class="codebg" x="827.00" y="136.40" width="98.00" height="14.50" rx="3.5"/><text class="t code" x="876.00" y="146.00" text-anchor="middle" style="font-size:10.0px">conversations/*.db</text>
+  <rect class="codebg" x="817.00" y="152.40" width="118.00" height="14.50" rx="3.5"/><text class="t code" x="876.00" y="162.00" text-anchor="middle" style="font-size:10.0px">brain/&lt;sid&gt;/transcript</text>
   <text class="t sub xs" x="876" y="176" text-anchor="middle">token · protobuf 遥测</text>
 
   <!-- 汇入 bridge -->
@@ -109,27 +108,27 @@
   <path class="line" d="M500 198 V204" marker-end="url(#arw)"/>
 
   <rect class="pill shadow" x="60" y="204" width="900" height="54" rx="10" stroke-width="1.4"/>
-  <rect class="cbg" x="410" y="211" width="132" height="20" rx="4" stroke-width=".9"/>
-  <text class="t chiptext" x="476" y="225" text-anchor="middle">sources/bridge.py</text>
-  <text class="t b" x="552" y="226">统一入口</text>
-  <text class="t sub s" x="78" y="245"><tspan class="code">scan_all()</tspan> 合并五源摘要 · <tspan class="code">build(&lt;src&gt;://&lt;sid&gt;)</tspan> 分发；下游不感知原始格式</text>
-  <text class="t sub xs" x="942" y="245" text-anchor="end">zstd 走 ctypes</text>
+  <rect class="codebg" x="423" y="210" width="106" height="21" rx="4"/>
+  <text class="t code" x="476" y="225" text-anchor="middle" style="font-size:11px">sources/bridge.py</text>
+  <text class="t b" x="548" y="226">统一入口</text>
+  <rect class="codebg" x="78.00" y="234.56" width="63.00" height="15.50" rx="3.5"/><text class="t code" x="82.00" y="245.00" style="font-size:11.0px">scan_all()</text><text class="t s" x="141.00" y="245.00"> 合并五源摘要 · </text><rect class="codebg" x="244.80" y="234.56" width="118.00" height="15.50" rx="3.5"/><text class="t code" x="248.80" y="245.00" style="font-size:11.0px">build(&lt;src&gt;://&lt;sid&gt;)</text><text class="t s" x="362.80" y="245.00"> 分发；下游不感知原始格式</text>
+  <rect class="codebg" x="855.80" y="234.56" width="30.00" height="15.50" rx="3.5"/><text class="t code" x="859.80" y="245.00" style="font-size:11.0px">zstd</text><text class="t sub xs" x="885.80" y="245.00"> 走 </text><rect class="codebg" x="901.00" y="234.56" width="41.00" height="15.50" rx="3.5"/><text class="t code" x="905.00" y="245.00" style="font-size:11.0px">ctypes</text>
 
   <path class="line" d="M500 258 V282" marker-end="url(#arw)"/>
-  <text class="t sub xs" x="516" y="276">归一为同一套 ctx[] / calls[]</text>
+  <text class="t sub xs" x="516.00" y="276.00">归一为同一套 </text><rect class="codebg" x="581.40" y="265.56" width="35.50" height="15.50" rx="3.5"/><text class="t code" x="585.40" y="276.00" style="font-size:11.0px">ctx[]</text><text class="t sub xs" x="616.90" y="276.00"> / </text><rect class="codebg" x="634.23" y="265.56" width="46.50" height="15.50" rx="3.5"/><text class="t code" x="638.23" y="276.00" style="font-size:11.0px">calls[]</text>
 
   <!-- 数据层 -->
   <rect class="purple shadow" x="60" y="286" width="900" height="100" rx="12" stroke-width="1.5"/>
-  <text class="t h2" x="510" y="312" text-anchor="middle">① 数据层 · <tspan class="code">build(path)</tspan> 构建块序列 · <tspan class="code">Store</tspan> 常驻</text>
+  <text class="t h2" x="342.55" y="312.00">① 数据层 · </text><rect class="codebg" x="427.75" y="300.30" width="76.80" height="17.00" rx="3.5"/><text class="t code" x="431.75" y="312.00" style="font-size:12.5px;font-weight:600">build(path)</text><text class="t h2" x="504.55" y="312.00"> 构建块序列 · </text><rect class="codebg" x="604.75" y="300.30" width="39.30" height="17.00" rx="3.5"/><text class="t code" x="608.75" y="312.00" style="font-size:12.5px;font-weight:600">Store</text><text class="t h2" x="644.05" y="312.00"> 常驻</text>
   <rect class="pill" x="80" y="324" width="264" height="50" rx="8" stroke-width="1"/>
   <text class="t n" x="212" y="345" text-anchor="middle">全文常驻 · 每块一个 URL</text>
   <text class="t sub xs" x="212" y="363" text-anchor="middle">按片读取，12 000 字/片，无截断</text>
   <rect class="pill" x="362" y="324" width="264" height="50" rx="8" stroke-width="1"/>
-  <text class="t n" x="494" y="345" text-anchor="middle">pref[] · ctxns[] · vfs[]</text>
-  <text class="t sub xs" x="494" y="363" text-anchor="middle">O(1) 求可见区间字数</text>
+  <rect class="codebg" x="414.40" y="334.56" width="41.00" height="15.50" rx="3.5"/><text class="t code" x="418.40" y="345.00" style="font-size:11.0px">pref[]</text><text class="t n" x="455.40" y="345.00"> · </text><rect class="codebg" x="473.50" y="334.56" width="46.50" height="15.50" rx="3.5"/><text class="t code" x="477.50" y="345.00" style="font-size:11.0px">ctxns[]</text><text class="t n" x="520.00" y="345.00"> · </text><rect class="codebg" x="538.10" y="334.56" width="35.50" height="15.50" rx="3.5"/><text class="t code" x="542.10" y="345.00" style="font-size:11.0px">vfs[]</text>
+  <rect class="codebg" x="433.85" y="352.96" width="30.00" height="15.50" rx="3.5"/><text class="t code" x="437.85" y="363" style="font-size:11.0px">O(1)</text><text class="t sub xs" x="463.85" y="363" style="font-size:12.5px"> 求可见区间字数</text>
   <rect class="pill" x="644" y="324" width="300" height="50" rx="8" stroke-width="1"/>
-  <text class="t n" x="794" y="345" text-anchor="middle">acc[k] · cold · compacts</text>
-  <text class="t sub xs" x="794" y="363" text-anchor="middle">压缩感知 [vf, ctxN)，只计本次带上的块</text>
+  <rect class="codebg" x="714.40" y="334.56" width="41.00" height="15.50" rx="3.5"/><text class="t code" x="718.40" y="345.00" style="font-size:11.0px">acc[k]</text><text class="t n" x="755.40" y="345.00"> · </text><rect class="codebg" x="773.50" y="334.56" width="30.00" height="15.50" rx="3.5"/><text class="t code" x="777.50" y="345.00" style="font-size:11.0px">cold</text><text class="t n" x="803.50" y="345.00"> · </text><rect class="codebg" x="821.60" y="334.56" width="52.00" height="15.50" rx="3.5"/><text class="t code" x="825.60" y="345.00" style="font-size:11.0px">compacts</text>
+  <text class="t n" x="679.85" y="363.00">压缩感知 </text><rect class="codebg" x="732.65" y="352.56" width="63.00" height="15.50" rx="3.5"/><text class="t code" x="736.65" y="363.00" style="font-size:11.0px">[vf, ctxN)</text><text class="t n" x="795.65" y="363.00">，只计本次带上的块</text>
 
   <path class="line" d="M500 386 V410" marker-end="url(#arw)"/>
   <text class="t sub xs" x="516" y="404">一次解析，同时构建派生索引</text>
@@ -137,25 +136,9 @@
   <!-- 计算层 -->
   <rect class="amber shadow" x="60" y="414" width="900" height="96" rx="12" stroke-width="1.5"/>
   <text class="t h2" x="510" y="440" text-anchor="middle">② 计算层 · 聚合与检索在后端</text>
-  <g class="pill" stroke-width="1">
-    <rect x="80" y="450" width="206" height="24" rx="12"/>
-    <rect x="298" y="450" width="206" height="24" rx="12"/>
-    <rect x="516" y="450" width="206" height="24" rx="12"/>
-    <rect x="734" y="450" width="206" height="24" rx="12"/>
-    <rect x="80" y="478" width="206" height="24" rx="12"/>
-    <rect x="298" y="478" width="206" height="24" rx="12"/>
-    <rect x="516" y="478" width="206" height="24" rx="12"/>
-    <rect x="734" y="478" width="206" height="24" rx="12"/>
-  </g>
-  <g class="t s pillcode" text-anchor="middle">
-    <text x="183" y="466">call_state · O(1)</text>
-    <text x="401" y="466">call_outline</text>
-    <text x="619" y="466">block_users · 二分</text>
-    <text x="837" y="466">find_blocks · search</text>
-    <text x="183" y="494">trend_rows · 前缀和</text>
-    <text x="401" y="494">tool_stats · prog_of</text>
-    <text x="619" y="494">compact_rows</text>
-    <text x="837" y="494">clamp_p · pager</text>
+  <g class="t pillcode" text-anchor="middle">
+    <rect class="codebg" x="80" y="450" width="206" height="24" rx="5"/><rect class="codebg" x="298" y="450" width="206" height="24" rx="5"/><rect class="codebg" x="516" y="450" width="206" height="24" rx="5"/><rect class="codebg" x="734" y="450" width="206" height="24" rx="5"/><rect class="codebg" x="80" y="478" width="206" height="24" rx="5"/><rect class="codebg" x="298" y="478" width="206" height="24" rx="5"/><rect class="codebg" x="516" y="478" width="206" height="24" rx="5"/><rect class="codebg" x="734" y="478" width="206" height="24" rx="5"/>
+    <text x="183" y="466" text-anchor="middle">call_state · O(1)</text><text x="401" y="466" text-anchor="middle">call_outline</text><text x="619" y="466" text-anchor="middle">block_users · 二分</text><text x="837" y="466" text-anchor="middle">find_blocks · search</text><text x="183" y="494" text-anchor="middle">trend_rows · 前缀和</text><text x="401" y="494" text-anchor="middle">tool_stats · prog_of</text><text x="619" y="494" text-anchor="middle">compact_rows</text><text x="837" y="494" text-anchor="middle">clamp_p · pager</text>
   </g>
 
   <!-- 分叉 -->
@@ -165,11 +148,11 @@
   <!-- 可视化页面 / API 层 -->
   <rect class="green shadow" x="60" y="550" width="420" height="86" rx="12" stroke-width="1.5"/>
   <text class="t h2" x="270" y="576" text-anchor="middle">③ 可视化页面</text>
-  <text class="t sub s" x="80" y="596"><tspan class="code">page()</tspan> 统一外壳 · 按页注入 CSS</text>
-  <text class="t sub s" x="80" y="614">每页 10–65 KB　&lt;a href&gt; + &lt;details&gt;</text>
+  <rect class="codebg" x="80.00" y="585.56" width="41.00" height="15.50" rx="3.5"/><text class="t code" x="84.00" y="596.00" style="font-size:11.0px">page()</text><text class="t s" x="121.00" y="596.00"> 统一外壳 · 按页注入 CSS</text>
+  <text class="t s" x="80.00" y="614.00">每页 10–65 KB　</text><rect class="codebg" x="170.10" y="603.56" width="52.00" height="15.50" rx="3.5"/><text class="t code" x="174.10" y="614.00" style="font-size:11.0px">&lt;a href&gt;</text><text class="t s" x="222.10" y="614.00"> + </text><rect class="codebg" x="234.10" y="603.56" width="57.50" height="15.50" rx="3.5"/><text class="t code" x="238.10" y="614.00" style="font-size:11.0px">&lt;details&gt;</text>
 
   <rect class="red shadow" x="540" y="550" width="420" height="86" rx="12" stroke-width="1.5"/>
   <text class="t h2" x="750" y="576" text-anchor="middle">③ 只读 JSON API</text>
-  <text class="t sub s" x="560" y="596">22 个端点 · {ok, data, meta}</text>
-  <text class="t sub s" x="560" y="614"><tspan class="code">offset/limit</tspan> 分页 · /api 文档由 <tspan class="code">ROUTE_SPEC</tspan> 生成</text>
+  <text class="t s" x="560.00" y="596.00">22 个端点 · </text><rect class="codebg" x="629.40" y="585.56" width="96.00" height="15.50" rx="3.5"/><text class="t code" x="633.40" y="596.00" style="font-size:11.0px">{ok, data, meta}</text>
+  <rect class="codebg" x="560.00" y="603.56" width="74.00" height="15.50" rx="3.5"/><text class="t code" x="564.00" y="614.00" style="font-size:11.0px">offset/limit</text><text class="t s" x="634.00" y="614.00"> 分页 · </text><rect class="codebg" x="678.10" y="603.56" width="30.00" height="15.50" rx="3.5"/><text class="t code" x="682.10" y="614.00" style="font-size:11.0px">/api</text><text class="t s" x="708.10" y="614.00"> 文档由 </text><rect class="codebg" x="749.50" y="603.56" width="63.00" height="15.50" rx="3.5"/><text class="t code" x="753.50" y="614.00" style="font-size:11.0px">ROUTE_SPEC</text><text class="t s" x="812.50" y="614.00"> 生成</text>
 </svg>

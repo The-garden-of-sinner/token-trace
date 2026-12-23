@@ -12,6 +12,8 @@
 
 ![Python](https://img.shields.io/badge/python-3.8%2B-blue) ![Harness](https://img.shields.io/badge/harness-5%20platforms-6f42c1) ![Frontend](https://img.shields.io/badge/frontend-0%20script-brightgreen) ![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![License](https://img.shields.io/badge/license-MITNC--1.0-green)
 
+[快速开始](#快速开始) || [功能](#功能) || [Agent 接入](#agent-接入) || [架构](#架构) || [支持的数据源](#支持的数据源) || [设计约束](#设计约束) || [安装与启动](#安装与启动) || [命令行](#命令行) || [两种模式](#两种模式) || [文档](#文档)
+
 ## 快速开始
 
 下载单文件，双击即用，首次运行自动创建桌面快捷方式：
@@ -32,49 +34,6 @@
 - **隐私模式**：可为会话或工作区一键开启，隐私内容在详情与 JSON API 中均屏蔽，关闭需输入本机密码。[设置密码与使用说明](docs/USAGE.md#隐私模式)
 
 更多细节见 [docs/FEATURES.md](docs/FEATURES.md)。
-
-### 支持的数据源
-
-| 平台 | 默认读取位置 | 粒度 | 备注 |
-| --- | --- | --- | --- |
-| **WorkBuddy** | `~/.workbuddy/projects/**/*.jsonl` + `workbuddy.db` | 调用 / 上下文块 / 积分 / 压缩事件 | 主源，唯一有真实积分口径 |
-| **Codex** | `~/.codex/sessions/**/rollout-*.jsonl[.zst]` | 调用 / 工具 / token | 多次 resume 按 `session_id` 合并去重 |
-| **ZCode** | `~/.zcode/cli/db/db.sqlite`（+ `model-io-*.jsonl`） | 调用 / 工具 / token | 逐调用认 `model_usage`，`turn_usage` 交叉校验 |
-| **DSH** | `~/.dsh/sessions/**/session.v4.jsonl.zstd` | 调用 / 消息块 / usage | 多帧 zstd，事件流到消息粒度 |
-| **Antigravity** | `~/.gemini/antigravity/conversations/*.db`（+ `brain/<sid>/transcript_full.jsonl`） | 调用 / token / 工具 | protobuf 遥测；新会话读 transcript，旧会话回退 `gen_metadata` |
-
-五个路径分别由 `WORKBUDDY_HOME`、`CODEX_HOME`、`ZCODE_HOME`、`DSH_HOME`、`AG_HOME` 覆盖。数据全程只读，单个源解析失败只跳过该源；未安装或无会话的平台在页面置灰。见 [docs/DATA.md](docs/DATA.md)。
-
-### 两种模式
-
-| 维度 | 完整模式（推荐） | 静态模式（离线兜底） |
-| --- | --- | --- |
-| 入口 | `trace_server.py` + 浏览器 | `gen_trace.py` → `trace/index.html` |
-| 内容 | 零截断 | 最近 150 次调用，每块 3000 字 |
-| 前端负担 | 每屏 10–67 KB | 单页 1–4.6 MB |
-| 搜索 / 筛选 / JSON API | 有 | 无 |
-| 额外要求 | 本地起服务 | 无，`file://` 双击即开 |
-| 适用 | 日常排查、看全文、脚本取数 | 分享、归档、无 Python 环境查看 |
-
-两种模式共用同一套解析原语，同一份数据的统计结果一致。
-
-### 设计约束
-
-| 约束 | 做法 | 效果 |
-| --- | --- | --- |
-| 0 个 `<script>` | 服务端渲染完整一屏，展开折叠用 `<details>`，翻页与切换用 `<a href>` | 禁用脚本、`file://`、托管预览均可用 |
-| 0 个第三方依赖 | 仅 Python 标准库；zstd 经 ctypes 调系统 libzstd，缺失时退命令行 | deb 仅声明 `python3 (>= 3.8)` |
-| 0 次构建 | 直接运行仓库源码 | 改一行刷新即生效 |
-| 默认不写盘 | 源数据只读，查询渲染不落缓存；可选 `--cache-db` 写独立 SQLite 缓存，默认关闭 | 仅隐私规则与密码写入本机配置 |
-| 每请求一屏 | 正文不进列表，翻页、点块、看全文各一次请求 | 放大索引 400 会话仍 ≤ 200 KB（首页约 68–79 KB） |
-
-热态响应 3–40 ms，见 [实测数据](docs/BENCHMARKS.md)。
-
-## 架构
-
-![Token 轨迹 · 架构图](docs/architecture.svg)
-
-五个源经 `sources/bridge.py` 归一为同一套 `ctx[]` / `calls[]`。`trace_server.py` 承载数据层、计算层与 HTML / JSON 输出，`gen_trace.py` 提供两种模式共用的解析原语。见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ## Agent 接入
 
@@ -119,7 +78,37 @@
   mkdir -p ~/.workbuddy/skills/token-trace && curl -fsSL "https://raw.githubusercontent.com/The-garden-of-sinner/token-trace/main/skills/token-trace/SKILL.md" -o ~/.workbuddy/skills/token-trace/SKILL.md
   ```
 
-其他 Agent 的 skills 目录：Codex `~/.codex/skills/token-trace/`、Claude Code `~/.claude/skills/token-trace/`、Antigravity `~/.gemini/antigravity/skills/token-trace/`。更多说明见 [docs/USAGE.md](docs/USAGE.md#agent-接入skill)。
+其他 Agent 的 skills 目录：Codex `~/.codex/skills/token-trace/`、DSH `~/.dsh/skills/token-trace/`、Antigravity `~/.gemini/antigravity/skills/token-trace/`。更多说明见 [docs/USAGE.md](docs/USAGE.md#agent-接入skill)。
+
+## 架构
+
+![Token 轨迹 · 架构图](docs/architecture.svg)
+
+五个源经 `sources/bridge.py` 归一为同一套 `ctx[]` / `calls[]`。`trace_server.py` 承载数据层、计算层与 HTML / JSON 输出，`gen_trace.py` 提供两种模式共用的解析原语。见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+
+## 支持的数据源
+
+| 平台 | 默认读取位置 | 粒度 | 备注 |
+| --- | --- | --- | --- |
+| **WorkBuddy** | `~/.workbuddy/projects/**/*.jsonl` + `workbuddy.db` | 调用 / 上下文块 / 积分 / 压缩事件 | 主源，唯一有真实积分口径 |
+| **Codex** | `~/.codex/sessions/**/rollout-*.jsonl[.zst]` | 调用 / 工具 / token | 多次 resume 按 `session_id` 合并去重 |
+| **ZCode** | `~/.zcode/cli/db/db.sqlite`（+ `model-io-*.jsonl`） | 调用 / 工具 / token | 逐调用认 `model_usage`，`turn_usage` 交叉校验 |
+| **DSH** | `~/.dsh/sessions/**/session.v4.jsonl.zstd` | 调用 / 消息块 / usage | 多帧 zstd，事件流到消息粒度 |
+| **Antigravity** | `~/.gemini/antigravity/conversations/*.db`（+ `brain/<sid>/transcript_full.jsonl`） | 调用 / token / 工具 | protobuf 遥测；新会话读 transcript，旧会话回退 `gen_metadata` |
+
+五个路径分别由 `WORKBUDDY_HOME`、`CODEX_HOME`、`ZCODE_HOME`、`DSH_HOME`、`AG_HOME` 覆盖。数据全程只读，单个源解析失败只跳过该源；未安装或无会话的平台在页面置灰。见 [docs/DATA.md](docs/DATA.md)。
+
+## 设计约束
+
+| 约束 | 做法 | 效果 |
+| --- | --- | --- |
+| 0 个 `<script>` | 服务端渲染完整一屏，展开折叠用 `<details>`，翻页与切换用 `<a href>` | 禁用脚本、`file://`、托管预览均可用 |
+| 0 个第三方依赖 | 仅 Python 标准库；zstd 经 ctypes 调系统 libzstd，缺失时退命令行 | deb 仅声明 `python3 (>= 3.8)` |
+| 0 次构建 | 直接运行仓库源码 | 改一行刷新即生效 |
+| 默认不写盘 | 源数据只读，查询渲染不落缓存；可选 `--cache-db` 写独立 SQLite 缓存，默认关闭 | 仅隐私规则与密码写入本机配置 |
+| 每请求一屏 | 正文不进列表，翻页、点块、看全文各一次请求 | 放大索引 400 会话仍 ≤ 200 KB（首页约 68–79 KB） |
+
+热态响应 3–40 ms，见 [实测数据](docs/BENCHMARKS.md)。
 
 ## 安装与启动
 
@@ -200,6 +189,19 @@ python3 gen_trace.py --all                    # 取消 150 次调用上限，正
 ```
 
 `Ctrl+C` 停止服务。端口、访问令牌、缓存、隐私等配置项与 JSON API 速查见 [docs/USAGE.md](docs/USAGE.md)。
+
+## 两种模式
+
+| 维度 | 完整模式（推荐） | 静态模式（离线兜底） |
+| --- | --- | --- |
+| 入口 | `trace_server.py` + 浏览器 | `gen_trace.py` → `trace/index.html` |
+| 内容 | 零截断 | 最近 150 次调用，每块 3000 字 |
+| 前端负担 | 每屏 10–67 KB | 单页 1–4.6 MB |
+| 搜索 / 筛选 / JSON API | 有 | 无 |
+| 额外要求 | 本地起服务 | 无，`file://` 双击即开 |
+| 适用 | 日常排查、看全文、脚本取数 | 分享、归档、无 Python 环境查看 |
+
+两种模式共用同一套解析原语，同一份数据的统计结果一致。
 
 ## 文档
 

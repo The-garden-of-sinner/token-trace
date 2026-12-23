@@ -3630,10 +3630,13 @@ def main():
         check("提供供" not in rd and "供人" not in rd
               and "分析一下哪些插件" in rd and "积分消耗" in rd,
               "README 无重复「供」与「供人」表述，含分析类使用场景")
-        check(rd.index("## 快速开始") < rd.index("## 功能") < rd.index("## 架构")
-              < rd.index("## Agent 接入") < rd.index("## 安装与启动")
-              and "见[安装与启动](#安装与启动)" in rd,
-              "README 快速开始、功能与架构置前，Agent 接入与安装章节随后并互相引用")
+        check(rd.index("## 快速开始") < rd.index("## 功能") < rd.index("## Agent 接入")
+              < rd.index("## 架构") < rd.index("## 支持的数据源")
+              < rd.index("## 安装与启动") and "见[安装与启动](#安装与启动)" in rd
+              and rd.index("## 命令行") < rd.index("## 两种模式") < rd.index("## 文档")
+              and "[快速开始](#快速开始) || [功能](#功能)" in rd
+              and "Claude Code" not in rd,
+              "README 快速开始、功能、Agent 接入与架构前置，模式后移，顶部带章节跳转且不含 Claude Code")
 
         print("== 同源校验：远程部署（--host 0.0.0.0 + 令牌） ==")
         class _Srv(object):

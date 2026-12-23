@@ -170,7 +170,7 @@ curl -s "http://127.0.0.1:8765/api/s/<sid>/compact"
 | --- | --- |
 | WorkBuddy | `~/.workbuddy/skills/token-trace/SKILL.md` |
 | Codex | `~/.codex/skills/token-trace/SKILL.md` |
-| Claude Code | `~/.claude/skills/token-trace/SKILL.md` |
+| DSH | `~/.dsh/skills/token-trace/SKILL.md` |
 | Antigravity | `~/.gemini/antigravity/skills/token-trace/SKILL.md` |
 
 技能不复制字段表，契约以服务自身的 `/api` / `GET /api/schema` 与 [API.md](API.md) 为准。
