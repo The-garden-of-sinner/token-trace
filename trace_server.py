@@ -4443,18 +4443,11 @@ CSS_VIZ = """
 .donut{width:112px;height:112px;display:block}
 .donut circle,.donut path{fill:none;stroke-width:5.2}
 .donut .trk{stroke:var(--track)}
-/* 顶边的首尾两段分别加速和减速。中间三段等速走过边界，裁剪始终沿固定弧段。 */
-.donut-arcs{animation:tt-ring-sweep .52s .16s linear backwards}
-@keyframes tt-ring-sweep{
- 0%{clip-path:polygon(50% 50%,50% 0,50% 0,50% 0,50% 0,50% 0,50% 0) view-box;
-  animation-timing-function:cubic-bezier(.33,0,.67,.34)}
- 20%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 0,100% 0,100% 0,100% 0) view-box}
- 40%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 100%,100% 100%,100% 100%,100% 100%) view-box}
- 60%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 100%,0 100%,0 100%,0 100%) view-box}
- 80%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 100%,0 100%,0 0,0 0) view-box;
-  animation-timing-function:cubic-bezier(.33,.66,.67,1)}
- 100%{clip-path:polygon(0 0,100% 0,100% 100%,0 100%) view-box}
-}
+/* 环弧入场只动 opacity / transform（合成线程）：整组 clip-path 多边形逐帧插值
+   既让每帧主线程重算重绘拖慢切页，又会在自交帧切出三角空洞；而逐段 dasharray
+   会触发 Chromium/Skia 虚线圆弧闭合弦粘连线。两者都不用，弧段保持开放 <path>。 */
+.donut-arcs{animation:tt-ring-sweep .34s var(--ease-in) backwards;transform-origin:50% 50%}
+@keyframes tt-ring-sweep{from{opacity:.25;transform:scale(.97)}to{opacity:1;transform:none}}
 .donut-wrap .ctr{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none}
 .donut-wrap .ctr b{font-size:16px;font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums;white-space:nowrap}
 .donut-wrap .ctr span{font-size:10px;color:var(--faint)}
@@ -4508,11 +4501,7 @@ CSS_VIZ = """
 /* 不在当前时间筛选范围内的日期：棋盘马赛克底，与「范围内无调用」的纯 --track
    及「有调用」的连续色阶明确区分，避免把被筛掉的日期误读成零用量。 */
 .cal-c.out{background-color:var(--track);background-image:
- linear-gradient(45deg,var(--mosaic) 25%,transparent 25%),
- linear-gradient(-45deg,var(--mosaic) 25%,transparent 25%),
- linear-gradient(45deg,transparent 75%,var(--mosaic) 75%),
- linear-gradient(-45deg,transparent 75%,var(--mosaic) 75%);
- background-size:6px 6px;background-position:0 0,0 3px,3px -3px,-3px 0}
+ repeating-linear-gradient(45deg,var(--mosaic) 0 2px,transparent 2px 5px)}
 @media(max-width:560px){
  .cal{gap:9px}.cal-t{font-size:9px}.cal-g{grid-template-columns:repeat(7,12px);gap:2px}
  .cal-c{width:12px;height:12px}}

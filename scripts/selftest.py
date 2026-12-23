@@ -1463,7 +1463,8 @@ def main():
               and "::view-transition-old(.metric-value):only-child{animation:tt-value-out .14s" in T.CSS
               and "::view-transition-new(.metric-value):only-child{animation:tt-value-in .32s .08s" in T.CSS
               and ":root:active-view-transition .ovgrid .donut-arcs{animation:none}" in T.CSS
-              and "100%{clip-path:polygon(0 0,100% 0,100% 100%,0 100%) view-box}" in T.CSS_VIZ
+              and "@keyframes tt-ring-sweep{from{opacity:.25;transform:scale(.97)}" in T.CSS_VIZ
+              and "clip-path:polygon" not in T.CSS_VIZ
               and "@starting-style{.hero{opacity:.52;" in T.CSS_INDEX
               and ".session-row{display:grid;" in T.CSS_INDEX
               and "content-visibility:auto;contain-intrinsic-size:auto 54px" in T.CSS_INDEX
