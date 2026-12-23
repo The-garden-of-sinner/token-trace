@@ -4451,7 +4451,7 @@ CSS_VIZ = """
 .donut-arcs{position:absolute;inset:0;border-radius:50%;
  -webkit-mask-image:conic-gradient(#000 var(--tt-sweep,360deg),transparent var(--tt-sweep,360deg));
  mask-image:conic-gradient(#000 var(--tt-sweep,360deg),transparent var(--tt-sweep,360deg));
- animation:tt-ring-sweep .58s .12s var(--ease-in) backwards}
+ animation:tt-ring-sweep .52s 0s var(--ease) backwards}
 @keyframes tt-ring-sweep{from{--tt-sweep:0deg}to{--tt-sweep:360deg}}
 .donut-wrap .ctr{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none}
 .donut-wrap .ctr b{font-size:16px;font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -4703,8 +4703,8 @@ details.grp{animation:none}
 .ovt:before{content:"";width:5px;height:5px;border-radius:50%;background:var(--accent);opacity:.75;flex:none}
 .ovgrid .donut-row{gap:10px;flex:1;align-items:center;flex-wrap:nowrap}
 .ovgrid .donut-wrap,.ovgrid .donut{width:84px;height:84px}
-/* 扫圈略短且及时启动；切平台 View Transition 期间跳过扫圈避免双动画打架 */
-.ovgrid .donut-arcs{animation-duration:.52s;animation-delay:.04s}
+/* 扫圈与 .hero 同帧启动（--page-motion-duration .48s）；切平台 View Transition 期间跳过扫圈避免双动画打架 */
+.ovgrid .donut-arcs{animation-duration:.48s;animation-delay:0s}
 .ovgrid .donut-wrap .ctr b{font-size:13px}
 .ovgrid .slice{min-width:0;flex:1}
 .ovgrid .sl{font-size:10.5px;padding:3.5px 0;gap:6px}
@@ -5073,7 +5073,7 @@ BOOT_OFF = (
     '#ttboot.now .bx{animation:ttboot-bx-out .26s var(--ease-in,cubic-bezier(.4,0,.2,1)) .1s forwards}'
     '#ttboot.now~header{animation:ttboot-hd-in .38s var(--ease-in,cubic-bezier(.4,0,.2,1)) .14s backwards}'
     '#ttboot.now~.wrap{animation:ttboot-pg-in .46s var(--ease-in,cubic-bezier(.4,0,.2,1)) .18s backwards}'
-    '#ttboot.now~.wrap .ovgrid .donut-arcs{animation-delay:.32s}'
+    '#ttboot.now~.wrap .ovgrid .donut-arcs{animation-delay:.18s}'
     '@media(prefers-reduced-motion:reduce){#ttboot.now{animation:ttboot-out .12s forwards}'
     '#ttboot.now .bar i,#ttboot.now .bx,#ttboot.now~header,#ttboot.now~.wrap{animation:none}'
     '#ttboot.now~.wrap .ovgrid .donut-arcs{animation:none;--tt-sweep:360deg}}'
