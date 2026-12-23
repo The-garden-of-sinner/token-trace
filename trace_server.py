@@ -3838,21 +3838,23 @@ h1{grid-column:1;grid-row:2;font-size:20px;font-weight:550;letter-spacing:-.01em
  .crumb{margin-bottom:0}
 }
 /* 页眉右上角版本徽章与设置齿轮入口：收起时并排展示当前版本号与「⚙ 设置」按钮 */
-.updbox{display:inline-flex;align-items:center;gap:8px;
- grid-column:2;grid-row:1 / span 2;justify-self:end;align-self:start}
-.hd-ver{display:inline-flex;align-items:center;height:25px;padding:0 8px;
- border:1px solid var(--line);border-radius:7px;background:var(--panel2);
- color:var(--muted);font:11px ui-monospace,SFMono-Regular,Consolas,monospace;
+/* 版本号与设置按钮下移到标题行（第 2 行）并垂直居中，不再飘在面包屑那一行 */
+.updbox{display:inline-flex;align-items:center;gap:7px;
+ grid-column:2;grid-row:2;justify-self:end;align-self:center}
+.hd-ver{display:inline-flex;align-items:center;height:21px;padding:0 7px;
+ border:1px solid var(--line);border-radius:6px;background:var(--panel2);
+ color:var(--muted);font:10.5px/1 ui-monospace,SFMono-Regular,Consolas,monospace;
  font-variant-numeric:tabular-nums;white-space:nowrap;letter-spacing:.01em}
 .cfg{position:relative;display:inline-block}
 .cfg[open]{z-index:25}
-.cfg-btn{display:inline-flex;align-items:center;gap:6px;height:25px;padding:0 9px 0 8px;
- border:1px solid var(--upd-bd);border-radius:7px;background:var(--upd-bg);
- box-shadow:var(--shadow);color:var(--fg);font-size:12px;font-weight:500;line-height:1;
+.cfg-btn{display:inline-flex;align-items:center;gap:5px;height:21px;padding:0 8px 0 7px;
+ border:1px solid var(--upd-bd);border-radius:6px;background:var(--upd-bg);
+ box-shadow:var(--shadow);color:var(--fg);font-size:11px;font-weight:500;line-height:1;
  cursor:pointer;user-select:none;list-style:none;
  transition:border-color .2s var(--ease),background-color .2s var(--ease),color .2s var(--ease)}
 .cfg-btn::-webkit-details-marker{display:none}
-.cfg-gear{flex:none;color:var(--accent-d);transition:transform .28s var(--ease),color .2s var(--ease)}
+.cfg-gear{flex:none;width:14px;height:14px;color:var(--accent-d);
+ transition:transform .28s var(--ease),color .2s var(--ease)}
 .cfg:not([open])>.cfg-btn:hover{border-color:var(--accent);color:var(--accent-d)}
 .cfg:not([open])>.cfg-btn:hover .cfg-gear{transform:rotate(36deg)}
 .cfg[open]>.cfg-btn{border-color:var(--accent);background:var(--accent-bg);color:var(--accent-fg)}
@@ -4441,18 +4443,10 @@ CSS_VIZ = """
 .donut{width:112px;height:112px;display:block}
 .donut circle,.donut path{fill:none;stroke-width:5.2}
 .donut .trk{stroke:var(--track)}
-/* 顶边的首尾两段分别加速和减速。中间三段等速走过边界，裁剪始终沿固定弧段。 */
-.donut-arcs{animation:tt-ring-sweep .52s .16s linear backwards}
-@keyframes tt-ring-sweep{
- 0%{clip-path:polygon(50% 50%,50% 0,50% 0,50% 0,50% 0,50% 0,50% 0) view-box;
-  animation-timing-function:cubic-bezier(.33,0,.67,.34)}
- 20%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 0,100% 0,100% 0,100% 0) view-box}
- 40%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 100%,100% 100%,100% 100%,100% 100%) view-box}
- 60%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 100%,0 100%,0 100%,0 100%) view-box}
- 80%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 100%,0 100%,0 0,0 0) view-box;
-  animation-timing-function:cubic-bezier(.33,.66,.67,1)}
- 100%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 100%,0 100%,0 0,50% 0) view-box}
-}
+/* 环弧入场只做轻量淡入：原先的 clip-path 多边形扫圈在切换时间 / 平台时
+   会从圆心切出楔形，看起来像环形图粘连或变形。 */
+.donut-arcs{animation:tt-ring-sweep .3s .06s var(--ease-in) backwards}
+@keyframes tt-ring-sweep{from{opacity:.2}to{opacity:1}}
 .donut-wrap .ctr{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none}
 .donut-wrap .ctr b{font-size:16px;font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums;white-space:nowrap}
 .donut-wrap .ctr span{font-size:10px;color:var(--faint)}
@@ -4706,7 +4700,7 @@ details.grp{animation:none}
 .ovgrid .donut-row{gap:10px;flex:1;align-items:center;flex-wrap:nowrap}
 .ovgrid .donut-wrap,.ovgrid .donut{width:84px;height:84px}
 /* 首开扫圈略短于切页 480ms 过渡，保证过渡结束时动画必然已走完不会重播 */
-.ovgrid .donut-arcs{animation-duration:.46s;animation-delay:0s}
+.ovgrid .donut-arcs{animation-duration:.28s;animation-delay:0s}
 .ovgrid .donut-wrap .ctr b{font-size:13px}
 .ovgrid .slice{min-width:0;flex:1}
 .ovgrid .sl{font-size:10.5px;padding:3.5px 0;gap:6px}
