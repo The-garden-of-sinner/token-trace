@@ -1310,9 +1310,9 @@ def main():
             _td = datetime.date.today()
             _mon0 = _td.replace(day=1).isoformat()
             _all = T.v_index({})
-            check('class="tb-time"' in _all and 'name="index-cal"' in _all
+            check('class="timebar"' in _all and 'name="index-cal"' in _all
                   and "全部" in _all and "起始日期" in _all and "结束日期" in _all,
-                  "首页工具条提供时间范围控件（默认全部 + 自定义起止日历，零脚本）")
+                  "首页页眉提供时间范围控件（默认全部 + 自定义起止日历，零脚本）")
             future = T.v_index({"from": ["2099-01-01"], "to": ["2099-12-31"]})
             check("0 个会话 · 点击会话进入完整调用轨迹" in future
                   and 'class="session-list"' not in future,
@@ -1415,28 +1415,26 @@ def main():
               "本月未到与月初补位都只占位、不显示任何底色或边框")
         check('.cal-c.fut{background:transparent;box-shadow' not in T.CSS_VIZ,
               "未来日期不再画细边空心框，月末不会多出一片空心格")
-        # 自定义时间范围：月历按覆盖的自然月裁剪（<3 月按范围，>=3 月仍近 3 月）
+        # 自定义时间范围：月历恒为 CAL_MONTHS 个自然月（保持格子定宽 14px 不缩放），
+        # 范围外日期用 .cal-c.out 棋盘马赛克区分；完全无交集时窗口平移到范围右端。
         _td = datetime.date.today()
         _mon0 = _td.replace(day=1).strftime("%Y-%m")
         _mon1 = (_td.replace(day=1) - datetime.timedelta(days=1)).strftime("%Y-%m")
         _mon2 = (_td.replace(day=1) - datetime.timedelta(days=32)).replace(day=1).strftime("%Y-%m")
-        w1 = T._range_cal_window(_mon0 + "-01", _td.isoformat(), _td)
-        w2 = T._range_cal_window(_mon1 + "-15", _td.isoformat(), _td)
-        w4 = T._range_cal_window(_mon2 + "-01", _td.isoformat(), _td)
-        check(w1 is not None and len(w1[0]) == 1
-              and w2 is not None and len(w2[0]) == 2
-              and w4 is not None and len(w4[0]) == T.CAL_MONTHS
-              and T._range_cal_window("", "", _td) is None
-              and T._range_cal_window(_mon0 + "-01", "2099-12-31", _td)[1] <= _td,
-              "自定义时间范围月历窗口：不足 3 个自然月裁剪、≥3 仍 3 块、右端不过今天")
         ov_r = T.index_overview(tri, dfrom=_mon0 + "-01", dto=_td.isoformat())
-        check(ov_r.count('<div class="cal-m">') == 1
-              and "近 1 个月" in ov_r and len(re.findall(r'<div class="cal-c', ov_r)) == 42,
-              "索引页月历跟随自定义范围裁剪为 1 个自然月（%d 格）"
-              % len(re.findall(r'<div class="cal-c', ov_r)))
+        check(ov_r.count('<div class="cal-m">') == T.CAL_MONTHS
+              and len(re.findall(r'<div class="cal-c', ov_r)) == 42 * T.CAL_MONTHS
+              and 'class="cal-c out"' in ov_r,
+              "索引页月历在自定义范围下保持固定 %d 个月并以马赛克标示范围外日期"
+              % T.CAL_MONTHS)
         ov_m = T.index_overview(tri, focus="zcode", dfrom=_mon1 + "-01", dto=_td.isoformat())
-        check(ov_m.count('<div class="cal-m">') == 2 and "近 2 个月" in ov_m,
-              "单平台月历同样跟随自定义范围裁剪（%d 块）" % ov_m.count('<div class="cal-m">'))
+        check(ov_m.count('<div class="cal-m">') == T.CAL_MONTHS
+              and 'class="cal-c out"' in ov_m,
+              "单平台月历同样保持固定 %d 个月并标示范围外日期" % T.CAL_MONTHS)
+        ov_old = T.index_overview(tri, dfrom="2020-01-01", dto="2020-01-31")
+        check(ov_old.count('<div class="cal-m">') == T.CAL_MONTHS
+              and "2019年11月起" in ov_old and ">1月<em>" in ov_old,
+              "筛选范围与近 3 个月无交集时，月历窗口平移到范围右端")
         fold = T._workspace_cell(tri, sum(s["pin"] for s in tri))
         check(fold.count('<span class="wsl l') == 3
               and '个 parent 目录' in fold and '个工作区' in fold
@@ -1490,7 +1488,7 @@ def main():
               and 'rel="expect"' not in stream_h
               and 'rel="expect"' not in from_hd,
               "整页声明 rel=expect 渲染阻塞锚点防大页半截绘制闪屏，且不进入流式加载骨架")
-        before_values = T.kpi([("会话", "200"), ("工作区", "28"), ("积分·WorkBuddy", "62.6")],
+        before_values = T.kpi([("会话", "200"), ("工作区", "28"), ("WB 积分", "62.6")],
                               animate_values=True)
         next_values = T.kpi([("会话", "199"), ("工作区", "28"), ("累计积分", "62.6")],
                             animate_values=True)

@@ -5717,9 +5717,9 @@ KPI_ICONS = {
                'a2 2 0 0 1 2 2z"/>', "var(--p1)"),
     "模型调用": ('<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
                  "var(--p2)"),
-    "积分·WorkBuddy": ('<path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88'
-                       'L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>',
-                       "var(--credit)"),
+    "WB 积分": ('<path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88'
+                'L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>',
+                "var(--credit)"),
     "累计积分": ('<path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88'
                  'L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>',
                  "var(--credit)"),
@@ -5773,7 +5773,7 @@ def kpi(items, fs=18, pad=32, animate_values=False, icons=False):
         attrs = ""
         if animate_values:
             # 按指标和值匹配快照。数值变化时，旧值和新值各自进出。
-            metric = "累计积分" if label == "积分·WorkBuddy" else label
+            metric = "累计积分" if label == "WB 积分" else label
             key = hashlib.sha256(("%s\0%s" % (metric, value)).encode("utf-8")).hexdigest()[:12]
             attrs = ' class="kpi-value" style="--metric-name:stat-%s"' % key
         span_attr = (' class="kpi-span" style="grid-column:span %d"' % last_span
@@ -6099,8 +6099,12 @@ def activity_heatmap(ss, weeks=HM_WEEKS):
         parts = []
         for k, (col, label) in enumerate(marks):
             endc = marks[k + 1][0] if k + 1 < len(marks) else cols
+            span = max(1, endc - col)
+            # 首月若只露出 1 列，标签会和紧邻的下月标签重叠，直接略过
+            if k == 0 and span < 2:
+                continue
             parts.append('<span style="grid-column:%d/span %d">%s</span>'
-                         % (col + 2, max(1, endc - col), label))
+                         % (col + 2, span, label))
         mon_html = '<div class="hm-mon">%s</div>' % "".join(parts)
     # 「N 天有活动」只数窗口里有色的格子：按真实日期分桶后，窗口外的历史
     # 日期会进 agg，用 len(agg) 会标出比画面更多的天数。
@@ -6455,41 +6459,6 @@ def _in_range_day(day, dfrom, dto):
     return (not dfrom or day >= dfrom) and (not dto or day <= dto)
 
 
-def _range_cal_window(dfrom, dto, today):
-    """自定义时间范围对应的月历窗口（最多 CAL_MONTHS 个自然月）。
-
-    范围不足 3 个自然月时按实际覆盖的自然月裁剪；达到或超过 3 个时只留最近
-    3 个自然月。右端不越过今天。无自定义范围返回 None，沿用 _cal_window 默认逻辑。
-    """
-    dfrom, dto = _norm_date(dfrom), _norm_date(dto)
-    if not dfrom and not dto:
-        return None
-    hi_s = min(dto or today.isoformat(), today.isoformat())
-    try:
-        y1, m1 = int(hi_s[:4]), int(hi_s[5:7])
-        right = datetime.date(y1, m1, calendar.monthrange(y1, m1)[1])
-        if right > today:
-            right = today
-        if dfrom:
-            y0, m0 = int(dfrom[:4]), int(dfrom[5:7])
-            if (y0, m0) > (y1, m1):
-                return None
-        else:
-            y0, m0 = _month_list(right, CAL_MONTHS)[0]
-    except (ValueError, TypeError):
-        return None
-    months = []
-    y, m = y0, m0
-    while (y, m) <= (y1, m1) and len(months) < 1200:
-        months.append((y, m))
-        m += 1
-        if m == 13:
-            y, m = y + 1, 1
-    if len(months) > CAL_MONTHS:
-        months = months[-CAL_MONTHS:]
-    return months, right
-
-
 def _cal_window_fixed(per_day_all, dfrom, dto, today):
     """月历恒为 CAL_MONTHS 个自然月：切时间范围时格子尺寸不变，范围外日期
     由 _cal_block 画成马赛克。仅当筛选范围与默认近 3 个月完全无交集时，
@@ -6562,7 +6531,7 @@ def _platform_charts(ss, total, raw_total, dfrom="", dto=""):
                             dict(PLAT_NAME, other="其他"),
                             dfrom=dfrom, dto=dto)
     mid_tip = ("格 = 日 · 斜纹 = 范围外 · 最深 = 单日 %s" if (dfrom or dto)
-               else "格 = 日 · 竖向周一→周日 · 最深 = 单日 %s") % kh(peak)
+               else "格 = 日 · 横向周一→周日 · 最深 = 单日 %s") % kh(peak)
     axis = ('<div class="ovaxis"><span>%d年%d月起</span>'
             '<span>%s</span><span>%s</span></div>' %
             (months[0][0], months[0][1], mid_tip,
@@ -6691,7 +6660,7 @@ def _model_charts(ss, total, raw_total, focus="", dfrom="", dto=""):
                             unit="模型" if usable else None,
                             dfrom=dfrom, dto=dto)
     mid_tip = ("格 = 日 · 斜纹 = 范围外 · 最深 = 单日 %s" if (dfrom or dto)
-               else "格 = 日 · 竖向周一→周日 · 最深 = 单日 %s") % kh(peak)
+               else "格 = 日 · 横向周一→周日 · 最深 = 单日 %s") % kh(peak)
     axis = ('<div class="ovaxis"><span>%d年%d月起</span>'
             '<span>%s</span><span>%s</span></div>' %
             (months[0][0], months[0][1], mid_tip,
@@ -7136,7 +7105,7 @@ def v_index(q, can_manage=True):
         # 积分只有 WorkBuddy 有；外部平台按刊例价估算，两套账并列但各自标清口径。
         # 切到没有积分的平台时，这一项直接不出现——显示 0 会被读成「用了但没扣钱」。
         if total_cr > 0:
-            kpis.append(("积分·WorkBuddy" if not src else "累计积分", "%.1f" % total_cr))
+            kpis.append(("WB 积分" if not src else "累计积分", "%.1f" % total_cr))
         kpis.append(("估算成本", "¥%.2f" % total_cost))
     else:
         kpis.append(("累计积分", "%.1f" % total_cr))

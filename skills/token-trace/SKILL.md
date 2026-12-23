@@ -1,83 +1,105 @@
 ---
 name: token-trace
-description: 通过本机 token-trace（简称 `tt`）只读 JSON API 回溯 WorkBuddy / Codex / ZCode / DSH / Antigravity 会话：跨会话接续、跨 Agent 评审意见读取、上下文压缩后找回原文、逐调用 token / 积分 / 成本与缓存命中查询。用户提到 token-trace、`tt`、8765、查会话用量或成本、让 Agent 读一下某平台做的 XXX 并接着改时使用。
+description: 通过本机 token-trace（简称 `tt`）只读 JSON API 查询 WorkBuddy / Codex / ZCode / DSH / Antigravity 会话记录：跨会话接续任务、读取跨 Agent 评审结论、上下文压缩后找回原文、审计工具/插件开销及逐调用 token / 积分 / 成本与缓存命中。当用户提到 token-trace、`tt`、8765、会话用量/积分/成本、某工具/插件占多少上下文，或让 Agent 读一下某平台做过的 XXX 再接着改时使用。
 ---
 
-# Token 轨迹（token-trace，简称 `tt`）
+# Token 轨迹（token-trace / `tt`）
 
-把本机会话记录还原成逐次调用的轨迹，供 Agent 按需读取，代替把整段历史复制进提示词或往仓库写
-review / 交接文档。用户说「用 `tt` 读一下…」即指本工具。**先确认服务可达，再取数**；全程只读本机 `127.0.0.1`。
+只读查询本机 `127.0.0.1` 上的 AI 编程会话轨迹，替代把大段历史粘贴进提示词或往仓库写交接/评审 `.md`。
 
-## 接入：先探活，不要假设 8765 已在运行
+## 1. 先探活，未运行再无头拉起
 
-1. **端口与令牌**：`PORT="${TRACE_PORT:-8765}"`，`BASE="http://127.0.0.1:$PORT"`；`TRACE_TOKEN`
-   非空时每个请求加 `Authorization: Bearer $TRACE_TOKEN`。本机请求必须绕代理：curl 加
-   `--noproxy '*'`（Python 用 `http.client` 或 `ProxyHandler({})`）。
-2. **探活**（唯一可信的「已在运行」判据）：
-   ```bash
-   curl --noproxy '*' -sS -D - -o /dev/null "$BASE/api/health"
-   ```
-   要求 HTTP **200** 且响应头 **`Server: TokenTrace/...`**；只看 200 会把占用端口的其它程序
-   误认成 token-trace。设了令牌就加 `-H "Authorization: Bearer $TRACE_TOKEN"`。
-3. **没在运行再启动**（无头、幂等，不弹浏览器）：
-   - Linux 源码：`TRACE_NO_BROWSER=1 ./start.sh`（先看状态用 `./start.sh status`，退出码 0=运行中）
-   - Linux deb 安装：`TRACE_NO_BROWSER=1 token-trace`（状态用 `token-trace status`）
-   - Windows 源码：`.\windows\start.ps1 start -NoBrowser`（状态用 `.\windows\start.ps1 status`）
-   - Windows 单文件：`.\TokenTrace.bat start` 无头拉起（`.\TokenTrace.bat status` 查看，退出码 0=运行中）。
-   `start.sh` / `token-trace` 发现源码更新时会重启已有实例；只做查询时别改 token-trace 源码。
-4. **仍不通就停下向用户报告**：可能是端口被其它程序占用或 `TRACE_TOKEN` 不符。**不要擅自换端口
-   另起实例**（会重复扫描，并与既有实例共用隐私配置且状态分叉）。
-5. 服务无访问默认 10 小时后自动停止（`TRACE_IDLE_TIMEOUT`）；每次新任务先重新探活。
+不要假设 `8765` 已经在跑，也不要先去扫原始文件。
 
-## 只读口径与硬约束
+```bash
+PORT="${TRACE_PORT:-8765}"
+BASE="http://127.0.0.1:$PORT"
+AUTH=(); [ -n "${TRACE_TOKEN:-}" ] && AUTH=(-H "Authorization: Bearer $TRACE_TOKEN")
 
-- 只读接口一律 `GET`。写操作仅 `POST /shutdown` 与本机隐私设置表单——**不要调用**。
-- **隐私模式**：相关会话 / 工作区在列表、搜索、聚合、排行中自动排除，按 ID 直接取返回 **404**。
-  404 表示被隐私规则屏蔽，不是数据不存在；不要绕过、不要改用文件路径去读原文。
-- 先定位再取原文：用 `/api/search` 或 `/api/find` 缩小范围，再读摘要 / 单轮 / 单块分片；别整包拉全会话进上下文。
-- 分页用 `offset` / `limit` 或响应里的 `meta.next`；`limit` 有上限（宽表 500、CSV/JSONL 导出 100000），
-  不要假设一次能取全。
-- 时间：`/api/analytics/calls` 行的 `ts` 和 `/api/schema` 声明的量纲为准（`meta.ts_unit`）；
-  `/api/sessions` 的 `mtime` 是秒；`from`/`to` 日期筛选用 `YYYY-MM-DD`（服务器本地时区）。
-- 金额：`credit` 是积分，`cost` 是人民币估算；统计口径差异（如 `billed_only`）先看 `meta` 与 `/api/schema`。
-- 统一信封 `{ok, data, meta}`；`ok:false` 或非 2xx 是错误，不要当空数据继续计算。
-- `refresh=1` 会强制重扫，耗时高（宽表 / 聚合 / 排行等支持），只在不刷新就不对时用一次，
-  翻页别反复带。
-- 字段、参数、导出口径以服务自身 `GET /api/schema`、`GET /api` 及仓库 `docs/API.md` 为准
-  （deb 安装版在 `/usr/share/token-trace/docs/API.md`）。
+# 唯一可信的探活判据：HTTP 200 且响应头含 Server: TokenTrace/...
+curl --noproxy '*' -sS -D - -o /dev/null "${AUTH[@]}" "$BASE/api/health"
+```
 
-## 场景 → 端点
+- **必须在响应头里看到 `Server: TokenTrace/...`**（只看 200 会误认占用端口的其它服务）。
+- 本机请求一律绕代理（`curl --noproxy '*'`，Python 用 `http.client` 或 `ProxyHandler({})`）。
+- 没在运行时，按当前环境**无头启动**（幂等、不弹浏览器）：
+  - Linux 源码：`TRACE_NO_BROWSER=1 ./start.sh`（状态：`./start.sh status`）
+  - Linux deb：`TRACE_NO_BROWSER=1 token-trace`（状态：`token-trace status`）
+  - Windows 源码：`.\windows\start.ps1 start -NoBrowser`（状态：`.\windows\start.ps1 status`）
+  - Windows 单文件：`.\TokenTrace.bat start`（状态：`.\TokenTrace.bat status`）
+- 服务默认无访问 10 小时后自动退出（`TRACE_IDLE_TIMEOUT`），每次新任务先重新探活。
+- **失败处置**：
 
-| 任务 | 接口 | 备注 |
-| --- | --- | --- |
-| 找某个任务的会话 | `/api/search?q=&src=&scope=&limit=` | 跨会话全文；`src` 可选 workbuddy / codex / zcode / dsh / antigravity |
-| 保底按块精确检索 | `/api/find?q=&sid=&src=&from=&to=&limit=` | 按块匹配，定位原句 / 决策 / 报错 |
-| 会话总览与逐轮摘要 | `/api/s/<sid>` | 先读摘要，再决定看哪轮哪次调用 |
-| 某轮 / 某次调用 | `/api/s/<sid>/turns/<n>`、`/api/s/<sid>/calls/<seq>` | 调用详情含 usage 与缓存边界；不含全文 |
-| 调用列表 / 分页 | `/api/s/<sid>/calls?offset=&limit=` | 不含正文，按 `seq` 继续读 |
-| 块原文 | `/api/s/<sid>/blocks/<idx>?full=1` | 大块按 `offset` / `limit` 分页 |
-| 输出全文 | `/api/s/<sid>/outputs/<seq>?seg=0` | 分片读，别一次拉很长输出 |
-| 会话内找依据 | `/api/s/<sid>/blocks/<idx>/find?q=` | 单块内全部命中分片 |
-| 压缩事件 | `/api/s/<sid>/compact` | 真实账单与修正前 / 后可见字数对照 |
-| 会话清单 / 总览统计 | `/api/sessions`、`/api/stats`、`/api/s/<sid>/diagnose` | 诊断 `detail=0` 不解析全文，更省 |
-| 逐调用宽表 | `/api/analytics/calls` | 可 `fields=` 投影、`sort=`、`format=csv|jsonl` 导出 |
-| 服务端分组聚合 | `/api/analytics/aggregate?by=` | `by=day,model` / `ws` / `tool` 等，别拉全表自己算 |
-| 排行 | `/api/rank?what=block|call` | `k=` 种类筛选、`from`/`to` 日期、`cx=1` 纳入压缩摘要 |
-| 字段与端点总表 | `/api/schema`、`/api` | 实时清单以服务自身为准 |
+| 现象 | 含义与动作 |
+| --- | --- |
+| 连接被拒 | 服务未启动 → 按上面命令无头启动一次，再探活 |
+| 200 但 `Server:` 不是 `TokenTrace/` | 端口被其它程序占用 → **停下告知用户，不要擅自换端口另起实例** |
+| 401 / 403 | `TRACE_TOKEN` 未传或不符 → 询问用户或检查环境变量，不要猜令牌 |
+| `/api/s/<sid>` 等返回 404 | 可能是**隐私模式**屏蔽，也可能是 `sid` 不存在 → 当作不可访问汇报，不要绕路读磁盘 |
+| 响应 `ok: false` 或非 2xx | 视为错误并停止基于该结果的统计，不要当空数据继续算 |
 
-## 典型流程
+## 2. 按任务选接口（全量 22 个只读 `GET` 端点）
 
-1. **跨会话接续 / 跨 Agent 评审**：`/api/search` 或 `/api/find` 定位 → `/api/s/<sid>` 看摘要 →
-   `/api/s/<sid>/turns/<n>` / `/api/s/<sid>/calls/<seq>` / 块原文取关键结论与文件 → 再动手改代码。
-   评审结论留在会话里即可，不要为了交接往仓库新增 `.md`。
-2. **压缩后找回原文**：在会话内 `/api/find?q=<关键实现或决策词>&sid=<sid>` 找原始块；
-   需要确认哪些内容被压缩替换时看 `/api/s/<sid>/compact`。
-3. **查用量 / 成本**：`/api/analytics/aggregate?by=day,model` 或 `/api/analytics/calls?limit=...&fields=...`；
-   先读 `GET /api/schema` 确认字段与单位，不要把 `credit` 与 `cost` 混用。
+### 定位与诊断
+| 端点 | 用途 |
+| --- | --- |
+| `/api/health` | 探活、版本、会话数、`index_ready` / `deep_ready`、`write_files` |
+| `/api/sessions?src=&from=&to=&ws=&model=&compact=&fields=&offset=&limit=` | 会话列表与筛选（`src`: `workbuddy`/`codex`/`zcode`/`dsh`/`antigravity`；`limit=0` 返回全部） |
+| `/api/search?q=&sid=&src=&scope=&from=&to=&limit=&per=` | 跨会话全文搜索（`scope`: `all`/`blocks`/`outputs`/`turns`；默认 `limit=80`、`per=4`） |
+| `/api/find?q=&sid=&src=&from=&to=&offset=&limit=` | 行级按块精确检索，定位原句、报错或决策点（返回命中块与分片） |
+| `/api/s/<sid>/diagnose?detail=0` | 命中率对比与冷启动骤降诊断；`detail=0` 纯内存不解析全文 |
 
-## 不要做
+### 单会话取证（先摘要 → 再单轮/单次 → 最后按分片读原文）
+| 端点 | 用途 |
+| --- | --- |
+| `/api/s/<sid>` | 会话总览与逐轮摘要（**第一步必读**，避免盲拉全文） |
+| `/api/s/<sid>/turns/<n>` | 某一轮的全部调用摘要 |
+| `/api/s/<sid>/calls?offset=&limit=&turn=` | 调用分页列表（不含正文） |
+| `/api/s/<sid>/calls/<seq>` | 单次调用的 usage、缓存边界、输出段索引 |
+| `/api/s/<sid>/calls/<seq>/context?offset=&limit=&state=` | 该次调用实际携带的上下文块清单 |
+| `/api/s/<sid>/blocks/<idx>?offset=&limit=&full=1` | 上下文块原文（大块请用 `offset`/`limit` 分页，别盲传 `full=1`） |
+| `/api/s/<sid>/blocks/<idx>/find?q=&offset=&limit=` | 单块内全部命中位置与所在分片 |
+| `/api/s/<sid>/blocks/<idx>/users?offset=&limit=` | 反查该块被哪些调用带过 |
+| `/api/s/<sid>/outputs/<seq>?seg=&offset=&limit=` | 模型/工具输出全文（按段与分片读） |
+| `/api/s/<sid>/compact` | 压缩事件：真实 `pin`/`hit`/`credit` 与修正前后可见字数对照 |
+| `/api/s/<sid>/trend?g=&offset=&limit=` | 逐调用上下文演化与相邻增量 delta |
 
-- 不要直接用 `grep` 扫 `~/.workbuddy` 等原始 jsonl / sqlite 替代 API：隐私屏蔽、压缩修正与计费口径
-  都在服务端统一处理。
-- 不要为一个查询重启、停止或换端口另起服务；不要停止用户正在用的实例。
-- 不要把隐私 404 当空结果，也不要向其它会话 / 外部服务转发会话原文；只在本机会话里按需读取。
+### 工具、聚合、排行与导出
+| 端点 | 用途 |
+| --- | --- |
+| `/api/tools?sid=&view=&tool=&offset=&limit=` | 按工具或 Shell 程序（`view=progs`）聚合调用与开销，带 `tool=` 可下钻 |
+| `/api/stats?src=&ws=&from=&to=` | 跨会话汇总统计（`meta.units` 声明量纲） |
+| `/api/analytics/aggregate?by=&from=&to=&model=&ws=&tool=&src=&sid=&is_sub=&billed_only=&offset=&limit=&refresh=` | **服务端分组聚合**（`by` 任选 `day`/`week`/`hour`/`model`/`ws`/`tool`/`src`/`is_sub` 组合） |
+| `/api/analytics/calls?from=&to=&model=&ws=&tool=&sid=&fields=&sort=&order=&format=&offset=&limit=&refresh=` | 逐调用宽表（`fields=` 投影、`sort=` 排序、`limit<=500`；`format=csv\|jsonl` 流式导出上限 `100000` 行） |
+| `/api/rank?what=block\|call&sort=&order=&k=&from=&to=&cx=&src=&offset=&limit=&refresh=` | 逐块 / 逐调用排行（`cx=1` 纳入压缩摘要，默认排除） |
+| `/api/schema` | 机器可读字段字典：列类型、单位、可空性与端点清单 |
+
+## 3. 常用查询示例
+
+```bash
+# 1) 跨会话接续：先搜定位，再读摘要和关键轮次
+curl --noproxy '*' -sS "${AUTH[@]}" "$BASE/api/search?q=checkout&src=codex&limit=10"
+curl --noproxy '*' -sS "${AUTH[@]}" "$BASE/api/s/<sid>"
+curl --noproxy '*' -sS "${AUTH[@]}" "$BASE/api/s/<sid>/turns/<n>"
+
+# 2) 压缩后找回原文：按关键词搜原始块，再分片读
+curl --noproxy '*' -sS "${AUTH[@]}" "$BASE/api/find?q=<关键词>&sid=<sid>&limit=10"
+curl --noproxy '*' -sS "${AUTH[@]}" "$BASE/api/s/<sid>/blocks/<idx>?offset=0&limit=4000"
+
+# 3) 审计工具 / 插件开销：先看工具聚合，再按天×模型聚合
+curl --noproxy '*' -sS "${AUTH[@]}" "$BASE/api/tools?limit=30"
+curl --noproxy '*' -sS "${AUTH[@]}" "$BASE/api/analytics/aggregate?by=day,model&from=2026-12-01"
+
+# 4) 宽表抽样前先看 schema 确认字段与单位
+curl --noproxy '*' -sS "${AUTH[@]}" "$BASE/api/schema"
+curl --noproxy '*' -sS "${AUTH[@]}" "$BASE/api/analytics/calls?fields=ts,model,pin,hit,credit,cost&sort=cost&order=desc&limit=20"
+```
+
+## 4. 口径与硬约束
+
+- **统一信封**：JSON 接口返回 `{ok, data, meta}`；分页以 `offset` / `limit` 和 `meta.has_more` / `meta.next` 为准，别假设一次拉完。
+- **时间量纲**：`/api/sessions` 的 `mtime` 是**秒**；宽表 `ts` 以 `meta.ts_unit` / `/api/schema` 为准；`from` / `to` 为服务器本地时区 `YYYY-MM-DD`。
+- **费用口径**：`credit` 是 WorkBuddy 真实扣费积分，`cost` 是按价目表估算的人民币成本——**不要混加或混用**；涉及 `billed_only` 等筛选口径先读 `meta`。
+- **性能纪律**：`refresh=1` 会触发重扫，只在结果明显陈旧时用一次，翻页不要重复带；宽表与聚合能服务端算（`/api/analytics/aggregate`）就不要拉全表自己算；不要为查一个问题把整份会话原文塞进上下文。
+- **严格只读**：只用 `GET`；**不要调用** `POST /shutdown` 或隐私设置接口；**不要**直接 `grep` `~/.workbuddy` 等原始 jsonl/sqlite 替代 API（隐私屏蔽、压缩修正、去重与计费口径都在服务端完成）。
+- **不污染仓库**：跨会话接续或评审结论直接留在对话里，不要为了交接往用户仓库新建 `.md`；只做查询时不要修改 token-trace 源码，也不要重启或停止用户正在用的实例。
