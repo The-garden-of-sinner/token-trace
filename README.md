@@ -8,7 +8,7 @@
 
 ![会话索引](docs/demo.png)
 
-*演示截图由 `scripts/make_demo.py` 生成，不含真实用户数据。*
+*会话索引：五个平台的数据、按平台输入 token 占比、近三个月热力图、工作区递归与会话列表。演示数据由 `scripts/make_demo.py` 虚构生成，不含真实用户数据。*
 
 ![Python](https://img.shields.io/badge/python-3.8%2B-blue) ![Harness](https://img.shields.io/badge/harness-5%20platforms-6f42c1) ![Frontend](https://img.shields.io/badge/frontend-0%20script-brightgreen) ![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![License](https://img.shields.io/badge/license-MITNC--1.0-green)
 
@@ -20,42 +20,6 @@
 - **Linux**：安装 [deb 包](https://github.com/The-garden-of-sinner/token-trace/releases/latest)，运行 `token-trace`；也可从应用菜单启动。
 
 服务启动后访问 `http://127.0.0.1:8765/`。更多安装与启动方式见[安装与启动](#安装与启动)。
-
-## 给 Agent 读取会话
-
-`token-trace` 简称 **`tt`**。把它当作 Agent 之间的共享上下文，直接说需求即可：
-
-> 用 `tt` 读一下 Codex 做的 XXX，然后接着往下改。
-
-也常用于分析会话里花了什么、带了什么：
-
-> 用 `tt` 分析一下哪些插件我一直没用过、却一直在占我的上下文。
-> 用 `tt` 分析一下我开发的 XXX 工具的调用情况和积分消耗，看看值不值得优化。
-
-服务默认运行在 `http://127.0.0.1:8765`。支持 `SKILL.md` 的 Agent 加载 [skills/token-trace/SKILL.md](skills/token-trace/SKILL.md) 后，会先探活服务，未运行时无头拉起，再按需调用只读接口。服务无访问默认 10 小时后自动停止。
-
-**安装 `tt` 技能**（三种方式任选其一，无需联网也能从本机导出）：
-
-- **从运行中的服务导出（推荐，单文件 `.bat` 也支持）**：点页眉右上角「设置 → 导出 Agent 技能」下载 `SKILL.md`，放到对应 Agent 的 skills 目录；或直接拉取：
-
-  ```bash
-  # Linux / macOS（以 WorkBuddy 为例）
-  mkdir -p ~/.workbuddy/skills/token-trace && curl -fsSL "http://127.0.0.1:8765/skill" -o ~/.workbuddy/skills/token-trace/SKILL.md
-  ```
-
-  ```powershell
-  # Windows PowerShell（以 WorkBuddy 为例）
-  $d = "$env:USERPROFILE\.workbuddy\skills\token-trace"; New-Item -ItemType Directory -Force $d | Out-Null; Invoke-WebRequest "http://127.0.0.1:8765/skill" -OutFile "$d\SKILL.md"
-  ```
-
-- **Linux deb 或源码运行**：直接建软链，后续随升级自动同步：
-
-  ```bash
-  ln -s /usr/share/token-trace/skills/token-trace ~/.workbuddy/skills/token-trace  # deb 安装
-  ln -s "$PWD/skills/token-trace" ~/.workbuddy/skills/token-trace              # 源码目录
-  ```
-
-- **其他 Agent 目录**：Codex `~/.codex/skills/token-trace/`、Claude Code `~/.claude/skills/token-trace/`、Antigravity `~/.gemini/antigravity/skills/token-trace/`。未启动服务时也可从 GitHub raw 获取 `SKILL.md`，见 [docs/USAGE.md](docs/USAGE.md#agent-接入skill)。
 
 ## 功能
 
@@ -106,11 +70,56 @@
 
 热态响应 3–40 ms，见 [实测数据](docs/BENCHMARKS.md)。
 
-### 架构
+## 架构
 
 ![Token 轨迹 · 架构图](docs/architecture.svg)
 
 五个源经 `sources/bridge.py` 归一为同一套 `ctx[]` / `calls[]`。`trace_server.py` 承载数据层、计算层与 HTML / JSON 输出，`gen_trace.py` 提供两种模式共用的解析原语。见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+
+## Agent 接入
+
+`token-trace` 简称 **`tt`**。Agent 通过本机只读 JSON API 读取其他平台的会话记录，作为跨会话、跨平台的共享上下文，直接说需求即可：
+
+> Codex，用 `tt` 读一下 WorkBuddy 做的 XXX，先审计有没有错漏，然后接着往下改。
+
+也常用于分析会话里花了什么、带了什么：
+
+> 用 `tt` 分析一下哪些插件我一直没用过、却一直在占我的上下文。
+
+> 用 `tt` 分析一下我开发的 XXX 工具的调用情况和积分消耗，看看值不值得优化。
+
+服务默认运行在 `http://127.0.0.1:8765`。支持 `SKILL.md` 的 Agent 加载 [skills/token-trace/SKILL.md](skills/token-trace/SKILL.md) 后，会先探活服务，未运行时无头拉起，再按需调用只读接口。服务默认在 10 小时无访问后自动停止。
+
+### 安装技能
+
+`SKILL.md` 可通过以下任一方式获取，路径均以 WorkBuddy 的 `~/.workbuddy/skills/token-trace/` 为例。
+
+- **从运行中的服务导出**：点击页眉右上角「设置 → 导出 Agent 技能」下载 `SKILL.md`，或执行：
+
+  ```bash
+  # Linux / macOS
+  mkdir -p ~/.workbuddy/skills/token-trace && curl -fsSL "http://127.0.0.1:8765/skill" -o ~/.workbuddy/skills/token-trace/SKILL.md
+  ```
+
+  ```powershell
+  # Windows PowerShell
+  $d = "$env:USERPROFILE\.workbuddy\skills\token-trace"; New-Item -ItemType Directory -Force $d | Out-Null; Invoke-WebRequest "http://127.0.0.1:8765/skill" -OutFile "$d\SKILL.md"
+  ```
+
+- **Linux deb 或源码运行**：建立软链，升级后自动同步：
+
+  ```bash
+  ln -s /usr/share/token-trace/skills/token-trace ~/.workbuddy/skills/token-trace
+  ln -s "$PWD/skills/token-trace" ~/.workbuddy/skills/token-trace
+  ```
+
+- **服务未运行时从 GitHub 获取**：将 `SKILL.md` 下载到对应目录：
+
+  ```bash
+  mkdir -p ~/.workbuddy/skills/token-trace && curl -fsSL "https://raw.githubusercontent.com/The-garden-of-sinner/token-trace/main/skills/token-trace/SKILL.md" -o ~/.workbuddy/skills/token-trace/SKILL.md
+  ```
+
+其他 Agent 的 skills 目录：Codex `~/.codex/skills/token-trace/`、Claude Code `~/.claude/skills/token-trace/`、Antigravity `~/.gemini/antigravity/skills/token-trace/`。更多说明见 [docs/USAGE.md](docs/USAGE.md#agent-接入skill)。
 
 ## 安装与启动
 

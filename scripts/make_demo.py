@@ -3,10 +3,13 @@
 """生成 README 演示截图用的**虚构**会话数据。
 
     python3 -B scripts/make_demo.py [输出目录]        # 默认 ./.demo-data
-    WORKBUDDY_HOME=<输出目录> python3 -B trace_server.py --port 8917
+    WORKBUDDY_HOME=<输出目录> CODEX_HOME=<输出目录>/codex ZCODE_HOME=<输出目录>/zcode \
+      DSH_HOME=<输出目录>/dsh AG_HOME=<输出目录>/ag \
+      python3 -B trace_server.py --port 8917
 
-场景是「订单服务 /checkout 接口 P99 延迟排查」。所有路径、命令、日志、代码、
-提问、回答、trace_id、token 数都是示例，不读取任何真实会话或 workbuddy.db；
+场景是「订单服务 /checkout 接口 P99 延迟排查」，覆盖 WorkBuddy、Codex、
+ZCode、DSH、Antigravity 五个数据源。所有路径、命令、日志、代码、提问、
+回答、trace_id、token 数都是示例，不读取任何真实会话或 workbuddy.db；
 模型 ID 为平台公开标识。数值按 README 里的峰档单价公式生成，积分 / 命中率 /
 未命中三者自洽，便于截图看起来像一次真实排查而不是占位符。
 """
@@ -915,6 +918,182 @@ def _dsh_session(name, day_off, depth, turns):
     return path
 
 
+def write_zcode(day_off=2):
+    """一个 ZCode 会话库：session / model_usage / message / part。"""
+    sid = str(uuid.uuid5(uuid.NAMESPACE_URL, "token-trace/demo/zcode-rollout"))
+    d = OUT / "zcode" / "cli" / "db"
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / "db.sqlite"
+    if p.exists():
+        p.unlink()
+    con = sqlite3.connect(str(p))
+    con.execute("create table session (id text primary key, title text, directory text, "
+                "parent_id text, time_deleted integer, time_created integer)")
+    con.execute("create table model_usage (session_id text, started_at integer, model_id text, "
+                "input_tokens integer, output_tokens integer, cache_read_input_tokens integer, "
+                "turn_id integer, attempt_index integer, assistant_message_id text, "
+                "status text, trace_id text, time_to_first_token_ms integer, "
+                "duration_ms integer, tool_call_count integer)")
+    con.execute("create table message (id text primary key, session_id text, role text, "
+                "time_created integer, sequence integer, data text)")
+    con.execute("create table part (id text primary key, message_id text, session_id text, "
+                "time_created integer, sequence integer, data text)")
+    con.execute("create table tool_usage (session_id text, tool text, status text)")
+    t = T0 + day_off * 86400_000 + 3_600_000
+    con.execute("insert into session values (?,?,?,?,?,?)",
+                (sid, "整理订单服务索引上线脚本与回滚 SQL", CWD, None, None, t))
+
+    def msg(mid, role, ts):
+        con.execute("insert into message values (?,?,?,?,?,?)",
+                    (mid, sid, role, ts, 0, json.dumps({"role": role}, ensure_ascii=False)))
+
+    def part(pid, mid, ts, data):
+        con.execute("insert into part values (?,?,?,?,?,?)",
+                    (pid, mid, sid, ts, 0, json.dumps(data, ensure_ascii=False)))
+
+    def usage(mid, ts, pin, hit, pout, tool, n_tool, dur, ttft):
+        con.execute("insert into model_usage values (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (sid, ts, "glm-5.3", pin, pout, hit, 1 if ts < t + 5000 else 2,
+                     0, mid, "ok", "tr-" + hid(10), ttft, dur, n_tool))
+
+    user1 = t + 400
+    msg("m-u1", "user", user1)
+    part("p-u1", "m-u1", user1 + 10,
+         {"type": "text", "text": "把 orders 的联合索引上线脚本和回滚步骤整理出来，线上要能直接贴进变更单"})
+    a1 = t + 1_800
+    msg("m-a1", "assistant", a1)
+    usage("m-a1", t + 1_500, 42_000, 38_500, 320, "bash", 1, 2_840, 410)
+    part("p-a1", "m-a1", a1,
+         {"type": "tool", "tool": "bash",
+          "state": {"input": {"command": "psql -h pg-order.internal -d orderdb -c \"\\d orders\""},
+                    "output": "Indexes:\n    \"orders_pkey\" PRIMARY KEY, btree (id)\n"
+                              "    \"orders_user_id_created_at_idx\" btree (user_id, created_at DESC)"}})
+    a2 = t + 3_100
+    msg("m-a2", "assistant", a2)
+    usage("m-a2", t + 2_800, 51_000, 49_200, 480, "write_file", 1, 3_260, 520)
+    part("p-a2", "m-a2", a2,
+         {"type": "tool", "tool": "write_file",
+          "state": {"input": {"file_path": "migrations/rollback_orders_idx.sql"},
+                    "output": "wrote 118 bytes"}})
+    f1 = t + 4_200
+    msg("m-f1", "assistant", f1)
+    part("p-f1", "m-f1", f1,
+         {"type": "text", "text": "变更单两步：先 CONCURRENTLY 建索引并观察 10 分钟；回滚只执行 "
+                                  "DROP INDEX CONCURRENTLY IF EXISTS orders_user_id_created_at_idx，"
+                                  "不动代码与数据。"})
+    u2 = t + 10_000
+    msg("m-u2", "user", u2)
+    part("p-u2", "m-u2", u2 + 10,
+         {"type": "text", "text": "顺手核一下压测脚本里 80 VU 的阈值是不是按 p95 200ms 配的"})
+    a3 = t + 11_300
+    msg("m-a3", "assistant", a3)
+    usage("m-a3", t + 11_000, 33_000, 29_000, 290, "read_file", 1, 2_160, 360)
+    part("p-a3", "m-a3", a3,
+         {"type": "tool", "tool": "read_file",
+          "state": {"input": {"file_path": "scripts/checkout.js"},
+                    "output": "thresholds: { http_req_duration: ['p(95)<200'] }"}})
+    f2 = t + 12_400
+    msg("m-f2", "assistant", f2)
+    part("p-f2", "m-f2", f2,
+         {"type": "text", "text": "阈值是 p95<200ms，和验收口径一致；当前预发 p95 441ms，还差一半。"})
+    con.commit()
+    con.close()
+    return p
+
+
+def _pb_varint(n):
+    out = bytearray()
+    while True:
+        b = n & 0x7f
+        n >>= 7
+        out.append(b | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
+
+
+def _pb_var(field, val):
+    return _pb_varint((field << 3) | 0) + _pb_varint(val)
+
+
+def _pb_bytes(field, data):
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    return _pb_varint((field << 3) | 2) + _pb_varint(len(data)) + data
+
+
+def write_antigravity(day_off=4):
+    """一个 Antigravity 会话：conversations/<sid>.db + annotations + transcript。"""
+    sid = str(uuid.uuid5(uuid.NAMESPACE_URL, "token-trace/demo/ag-handover"))
+    base = OUT / "ag"
+    (base / "conversations").mkdir(parents=True, exist_ok=True)
+    (base / "annotations").mkdir(parents=True, exist_ok=True)
+    logs = base / "brain" / sid / ".system_generated" / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    dbf = base / "conversations" / (sid + ".db")
+    if dbf.exists():
+        dbf.unlink()
+    con = sqlite3.connect(str(dbf))
+    con.execute("create table gen_metadata (idx integer primary key, data blob)")
+    con.execute("create table steps (idx integer primary key, step_type integer, "
+                "metadata blob, step_payload blob)")
+    con.execute("create table trajectory_metadata_blob (id text primary key, data blob)")
+    con.execute("insert into trajectory_metadata_blob values (?,?)",
+                ("main", ("file://" + CWD).encode()))
+    t = T0 + day_off * 86400_000 + 4_200_000
+
+    def meta(ts_ms):
+        return _pb_bytes(1, _pb_var(1, ts_ms // 1000) + _pb_var(2, (ts_ms % 1000) * 1_000_000))
+
+    def add_step(idx, st, payload, ts_ms):
+        con.execute("insert into steps values (?,?,?,?)",
+                    (idx, st, meta(ts_ms), payload))
+
+    def text_step(idx, st, txt, ts_ms):
+        if st == 14:
+            payload = _pb_bytes(19, _pb_bytes(2, txt))
+        else:
+            payload = _pb_bytes(20, _pb_bytes(3, txt))
+        add_step(idx, st, payload, ts_ms)
+
+    def tool_step(idx, name, args, ts_ms):
+        inner = _pb_bytes(2, name) + _pb_bytes(3, args)
+        add_step(idx, 132, _pb_bytes(5, _pb_bytes(4, inner)), ts_ms)
+
+    text_step(0, 14, "把这次 /checkout 故障的根因整理成值班群能直接发的一段话", t)
+    text_step(1, 15, "先拉提交历史确认变更顺序，再核对索引迁移是否已在 prod 生效。", t + 900)
+    tool_step(2, "run_command", "git log --oneline -5", t + 1_300)
+    text_step(3, 15,
+              "根因三条：orders.user_id 缺索引；连接池 40 被慢查询占满；lru.Get 锁内 load "
+              "导致热点 key 击穿。上线先 CONCURRENTLY 建索引再发代码。", t + 2_100)
+    text_step(4, 14, "回滚步骤也补上", t + 9_000)
+    text_step(5, 15, "回滚要区分代码与索引，先确认索引删除不影响写入。", t + 9_700)
+    tool_step(6, "read_file", "migrations/20260302_add_orders_user_id_idx.sql", t + 10_100)
+    text_step(7, 15,
+              "回滚只需 DROP INDEX CONCURRENTLY IF EXISTS orders_user_id_created_at_idx，"
+              "索引删除不影响写入，代码回退到上一镜像即可。", t + 10_800)
+    con.commit()
+    con.close()
+
+    pbtxt = base / "annotations" / (sid + ".pbtxt")
+    pbtxt.write_text('title:"复盘：把 /checkout 故障写成交接文档"\n', encoding="utf-8")
+
+    def iso(ms):
+        return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    calls = [
+        (2, t + 1_300, 90_000, 71_500, 420, "run_command"),
+        (6, t + 10_100, 74_000, 65_800, 360, "read_file"),
+    ]
+    with open(logs / "transcript_full.jsonl", "w", encoding="utf-8") as f:
+        for idx, ts, pin, hit, pout, tool in calls:
+            rec = {"type": "PLANNER_RESPONSE", "created_at": iso(ts), "step_index": idx,
+                   "model": "gemini-4-neon-high", "input_tokens": pin - hit,
+                   "cache_read_tokens": hit, "output_tokens": pout,
+                   "tool_calls": [{"name": tool}]}
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    return dbf
+
+
 def write_ext_sources():
     co = write_codex(day_off=1)
     d1 = _dsh_session("pool-check", day_off=2, depth=0, turns=[
@@ -940,7 +1119,9 @@ def write_ext_sources():
            "max_connections = 80 (api-1)\nmax_connections = 80 (api-2)\nmax_connections = 40 (api-3)",
            (7_200, 61_000, 240), "api-3 还是 40，配置没下发到那台。")]),
     ])
-    return co, d1, d2
+    zc = write_zcode(day_off=2)
+    ag = write_antigravity(day_off=4)
+    return co, d1, d2, zc, ag
 
 
 def main():
@@ -963,11 +1144,13 @@ def main():
     ext = write_ext_sources()
     print("demo 数据: %s" % OUT)
     print("%d 个 WorkBuddy 会话 / %d 条记录 / %d 次带用量的模型调用" % (len(all_s), total, n - 1))
-    print("外部源: Codex %s / DSH %s" %
-          ("ok" if ext[0] else "跳过", "ok" if ext[1] else "跳过（无 zstd）"))
+    print("外部源: Codex %s / DSH %s / ZCode %s / Antigravity %s" %
+          ("ok" if ext[0] else "跳过", "ok" if ext[1] else "跳过（无 zstd）",
+           "ok" if ext[3] else "跳过", "ok" if ext[4] else "跳过"))
     print("主会话 id: %s" % MAIN["sid"])
-    print("启动: WORKBUDDY_HOME=%s CODEX_HOME=%s/../codex DSH_HOME=%s/../dsh "
-          "python3 -B trace_server.py --port 8917" % (OUT, OUT, OUT))
+    print("启动: WORKBUDDY_HOME=%s CODEX_HOME=%s/codex ZCODE_HOME=%s/zcode "
+          "DSH_HOME=%s/dsh AG_HOME=%s/ag python3 -B trace_server.py --port 8917"
+          % (OUT, OUT, OUT, OUT, OUT))
 
 
 if __name__ == "__main__":

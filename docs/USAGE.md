@@ -118,7 +118,7 @@ curl -s "http://127.0.0.1:8765/api/s/<sid>/compact"
 
 ## Agent 接入（skill）
 
-`token-trace` 简称 `tt`。仓库提供可直接加载的技能：[`skills/token-trace/SKILL.md`](../skills/token-trace/SKILL.md)，把「探活 → 无头拉起 → 按任务选端点 → 故障处置与隐私约束」固化为流程。用户可直接说「用 `tt` 读一下 Codex 做的 XXX，然后接着往下改」。
+`token-trace` 简称 `tt`。仓库提供可直接加载的技能：[`skills/token-trace/SKILL.md`](../skills/token-trace/SKILL.md)，把「探活 → 无头拉起 → 按任务选端点 → 故障处置与隐私约束」固化为流程。用户可直接说「Codex，用 `tt` 读一下 WorkBuddy 做的 XXX，先审计有没有错漏，然后接着往下改」。
 
 按安装方式选择一种放入 Agent 的 skills 目录：
 

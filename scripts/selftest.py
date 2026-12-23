@@ -3630,9 +3630,10 @@ def main():
         check("提供供" not in rd and "供人" not in rd
               and "分析一下哪些插件" in rd and "积分消耗" in rd,
               "README 无重复「供」与「供人」表述，含分析类使用场景")
-        check(rd.index("## 快速开始") < rd.index("## 给 Agent 读取会话")
-              < rd.index("## 安装与启动") and "见[安装与启动](#安装与启动)" in rd,
-              "README 快速开始置顶、详细安装章节后移并互相引用")
+        check(rd.index("## 快速开始") < rd.index("## 功能") < rd.index("## 架构")
+              < rd.index("## Agent 接入") < rd.index("## 安装与启动")
+              and "见[安装与启动](#安装与启动)" in rd,
+              "README 快速开始、功能与架构置前，Agent 接入与安装章节随后并互相引用")
 
         print("== 同源校验：远程部署（--host 0.0.0.0 + 令牌） ==")
         class _Srv(object):
