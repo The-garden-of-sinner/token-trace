@@ -26,12 +26,12 @@ class _Out(ctypes.Structure):
                 ("pos", ctypes.c_size_t)]
 
 
-_CHUNK = 1 << 16
+_CHUNK = 1 << 19
 _TL = threading.local()          # 每线程复用的解压器与输出缓冲（见 _DecState）
 
 
 class _DecState(object):
-    """单线程可复用的 libzstd 解压器 + 64 KB 输出缓冲。
+    """单线程可复用的 libzstd 解压器 + 512 KB 输出缓冲。
 
     每次调用重新 `ZSTD_initDStream` 即可解新输入（含多帧），线程退出时释放 DStream。
     复用省掉每文件 create/free DStream 与 create_string_buffer 的分配清零。

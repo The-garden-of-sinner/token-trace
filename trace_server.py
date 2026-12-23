@@ -16,7 +16,9 @@ import bisect
 import calendar
 import datetime
 import getpass
+import gzip
 import hashlib
+import heapq
 import hmac
 import html
 import http.client
@@ -3728,36 +3730,48 @@ def tool_calls(sid, tool, offset=0, limit=40, src=None, by_cost=False):
     混合视图里两种会话可能出现在同一个工具下，不能按视图一刀切。
     优先读索引行 rows_c，避免点进工具明细时把全库会话现解析一遍（23s -> 毫秒级）。
     """
-    rows = []
+    entries = []
+    idx = 0
     for s in ([STORE.by_id(sid)] if sid else _pick_src(src)):
         rc = s.get("rows_c")
         if isinstance(rc, G.CallRows):
             c_tool, c_seq, c_turn = rc.tool, rc.seq, rc.turn
-            c_cr, c_pin, c_hit, c_pout, c_ts = (
-                rc.credit, rc.pin, rc.hit, rc.pout, rc.ts)
-            c_cost = rc.cost
+            c_cr, c_pin, c_hit, c_ts, c_cost = (
+                rc.credit, rc.pin, rc.hit, rc.ts, rc.cost)
             s_id, s_ws = s["id"], s["ws"]
             for i in range(len(c_tool)):
                 if (c_tool[i] or "最终回答") != tool:
                     continue
-                rows.append({"sid": s_id, "ws": s_ws, "seq": c_seq[i],
-                             "turn": c_turn[i], "credit": c_cr[i],
-                             "pin": c_pin[i], "hit": c_hit[i], "ts": c_ts[i],
-                             "cost": c_cost[i],
-                             "href": "/s/%s/c/%d" % (s_id, i + 1)})
+                cr, cost = c_cr[i], c_cost[i]
+                metric = cost if by_cost else cr
+                entries.append((-metric, idx, s_id, s_ws, c_seq[i], c_turn[i],
+                                cr, c_pin[i], c_hit[i], c_ts[i], cost, i + 1))
+                idx += 1
             continue
         calls = rc if rc is not None else STORE.get(s["id"])["calls"]
+        s_id, s_ws = s["id"], s["ws"]
         for i, c in enumerate(calls):
             if (c.get("tool") or "最终回答") != tool:
                 continue
-            rows.append({"sid": s["id"], "ws": s["ws"], "seq": c["seq"],
-                         "turn": c.get("turn") or 0, "credit": c.get("credit") or 0,
-                         "pin": c["pin"], "hit": c["hit"], "ts": c.get("ts") or 0,
-                         "cost": pricing.cost_cny(c.get("model"), c["pin"],
-                                                  c["hit"], c.get("pout")) or 0.0,
-                         "href": "/s/%s/c/%d" % (s["id"], i + 1)})
-    rows.sort(key=lambda x: -(x["cost"] if by_cost else x["credit"]))
-    return rows[offset:offset + limit], len(rows)
+            cr = c.get("credit") or 0
+            cost = pricing.cost_cny(c.get("model"), c["pin"],
+                                    c["hit"], c.get("pout")) or 0.0
+            metric = cost if by_cost else cr
+            entries.append((-metric, idx, s_id, s_ws, c["seq"], c.get("turn") or 0,
+                            cr, c["pin"], c["hit"], c.get("ts") or 0, cost, i + 1))
+            idx += 1
+    total = len(entries)
+    need = offset + limit
+    if need < total:
+        picked = heapq.nsmallest(need, entries)
+    else:
+        entries.sort()
+        picked = entries
+    rows = [{"sid": e[2], "ws": e[3], "seq": e[4], "turn": e[5],
+             "credit": e[6], "pin": e[7], "hit": e[8], "ts": e[9],
+             "cost": e[10], "href": "/s/%s/c/%d" % (e[2], e[11])}
+            for e in picked[offset:offset + limit]]
+    return rows, total
 
 
 # ---------------------------------------------------------------- HTML 外观
@@ -4079,13 +4093,6 @@ form.searchbox input[type=text],form.searchbox input[type=password]{flex:1;min-w
  transition:border-color .28s var(--ease),background-color .28s var(--ease),box-shadow .28s var(--ease)}
 form.searchbox input[type=text]::placeholder{color:var(--faint)}
 form.searchbox input[type=text]:focus,form.searchbox input[type=password]:focus{outline:none;border-color:var(--accent);background:var(--bg);box-shadow:0 0 0 3px var(--accent-bg)}
-form.searchbox select{appearance:none;-webkit-appearance:none;-moz-appearance:none;
- padding:6px 26px 6px 11px;border:1px solid transparent;border-radius:999px;
- background-color:var(--track);background-repeat:no-repeat;background-position:right 9px center;
- background-image:url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='6' viewBox='0 0 9 6'%3E%3Cpath d='M1 1l3.5 3.5L8 1' fill='none' stroke='%238a8a86' stroke-width='1.4' stroke-linecap='round'/%3E%3C/svg%3E");
- color:var(--muted);font:11px inherit;cursor:pointer}
-form.searchbox select:hover{border-color:var(--line)}
-form.searchbox select:focus{outline:none;border-color:var(--accent);color:var(--fg)}
 /* 自绘下拉：原生 <select> 的弹层由浏览器绘制，黑边 / 直角改不掉；
    details + 链接菜单零脚本，圆角、阴影、选中态都可控。 */
 .sb-lab{font-size:10.5px;color:var(--faint);font-weight:500;letter-spacing:.03em}
@@ -4539,6 +4546,7 @@ CSS_VIZ = """
 .cal-g{display:grid;grid-template-columns:repeat(7,14px);gap:2.5px}
 .cal-c{position:relative;width:14px;height:14px;border-radius:2.5px;background:var(--track)}
 .cal-c i{display:block;width:100%;height:100%;border-radius:2.5px;
+ background:var(--cal-c,var(--accent));opacity:0;
  transition:transform .12s var(--ease)}
 .cal-c:hover i{transform:scale(1.18);box-shadow:0 0 0 1px var(--fg)}
 /* 未来日期直接留白：不要细边框，否则月末会多出一片空心格子抢视觉 */
@@ -4679,8 +4687,8 @@ details.grp{animation:none}
 }
 @starting-style{.session-list>.workspace-group:nth-child(-n+2) .in>.session-row:nth-child(-n+6){opacity:.68;transform:translateY(4px)}}
 .session-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px;margin-bottom:5px;
- contain:layout style paint;content-visibility:auto;contain-intrinsic-size:auto 54px}
-.subtree{content-visibility:auto;contain-intrinsic-size:auto 48px}
+ contain:layout style paint;content-visibility:auto;contain-intrinsic-size:auto 60px}
+.subtree{contain:layout style}
 .session-row>.row{margin:0;border-left-width:3px;
  transition:border-color .16s var(--ease),background-color .16s var(--ease)}
 /* 不同平台的会话采用预计算的莫兰迪低饱和底色 + 左侧色条（零 color-mix 运行时开销） */
@@ -5343,17 +5351,18 @@ def _compose_css(need=(), body="", with_motion=True):
 
 
 def _static_css_url(mods=()):
-    """按内容哈希注册同源不可变 CSS 静态资源，供 Blink MemoryCache 跨页复用。"""
+    """按内容哈希注册同源不可变 CSS 静态资源（含预压缩 gzip），供 Blink MemoryCache 跨页复用。"""
     key = tuple(mods)
     url = _STATIC_CSS_URLS.get(key)
     if url is not None:
         return url
     raw = _squeeze_css(CSS if not key else _mod_css_text(key)).encode("utf-8")
+    raw_gz = gzip.compress(raw, compresslevel=6, mtime=0)
     digest = hashlib.sha256(raw).hexdigest()[:10]
     name = "base" if not key else ("mod-" + "-".join(key))
     url = "/static/%s-%s.css" % (name, digest)
     _STATIC_CSS_URLS[key] = url
-    _STATIC_CSS_FILES[url] = (raw, '"%s"' % digest)
+    _STATIC_CSS_FILES[url] = (raw, raw_gz, '"%s"' % digest)
     return url
 
 
@@ -6327,7 +6336,7 @@ def _cal_block(per_day, months, today, color, short=None, unit=None,
                 mx = v
     mx = mx or 1.0
 
-    out = ['<div class="cal">']
+    out = ['<div class="cal" style="--cal-c:%s">' % color]
     for y, m in months:
         first = datetime.date(y, m, 1)
         ndays = calendar.monthrange(y, m)[1]
@@ -6368,8 +6377,8 @@ def _cal_block(per_day, months, today, color, short=None, unit=None,
                     if len(hits) > 4:
                         tip.append("　其余 %d 个%s" % (len(hits) - 4, u))
             cells.append('<div class="cal-c" data-tip="%s">'
-                         '<i style="background:%s;opacity:%.3f"></i></div>'
-                         % ("&#10;".join(tip), color,
+                         '<i style="opacity:%.2f"></i></div>'
+                         % ("&#10;".join(tip),
                             0.10 + 0.90 * (v / mx) ** .5))
         # 补齐到整行，再补到 42 格（6 行）：三块月历高度一致，底部才平齐
         cells += ['<div class="cal-c pad"></div>'] * (7 - len(cells) % 7)
@@ -7134,9 +7143,19 @@ def v_index(q, can_manage=True):
     # 与上面的 calls/pin/pout/credit 同源于 _scan_acc，避免一排 KPI 混两本账：
     # 一旦某数据源把 usage 记到最终回答上，digest 会多算一遍而 sc 不会。
     # /api/sessions[].cost 与 /stats 仍用 digest 逐调用精确汇总，口径各自标清。
+    _cost_memo = {}
+
+    def _sess_cost(s):
+        sid_k = s["id"]
+        v = _cost_memo.get(sid_k)
+        if v is None:
+            v = G.session_cost(s)
+            _cost_memo[sid_k] = v
+        return v
+
     total_cost = 0.0
     if has_ext:
-        total_cost = sum(G.session_cost(s) for s in ss)
+        total_cost = sum(_sess_cost(s) for s in ss)
     kpis = [("会话", nfmt(len(ss))), ("工作区", nfmt(len(set(s["ws"] for s in ss)))),
             ("模型调用", nfmt(total_calls))]
     if has_ext:
@@ -7282,7 +7301,7 @@ def v_index(q, can_manage=True):
         a = ws_stat.setdefault(s["ws"], [0, 0.0, 0.0])
         a[0] += 1
         a[1] += s["credit"]
-        a[2] += G.session_cost(s)
+        a[2] += _sess_cost(s)
 
     has_multi_plat = any((s.get("src") or "workbuddy") != "workbuddy" for s in ss_all)
 
@@ -7295,7 +7314,7 @@ def v_index(q, can_manage=True):
         plat_key = src if src in PLAT_NAME else "workbuddy"
         if src != "workbuddy":
             # 外部平台没有积分字段，用快速扫口径的刊例价估算代替，避免整列显示 0.0 分
-            cost = G.session_cost(s)
+            cost = _sess_cost(s)
             money = ("≈¥%.2f" % cost) if cost > 0 else "—"
             tag = plat_badge(plat_key) + tag
         else:
@@ -7358,7 +7377,7 @@ def v_index(q, can_manage=True):
                     cards.append(sub_tree(kids, s, n))
         n_all, cr_all, cost_all = ws_stat.get(name) or (
             len(items), sum(s["credit"] for s in items),
-            sum(G.session_cost(s) for s in items))
+            sum(_sess_cost(s) for s in items))
         part = "" if len(items) >= n_all else " · 本页 %d" % len(items)
         n_kids = sum(len(children_of.get(s["id"]) or []) for s in items)
         kid_note = " · 含 %d 个子代理" % n_kids if n_kids else ""
@@ -7370,15 +7389,15 @@ def v_index(q, can_manage=True):
             money_note = ""
         control = privacy_toggle(privacy_action, "workspace", name, name in rules.workspaces) if can_manage else ""
         # 起始占位高度按该组实际行数估算：固定 260px 对长分组严重低估，会让
-        # content-visibility:auto 滚动时反复改高度；行高与 .session-row 的 54px 对齐。
+        # content-visibility:auto 滚动时反复改高度；行高与 .session-row 的 60px 对齐。
         est_h = 64  # 分组标题（padding 10×2 + 行高）与 .in 内边距
         for s in items:
-            est_h += 54
+            est_h += 60
             kids_s = children_of.get(s["id"]) or []
             if kids_s and not s.get("is_sub"):
                 est_h += 30  # 折叠条 subtree>summary；≤3 个默认展开
                 if len(kids_s) <= 3:
-                    est_h += 54 * len(kids_s)
+                    est_h += 60 * len(kids_s)
         group_html.append(
             '<div class="workspace-group" style="contain-intrinsic-size:auto %dpx">%s'
             '<details class="grp" open>'
@@ -8229,10 +8248,13 @@ def v_tools(q, sid=None):
              '纯控制流命令归入「(shell 控制流)」。点工具名可下钻到它的全部调用。</div>'
              % (" 与积分" if has_cr else "，金额按公开刊例价估算（非账单）"))
     if tool:
-        all_rows, total = tool_calls(sid, tool, 0, 10 ** 9, src=src,
-                                     by_cost=not has_cr)
+        req_p = qint(q, "p", 0, 0)
+        rows, total = tool_calls(sid, tool, req_p * PAGE_CALLS, PAGE_CALLS,
+                                 src=src, by_cost=not has_cr)
         p = clamp_p(q, total, PAGE_CALLS)
-        rows = all_rows[p * PAGE_CALLS:(p + 1) * PAGE_CALLS]
+        if p != req_p and total > 0:
+            rows, total = tool_calls(sid, tool, p * PAGE_CALLS, PAGE_CALLS,
+                                     src=src, by_cost=not has_cr)
         body += ('<div class="tabs"><a class="btn" href="%s">← 返回工具列表</a></div>' %
                  esc(tools_home))
         body += '<h2>工具 %s 的调用 <small>共 %s 次 · 按%s降序</small></h2>' % (
@@ -10357,7 +10379,8 @@ def _csv_chunks(rows, cols):
 def _jsonl_chunks(rows):
     buf = []
     for r in rows:
-        buf.append(json.dumps(r, ensure_ascii=False, default=str))
+        buf.append(json.dumps(r, ensure_ascii=False, default=str,
+                              separators=(",", ":")))
         if len(buf) >= 200:
             yield ("\n".join(buf) + "\n").encode("utf-8")
             buf = []
@@ -10411,6 +10434,34 @@ def _agg_hour_key(ts):
         except (OverflowError, OSError, ValueError):
             return ""
     return fmt_ts(ts, "%Y-%m-%d %H:00", "")
+
+
+def _agg_metrics_dict(g):
+    calls, pin, hit, pout, cr, cost, unp = g
+    return {
+        "calls": calls, "pin": pin, "hit": hit, "miss": pin - hit,
+        "pout": pout, "credit": round(cr, 6), "cost": round(cost, 6),
+        "unpriced": unp,
+        "rate": (hit / pin) if pin else None,
+        "avg_pin": (pin / calls) if calls else None,
+    }
+
+
+def _agg_slice_env(cached, by_dims, off, lim, refresh):
+    ksorted, groups, meta_base = cached
+    total_groups = len(ksorted)
+    rows = []
+    for k in ksorted[off:off + lim]:
+        row = dict(zip(by_dims, k))
+        row.update(_agg_metrics_dict(groups[k]))
+        rows.append(row)
+    meta = dict(meta_base)
+    meta["offset"] = off
+    meta["limit"] = lim
+    meta["has_more"] = off + len(rows) < total_groups
+    meta["truncated"] = len(rows) < total_groups
+    meta["refreshed"] = refresh
+    return env(rows, **meta)
 
 
 def analytics_aggregate(q):
@@ -10469,7 +10520,8 @@ def analytics_aggregate(q):
     lim = min(AGG_MAX_LIMIT, qint(q, "limit", AGG_DEFAULT_LIMIT, 1))
     off = qint(q, "offset", 0, 0)
 
-    ckey = (tuple(by_dims), off, lim, lo, hi, mf, wf, tf, src_f, sid_f,
+    # 缓存键不含 (off, lim)：翻页直接复用同一份分组表并切片，避免重算全库。
+    ckey = (tuple(by_dims), lo, hi, mf, wf, tf, src_f, sid_f,
             is_sub_f, billed_only)
     sessions = STORE.sessions(refresh=refresh)
     scope = PUBLIC_VIEW.get()
@@ -10482,7 +10534,7 @@ def analytics_aggregate(q):
             ent = _AGG_CACHE.get(ckey)
             if ent is not None and ent[0] is sessions and ent[1] == len(sessions):
                 _AGG_CACHE.move_to_end(ckey)
-                return ent[2], 200
+                return _agg_slice_env(ent[2], by_dims, off, lim, False), 200
 
     by_set = set(by_dims)
     need_day = "day" in by_set
@@ -10492,9 +10544,19 @@ def analytics_aggregate(q):
     mod_cache = {}
     unpriced_cache = {}
     week_cache = {}
+    hour_cache = {}
     canon_fn = G.canon_model
     disp_fn = display_model
     cost_fn = pricing.cost_cny
+
+    def _hour_fast(ts):
+        if type(ts) is int and 100_000_000_000 < ts < 32_503_680_000_000:
+            bk = ts // 900_000
+            hv = hour_cache.get(bk)
+            if hv is None:
+                hv = hour_cache[bk] = _agg_hour_key(ts)
+            return hv
+        return _agg_hour_key(ts)
 
     def _mod_info(raw_m):
         v = mod_cache.get(raw_m)
@@ -10560,7 +10622,7 @@ def analytics_aggregate(q):
                     wk = week_cache.get(dk)
                     if wk is None:
                         wk = week_cache[dk] = _agg_week_key(dk)
-                hr = _agg_hour_key(ts) if need_hour else ""
+                hr = _hour_fast(ts) if need_hour else ""
                 parts = []
                 for d in by_dims:
                     if d == "day":
@@ -10644,7 +10706,7 @@ def analytics_aggregate(q):
                 wk = week_cache.get(dk)
                 if wk is None:
                     wk = week_cache[dk] = _agg_week_key(dk)
-            hr = _agg_hour_key(ts) if need_hour else ""
+            hr = _hour_fast(ts) if need_hour else ""
             parts = []
             for d in by_dims:
                 if d == "day":
@@ -10684,32 +10746,13 @@ def analytics_aggregate(q):
             if unp:
                 tot[6] += 1
 
-    def _agg_metrics(g):
-        calls, pin, hit, pout, cr, cost, unp = g
-        return {
-            "calls": calls, "pin": pin, "hit": hit, "miss": pin - hit,
-            "pout": pout, "credit": round(cr, 6), "cost": round(cost, 6),
-            "unpriced": unp,
-            "rate": (hit / pin) if pin else None,
-            "avg_pin": (pin / calls) if calls else None,
-        }
-
     ksorted = sorted(groups)
     total_groups = len(ksorted)
-    rows = []
-    for k in ksorted[off:off + lim]:
-        row = dict(zip(by_dims, k))
-        row.update(_agg_metrics(groups[k]))
-        rows.append(row)
     latest = max((x.get("mtime") or 0) for x in sessions) if sessions else 0
-    meta = {
+    meta_base = {
         "by": list(by_dims),
         "total_groups": total_groups,
-        "offset": off,
-        "limit": lim,
-        "has_more": off + len(rows) < total_groups,
-        "truncated": len(rows) < total_groups,
-        "totals": _agg_metrics(tot),
+        "totals": _agg_metrics_dict(tot),
         "units": AGG_UNITS,
         "fields": ["calls", "pin", "hit", "miss", "pout", "credit",
                    "cost", "unpriced", "rate", "avg_pin"],
@@ -10734,19 +10777,18 @@ def analytics_aggregate(q):
         "indexed_at": round(STORE._index_at, 3),
         "source_mtime_max": round(latest, 3),
         "data_as_of": fmt_ts(latest * 1000, "%Y-%m-%d %H:%M:%S", ""),
-        "refreshed": refresh,
     }
-    resp = env(rows, **meta)
+    cached = (ksorted, groups, meta_base)
     with _API_CACHE_LOCK:
         ent = _AGG_CACHE.get(ckey)
         if ent is not None and ent[0] is sessions and ent[1] == len(sessions):
             _AGG_CACHE.move_to_end(ckey)
-            return ent[2], 200
-        _AGG_CACHE[ckey] = (sessions, len(sessions), resp)
+            return _agg_slice_env(ent[2], by_dims, off, lim, refresh), 200
+        _AGG_CACHE[ckey] = (sessions, len(sessions), cached)
         _AGG_CACHE.move_to_end(ckey)
         while len(_AGG_CACHE) > _AGG_CACHE_MAX:
             _AGG_CACHE.popitem(last=False)
-    return resp, 200
+    return _agg_slice_env(cached, by_dims, off, lim, refresh), 200
 
 
 _ANALYTICS_COLUMN_SCHEMA = {
@@ -10877,7 +10919,7 @@ def schema_doc():
 
 def json_bytes(obj, status=200):
     return status, "application/json; charset=utf-8", json.dumps(
-        obj, ensure_ascii=False, default=str).encode("utf-8")
+        obj, ensure_ascii=False, default=str, separators=(",", ":")).encode("utf-8")
 
 
 _API_SESSIONS_CACHE = OrderedDict()
@@ -11797,14 +11839,15 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def _chunk(self, part):
-        """写一个 HTTP/1.1 chunk 并立即 flush；空段会写成终止符，所以跳过。"""
+    def _chunk(self, part, flush=True):
+        """写一个 HTTP/1.1 chunk；空段会写成终止符，所以跳过。"""
         if not part:
             return
         if isinstance(part, str):
             part = part.encode("utf-8")
         self.wfile.write(("%x\r\n" % len(part)).encode("ascii") + part + b"\r\n")
-        self.wfile.flush()
+        if flush:
+            self.wfile.flush()
 
     def _reply_iter(self, status, ctype, chunks, headers=()):
         """chunked 流式发送任意可迭代字节块（CSV / JSONL 导出用）。"""
@@ -11823,7 +11866,7 @@ class Handler(BaseHTTPRequestHandler):
                                  "trace_token=%s; Path=/; HttpOnly; SameSite=Strict" % TOKEN)
             self.end_headers()
             for part in chunks:
-                self._chunk(part)
+                self._chunk(part, flush=False)
             self.wfile.write(b"0\r\n\r\n")
             self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
@@ -11893,15 +11936,24 @@ class Handler(BaseHTTPRequestHandler):
             if asset is None:
                 self._reply(404, "text/plain; charset=utf-8", b"not found")
                 return
-            raw_css, etag = asset
-            if (self.headers.get("If-None-Match") or "").strip() == etag:
+            raw_css, raw_gz, etag = asset
+            use_gz = "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+            send_etag = (etag[:-1] + '-gz"') if use_gz else etag
+            base_hdrs = (("ETag", send_etag), ("Vary", "Accept-Encoding"))
+            inm = (self.headers.get("If-None-Match") or "").strip()
+            if inm == send_etag:
                 self._reply(304, "text/css; charset=utf-8", b"",
-                            (("ETag", etag),),
+                            base_hdrs,
                             cache_control="public, max-age=31536000, immutable")
                 return
-            self._reply(200, "text/css; charset=utf-8", raw_css,
-                        (("ETag", etag),),
-                        cache_control="public, max-age=31536000, immutable")
+            if use_gz:
+                self._reply(200, "text/css; charset=utf-8", raw_gz,
+                            base_hdrs + (("Content-Encoding", "gzip"),),
+                            cache_control="public, max-age=31536000, immutable")
+            else:
+                self._reply(200, "text/css; charset=utf-8", raw_css,
+                            base_hdrs,
+                            cache_control="public, max-age=31536000, immutable")
             return
         if getattr(self, "_set_cookie", False) and "token" in q and not path.startswith(("/api/", "/health")):
             clean_q = {k: v for k, v in q.items() if k != "token"}
@@ -12357,6 +12409,7 @@ class Handler(BaseHTTPRequestHandler):
             self._drain_body()
             if action == "clear":
                 _IC.delete_files()
+                _IC.clear_pref()
                 SEARCH_CACHE.clear()
                 FIND_CACHE.clear()
                 print("已关闭持久化索引缓存并清理磁盘缓存文件")
@@ -12416,10 +12469,13 @@ class Handler(BaseHTTPRequestHandler):
             if not ok:
                 self._perf_redirect("err=open_fail")
                 return
-            print("已更新持久化索引缓存: %s（mode=%s）" % (_IC.cache_path(), mode))
+            _IC.save_pref(_IC.cache_path(), mode=mode, save_index=save_index,
+                          save_lines=save_lines, save_ngrams=save_ngrams)
+            print("已更新持久化索引缓存: %s（mode=%s，已保存跨重启偏好）" % (_IC.cache_path(), mode))
         else:
             _IC.configure("", mode=mode, save_index=save_index,
                           save_lines=save_lines, save_ngrams=save_ngrams)
+            _IC.clear_pref()
             print("持久化索引缓存已关闭（纯内存零写盘）")
         SEARCH_CACHE.clear()
         FIND_CACHE.clear()
@@ -12540,14 +12596,30 @@ def main():
         ap.error("无法加载隐私设置：%s" % exc)
     TOKEN = a.token
     cache_target = a.cache_db or _IC.resolve_env_path()
-    if cache_target:
+    cache_pref = None if cache_target else _IC.load_pref()
+    if cache_target or cache_pref:
+        cfg_path = cache_target or cache_pref["path"]
+        cfg_mode = "auto" if cache_target else cache_pref["mode"]
+        cfg_idx = True if cache_target else cache_pref["save_index"]
+        cfg_ln = True if cache_target else cache_pref["save_lines"]
+        cfg_ng = True if cache_target else cache_pref["save_ngrams"]
         try:
-            ok_ic = _IC.configure(cache_target, forbid_dirs=_cache_forbid_dirs())
+            forbid = _cache_forbid_dirs()
+            norm_path = _IC.normalize_cache_path(cfg_path, forbid_dirs=forbid)
+            if cfg_mode == "readonly" and not os.path.isfile(norm_path):
+                ok_ic = False
+                print("持久化索引缓存（只读模式）文件不存在：%s，自动退回纯内存零写盘模式" % norm_path,
+                      file=sys.stderr)
+            else:
+                ok_ic = _IC.configure(norm_path, mode=cfg_mode, save_index=cfg_idx,
+                                      save_lines=cfg_ln, save_ngrams=cfg_ng,
+                                      forbid_dirs=forbid)
         except ValueError as exc:
             ok_ic = False
             print("持久化索引缓存路径被拒绝：%s，自动退回纯内存零写盘模式" % exc, file=sys.stderr)
         if ok_ic:
-            print("已启用持久化索引缓存: %s" % _IC.cache_path())
+            src_lab = "已从偏好恢复" if cache_pref else "已启用"
+            print("%s持久化索引缓存: %s（mode=%s）" % (src_lab, _IC.cache_path(), cfg_mode))
         else:
             print("持久化索引缓存初始化失败，自动退回纯内存零写盘模式", file=sys.stderr)
     else:

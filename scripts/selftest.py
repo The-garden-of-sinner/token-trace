@@ -875,10 +875,12 @@ def main():
         print("  SKIP 本机没有可用的 zstd 压缩器，跳过 DSH 多帧用例")
 
     print("== 启动临时服务 ==")
+    _test_perf_file = os.path.join(demo_dir, "perf-cache.json") if demo_dir else ""
+    _srv_env = dict(os.environ, TRACE_PERF_FILE=_test_perf_file) if _test_perf_file else None
     proc = subprocess.Popen(
         [sys.executable, "-B", "trace_server.py", "--port", str(PORT),
          "--no-update-check"],   # 自测不联网：同时验证这个开关确实生效
-        cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        cwd=ROOT, env=_srv_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         ready = wait_for_test_server(proc, 60)
         check(ready, "端口 %d 服务就绪" % PORT)
@@ -1471,8 +1473,8 @@ def main():
               and "#ttboot.now~.wrap .ovgrid .cal-m{animation:tt-kpi-in" in T.BOOT_OFF
               and "@starting-style{.hero{opacity:.52;" in T.CSS_INDEX
               and ".session-row{display:grid;" in T.CSS_INDEX
-              and "content-visibility:auto;contain-intrinsic-size:auto 54px" in T.CSS_INDEX
-              and ".subtree{content-visibility:auto;contain-intrinsic-size:auto 48px}" in T.CSS_INDEX
+              and "content-visibility:auto;contain-intrinsic-size:auto 60px" in T.CSS_INDEX
+              and ".subtree{contain:layout style}" in T.CSS_INDEX
               and "var(--page-motion-duration)" in T.CSS_INDEX
               and "dmask" not in T.CSS_INDEX
               and "animation-trigger:" not in T.CSS_INDEX
@@ -1759,16 +1761,17 @@ def main():
         ovc = T.index_overview(cont)
         # 只认月历格子的 <i>：分布色带同样用 var(--accent)+opacity，
         # 但它的 style 后面还跟着 data-tip，用 "></i> 收尾才不会误抓进来。
-        ops = re.findall(r'<i style="background:var\(--accent\);opacity:([\d.]+)"></i>',
+        ops = re.findall(r'<i style="opacity:([\d.]+)"></i>',
                          ovc)
         vals = sorted(set(float(o) for o in ops))
-        check(len(vals) == 3 and vals[0] > 0.1 and abs(vals[-1] - 1.0) < .01,
+        check(len(vals) == 3 and 'style="--cal-c:var(--accent)"' in ovc
+              and vals[0] > 0.1 and abs(vals[-1] - 1.0) < .01,
               "同色色深按值连续变化，不是分档（%s）" % vals)
         check(all(0.10 < v <= 1.0 for v in vals),
               "最浅不早于 10%% 不透明，0 值才用空底，浅色仍可辨")
         ovm2 = T.index_overview(tri, focus="zcode")
         check(len(re.findall(r'<div class="cal-c', ovm2)) == 42 * T.CAL_MONTHS
-              and "background:var(--p1)" in ovm2
+              and 'style="--cal-c:var(--p1)"' in ovm2
               and "近 3 个月" in ovm2 and "按平台拆分" not in ovm2,
               "单平台视图同一套月历，格子改用该平台色")
         check("<polyline" not in ovm2, "单平台视图也不再画折线")
@@ -2811,6 +2814,7 @@ def main():
             _saved_rows = _rc_sess["rows_c"]
             try:
                 _rc_sess["rows_c"] = None
+                T._AGG_CACHE.clear()
                 _resp_fb, _st_fb = T.analytics_aggregate(
                     {"by": ["is_sub"], "limit": ["10"], "offset": ["0"]})
                 _fb = (_st_base == 200 and _st_fb == 200
@@ -3839,6 +3843,15 @@ def main():
         check(st_css_200 == 200 and "immutable" in (hd_css_200.get("Cache-Control") or "")
               and len(b_css_200) > 10000 and st_css_304 == 304,
               "同源静态 CSS 返回 200 + immutable 强缓存，带 ETag 返回 304")
+        st_gz, hd_gz, b_gz = get_noredirect(css_links[0], headers={"Accept-Encoding": "gzip"})
+        etag_gz = hd_gz.get("ETag") or ""
+        st_gz_304, _, _ = get_noredirect(
+            css_links[0], headers={"Accept-Encoding": "gzip", "If-None-Match": etag_gz})
+        check(st_gz == 200 and hd_gz.get("Content-Encoding") == "gzip"
+              and "Accept-Encoding" in (hd_gz.get("Vary") or "")
+              and etag_gz.endswith('-gz"') and etag_gz != etag_css
+              and len(b_gz) * 2 < len(b_css_200) and st_gz_304 == 304,
+              "同源静态 CSS 支持预压缩 gzip 协商与独立 ETag 304")
         st_p403, _, _ = get_noredirect("/perf-toggle?on=0", headers={"Origin": "https://evil.example"})
         st_poff, hd_poff, _ = get_noredirect("/perf-toggle?on=0", headers={"Referer": BASE + "/stats"})
         st_h_off, b_h_off = get("/")
@@ -4149,6 +4162,28 @@ def main():
                   and hl_cl["write_files"] is False
                   and not os.path.exists(expected_db),
                   "POST /perf/clear 关闭缓存、删除磁盘文件并恢复严格零写盘")
+            if _test_perf_file:
+                os.environ["TRACE_PERF_FILE"] = _test_perf_file
+                try:
+                    check(not os.path.exists(_test_perf_file),
+                          "POST /perf/clear 同步清理跨重启偏好文件 perf-cache.json")
+                    st_ps, _, _ = _post_form("/perf", {
+                        "perf_opt": "1", "cache_enabled": "1",
+                        "cache_path": _pf_tmp, "update_mode": "lazy",
+                        "save_index": "1", "save_ngrams": "1",
+                    })
+                    pf_saved = T._IC.load_pref()
+                    check(st_ps == 303 and pf_saved is not None
+                          and pf_saved["path"] == expected_db
+                          and pf_saved["mode"] == "lazy"
+                          and pf_saved["save_lines"] is False
+                          and pf_saved["save_ngrams"] is True,
+                          "POST /perf 开启磁盘缓存时持久化跨重启偏好（不写默认态）")
+                    _post_form("/perf/clear")
+                    check(T._IC.load_pref() is None and not os.path.exists(_test_perf_file),
+                          "再次 /perf/clear 后偏好文件清除，恢复纯净零写盘")
+                finally:
+                    os.environ.pop("TRACE_PERF_FILE", None)
         finally:
             shutil.rmtree(_pf_tmp, ignore_errors=True)
         # == P0 与外部源（DSH / ZCode / /search / /api/health / Win rss_mb）回归 ==

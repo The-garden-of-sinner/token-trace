@@ -16,6 +16,7 @@
 
 from array import array
 import hashlib
+import json
 import os
 from pathlib import Path
 import pickle
@@ -24,6 +25,7 @@ import threading
 import zlib
 
 from core.bloom import query_grams_u32
+from core.privacy import _write_json, settings_lock
 
 SCHEMA_VER = "2"
 UPDATE_MODES = ("auto", "lazy", "readonly")
@@ -37,6 +39,78 @@ _STATE = {
     "save_lines": True,
     "save_ngrams": True,
 }
+
+
+def pref_path():
+    """用户手动开启磁盘缓存时保存跨重启偏好的位置；默认不存在、零写盘。"""
+    configured = os.environ.get("TRACE_PERF_FILE")
+    if configured:
+        return Path(configured).expanduser()
+    if os.name == "nt":
+        local = os.environ.get("LOCALAPPDATA")
+        if local:
+            return Path(local) / "TokenTrace" / "perf-cache.json"
+    config_home = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+    return Path(config_home) / "token-trace" / "perf-cache.json"
+
+
+def load_pref():
+    """只读加载已保存的磁盘缓存偏好；未开启或文件损坏时返回 None。"""
+    p = pref_path()
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, TypeError):
+        return None
+    if not isinstance(data, dict) or not data.get("enabled"):
+        return None
+    raw_path = data.get("path")
+    mode = data.get("mode", "auto")
+    if not isinstance(raw_path, str) or not raw_path.strip() or mode not in UPDATE_MODES:
+        return None
+    return {
+        "enabled": True,
+        "path": raw_path.strip(),
+        "mode": mode,
+        "save_index": bool(data.get("save_index", True)),
+        "save_lines": bool(data.get("save_lines", True)),
+        "save_ngrams": bool(data.get("save_ngrams", True)),
+    }
+
+
+def save_pref(path, mode="auto", save_index=True, save_lines=True, save_ngrams=True):
+    """仅在用户手动开启并保存磁盘缓存时原子写入跨重启偏好。"""
+    if mode not in UPDATE_MODES:
+        mode = "auto"
+    target = pref_path()
+    data = {
+        "enabled": True,
+        "path": str(path),
+        "mode": mode,
+        "save_index": bool(save_index),
+        "save_lines": bool(save_lines),
+        "save_ngrams": bool(save_ngrams),
+    }
+    with settings_lock(target):
+        _write_json(target, data)
+
+
+def clear_pref():
+    """关闭或删除磁盘缓存时移除偏好文件，恢复纯净零写盘态。"""
+    target = pref_path()
+    try:
+        target.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        pass
+    try:
+        lock = Path(str(target) + ".lock")
+        if lock.exists():
+            lock.unlink()
+    except OSError:
+        pass
 
 
 def default_cache_path():
