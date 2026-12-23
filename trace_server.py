@@ -4328,7 +4328,7 @@ code{font:11.5px ui-monospace,monospace;background:var(--track);padding:1px 4px;
  :root:active-view-transition .hero{transition:none;opacity:1;transform:none}
  /* 切平台过渡期间 .ovgrid 作为整体快照交叉淡入，期间跳过环图 clip-path 逐帧重绘，
     避免每帧失效整块 trace-overview 合成层导致掉帧；首开或无过渡时仍完整扫圈。 */
- :root:active-view-transition .ovgrid .donut-arcs{animation-duration:0s}
+ :root:active-view-transition .ovgrid .donut-arcs{animation:none}
  @supports (view-transition-class:metric-value){
   .hero .kpi,.kpi[data-anim="1"]{view-transition-name:none}
   .kpi-value{view-transition-name:var(--metric-name);view-transition-class:metric-value}
@@ -4453,7 +4453,7 @@ CSS_VIZ = """
  60%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 100%,0 100%,0 100%,0 100%) view-box}
  80%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 100%,0 100%,0 0,0 0) view-box;
   animation-timing-function:cubic-bezier(.33,.66,.67,1)}
- 100%{clip-path:polygon(50% 50%,50% 0,100% 0,100% 100%,0 100%,0 0,50% 0) view-box}
+ 100%{clip-path:polygon(0 0,100% 0,100% 100%,0 100%) view-box}
 }
 .donut-wrap .ctr{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none}
 .donut-wrap .ctr b{font-size:16px;font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums;white-space:nowrap}
