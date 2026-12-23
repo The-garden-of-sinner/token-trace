@@ -3603,6 +3603,18 @@ def main():
               "README / USAGE 提到技能文件且链接存在")
         check("`tt`" in rd and "`tt`" in skill and "简称" in skill,
               "README 与 skill 统一声明 tt 别名")
+        _sk_c = HTTPConnection("127.0.0.1", PORT, timeout=5)
+        _sk_c.request("GET", "/skill")
+        _sk_r = _sk_c.getresponse()
+        _sk_body = _sk_r.read()
+        _sk_disp = _sk_r.getheader("Content-Disposition") or ""
+        _sk_ct = _sk_r.getheader("Content-Type") or ""
+        _sk_c.close()
+        check(_sk_r.status == 200 and 'filename="SKILL.md"' in _sk_disp
+              and "text/markdown" in _sk_ct and b"name: token-trace" in _sk_body
+              and 'href="/skill"' in T.update_tools()
+              and "/skill" in rd and "/skill" in usg,
+              "GET /skill 可离线下载 SKILL.md，设置菜单提供导出链接且 README/USAGE 已同步")
         svg = open(os.path.join(ROOT, "docs", "architecture.svg"),
                    encoding="utf-8").read()
         check("Antigravity" in svg and "四个只读数据源" not in svg,

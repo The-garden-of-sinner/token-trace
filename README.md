@@ -32,7 +32,30 @@
 > 用 `tt` 分析一下哪些插件我一直没用过、却一直在占我的上下文。
 > 用 `tt` 分析一下我开发的 XXX 工具的调用情况和积分消耗，看看值不值得优化。
 
-服务默认运行在 `http://127.0.0.1:8765`。支持 `SKILL.md` 的 Agent 加载 [skills/token-trace/SKILL.md](skills/token-trace/SKILL.md) 后会自动探活、必要时无头拉起服务，并按全部 22 个只读端点与故障处置表选用接口。安装方法见 [docs/USAGE.md](docs/USAGE.md)，探活与接口清单见 [docs/API.md](docs/API.md)。服务无访问默认 10 小时后自动停止。
+服务默认运行在 `http://127.0.0.1:8765`。支持 `SKILL.md` 的 Agent 加载 [skills/token-trace/SKILL.md](skills/token-trace/SKILL.md) 后，会先探活服务，未运行时无头拉起，再按需调用只读接口。服务无访问默认 10 小时后自动停止。
+
+**安装 `tt` 技能**（三种方式任选其一，无需联网也能从本机导出）：
+
+- **从运行中的服务导出（推荐，单文件 `.bat` 也支持）**：点页眉右上角「设置 → 导出 Agent 技能」下载 `SKILL.md`，放到对应 Agent 的 skills 目录；或直接拉取：
+
+  ```bash
+  # Linux / macOS（以 WorkBuddy 为例）
+  mkdir -p ~/.workbuddy/skills/token-trace && curl -fsSL "http://127.0.0.1:8765/skill" -o ~/.workbuddy/skills/token-trace/SKILL.md
+  ```
+
+  ```powershell
+  # Windows PowerShell（以 WorkBuddy 为例）
+  $d = "$env:USERPROFILE\.workbuddy\skills\token-trace"; New-Item -ItemType Directory -Force $d | Out-Null; Invoke-WebRequest "http://127.0.0.1:8765/skill" -OutFile "$d\SKILL.md"
+  ```
+
+- **Linux deb 或源码运行**：直接建软链，后续随升级自动同步：
+
+  ```bash
+  ln -s /usr/share/token-trace/skills/token-trace ~/.workbuddy/skills/token-trace  # deb 安装
+  ln -s "$PWD/skills/token-trace" ~/.workbuddy/skills/token-trace              # 源码目录
+  ```
+
+- **其他 Agent 目录**：Codex `~/.codex/skills/token-trace/`、Claude Code `~/.claude/skills/token-trace/`、Antigravity `~/.gemini/antigravity/skills/token-trace/`。未启动服务时也可从 GitHub raw 获取 `SKILL.md`，见 [docs/USAGE.md](docs/USAGE.md#agent-接入skill)。
 
 ## 功能
 
@@ -41,7 +64,7 @@
 - **逐调用取证**：每次调用的 token、积分、缓存命中与携带的上下文块都可逐条展开；块可看全文，也可反查被哪些调用带过
 - **工具与插件分析**：按工具、Shell 程序聚合调用次数与 token / 积分消耗，定位闲置却常驻上下文的插件，或某个自建工具的使用与开销
 - **压缩与上下文构成**：识别上下文压缩，只计本次实际带上的块；区分用户消息、后台任务、压缩摘要与子代理，压缩前原文可按关键字找回
-- **检索与取数**：页眉提供零脚本时间范围筛选（默认「全部」+ 自定义起止日历）；全库全文与块检索、逐块与逐调用排行；22 个 JSON 端点提供跨会话宽表、分组聚合、CSV / JSONL 导出与字段字典
+- **检索与取数**：全库全文与块检索、时间范围筛选（默认「全部」+ 自定义起止日历）、逐块与逐调用排行；22 个 JSON 端点提供跨会话宽表、分组聚合、CSV / JSONL 导出与字段字典
 - **隐私模式**：可为会话或工作区一键开启，隐私内容在详情与 JSON API 中均屏蔽，关闭需输入本机密码。[设置密码与使用说明](docs/USAGE.md#隐私模式)
 
 更多细节见 [docs/FEATURES.md](docs/FEATURES.md)。

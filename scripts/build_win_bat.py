@@ -42,6 +42,7 @@ DIST = os.path.join(BASE, "dist")
 OUT = os.path.join(DIST, "TokenTrace.bat")
 ICON = os.path.join(BASE, "assets", "TokenTrace.ico")
 VERSION_FILE = os.path.join(BASE, "scripts", "VERSION")
+SKILL_FILE = os.path.join(BASE, "skills", "token-trace", "SKILL.md")
 # 相对仓库根的路径；key 同时作为 bundle 里的模块键，loader 按
 # fullname.replace(".", "/") 查 "xxx.py" / "xxx/__init__.py"。
 SOURCES = ("trace_server.py", "gen_trace.py", "pricing.py",
@@ -269,6 +270,7 @@ class _MemFinder(importlib.abc.MetaPathFinder):
 
 sys.meta_path.insert(0, _MemFinder())
 sys._tt_bundle_mp_safe = True
+sys._tt_bundle_files = _PY
 if __name__ == "__main__":
     import trace_server
     trace_server.main()
@@ -289,6 +291,9 @@ def main():
             mods[name] = f.read()
     with open(ICON, "rb") as f:
         mods["icon.ico"] = base64.b64encode(f.read()).decode("ascii")
+    if os.path.isfile(SKILL_FILE):
+        with open(SKILL_FILE, "r", encoding="utf-8") as f:
+            mods["skills/token-trace/SKILL.md"] = f.read()
 
     raw = json.dumps(mods, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     packed = base64.b64encode(zlib.compress(raw, 9)).decode("ascii")

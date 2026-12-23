@@ -28,6 +28,7 @@
 | `/s/<sid>/b/<idx>?part=&q=&ref=` | 块全文分片；`raw=1` 纯文本，`q=` 高亮命中并列出命中片 |
 | `/s/<sid>/o/<seq>?seg=&part=` | 该次调用的输出（思考 / 回答）分片 |
 | `/perf` | **更多性能选项**：分区展示「纯内存与界面优化（零写盘）」与「可选磁盘索引缓存（SQLite）」设置（路径 / 写入时机 / 缓存内容 / 一键同步与清空）；仅本机回环地址可改，磁盘缓存默认关闭且严格零写盘 |
+| `/skill` | 下载内嵌的 Agent 技能文件 `SKILL.md`（单文件 `.bat`、deb、源码均离线可用）；设置菜单「导出 Agent 技能」指向此路径 |
 | `/api` | API 文档页 |
 
 ![全局统计](demo-stats.png)
@@ -117,18 +118,62 @@ curl -s "http://127.0.0.1:8765/api/s/<sid>/compact"
 
 ## Agent 接入（skill）
 
-`token-trace` 简称 `tt`。仓库提供可直接加载的技能：[`skills/token-trace/SKILL.md`](../skills/token-trace/SKILL.md)，把「先探活 →
-无头拉起 → 按场景选端点 → 口径与隐私约束」固化为流程；deb 安装版同文件位于
-`/usr/share/token-trace/skills/token-trace/SKILL.md`。用户可直接说「用 `tt` 读一下 Codex 做的 XXX，然后接着往下改」。
+`token-trace` 简称 `tt`。仓库提供可直接加载的技能：[`skills/token-trace/SKILL.md`](../skills/token-trace/SKILL.md)，把「探活 → 无头拉起 → 按任务选端点 → 故障处置与隐私约束」固化为流程。用户可直接说「用 `tt` 读一下 Codex 做的 XXX，然后接着往下改」。
 
-WorkBuddy 用户级安装（软链，跟随仓库更新）：
+按安装方式选择一种放入 Agent 的 skills 目录：
 
-```bash
-ln -s "$PWD/skills/token-trace" ~/.workbuddy/skills/token-trace
-```
+1. **从本机服务导出（推荐，全平台通用，含单文件 `TokenTrace.bat`）**
 
-其它支持 `SKILL.md` 目录约定的 Agent 平台把该目录放进各自的 skills 目录即可。技能不复制字段表，
-契约以服务自身的 `/api` / `GET /api/schema` 与 [API.md](API.md) 为准。
+   服务内置了 `SKILL.md`（单文件 `.bat` 已随包内嵌，无需联网或克隆仓库）。可直接点击页眉右上角「**设置 → 导出 Agent 技能**」下载，或用命令行写入（以 WorkBuddy 为例）：
+
+   ```bash
+   # Linux / macOS
+   mkdir -p ~/.workbuddy/skills/token-trace
+   curl --noproxy '*' -fsSL "http://127.0.0.1:8765/skill" \
+     -o ~/.workbuddy/skills/token-trace/SKILL.md
+   ```
+
+   ```powershell
+   # Windows PowerShell
+   $dir = "$env:USERPROFILE\.workbuddy\skills\token-trace"
+   New-Item -ItemType Directory -Force $dir | Out-Null
+   Invoke-WebRequest "http://127.0.0.1:8765/skill" -OutFile "$dir\SKILL.md"
+   ```
+
+2. **Linux deb / 源码软链（随更新自动同步）**
+
+   ```bash
+   mkdir -p ~/.workbuddy/skills
+   ln -s /usr/share/token-trace/skills/token-trace ~/.workbuddy/skills/token-trace  # deb 安装
+   ln -s "$PWD/skills/token-trace" ~/.workbuddy/skills/token-trace              # 源码目录
+   ```
+
+3. **服务未启动时从 GitHub 直接拉取**
+
+   ```bash
+   mkdir -p ~/.workbuddy/skills/token-trace
+   curl -fsSL "https://raw.githubusercontent.com/The-garden-of-sinner/token-trace/main/skills/token-trace/SKILL.md" \
+     -o ~/.workbuddy/skills/token-trace/SKILL.md
+   ```
+
+   ```powershell
+   $dir = "$env:USERPROFILE\.workbuddy\skills\token-trace"
+   New-Item -ItemType Directory -Force $dir | Out-Null
+   Invoke-WebRequest `
+     "https://raw.githubusercontent.com/The-garden-of-sinner/token-trace/main/skills/token-trace/SKILL.md" `
+     -OutFile "$dir\SKILL.md"
+   ```
+
+常见 Agent 目录（将上面命令里的 `.workbuddy` 路径替换即可）：
+
+| Agent | 用户级 skills 路径 |
+| --- | --- |
+| WorkBuddy | `~/.workbuddy/skills/token-trace/SKILL.md` |
+| Codex | `~/.codex/skills/token-trace/SKILL.md` |
+| Claude Code | `~/.claude/skills/token-trace/SKILL.md` |
+| Antigravity | `~/.gemini/antigravity/skills/token-trace/SKILL.md` |
+
+技能不复制字段表，契约以服务自身的 `/api` / `GET /api/schema` 与 [API.md](API.md) 为准。
 
 启动 / 探活命令速查：`./start.sh status`（0=运行中，1=未运行 / 端口异常）、
 `TRACE_NO_BROWSER=1 ./start.sh`（无头、幂等启动）、`./start.sh stop`；deb 安装版对应

@@ -243,6 +243,22 @@ def _read_version():
 
 
 APP_VERSION = _read_version()
+
+
+def _read_skill_bytes():
+    """读取随发行包 / 源码 / 单文件 .bat 内嵌的 Agent 技能文件 SKILL.md。"""
+    bundled = getattr(sys, "_tt_bundle_files", None)
+    if isinstance(bundled, dict):
+        raw = bundled.get("skills/token-trace/SKILL.md")
+        if raw:
+            return raw.encode("utf-8") if isinstance(raw, str) else raw
+    here = os.path.dirname(os.path.abspath(__file__))
+    path = os.path.join(here, "skills", "token-trace", "SKILL.md")
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError:
+        return None
 REPO_SLUG = "The-garden-of-sinner/token-trace"
 RELEASES_URL = "https://github.com/%s/releases" % REPO_SLUG
 ISSUES_URL = "https://github.com/%s/issues" % REPO_SLUG
@@ -840,6 +856,14 @@ def update_tools():
         'a1.65 1.65 0 0 0-1.51 1z"/></svg>'
     )
 
+    ic_skill = (
+        '<svg class="cfg-ic" width="14" height="14" viewBox="0 0 24 24" fill="none" '
+        'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
+        'stroke-linejoin="round" aria-hidden="true">'
+        '<path d="M4 19.5C4 18.12 5.12 17 6.5 17H20"/>'
+        '<path d="M6.5 2H20v20H6.5C5.12 22 4 20.88 4 19.5v-15C4 3.12 5.12 2 6.5 2z"/>'
+        '<line x1="9" y1="8" x2="16" y2="8"/><line x1="9" y1="12" x2="14" y2="12"/></svg>'
+    )
     tools_sec = (
         '<div class="cfg-sec">'
         '<div class="cfg-lab">帮助与工具</div>'
@@ -847,6 +871,10 @@ def update_tools():
         'title="将当前页面打包为单文件离线 HTML 下载，不改动全局性能设置">'
         '%s<span class="cfg-name">导出当前页离线 HTML</span>'
         '<span class="cfg-tail">↓</span></a>'
+        '<a class="cfg-link cfg-row" href="/skill" '
+        'title="下载 Agent 接入技能 SKILL.md（离线可用，放入对应平台的 skills 目录即可）">'
+        '%s<span class="cfg-name">导出 Agent 技能</span>'
+        '<span class="cfg-tail">SKILL.md ↓</span></a>'
         '<a class="cfg-link cfg-row" href="/?refresh=1" '
         'title="重新扫描本机各平台会话目录并刷新索引">'
         '%s<span class="cfg-name">重新扫描本地会话</span>'
@@ -860,7 +888,7 @@ def update_tools():
         '%s<span class="cfg-name">更新日志与发布页</span>'
         '<span class="cfg-tail">Release ↗</span></a>'
         '</div>'
-        % (esc_attr(_export_href()), ic_dl, ic_rf,
+        % (esc_attr(_export_href()), ic_dl, ic_skill, ic_rf,
            esc(ISSUES_URL), ic_fb,
            esc(RELEASES_URL), ic_rel)
     )
@@ -11833,6 +11861,14 @@ class Handler(BaseHTTPRequestHandler):
             # 进程探活无需取会话锁，冷索引尚在扫描时也能打开浏览器。
             self._reply(200, "text/plain; charset=utf-8", b"ok",
                         ((SOURCE_HEADER, SOURCE_DIGEST),) if SOURCE_DIGEST else ())
+            return
+        if path == "/skill":
+            raw_skill = _read_skill_bytes()
+            if raw_skill is None:
+                self._reply(404, "text/plain; charset=utf-8", b"SKILL.md not found")
+                return
+            self._reply(200, "text/markdown; charset=utf-8", raw_skill,
+                        (("Content-Disposition", 'attachment; filename="SKILL.md"'),))
             return
         if path.startswith("/static/"):
             asset = _STATIC_CSS_FILES.get(path)
