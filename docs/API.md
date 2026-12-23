@@ -557,7 +557,13 @@ URL 与列表语义不变。
 
 **关键不变式**：源 jsonl 只读，会话全文不落第二份（那才是 1.5 MB/会话的大头）。
 阶段 1 的写入量仍是 KB~MB 量级的派生缓存，寿命与容量都不是问题；
-`/perf` 页可随时关闭并删除缓存文件，回到严格零写盘。
+`/perf` 页可随时关闭并删除缓存文件，恢复默认设置即同步清理用户配置目录中的
+`perf-cache.json` 并回到严格零写盘。
+
+另外，自当前版本起：JSON 接口统一紧凑序列化（`separators=(",",":")`，体积约降 10%）；
+`/static/*.css` 支持预压缩 gzip（默认开，`Vary: Accept-Encoding` 与独立 `-gz` ETag，
+可通过 `/perf` 或 `TRACE_NO_GZIP=1` 关闭）；`/api/analytics/calls` 排序改用轻量元组 +
+`heapq`，无排序 `format=csv|jsonl` 导出改为计数 pass + 生成器真流式输出（首字节毫秒级）。
 
 ---
 

@@ -82,8 +82,8 @@ token（按 `providerData.model` 分组，展示名取全库得票最多的写�
 | 统一检索 | `search_box()` 用 `radio + label` 分段开关（无 `id`、无脚本、同页可复用），固定 form action，`v_search()` 按 `mode` 分流到 `v_find()` | 零 JS、零新增路由；分页仍直连 `/find` |
 | 按需 CSS（续） | `CSS_FOLD` / `CSS_NAV` / `CSS_INDEX` 分别按 `hitfold` / `navgrid` / `ovgrid` 注入 | 只有用到的页面才带对应图表样式 |
 | 降级 | 渐变色标不被老浏览器识别时回落纯色轨道（柱高与链接不变）；`prefers-reduced-motion` 关动效；数据不足显示统一空态 | 信息不丢，静态预览仍可读 |
-| 静态资源与流式骨架 | `PERF_OPT`（默认开，`TRACE_NO_PERF_OPT=1` 或 `/perf` 关闭）把 CSS 拆成同源强缓存 `/static/base-*.css` 与 `mod-*.css`；流式页面先 flush 60 fps CSS 骨架再补正文 | 首页约 68 KB；详情页 46 MB 会话首字节降至毫秒级 |
-| 检索预筛与可选磁盘缓存 | 会话级 4 KB Bloom 预筛（50,000 唯一 gram 上限 + 400,000 发射量预估双闸门，零假阴性）+ 行级分块早停；`core/index_cache.py` 提供可选 `--cache-db`（`TRACE_INDEX_CACHE`）SQLite 持久化缓存：摘要、行前缀与 n-gram 倒排表；默认关闭零写盘，`/perf` 页分区管理零写盘与可选落盘设置 | 冷启搜索 `trace` 0.57 s / `性能` 0.93 s / `token` 0.39 s |
+| 静态资源与流式骨架 | `PERF_OPT`（默认开，`TRACE_NO_PERF_OPT=1` 或 `/perf` 关闭）把 CSS 拆成同源强缓存 `/static/base-*.css` 与 `mod-*.css`；`GZIP_STATIC`（默认开，`TRACE_NO_GZIP=1` 或 `/perf` 关闭）按需懒预压缩 gzip（`level=6, mtime=0`）并配独立 `-gz` ETag 与 `Vary: Accept-Encoding`；流式页面先 flush 60 fps CSS 骨架再补正文 | CSS 全模块 77.2 KB → 19.6 KB（4.3×，内存仅多占约 20 KB）；详情页 46 MB 会话首字节降至毫秒级 |
+| 检索预筛与可选磁盘缓存 | 会话级 4 KB Bloom 预筛（50,000 唯一 gram 上限 + 400,000 发射量预估双闸门，零假阴性）+ 行级分块早停；`/find` 未缓存文件合并为单次 `open/mmap`；`core/index_cache.py` 提供可选 `--cache-db`（`TRACE_INDEX_CACHE`）SQLite 持久化缓存（分块 `WHERE path IN`、批量倒排查询与升序求交、暖摘要缺倒排直走原始字节 Bloom），默认关闭零写盘，`/perf` 页管理零写盘开关与可选落盘设置；仅开启磁盘缓存或修改非默认 gzip 偏好时原子写入用户配置目录 `perf-cache.json`，全恢复默认即删 | 冷启搜索 `trace` 0.57 s / `性能` 0.93 s / `token` 0.39 s；`/api/analytics/calls` 排序 `heapq` 快 5.8–12.9×、无排序 CSV/JSONL 导出真流式（TTFB 快 10–72×） |
 | 详情页流式 | 详情页是唯一会现解析的页面：`page()` 在页眉与正文之间留 `<!--ttbody-->`，Handler 用 HTTP/1.1 chunked 先发 head + 页眉 + 骨架并 flush，解析完再补正文；骨架 `opacity:0` + `animation-delay:140ms`，60 ms 内的会话看不到它 | 46 MB 会话首字节 8.7 s → 2~25 ms；2 MB 以下与缓存命中仍走整页；解析加进程级串行闸门，避免多页并发各自慢 3.7 倍 |
 
 静态模式（`gen_trace.py`）保留自己那套内联样式，继续作为浅色离线兜底，

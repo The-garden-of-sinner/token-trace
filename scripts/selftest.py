@@ -4182,6 +4182,41 @@ def main():
                     _post_form("/perf/clear")
                     check(T._IC.load_pref() is None and not os.path.exists(_test_perf_file),
                           "再次 /perf/clear 后偏好文件清除，恢复纯净零写盘")
+                    # 测试静态 CSS gzip 可选开关 + 跨重启偏好 + 恢复默认删文件
+                    import re as _re_gz
+                    _css_m = _re_gz.search(r'href="(/static/base-[^"]+\.css)"', get("/")[1].decode("utf-8", "replace"))
+                    _css_u = _css_m.group(1) if _css_m else ""
+                    _req_gz = urllib.request.Request(
+                        BASE + _css_u, headers={"Accept-Encoding": "gzip"})
+                    with urllib.request.urlopen(_req_gz, timeout=5) as _r_gz:
+                        _enc_on = _r_gz.headers.get("Content-Encoding", "")
+                        _vary_on = _r_gz.headers.get("Vary", "")
+                    st_gz0, _, _ = _post_form("/perf", {
+                        "perf_opt": "1", "gzip_static_present": "1",
+                        "update_mode": "auto",
+                    })
+                    pf_gz0 = T._IC.load_pref()
+                    with urllib.request.urlopen(_req_gz, timeout=5) as _r_off:
+                        _enc_off = _r_off.headers.get("Content-Encoding", "")
+                    # /perf/clear 应保留用户显式关闭的 gzip 偏好
+                    _post_form("/perf/clear")
+                    pf_after_cl = T._IC.load_pref()
+                    # 重新开启 gzip 且未开磁盘缓存 → 删偏好文件恢复零写盘
+                    st_gz1, _, _ = _post_form("/perf", {
+                        "perf_opt": "1", "gzip_static_present": "1",
+                        "gzip_static": "1", "update_mode": "auto",
+                    })
+                    with urllib.request.urlopen(_req_gz, timeout=5) as _r_on2:
+                        _enc_on2 = _r_on2.headers.get("Content-Encoding", "")
+                    check(bool(_css_u) and _enc_on == "gzip" and "Accept-Encoding" in _vary_on
+                          and st_gz0 == 303
+                          and pf_gz0 is not None and pf_gz0["enabled"] is False and pf_gz0["gzip_static"] is False
+                          and _enc_off == ""
+                          and pf_after_cl is not None and pf_after_cl["gzip_static"] is False
+                          and st_gz1 == 303
+                          and _enc_on2 == "gzip"
+                          and T._IC.load_pref() is None and not os.path.exists(_test_perf_file),
+                          "/perf 静态 CSS gzip 开关生效、关闭态跨重启保留且恢复默认即删偏好文件")
                 finally:
                     os.environ.pop("TRACE_PERF_FILE", None)
         finally:

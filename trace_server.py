@@ -281,6 +281,20 @@ UPDATE_LOCK = threading.Lock()
 # 与跨页样式表复用；关闭后退回全量内联 <style>，便于保存单文件静态 HTML。
 PERF_OPT = not bool(os.environ.get("TRACE_NO_PERF_OPT"))
 
+
+def _env_no_gzip():
+    raw = (os.environ.get("TRACE_NO_GZIP") or "").strip().lower()
+    if not raw:
+        return None
+    if raw in ("0", "false", "off", "no"):
+        return False
+    return True
+
+
+# 静态 CSS 预压缩 gzip 开关（默认开启）：全部模块压缩后约 20 KB 内存，传输缩小约 4.3×。
+# 可在 /perf 页切换并跨重启记忆；关闭后按需停用且不再生成预压缩缓冲。
+GZIP_STATIC = (_env_no_gzip() is not True)
+
 # 空闲退出：只记成功请求的时间，后台预热线程不参与。默认 10 小时无访问就
 # 主动停服，避免服务长期挂在后台占内存；--idle-timeout 0 可完全关闭。
 IDLE_LOCK = threading.Lock()
@@ -5372,18 +5386,18 @@ def _compose_css(need=(), body="", with_motion=True):
 
 
 def _static_css_url(mods=()):
-    """按内容哈希注册同源不可变 CSS 静态资源（含预压缩 gzip），供 Blink MemoryCache 跨页复用。"""
+    """按内容哈希注册同源不可变 CSS 静态资源（按需懒预压缩 gzip），供 Blink MemoryCache 跨页复用。"""
     key = tuple(mods)
     url = _STATIC_CSS_URLS.get(key)
     if url is not None:
         return url
     raw = _squeeze_css(CSS if not key else _mod_css_text(key)).encode("utf-8")
-    raw_gz = gzip.compress(raw, compresslevel=6, mtime=0)
+    raw_gz = gzip.compress(raw, compresslevel=6, mtime=0) if GZIP_STATIC else None
     digest = hashlib.sha256(raw).hexdigest()[:10]
     name = "base" if not key else ("mod-" + "-".join(key))
     url = "/static/%s-%s.css" % (name, digest)
     _STATIC_CSS_URLS[key] = url
-    _STATIC_CSS_FILES[url] = (raw, raw_gz, '"%s"' % digest)
+    _STATIC_CSS_FILES[url] = [raw, raw_gz, '"%s"' % digest]
     return url
 
 
@@ -9843,6 +9857,14 @@ def v_perf(q, can_manage=True):
         '</div>'
         '<span class="perf-sw"><input type="checkbox" name="perf_opt" value="1"%s%s><span class="perf-sw-track"><i></i></span></span>'
         '</label>'
+        '<label class="perf-toggle-row">'
+        '<div class="perf-toggle-copy">'
+        '<b>静态 CSS gzip 压缩</b>'
+        '<small>开启时浏览器收到的样式表缩小约 4.3×，局域网或远程访问更快，常驻仅多占约 20 KB 内存；修改后会跨重启保留，恢复默认且未开磁盘缓存时不写任何配置文件。</small>'
+        '</div>'
+        '<input type="hidden" name="gzip_static_present" value="1">'
+        '<span class="perf-sw"><input type="checkbox" name="gzip_static" value="1"%s%s><span class="perf-sw-track"><i></i></span></span>'
+        '</label>'
         '<div class="perf-builtin">'
         '<div class="perf-bi">%s<div><b>4 KB 关键词预筛</b>'
         '<span>跨会话搜索时先用位图排除无关历史，减少不必要的解压与读取。</span></div></div>'
@@ -9913,9 +9935,9 @@ def v_perf(q, can_manage=True):
         '<button class="btn on" type="submit"%s>保存并应用</button>'
         '<a class="btn" href="/">返回会话索引</a>'
         '</div>'
-        '<span class="perf-save-note">仅对当前运行进程生效，不向项目目录写配置文件</span>'
+        '<span class="perf-save-note">修改立即生效；非默认选项或磁盘缓存会记住到用户配置目录，绝不写项目目录</span>'
         '</div></form>'
-        % (ic_zap, _chk(PERF_OPT), dis, ic_shield, ic_shield,
+        % (ic_zap, _chk(PERF_OPT), dis, _chk(GZIP_STATIC), dis, ic_shield, ic_shield,
            ic_db,
            "disk" if st["enabled"] else "off",
            "已开启 · 会写缓存文件" if st["enabled"] else "默认关闭 · 可选落盘",
@@ -9970,6 +9992,11 @@ def v_perf(q, can_manage=True):
         '<td>样式跨页复用，长列表首帧与滚动更流畅</td>'
         '<td><b>零写盘</b></td>'
         '<td>仅浏览器缓存；导出离线单页 HTML 时不受影响</td></tr>'
+        '<tr><td><b>静态 CSS gzip 压缩</b></td>'
+        '<td><span class="perf-tag on">默认开启</span></td>'
+        '<td>CSS 传输体积缩小约 <b>4.3×</b>，77 KB 降至 20 KB，远程/局域网首屏更快</td>'
+        '<td><b>零写盘</b> · 内存约 20 KB</td>'
+        '<td>关闭后懒停用不再压缩；非默认状态跨重启保留</td></tr>'
         '<tr><td><b>4 KB 关键词预筛 + 增量更新</b></td>'
         '<td><span class="perf-tag on">始终开启</span></td>'
         '<td>无命中搜索快 <b>3–10×</b>；活跃会话写入只重扫变动文件</td>'
@@ -12257,7 +12284,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._reply(404, "text/plain; charset=utf-8", b"not found")
                 return
             raw_css, raw_gz, etag = asset
-            use_gz = "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+            use_gz = (GZIP_STATIC
+                      and "gzip" in (self.headers.get("Accept-Encoding") or "").lower())
+            if use_gz and raw_gz is None:
+                raw_gz = gzip.compress(raw_css, compresslevel=6, mtime=0)
+                asset[1] = raw_gz
             send_etag = (etag[:-1] + '-gz"') if use_gz else etag
             base_hdrs = (("ETag", send_etag), ("Vary", "Accept-Encoding"))
             inm = (self.headers.get("If-None-Match") or "").strip()
@@ -12720,6 +12751,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def _post_perf(self, action):
+        global PERF_OPT, GZIP_STATIC
         self.close_connection = True
         if not self._privacy_manager() or not self._same_origin_ok():
             self._drain_body()
@@ -12729,7 +12761,10 @@ class Handler(BaseHTTPRequestHandler):
             self._drain_body()
             if action == "clear":
                 _IC.delete_files()
-                _IC.clear_pref()
+                if GZIP_STATIC:
+                    _IC.clear_pref()
+                else:
+                    _IC.save_pref(enabled=False, gzip_static=False)
                 SEARCH_CACHE.clear()
                 FIND_CACHE.clear()
                 print("已关闭持久化索引缓存并清理磁盘缓存文件")
@@ -12761,8 +12796,9 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeDecodeError):
             self._perf_redirect("err=bad_form")
             return
-        global PERF_OPT
         PERF_OPT = qstr(fields, "perf_opt") == "1"
+        if "gzip_static_present" in fields or "gzip_static" in fields:
+            GZIP_STATIC = qstr(fields, "gzip_static") == "1"
         cache_on = qstr(fields, "cache_enabled") == "1"
         mode = qstr(fields, "update_mode", "auto")
         if mode not in _IC.UPDATE_MODES:
@@ -12790,13 +12826,19 @@ class Handler(BaseHTTPRequestHandler):
                 self._perf_redirect("err=open_fail")
                 return
             _IC.save_pref(_IC.cache_path(), mode=mode, save_index=save_index,
-                          save_lines=save_lines, save_ngrams=save_ngrams)
-            print("已更新持久化索引缓存: %s（mode=%s，已保存跨重启偏好）" % (_IC.cache_path(), mode))
+                          save_lines=save_lines, save_ngrams=save_ngrams,
+                          enabled=True, gzip_static=GZIP_STATIC)
+            print("已更新持久化索引缓存: %s（mode=%s，gzip=%s，已保存跨重启偏好）"
+                  % (_IC.cache_path(), mode, "on" if GZIP_STATIC else "off"))
         else:
             _IC.configure("", mode=mode, save_index=save_index,
                           save_lines=save_lines, save_ngrams=save_ngrams)
-            _IC.clear_pref()
-            print("持久化索引缓存已关闭（纯内存零写盘）")
+            if GZIP_STATIC:
+                _IC.clear_pref()
+            else:
+                _IC.save_pref(enabled=False, gzip_static=False)
+            print("持久化索引缓存已关闭（纯内存零写盘，gzip=%s）"
+                  % ("on" if GZIP_STATIC else "off"))
         SEARCH_CACHE.clear()
         FIND_CACHE.clear()
         self._perf_redirect("saved=1")
@@ -12908,15 +12950,22 @@ def main():
         _close_unused_listen_fd()
         ap.error("绑定非本机地址（--host %s）时必须用 --token 设置访问令牌，"
                  "否则会话原文会暴露在网络上" % a.host)
-    global STORE, TOKEN, UPDATE_OFF
+    global STORE, TOKEN, UPDATE_OFF, GZIP_STATIC
     try:
         STORE = Store(a.cache, settings_path=privacy_path(), cache_mb=a.cache_mb)
     except (OSError, ValueError) as exc:
         _close_unused_listen_fd()
         ap.error("无法加载隐私设置：%s" % exc)
     TOKEN = a.token
+    saved_pref = _IC.load_pref()
+    env_no_gz = _env_no_gzip()
+    if env_no_gz is not None:
+        GZIP_STATIC = not env_no_gz
+    elif saved_pref is not None:
+        GZIP_STATIC = bool(saved_pref.get("gzip_static", True))
     cache_target = a.cache_db or _IC.resolve_env_path()
-    cache_pref = None if cache_target else _IC.load_pref()
+    cache_pref = (saved_pref if (not cache_target and saved_pref and saved_pref.get("enabled"))
+                  else None)
     if cache_target or cache_pref:
         cfg_path = cache_target or cache_pref["path"]
         cfg_mode = "auto" if cache_target else cache_pref["mode"]

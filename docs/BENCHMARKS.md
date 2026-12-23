@@ -708,3 +708,39 @@ Antigravity 与 ZCode **刻意不接**：正文是 sqlite 里的 protobuf blob�
 
 `/tools?src=antigravity` 从「1 种工具 / 5,268 次全叫最终回答」变为
 **40 种 / `run_command` 1,908、`read_file` 626、`mcp_agy-fast_fast_run_checks` 297**。
+
+## 静态 CSS gzip、接口排序/流式导出与缓存批量化（2026-12-23）
+
+测量环境：基于 `scripts/make_demo.py` 扩展的 180 会话 / ~9,798 次调用 / 21.96 MB JSONL 合成语料，
+Chromium 128 (`xvfb-run 1280×800 --headless=new`)，自检 607+ 项全通过。
+
+### `96640c8` → `43e5a47`（静态 CSS gzip、紧凑 JSON、聚合/工具排行与前端瘦身）
+
+| 指标 | 改前（`96640c8`） | 改后（`43e5a47`） | 变化 |
+| --- | ---: | ---: | --- |
+| `/static/*.css` 传输体积（2 文件） | 60,549 B | **13,992 B（gzip-6）** | **4.33× 更小（−76.9%）** |
+| 全量 8 模块 + `base` CSS 内存 | 79,063 B（77.2 KB） | +20,053 B（19.6 KB gz） | 仅多占约 **20 KB** |
+| `/` HTML 体积 | 87,000 B | 85,470 B | −1,530 B |
+| `/api/sessions` / `calls?limit=200` / `aggregate` JSON | 133.7 / 68.3 / 6.1 KB | 122.1 / 61.1 / 5.5 KB | **−8.7% ~ −10.6%** |
+| `/` 与 `/tools` 响应 p95 | 22.47 / 14.87 ms | **17.89 / 8.28 ms** | **−20.4% / −44.3%** |
+| 50,000 次 `_agg_hour_key` | 444.79 ms | **38.17 ms**（15 分钟桶缓存） | **11.65×** |
+| 服务常驻 RSS | 39.3 MB | 39.8 MB | 基本持平 |
+
+Chromium 128 Warm 3 轮中位数：`/` FCP `204.4 → 192.9 ms`、入场最大帧 `116.6 → 100.0 ms`、LoAF `159 → 153 ms`；
+`/`、`/stats`、`/tools`、大详情页的稳态空闲与持续滚动均稳定在 **60.0 fps / p95 16.7–16.8 ms / 0 掉帧**。
+
+### `43e5a47` → `1bc85ee`（批次 A 缓存批量化 + 批次 B 排序/流式导出/单次 mmap）
+
+| 指标 | 改前 | 改后 | 变化 |
+| --- | ---: | ---: | --- |
+| `load_local_many()`（50× 查 3/500 会话） | 55.7 ms | **5.3 ms** | **10.5×** |
+| `candidate_sids()`（200× 高低频混合） | 724.3 ms | **622.1 ms** | **−14.1%** |
+| 暖 `local_sessions` 清倒排重扫（180 会话） | 全量 `scan_file()` JSON 解码 | **0 次 `scan_file()`** | 直走原始字节 Bloom 建倒排 |
+| `/api/analytics/calls?limit=40&sort=credit&order=desc` | 249.01 ms | **19.29 ms** | **12.91×** |
+| `/api/analytics/calls?limit=40&sort=cost&order=desc` | 273.53 ms | **47.12 ms** | **5.80×** |
+| `/api/analytics/calls?limit=40&sort=rate&order=asc` | 262.77 ms | **25.76 ms** | **10.20×** |
+| `/api/analytics/calls?format=jsonl`（5k / 全量 TTFB） | 80.98 / 191.99 ms | **4.76 / 2.65 ms** | **17–72× 更快首字节**，零全量 dict 物化 |
+| `/api/analytics/calls?format=csv`（5k TTFB） | 71.00 ms | **7.03 ms** | **10.1× 更快首字节** |
+| `_find_worker()`（12 未缓存文件） | 36 open / 36 mmap / 122.31 ms | **12 open / 12 mmap / 93.86 ms** | 系统调用降为 **1/3**，耗时 **−23.3%** |
+
+结果一致性：7 组分析排序与 CSV/JSONL 导出接口、12 文件 `_find_worker` 命中集均与基准逐字段/逐字节一致。

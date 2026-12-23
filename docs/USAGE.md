@@ -27,7 +27,7 @@
 | `/s/<sid>/c/<seq>?state=&p=` | 单次调用的上下文块清单；`state=all\|hit\|miss\|part` |
 | `/s/<sid>/b/<idx>?part=&q=&ref=` | 块全文分片；`raw=1` 纯文本，`q=` 高亮命中并列出命中片 |
 | `/s/<sid>/o/<seq>?seg=&part=` | 该次调用的输出（思考 / 回答）分片 |
-| `/perf` | **更多性能选项**：分区展示「纯内存与界面优化（零写盘）」与「可选磁盘索引缓存（SQLite）」设置（路径 / 写入时机 / 缓存内容 / 一键同步与清空）；仅本机回环地址可改，磁盘缓存默认关闭且严格零写盘 |
+| `/perf` | **更多性能选项**：分区展示「纯内存与界面优化（零写盘）」（含界面渲染加速与静态 CSS gzip 压缩开关）与「可选磁盘索引缓存（SQLite）」设置（路径 / 写入时机 / 缓存内容 / 一键同步与清空）；仅本机回环地址可改。未开磁盘缓存且保持默认开关时严格零写盘；开启磁盘缓存或关闭 gzip 开关后原子写入用户配置目录 `perf-cache.json` 跨重启保留（`TRACE_PERF_FILE` 可覆盖位置），恢复默认即删 |
 | `/skill` | 下载内嵌的 Agent 技能文件 `SKILL.md`（单文件 `.bat`、deb、源码均离线可用）；设置菜单「导出 Agent 技能」指向此路径 |
 | `/api` | API 文档页 |
 
@@ -195,6 +195,7 @@ Windows 单文件版 `.\TokenTrace.bat status` / `.\TokenTrace.bat start`。
 | `--cache-db` | `TRACE_INDEX_CACHE` | 关 | 可选 SQLite 持久化索引缓存（会话摘要、行前缀、n-gram 倒排表）；`--cache-db` 不带路径或 `TRACE_INDEX_CACHE=1` 时写系统缓存目录，也可给目录或文件路径；默认关闭、严格零写盘；写入位置受护栏限制，禁止项目源码目录与会话数据目录 |
 | `--warm` | — | 关 | 启动时预解析会话（换更快的首次搜索）。只预解析 WorkBuddy 主源、且在缓存预算内的那些（按 `mtime` 取最近的），不会把 LRU 洗一遍 |
 | 界面渲染优化开关 | `TRACE_NO_PERF_OPT=1` | — | 关掉静态 CSS 强缓存与离屏延迟渲染（退回单文件内联样式，适合保存离线单页）；与 `/perf` 设置页及页眉「性能优化」开关联动 |
+| 静态 CSS gzip 开关 | `TRACE_NO_GZIP=1` | — | 覆盖已保存的 `/perf` 偏好，关闭静态 `/static/*.css` 预压缩 gzip（传原始 CSS，内存省约 20 KB）；设 `TRACE_NO_GZIP=0` 可强制开启 |
 | 行级检索开关 | `TRACE_NO_LINESCAN=1` | — | 关掉「只解码命中行」的路径，退回整份解析（结果不变，只影响耗时），用于对照排查 |
 | 堆裁剪开关 | `TRACE_NO_TRIM=1` | — | 关掉清空缓存后的 `malloc_trim`（仅 Linux 生效），用于对照 RSS |
 | 外部源预热 | `TRACE_WARM_LOCAL=1` | — | 只预热 WorkBuddy 主源，外部源按需解析：常驻 −75 MB，代价是外部会话首开 +40 ms。注意：外部源摘要现在随索引扫描完成，这个开关不再影响 `/stats` |

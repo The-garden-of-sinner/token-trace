@@ -55,7 +55,7 @@ def pref_path():
 
 
 def load_pref():
-    """只读加载已保存的磁盘缓存偏好；未开启或文件损坏时返回 None。"""
+    """只读加载已保存的性能偏好（磁盘缓存 + gzip 开关）；未配置或损坏时返回 None。"""
     p = pref_path()
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
@@ -63,35 +63,58 @@ def load_pref():
         return None
     except (OSError, ValueError, TypeError):
         return None
-    if not isinstance(data, dict) or not data.get("enabled"):
+    if not isinstance(data, dict):
         return None
-    raw_path = data.get("path")
-    mode = data.get("mode", "auto")
-    if not isinstance(raw_path, str) or not raw_path.strip() or mode not in UPDATE_MODES:
+    gzip_static = bool(data["gzip_static"]) if isinstance(data.get("gzip_static"), bool) else True
+    enabled = bool(data.get("enabled"))
+    if enabled:
+        raw_path = data.get("path")
+        mode = data.get("mode", "auto")
+        if not isinstance(raw_path, str) or not raw_path.strip() or mode not in UPDATE_MODES:
+            enabled = False
+            raw_path = ""
+            mode = "auto"
+        else:
+            raw_path = raw_path.strip()
+    else:
+        raw_path = ""
+        mode = "auto"
+    if not enabled and gzip_static:
         return None
     return {
-        "enabled": True,
-        "path": raw_path.strip(),
+        "enabled": enabled,
+        "path": raw_path,
         "mode": mode,
         "save_index": bool(data.get("save_index", True)),
         "save_lines": bool(data.get("save_lines", True)),
         "save_ngrams": bool(data.get("save_ngrams", True)),
+        "gzip_static": gzip_static,
     }
 
 
-def save_pref(path, mode="auto", save_index=True, save_lines=True, save_ngrams=True):
-    """仅在用户手动开启并保存磁盘缓存时原子写入跨重启偏好。"""
+def save_pref(path="", mode="auto", save_index=True, save_lines=True, save_ngrams=True,
+              enabled=True, gzip_static=True):
+    """仅在用户开启磁盘缓存或修改非默认偏好时原子写入；全恢复默认时删文件保持零写盘。"""
+    enabled = bool(enabled)
+    gzip_static = bool(gzip_static)
+    if not enabled and gzip_static:
+        clear_pref()
+        return
     if mode not in UPDATE_MODES:
         mode = "auto"
     target = pref_path()
     data = {
-        "enabled": True,
-        "path": str(path),
-        "mode": mode,
-        "save_index": bool(save_index),
-        "save_lines": bool(save_lines),
-        "save_ngrams": bool(save_ngrams),
+        "enabled": enabled,
+        "gzip_static": gzip_static,
     }
+    if enabled:
+        data.update({
+            "path": str(path),
+            "mode": mode,
+            "save_index": bool(save_index),
+            "save_lines": bool(save_lines),
+            "save_ngrams": bool(save_ngrams),
+        })
     with settings_lock(target):
         _write_json(target, data)
 
