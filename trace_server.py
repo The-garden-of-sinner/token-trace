@@ -5781,10 +5781,10 @@ def kpi(items, fs=18, pad=32, animate_values=False, icons=False):
         lb = esc(label)
         if icons and label in KPI_ICONS:
             path, color = KPI_ICONS[label]
-            lb = ('<span class="kpi-lb"><i class="kpi-ic" style="--kc:%s">'
+            lb = ('<span class="kpi-lb">%s<i class="kpi-ic" style="--kc:%s">'
                   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" '
                   'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" '
-                  'aria-hidden="true">%s</svg></i>%s</span>' % (color, path, lb))
+                  'aria-hidden="true">%s</svg></i></span>' % (lb, color, path))
         cells.append('<div%s><b%s>%s</b><span>%s</span></div>' %
                      (span_attr, attrs, esc(value), lb))
     kpi_attr = ' data-anim="1"' if animate_values else ''
