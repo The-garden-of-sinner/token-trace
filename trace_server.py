@@ -3738,8 +3738,9 @@ CSS = """
 color-scheme:light;
 /* 沿用原有舒适的暖调莫兰迪配色：浅白呼吸底 + 暖石顶栏/面板 + 暖宣纸卡片 + 暖燕麦凹槽，
    层次靠明度差与 10px 内嵌托盘间隔拉开，不再把顶栏和页面底做成同色灰。 */
---bg:#fff;--fg:#2C2C2A;--panel:#F7F6F2;--panel2:#FAFAF7;--track:#F1EFE8;
---line:#E3E1D9;--line2:#EDEBE3;--border:#D3D1C7;--muted:#5F5E5A;--faint:#888780;--dim:#B4B2A9;
+--bg:#F4F3EF;--fg:#2C2C2A;--panel:#FAF9F6;--panel2:#FDFCF9;--track:#ECEAE3;
+--line:#DFDDD5;--line2:#EAE8E0;--border:#CFCBC1;--muted:#5F5E5A;--faint:#888780;--dim:#B4B2A9;
+--mosaic:#D9D6CC;
 /* 主色是低饱和墨青，与五类数据色分开一档；文字链接用近墨灰，
    hover 才浮出墨青与细下划线，避免整页亮蓝/蓝紫的廉价感。 */
 --accent:#2E7D74;--accent-d:#245F58;--accent-bg:#E8F2F0;--accent-fg:#1E5550;
@@ -3781,6 +3782,7 @@ a:hover{color:var(--link-h)}
 .wrap{max-width:1120px;margin:0 auto;padding:0 26px}
 header{background:var(--panel);border-bottom:1px solid var(--line);padding:16px 0 13px;margin-bottom:20px}
 header:has(.cfg[open]){position:relative;z-index:25}
+header:has(.datepick[open]){position:relative;z-index:26}
 header:has(.upd-modal:target,.upd-result:target){position:relative;z-index:55}
 header .wrap{display:grid;grid-template-columns:1fr auto;column-gap:24px;align-items:start}
 .hd-top{display:contents}
@@ -3796,8 +3798,12 @@ h1{grid-column:1;grid-row:2;font-size:20px;font-weight:550;letter-spacing:-.01em
 /* 首页：平台切换与大标题同栏。这里自带一份分段控件样式，不依赖 CSS_INDEX
    片段是否加载；其余页面不渲染 .platbar，不受影响。 */
 .sub.sub-wide{margin-left:0;text-align:left;max-width:none;margin-top:3px}
-/* 平台切换整体下移：留出充足呼吸空间，不再紧贴上方更新控件 */
-.platbar{grid-column:2;grid-row:3;justify-self:end;align-self:start;display:inline-flex;align-items:center;gap:8px;margin:10px 0 0 auto;flex-wrap:wrap}
+/* 页眉第 4 行：左侧时间范围、右侧平台切换，副标题下方左右对称 */
+.timebar{grid-column:1;grid-row:4;justify-self:start;align-self:start;
+ display:flex;align-items:center;flex-wrap:wrap;margin:9px 0 0 0}
+.timebar .sfilt-g{justify-content:flex-start}
+/* 平台切换与时间控件同排、右对齐 */
+.platbar{grid-column:2;grid-row:4;justify-self:end;align-self:start;display:inline-flex;align-items:center;gap:8px;margin:9px 0 0 auto;flex-wrap:wrap}
 .platbar .tb-lab{font-size:10.5px;letter-spacing:.06em;color:var(--faint)}
 .platbar .tb-seg{display:inline-flex;background:var(--track);border-radius:999px;padding:2px;
  flex-wrap:wrap;justify-content:flex-end}
@@ -3825,21 +3831,23 @@ h1{grid-column:1;grid-row:2;font-size:20px;font-weight:550;letter-spacing:-.01em
 @media(max-width:720px){
  header .wrap{display:flex;flex-direction:column;gap:8px}
  .hd-top{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}
- .hdrow{display:flex;flex-direction:column;gap:8px}
- .platbar{margin:4px 0 0 0}
+ .hdrow{display:contents}
+ .sub{order:2;margin-left:0}
+ .timebar{order:3;margin:4px 0 0 0}
+ .platbar{order:4;margin:4px 0 0 0}
  .crumb{margin-bottom:0}
 }
 /* 页眉右上角版本徽章与设置齿轮入口：收起时并排展示当前版本号与「⚙ 设置」按钮 */
 .updbox{display:inline-flex;align-items:center;gap:8px;
  grid-column:2;grid-row:1 / span 2;justify-self:end;align-self:start}
-.hd-ver{display:inline-flex;align-items:center;height:32px;padding:0 9px;
- border:1px solid var(--line);border-radius:9px;background:var(--panel2);
- color:var(--muted);font:11.5px ui-monospace,SFMono-Regular,Consolas,monospace;
+.hd-ver{display:inline-flex;align-items:center;height:25px;padding:0 8px;
+ border:1px solid var(--line);border-radius:7px;background:var(--panel2);
+ color:var(--muted);font:11px ui-monospace,SFMono-Regular,Consolas,monospace;
  font-variant-numeric:tabular-nums;white-space:nowrap;letter-spacing:.01em}
 .cfg{position:relative;display:inline-block}
 .cfg[open]{z-index:25}
-.cfg-btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 11px 0 9px;
- border:1px solid var(--upd-bd);border-radius:9px;background:var(--upd-bg);
+.cfg-btn{display:inline-flex;align-items:center;gap:6px;height:25px;padding:0 9px 0 8px;
+ border:1px solid var(--upd-bd);border-radius:7px;background:var(--upd-bg);
  box-shadow:var(--shadow);color:var(--fg);font-size:12px;font-weight:500;line-height:1;
  cursor:pointer;user-select:none;list-style:none;
  transition:border-color .2s var(--ease),background-color .2s var(--ease),color .2s var(--ease)}
@@ -4005,6 +4013,13 @@ h3{font-size:12.5px;font-weight:500;margin:18px 0 7px;color:var(--fg)}
 .hero .kpi b.kpi-value{animation:none}
 .kpi span{font-size:10.5px;letter-spacing:.04em;color:var(--muted);display:block;
  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* KPI 标签前的小图标盒：沿用 /perf 的线性 SVG 风格，17px 方块 + 语义色 */
+.kpi-lb{display:inline-flex;align-items:center;gap:5px}
+.kpi-ic{display:inline-flex;align-items:center;justify-content:center;flex:none;
+ width:17px;height:17px;border-radius:5px;background:var(--track);
+ color:var(--kc,var(--accent-d))}
+.kpi-ic svg{width:11px;height:11px}
+.hero .kpi-ic{width:18px;height:18px;border-radius:6px}
 @media(max-width:980px){.kpi{grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}.kpi .kpi-span{grid-column:auto!important}}
 @media(max-width:640px){.kpi{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .compose{display:flex;height:19px;border-radius:5px;overflow:hidden;background:var(--track);margin-bottom:6px}
@@ -4381,6 +4396,7 @@ color-scheme:dark;
 --pw3-bg:#2D2E3B;--pw3-bd:#4F4C66;--pw3-bar:#8872B7;--pw3-hbg:#363447;--pw3-hbd:#746799;--pt3-bg:#333243;--pt3-bd:#575171;--pt3-fg:#C5B2ED;
 --pw4-bg:#322E36;--pw4-bd:#5B4B5A;--pw4-bar:#AF708E;--pw4-hbg:#3E343E;--pw4-hbd:#8E667E;--pt4-bg:#3A323C;--pt4-bd:#665061;--pt4-fg:#E6B0CA;
 --upd-bg:#2A3731;--upd-bd:#41524A;--sw-knob:#E4E6E8;--sw-bar-on:#1E5550;
+--mosaic:#363B42;
 --shadow:0 1px 2px #00000040,0 2px 8px #00000030;
 --shadow-card:0 1px 2px #00000048,0 6px 18px #00000038
 }
@@ -4472,20 +4488,32 @@ CSS_VIZ = """
    放大写在 i 上、气泡挂在外层 div——直接 scale 外层会把气泡一起放大成糊字。
    .pad（月初补位）与 .fut（本月未到）都不显示任何底色或边框，只占位保对齐；
    「有格子但没记录」才是 --track 实底。 */
-.cal{display:flex;gap:16px;margin-top:3px;contain:layout style}
-.cal-m{flex:1;min-width:0}
+/* 格子定宽 14px：月历块数（1/2/3 个月）变化时不再把格子撑大或压扁，
+   切「今天 / 近 7 天」时仍保持与「全部」完全一致的方块尺寸。 */
+.cal{display:flex;gap:14px;margin-top:3px;contain:layout style}
+.cal-m{flex:0 0 auto;min-width:0}
 .cal-t{display:flex;align-items:baseline;gap:5px;font-size:10px;line-height:1;
  color:var(--faint);margin:0 0 6px;letter-spacing:.04em;white-space:nowrap}
 .cal-t em{font-style:normal;margin-left:auto;font-size:9.5px;opacity:.8;
  font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis}
-.cal-g{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2.5px}
-.cal-c{position:relative;aspect-ratio:1;border-radius:2.5px;background:var(--track)}
+.cal-g{display:grid;grid-template-columns:repeat(7,14px);gap:2.5px}
+.cal-c{position:relative;width:14px;height:14px;border-radius:2.5px;background:var(--track)}
 .cal-c i{display:block;width:100%;height:100%;border-radius:2.5px;
  transition:transform .12s var(--ease)}
 .cal-c:hover i{transform:scale(1.18);box-shadow:0 0 0 1px var(--fg)}
 /* 未来日期直接留白：不要细边框，否则月末会多出一片空心格子抢视觉 */
 .cal-c.pad,.cal-c.fut{background:transparent}
-@media(max-width:560px){.cal{gap:9px}.cal-t{font-size:9px}.cal-g{gap:2px}}
+/* 不在当前时间筛选范围内的日期：棋盘马赛克底，与「范围内无调用」的纯 --track
+   及「有调用」的连续色阶明确区分，避免把被筛掉的日期误读成零用量。 */
+.cal-c.out{background-color:var(--track);background-image:
+ linear-gradient(45deg,var(--mosaic) 25%,transparent 25%),
+ linear-gradient(-45deg,var(--mosaic) 25%,transparent 25%),
+ linear-gradient(45deg,transparent 75%,var(--mosaic) 75%),
+ linear-gradient(-45deg,transparent 75%,var(--mosaic) 75%);
+ background-size:6px 6px;background-position:0 0,0 3px,3px -3px,-3px 0}
+@media(max-width:560px){
+ .cal{gap:9px}.cal-t{font-size:9px}.cal-g{grid-template-columns:repeat(7,12px);gap:2px}
+ .cal-c{width:12px;height:12px}}
 """
 
 CSS_HM = """
@@ -4686,7 +4714,9 @@ details.grp{animation:none}
 .ovgrid .sl b{white-space:nowrap}
 .ovgrid .sl em{min-width:34px}
 /* 说明紧跟月历底部，与右侧摘要卡底边对齐 */
-.ovaxis{display:flex;justify-content:space-between;font-size:10px;color:var(--faint);margin-top:auto;padding-top:6px}
+.ovaxis{display:flex;justify-content:space-between;gap:2px 10px;flex-wrap:wrap;
+ font-size:10px;color:var(--faint);margin-top:auto;padding-top:6px}
+.ovaxis span{white-space:nowrap}
 .wsrow{display:grid;grid-template-columns:minmax(80px,1fr) 72px 28px;gap:7px;align-items:center;font-size:10.5px;padding:2px 0}
 .wsrow.top{font-weight:600;color:var(--fg);margin-top:3px}
 .wsrow.sub{color:var(--muted);padding-left:9px}
@@ -4740,14 +4770,19 @@ details.grp{animation:none}
    取代原先两行大小不一的 pill 按钮堆，与下方会话列表用一条细线分开。 */
 .toolbar{display:flex;align-items:center;gap:16px;flex-wrap:wrap;
  padding:2px 2px 12px;margin:0 0 14px;border-bottom:1px solid var(--line2)}
-.tb-nav{display:flex;align-items:center;flex-wrap:wrap}
-.tb-nav a{position:relative;padding:5px 13px;font-size:11.5px;color:var(--muted);
- text-decoration:none;border-radius:6px;
- transition:color .28s var(--ease),background-color .28s var(--ease)}
-.tb-nav a:first-child{padding-left:2px}
-.tb-nav a + a:before{content:"";position:absolute;left:0;top:50%;transform:translateY(-50%);
- width:1px;height:11px;background:var(--line)}
-.tb-nav a:hover{color:var(--link-h);background:var(--accent-bg)}
+/* 导航入口做成轻质感小按钮：浅底 + 细边框 + 柔影 + 线性小图标，
+   不再是透明纯文字；hover 轻上浮并浮出墨青描边。 */
+.tb-nav{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.tb-nav a{display:inline-flex;align-items:center;gap:5px;padding:5px 11px;
+ font-size:11.5px;color:var(--muted);text-decoration:none;border:1px solid var(--line);
+ border-radius:8px;background:var(--panel2);box-shadow:var(--shadow);
+ transition:color .22s var(--ease),background-color .22s var(--ease),
+  border-color .22s var(--ease),transform .22s var(--ease),box-shadow .22s var(--ease)}
+.tb-nav a svg{width:13px;height:13px;flex:none;color:var(--faint);
+ transition:color .22s var(--ease)}
+.tb-nav a:hover{color:var(--accent-d);background:var(--accent-bg);
+ border-color:var(--accent);transform:translateY(-1px);box-shadow:var(--shadow-card)}
+.tb-nav a:hover svg{color:var(--accent-d)}
 /* 外链（同机用量监视）：只在对端探测通过时才出现，颜色比站内导航轻一点 */
 .tb-nav a.tb-ext{color:var(--link)}
 .tb-ext:hover{color:var(--link-h)}
@@ -4762,11 +4797,7 @@ details.grp{animation:none}
  border:1px solid var(--line);border-radius:999px}
 .tb-clear:hover{color:var(--link-h);border-color:var(--accent)}
 .tb-meta{font-size:10.5px;color:var(--faint);white-space:nowrap}
-.tb-time{display:flex;justify-content:flex-end;margin:-6px 0 14px}
-.tb-time .sfilt-g{justify-content:flex-end}
 @media(max-width:900px){
- .tb-time{justify-content:flex-start;margin:0 0 14px}
- .tb-time .sfilt-g{justify-content:flex-start}
  .hero .kpi{grid-template-columns:repeat(3,1fr)}
  .hero .kpi>div:nth-child(3){border-right:0}
  .hero .kpi>div:nth-child(-n+3){border-bottom:1px solid var(--line2);padding-bottom:10px;margin-bottom:8px}
@@ -4774,6 +4805,14 @@ details.grp{animation:none}
  .ovcell{border-right:0;border-top:1px solid var(--line2);padding:14px 0 0;margin-top:14px}
  .ovcell:first-child{border-top:0;margin-top:0;padding-top:0}
  .tb-sort{margin-left:0}.tb-meta{display:none}
+}
+/* 置于 900px 规则之后：窄屏首页 hero 降到 2 列，长 token 数字不被裁切 */
+@media(max-width:640px){
+ .hero .kpi{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .hero .kpi>div:nth-child(3){border-right:1px solid var(--line2)}
+ .hero .kpi>div:nth-child(2n){border-right:0}
+ .hero .kpi>div:nth-child(-n+3){border-bottom:1px solid var(--line2)}
+ .hero .kpi>div:nth-child(n+4){border-bottom:0;padding-bottom:2px;margin-bottom:0}
 }
 """
 
@@ -4984,12 +5023,12 @@ BOOT_CSS = (
     "@view-transition{navigation:none}"
     "#ttboot{position:fixed;inset:0;z-index:99;display:grid;place-items:center;"
     "font:14px/1.65 system-ui,-apple-system,\"Noto Sans CJK SC\",sans-serif;"
-    "background:var(--bg,#fff);color:var(--fg,#2C2C2A);contain:strict;opacity:0;"
+    "background:var(--bg,#F4F3EF);color:var(--fg,#2C2C2A);contain:strict;opacity:0;"
     "animation:ttboot-in .18s var(--ease,cubic-bezier(.22,.68,.24,1)) .14s both}"
     "#ttboot.now{opacity:1;animation:none}"
     "#ttboot .bx{box-sizing:border-box;display:flex;flex-direction:column;gap:14px;align-items:center;"
     "width:min(76vw,360px);padding:26px 28px;border-radius:12px;"
-    "background:var(--panel,#F7F6F2);border:1px solid var(--line,#E3E1D9);"
+    "background:var(--panel,#FAF9F6);border:1px solid var(--line,#DFDDD5);"
     "box-shadow:var(--shadow,0 1px 2px #0000000a,0 2px 8px #00000008)}"
     "#ttboot .bd{display:flex;align-items:center;gap:8px;font-size:15px;"
     "font-weight:600;letter-spacing:.01em;color:var(--fg,#2C2C2A)}"
@@ -5285,7 +5324,8 @@ def _css_head_tags(need=(), body="", with_motion=True, extra_inline=""):
         extra_inline or "")
 
 
-def page(title, crumbs, body, sub="", extra_head="", need=(), topbar="", with_motion=True):
+def page(title, crumbs, body, sub="", extra_head="", need=(), topbar="",
+         timebar="", with_motion=True):
     """need 显式声明本页需要的图表样式片段（"viz"/"hm"/"map"/"chart"/
     "fold"/"nav"/"index"），与 body 探测取并集。
 
@@ -5311,7 +5351,8 @@ def page(title, crumbs, body, sub="", extra_head="", need=(), topbar="", with_mo
     # 两行分开，不再和「平台」挤在同一段里。说明文字再另起一行左对齐。
     top = '<div class="hd-top">%s%s</div>' % (crumb(crumbs), update_tools())
     hd = ('<div class="hdrow">%s%s</div>' % (h1, topbar) +
-          ('<div class="sub sub-wide">%s</div>' % esc(sub) if sub else ''))
+          ('<div class="sub sub-wide">%s</div>' % esc(sub) if sub else '') +
+          timebar)
     sprite = PLAT_DEFS_SVG if ('tt-p-' in topbar or 'tt-p-' in body) else ''
     doc = (head + sprite + '<header><div class="wrap">' + top + hd +
            '</div></header>' + PAGE_SPLIT + '<div class="wrap">' +
@@ -5654,6 +5695,34 @@ def _text_px(s, fs):
     return w
 
 
+# 首页 KPI 的线性小图标：与 /perf 的 .perf-kpi .ki 同款 24×24 stroke SVG，
+# 颜色按指标语义给，避免一排纯数字显得干巴。
+KPI_ICONS = {
+    "会话": ('<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>'
+             '<circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/>'
+             '<path d="M16 3.13a4 4 0 0 1 0 7.75"/>', "var(--p0)"),
+    "工作区": ('<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9'
+               'a2 2 0 0 1 2 2z"/>', "var(--p1)"),
+    "模型调用": ('<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+                 "var(--p2)"),
+    "积分·WorkBuddy": ('<path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88'
+                       'L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>',
+                       "var(--credit)"),
+    "累计积分": ('<path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88'
+                 'L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>',
+                 "var(--credit)"),
+    "估算成本": ('<path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/>'
+                 '<path d="M3 5v14a2 2 0 0 0 2 2h16v-5"/>'
+                 '<path d="M18 12a2 2 0 0 0 0 4h4v-4z"/>', "var(--warn-fg)"),
+    "累计输入 token": ('<polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>'
+                       '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>',
+                       "var(--accent-d)"),
+    "累计输出 token": ('<polyline points="7 15 12 10 17 15"/><line x1="12" y1="3" x2="12" y2="15"/>'
+                       '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>',
+                       "var(--accent-d)"),
+}
+
+
 def kpi_weights(items, cols, fs=18, pad=32, last_span=1):
     """按内容宽度给每列一个 fr 权重，替代「每格一样宽」。
 
@@ -5679,8 +5748,10 @@ def kpi_weights(items, cols, fs=18, pad=32, last_span=1):
     return " ".join("minmax(0,%.2ffr)" % min(r / lo, 2.6) for r in raw)
 
 
-def kpi(items, fs=18, pad=32, animate_values=False):
-    """KPI 数字带。fs/pad 由调用方按版面给：首页 hero 用 21px 字号、18px 内边距。"""
+def kpi(items, fs=18, pad=32, animate_values=False, icons=False):
+    """KPI 数字带。fs/pad 由调用方按版面给：首页 hero 用 21px 字号、18px 内边距。
+    icons=True 时在标签前挂一枚与 /perf 同风格的线性 SVG 小图标（按标签查 KPI_ICONS）。
+    """
     n = len(items)
     cols = kpi_cols(n)
     rem = n % cols if n > cols else 0
@@ -5695,8 +5766,15 @@ def kpi(items, fs=18, pad=32, animate_values=False):
             attrs = ' class="kpi-value" style="--metric-name:stat-%s"' % key
         span_attr = (' class="kpi-span" style="grid-column:span %d"' % last_span
                      if (idx == n - 1 and last_span > 1) else '')
+        lb = esc(label)
+        if icons and label in KPI_ICONS:
+            path, color = KPI_ICONS[label]
+            lb = ('<span class="kpi-lb"><i class="kpi-ic" style="--kc:%s">'
+                  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+                  'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" '
+                  'aria-hidden="true">%s</svg></i>%s</span>' % (color, path, lb))
         cells.append('<div%s><b%s>%s</b><span>%s</span></div>' %
-                     (span_attr, attrs, esc(value), esc(label)))
+                     (span_attr, attrs, esc(value), lb))
     kpi_attr = ' data-anim="1"' if animate_values else ''
     return ('<div class="kpi"%s style="--kcols:%s">' % (kpi_attr, kpi_weights(items, cols, fs, pad, last_span))
             + "".join(cells) + '</div>')
@@ -6150,13 +6228,17 @@ def _month_span(months):
             "%04d-%02d-%02d" % (y1, m1, calendar.monthrange(y1, m1)[1]))
 
 
-def _cal_block(per_day, months, today, color, short=None, unit=None):
+def _cal_block(per_day, months, today, color, short=None, unit=None,
+               dfrom="", dto=""):
     """按月日历热力图：每月一块 7 列（周一→周日）× 6 行的方块。
 
     per_day = {"YYYY-MM-DD": {分组键: 输入 token}}，缺的日期当无记录。
     short   给了映射字典时按 short 翻译分组键（「全部」视图按平台拆开）；
             传 unit（如 "模型"）时直接拿分组键作展示名（单平台视图按模型拆开）；
             两者都不传时不列明细，只显示日期 + 合计。
+    dfrom/dto 为当前时间筛选范围：范围外的日期画成棋盘马赛克（.out），
+            与范围内「无记录」的纯 --track 和「有调用」的连续色阶区分；
+            峰值和月度合计只统计范围内日期。
     返回 (html, 单日峰值)，峰值给底部说明行用。
 
     颜色连续：`opacity = 0.10 + 0.90 * √(v/峰值)`，取 √ 是因为日用量重尾
@@ -6164,13 +6246,17 @@ def _cal_block(per_day, months, today, color, short=None, unit=None):
     三个月共用**同一个**峰值，否则同一块日历内深浅不可比；代价是某月用量
     整体偏小时会偏浅，气泡里一律给绝对 token 数。
     """
+    in_range = lambda k: _in_range_day(k, dfrom, dto)
     mx = 0.0
     for y, m in months:
         for d in range(1, calendar.monthrange(y, m)[1] + 1):
             day = datetime.date(y, m, d)
             if day > today:
                 continue
-            v = sum((per_day.get(day.strftime("%Y-%m-%d")) or {}).values())
+            k = day.strftime("%Y-%m-%d")
+            if not in_range(k):
+                continue
+            v = sum((per_day.get(k) or {}).values())
             if v > mx:
                 mx = v
     mx = mx or 1.0
@@ -6187,6 +6273,10 @@ def _cal_block(per_day, months, today, color, short=None, unit=None):
             k = day.strftime("%Y-%m-%d")
             if day > today:
                 cells.append('<div class="cal-c fut"></div>')
+                continue
+            if not in_range(k):
+                cells.append('<div class="cal-c out" data-tip="%s&#10;不在当前时间范围"></div>'
+                             % k)
                 continue
             rec = per_day.get(k) or {}
             v = sum(rec.values())
@@ -6376,6 +6466,25 @@ def _range_cal_window(dfrom, dto, today):
     return months, right
 
 
+def _cal_window_fixed(per_day_all, dfrom, dto, today):
+    """月历恒为 CAL_MONTHS 个自然月：切时间范围时格子尺寸不变，范围外日期
+    由 _cal_block 画成马赛克。仅当筛选范围与默认近 3 个月完全无交集时，
+    把窗口平移到范围的右端（仍取 3 个月），免得整片全是马赛克看不见数据。
+    """
+    months, right = _cal_window(per_day_all, today)
+    dfrom, dto = _norm_date(dfrom), _norm_date(dto)
+    if dfrom or dto:
+        lo, hi = _month_span(months)
+        rlo, rhi = dfrom or "0000-00-00", dto or today.isoformat()
+        if rhi < lo or rlo > hi:
+            try:
+                a = datetime.date.fromisoformat(min(rhi, today.isoformat()))
+                months, right = _month_list(a), a
+            except ValueError:
+                pass
+    return months, right
+
+
 def _platform_charts(ss, total, raw_total, dfrom="", dto=""):
     """「全部」视图：按平台拼接环 + 三平台三色折线。"""
     # 1) 按平台：输入 token 拼接环。三个平台各占一段，不再把 WorkBuddy 的
@@ -6421,17 +6530,18 @@ def _platform_charts(ss, total, raw_total, dfrom="", dto=""):
     per_day = {}
     for k, days in _by_day(ss, key_of).items():
         for d, v in days.items():
-            if v > 0 and _in_range_day(d, dfrom, dto):
+            if v > 0:
                 b = per_day.setdefault(d, {})
                 b[k] = b.get(k, 0.0) + v
-    win = _range_cal_window(dfrom, dto, today)
-    months, right = win if win is not None else _cal_window(per_day, today)
+    months, right = _cal_window_fixed(per_day, dfrom, dto, today)
     heat, peak = _cal_block(per_day, months, right, "var(--accent)",
-                            dict(PLAT_NAME, other="其他"))
+                            dict(PLAT_NAME, other="其他"),
+                            dfrom=dfrom, dto=dto)
+    mid_tip = ("格 = 日 · 斜纹 = 范围外 · 最深 = 单日 %s" if (dfrom or dto)
+               else "格 = 日 · 竖向周一→周日 · 最深 = 单日 %s") % kh(peak)
     axis = ('<div class="ovaxis"><span>%d年%d月起</span>'
-            '<span>格 = 日 · 竖向周一→周日 · 最深 = 单日 %s</span>'
-            '<span>%s</span></div>' %
-            (months[0][0], months[0][1], kh(peak),
+            '<span>%s</span><span>%s</span></div>' %
+            (months[0][0], months[0][1], mid_tip,
              "今天" if right == today else right.strftime("%Y-%m")))
     ovt2 = "按时间 · 近 %d 个月 · 输入 token" % len(months)
     return donut, legend, heat, axis, ovt2
@@ -6551,17 +6661,16 @@ def _model_charts(ss, total, raw_total, focus="", dfrom="", dto=""):
         if c:
             canon_disp[c] = nm
     per_day = _by_day_model(ss, canon_disp)
-    if dfrom or dto:
-        per_day = dict((d, v) for d, v in per_day.items() if _in_range_day(d, dfrom, dto))
-    win = _range_cal_window(dfrom, dto, today)
-    months, right = win if win is not None else _cal_window(per_day, today)
+    months, right = _cal_window_fixed(per_day, dfrom, dto, today)
     heat, peak = _cal_block(per_day, months, right,
                             PLAT_COLOR.get(focus, "var(--accent)"),
-                            unit="模型" if usable else None)
+                            unit="模型" if usable else None,
+                            dfrom=dfrom, dto=dto)
+    mid_tip = ("格 = 日 · 斜纹 = 范围外 · 最深 = 单日 %s" if (dfrom or dto)
+               else "格 = 日 · 竖向周一→周日 · 最深 = 单日 %s") % kh(peak)
     axis = ('<div class="ovaxis"><span>%d年%d月起</span>'
-            '<span>格 = 日 · 竖向周一→周日 · 最深 = 单日 %s</span>'
-            '<span>%s</span></div>' %
-            (months[0][0], months[0][1], kh(peak),
+            '<span>%s</span><span>%s</span></div>' %
+            (months[0][0], months[0][1], mid_tip,
              "今天" if right == today else right.strftime("%Y-%m")))
     return (donut, (legend if usable else []), heat, axis,
             "按时间 · 近 %d 个月 · 输入 token" % len(months))
@@ -7011,7 +7120,8 @@ def v_index(q, can_manage=True):
              ("累计输出 token", nfmt(sum(s["pout"] for s in ss)))]
     # 「全部」用全量会话画平台拼接环 + 三色线；切到单个平台则回到该平台
     # 自己的按模型环 + 单条按天折线。KPI 与会话列表始终跟随筛选。
-    body = ('<div class="hero">' + kpi(kpis, fs=21, pad=42, animate_values=True) +
+    body = ('<div class="hero">' +
+            kpi(kpis, fs=21, pad=46, animate_values=True, icons=True) +
             _index_overview_cached(ss_all, ss, focus=src, dfrom=dfrom, dto=dto) + '</div>')
     # 子代理关系基于全量公开索引算（父/子在筛选视图或其它页时也保留归属）；按索引对象缓存，
     # 切平台 / 工作区 / 排序不再重扫数百会话与子代理时间窗。
@@ -7085,18 +7195,37 @@ def v_index(q, can_manage=True):
                              ("order", "asc" if asc else ""),
                              ("from", dfrom), ("to", dto)))
     src_bytes = sum(s.get("source_bytes", 0) for s in ss)
-    body += ('<div class="toolbar"><nav class="tb-nav">'
-             '<a href="/tools">工具与命令</a>'
-             '<a href="/stats">全局统计</a>'
-             '<a href="/rank">筛选与排序</a>'
-             '<a href="/api">API 文档</a>'
-             '<a href="/?refresh=1">刷新</a>%s</nav>'
+    def nav_btn(href, label, icon_path):
+        return ('<a href="%s"><svg viewBox="0 0 24 24" fill="none" '
+                'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
+                'stroke-linejoin="round" aria-hidden="true">%s</svg>%s</a>' %
+                (esc(href), icon_path, esc(label)))
+    nav_links = (
+        nav_btn("/tools", "工具与命令",
+                '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77'
+                'a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91'
+                'a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>') +
+        nav_btn("/stats", "全局统计",
+                '<line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/>'
+                '<line x1="6" y1="20" x2="6" y2="14"/>') +
+        nav_btn("/rank", "筛选与排序",
+                '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/>'
+                '<line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/>'
+                '<line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/>'
+                '<line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/>'
+                '<line x1="17" y1="16" x2="23" y2="16"/>') +
+        nav_btn("/api", "API 文档",
+                '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>'
+                '<path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>') +
+        nav_btn("/?refresh=1", "刷新",
+                '<polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/>'
+                '<path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>'))
+    body += ('<div class="toolbar"><nav class="tb-nav">%s%s</nav>'
              '<div class="tb-sort">%s<span class="tb-lab">排序</span>'
              '<span class="tb-seg">%s</span></div>'
-             '<span class="tb-meta">源文件 %s · 只读</span></div>'
-             '<div class="tb-time">%s</div>' %
-             (monitor_link(), clear_ws, sort_links,
-              human_size(src_bytes) if src_bytes else "体积未知", time_ctrl))
+             '<span class="tb-meta">源文件 %s · 只读</span></div>' %
+             (nav_links, monitor_link(), clear_ws, sort_links,
+              human_size(src_bytes) if src_bytes else "体积未知"))
 
     groups = OrderedDict()
     for s in page_items:
@@ -7227,7 +7356,9 @@ def v_index(q, can_manage=True):
     rng_sub = ("%s ~ %s · " % (dfrom or "最早", dto or "今天")) if (dfrom or dto) else ""
     return page("会话索引", [("索引", "")], body,
                 sub="%s%d 个会话 · 点击会话进入完整调用轨迹" % (rng_sub, total_shown),
-                need=("index",), topbar=plat, with_motion=qstr(q, "_privacy_changed") != "1")
+                need=("index",), topbar=plat,
+                timebar='<div class="timebar">%s</div>' % time_ctrl,
+                with_motion=qstr(q, "_privacy_changed") != "1")
 
 
 def privacy_stats(sessions):
