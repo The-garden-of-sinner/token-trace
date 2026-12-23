@@ -841,7 +841,7 @@ def update_tools():
         '<line x1="7" y1="7" x2="7.01" y2="7"/></svg>'
     )
     ic_gear = (
-        '<svg class="cfg-gear" width="15" height="15" viewBox="0 0 24 24" fill="none" '
+        '<svg class="cfg-gear" width="16" height="16" viewBox="0 0 24 24" fill="none" '
         'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
         'stroke-linejoin="round" aria-hidden="true">'
         '<circle cx="12" cy="12" r="3"/>'
@@ -3876,13 +3876,13 @@ h1{grid-column:1;grid-row:2;font-size:20px;font-weight:550;letter-spacing:-.01em
  font-variant-numeric:tabular-nums;white-space:nowrap;letter-spacing:.01em}
 .cfg{position:relative;display:inline-block}
 .cfg[open]{z-index:25}
-.cfg-btn{display:inline-flex;align-items:center;gap:5px;height:21px;padding:0 8px 0 7px;
- border:1px solid var(--upd-bd);border-radius:6px;background:var(--upd-bg);
- box-shadow:var(--shadow);color:var(--fg);font-size:11px;font-weight:500;line-height:1;
+.cfg-btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 11px 0 9px;
+ border:1px solid var(--upd-bd);border-radius:7px;background:var(--upd-bg);
+ box-shadow:var(--shadow);color:var(--fg);font-size:12.5px;font-weight:500;line-height:1;
  cursor:pointer;user-select:none;list-style:none;
  transition:border-color .2s var(--ease),background-color .2s var(--ease),color .2s var(--ease)}
 .cfg-btn::-webkit-details-marker{display:none}
-.cfg-gear{flex:none;width:14px;height:14px;color:var(--accent-d);
+.cfg-gear{flex:none;width:16px;height:16px;color:var(--accent-d);
  transition:transform .28s var(--ease),color .2s var(--ease)}
 .cfg:not([open])>.cfg-btn:hover{border-color:var(--accent);color:var(--accent-d)}
 .cfg:not([open])>.cfg-btn:hover .cfg-gear{transform:rotate(36deg)}
@@ -4263,6 +4263,10 @@ a:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid var
 .subtree .row.subagent{margin-bottom:3px;background:var(--panel2)}
 .subtree .row .branch{color:var(--p3);font-weight:600;margin-right:6px}
 .row .grow>.chip{margin-right:7px;vertical-align:1px}
+.row .grow>.chip.plat-tag{vertical-align:middle}
+.session-row .shead{display:flex;align-items:center;gap:7px;min-width:0}
+.session-row .shead>.chip,.session-row .shead>.branch{flex:none;margin-right:0}
+.session-row .shead>b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .note .chip{margin-right:9px;vertical-align:1px}
 .cmd{display:block;font:11px/1.5 ui-monospace,"Noto Sans Mono CJK SC",monospace;color:var(--muted);word-break:break-all;margin-top:3px}
 .pager{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:16px 0 6px;font-size:12px;color:var(--muted)}
@@ -4334,8 +4338,11 @@ code{font:11.5px ui-monospace,monospace;background:var(--track);padding:1px 4px;
    边框色，把小块从灰绿底上轻轻托起；字色用主色，像一段被引用的代码。 */
 .upd-cur code{background:var(--track);color:var(--accent-d);padding:0 4px;
  border:1px solid var(--upd-bd);border-radius:2px}
-.apirow{display:grid;grid-template-columns:minmax(260px,1fr) 2fr;gap:10px;padding:7px 10px;border-bottom:1px solid var(--line2);font-size:12px}
-.apirow code{background:none;padding:0;color:var(--link)}
+.apirow{display:grid;grid-template-columns:minmax(260px,1.15fr) 1.85fr;gap:10px 18px;align-items:start;padding:8px 10px;border-bottom:1px solid var(--line2);font-size:12px}
+.apirow>*{min-width:0}
+.apirow code{background:none;padding:0;color:var(--link);overflow-wrap:anywhere;line-height:1.5}
+.apirow>span{overflow-wrap:break-word;line-height:1.55}
+@media(max-width:760px){.apirow{grid-template-columns:1fr;gap:4px}}
 /* 平台标记、图表和读数共用一段过渡。月历和环图随三列图表一起移动。 */
 @media screen and (prefers-reduced-motion:no-preference){
  @view-transition{navigation:auto}
@@ -7288,7 +7295,7 @@ def v_index(q, can_manage=True):
                                   inherits=s["id"] not in rules.sessions and s["ws"] in rules.workspaces)
                    if can_manage else "")
         return ('<div class="session-row" data-src="%s"><a class="%s" href="/s/%s" style="--cols:1fr 76px 90px 82px 82px 72px 68px">'
-                '<span class="grow">%s%s<b style="font-weight:500">%s</b>'
+                '<span class="grow"><span class="shead">%s%s<b style="font-weight:500">%s</b></span>'
                 '<span class="fine" style="display:block">%s · %s%s</span></span>'
                 '<span class="num">%d 轮</span><span class="num">%d 次调用</span>'
                 '<span class="num">输入 %s</span><span class="num">输出 %s</span>'
