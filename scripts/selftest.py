@@ -1468,7 +1468,9 @@ def main():
               and ":root:active-view-transition .ovgrid .donut-arcs{animation:none;--tt-sweep:360deg}" in T.CSS
               and "@keyframes tt-ring-sweep{from{--tt-sweep:0deg}to{--tt-sweep:360deg}}" in T.CSS_VIZ
               and "clip-path:polygon" not in T.CSS_VIZ
-              and "#ttboot.now~.wrap .ovgrid .donut-arcs{animation-delay:.18s}" in T.BOOT_OFF
+              and "#ttboot.now~.wrap .ovgrid .donut-arcs{animation:tt-ring-sweep .62s .26s" in T.BOOT_OFF
+              and "#ttboot.now~.wrap .hero .kpi b.kpi-value{animation:tt-kpi-in" in T.BOOT_OFF
+              and "#ttboot.now~.wrap .ovgrid .cal-m{animation:tt-kpi-in" in T.BOOT_OFF
               and "@starting-style{.hero{opacity:.52;" in T.CSS_INDEX
               and ".session-row{display:grid;" in T.CSS_INDEX
               and "content-visibility:auto;contain-intrinsic-size:auto 54px" in T.CSS_INDEX

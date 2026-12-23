@@ -808,7 +808,8 @@ def update_tools():
         'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
         'stroke-linejoin="round" aria-hidden="true">'
         '<polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/>'
-        '<path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>'
+        '<path d="M3.51 9C4.54 6.09 7 3.91 10.01 3.22C13.02 2.54 16.18 3.45 18.36 5.64L23 10"/>'
+        '<path d="M20.49 15C19.46 17.91 17 20.09 13.99 20.78C10.98 21.46 7.82 20.55 5.64 18.36L1 14"/></svg>'
     )
     ic_fb = (
         '<svg class="cfg-ic" width="14" height="14" viewBox="0 0 24 24" fill="none" '
@@ -4013,15 +4014,16 @@ h3{font-size:12.5px;font-weight:500;margin:18px 0 7px;color:var(--fg)}
 .kpi>div:nth-child(6) b.kpi-value{animation-delay:.1s}
 .kpi>div:nth-child(n+7) b.kpi-value{animation-delay:.12s}
 .hero .kpi b.kpi-value{animation:none}
-.kpi span{font-size:11.5px;line-height:1.4;letter-spacing:.02em;color:var(--muted);
+.kpi span{font-size:12.5px;line-height:1.4;letter-spacing:.015em;color:var(--muted);
  display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* KPI 标签前的小图标盒：沿用 /perf 的线性 SVG 风格，与文字留出呼吸间距 */
-.kpi-lb{display:inline-flex;align-items:center;justify-content:center;gap:8px}
-.kpi-ic{display:inline-flex;align-items:center;justify-content:center;flex:none;
- width:18px;height:18px;border-radius:5px;background:var(--track);
+/* KPI 标签前的小图标盒：选择器特异性高于 .kpi span，确保 inline-flex 与间距生效 */
+.kpi .kpi-lb{display:inline-flex;align-items:center;justify-content:center;gap:9px;
+ vertical-align:middle;max-width:100%}
+.kpi .kpi-ic{display:inline-flex;align-items:center;justify-content:center;flex:none;
+ width:20px;height:20px;border-radius:6px;background:var(--track);
  color:var(--kc,var(--accent-d))}
-.kpi-ic svg{width:11px;height:11px}
-.hero .kpi-ic{width:18px;height:18px;border-radius:6px}
+.kpi .kpi-ic svg{width:12px;height:12px;display:block}
+.hero .kpi .kpi-ic{width:20px;height:20px;border-radius:6px}
 @media(max-width:980px){.kpi{grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}.kpi .kpi-span{grid-column:auto!important}}
 @media(max-width:640px){.kpi{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .compose{display:flex;height:19px;border-radius:5px;overflow:hidden;background:var(--track);margin-bottom:6px}
@@ -4451,7 +4453,7 @@ CSS_VIZ = """
 .donut-arcs{position:absolute;inset:0;border-radius:50%;
  -webkit-mask-image:conic-gradient(#000 var(--tt-sweep,360deg),transparent var(--tt-sweep,360deg));
  mask-image:conic-gradient(#000 var(--tt-sweep,360deg),transparent var(--tt-sweep,360deg));
- animation:tt-ring-sweep .52s 0s var(--ease) backwards}
+ animation:tt-ring-sweep .54s 0s var(--ease-in) backwards}
 @keyframes tt-ring-sweep{from{--tt-sweep:0deg}to{--tt-sweep:360deg}}
 .donut-wrap .ctr{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none}
 .donut-wrap .ctr b{font-size:16px;font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -4680,7 +4682,7 @@ details.grp{animation:none}
 .hero .kpi>div:last-child{border-right:0}
 .hero .kpi b{font-size:22px;font-weight:600;letter-spacing:-.025em;line-height:1.3;color:var(--fg)}
 .hero .kpi .kpi-value{width:max-content;max-width:100%}
-.hero .kpi span{font-size:11.5px;line-height:1.4;letter-spacing:.02em;
+.hero .kpi span{font-size:12.5px;line-height:1.4;letter-spacing:.015em;
  color:var(--muted);font-weight:500}
 .hero .viz{background:var(--panel);border:1px solid var(--line2);
  border-radius:11px;box-shadow:inset 0 1px 0 rgba(255,255,255,.55);margin:0;padding:16px 18px 18px}
@@ -5067,15 +5069,25 @@ BOOT_OFF = (
     '<style>'
     '#ttboot{animation:ttboot-out .14s var(--ease,cubic-bezier(.22,.68,.24,1)) forwards;pointer-events:none}'
     '#ttboot .bar i,#ttboot .dot{animation:none}'
-    '#ttboot.now{animation:ttboot-out .32s var(--ease,cubic-bezier(.22,.68,.24,1)) .12s forwards;pointer-events:none}'
-    '#ttboot.now .bar i{animation:ttboot-done .18s var(--ease,cubic-bezier(.22,.68,.24,1)) forwards}'
+    '#ttboot.now{animation:ttboot-out .22s var(--ease,cubic-bezier(.22,.68,.24,1)) .1s forwards;pointer-events:none}'
+    '#ttboot.now .bar i{animation:ttboot-done .16s var(--ease,cubic-bezier(.22,.68,.24,1)) forwards}'
     '#ttboot.now .dot{animation:none;opacity:1;transform:scale(1)}'
-    '#ttboot.now .bx{animation:ttboot-bx-out .26s var(--ease-in,cubic-bezier(.4,0,.2,1)) .1s forwards}'
-    '#ttboot.now~header{animation:ttboot-hd-in .38s var(--ease-in,cubic-bezier(.4,0,.2,1)) .14s backwards}'
-    '#ttboot.now~.wrap{animation:ttboot-pg-in .46s var(--ease-in,cubic-bezier(.4,0,.2,1)) .18s backwards}'
-    '#ttboot.now~.wrap .ovgrid .donut-arcs{animation-delay:.18s}'
+    '#ttboot.now .bx{animation:ttboot-bx-out .2s var(--ease-in,cubic-bezier(.4,0,.2,1)) .08s forwards}'
+    '#ttboot.now~header{animation:ttboot-hd-in .36s var(--ease-in,cubic-bezier(.4,0,.2,1)) .12s backwards}'
+    '#ttboot.now~.wrap{animation:ttboot-pg-in .44s var(--ease-in,cubic-bezier(.4,0,.2,1)) .14s backwards}'
+    '#ttboot.now~.wrap .hero .kpi b.kpi-value{animation:tt-kpi-in .46s var(--ease-in,cubic-bezier(.4,0,.2,1)) .24s backwards}'
+    '#ttboot.now~.wrap .hero .kpi>div:nth-child(2) b.kpi-value{animation-delay:.27s}'
+    '#ttboot.now~.wrap .hero .kpi>div:nth-child(3) b.kpi-value{animation-delay:.3s}'
+    '#ttboot.now~.wrap .hero .kpi>div:nth-child(4) b.kpi-value{animation-delay:.33s}'
+    '#ttboot.now~.wrap .hero .kpi>div:nth-child(5) b.kpi-value{animation-delay:.36s}'
+    '#ttboot.now~.wrap .hero .kpi>div:nth-child(n+6) b.kpi-value{animation-delay:.39s}'
+    '#ttboot.now~.wrap .ovgrid .donut-arcs{animation:tt-ring-sweep .62s .26s var(--ease-in,cubic-bezier(.4,0,.2,1)) backwards}'
+    '#ttboot.now~.wrap .ovgrid .cal-m{animation:tt-kpi-in .44s var(--ease-in,cubic-bezier(.4,0,.2,1)) .28s backwards}'
+    '#ttboot.now~.wrap .ovgrid .cal-m:nth-child(2){animation-delay:.33s}'
+    '#ttboot.now~.wrap .ovgrid .cal-m:nth-child(3){animation-delay:.38s}'
     '@media(prefers-reduced-motion:reduce){#ttboot.now{animation:ttboot-out .12s forwards}'
-    '#ttboot.now .bar i,#ttboot.now .bx,#ttboot.now~header,#ttboot.now~.wrap{animation:none}'
+    '#ttboot.now .bar i,#ttboot.now .bx,#ttboot.now~header,#ttboot.now~.wrap,'
+    '#ttboot.now~.wrap .hero .kpi b.kpi-value,#ttboot.now~.wrap .ovgrid .cal-m{animation:none}'
     '#ttboot.now~.wrap .ovgrid .donut-arcs{animation:none;--tt-sweep:360deg}}'
     '</style>'
 )
@@ -5717,7 +5729,7 @@ KPI_ICONS = {
     "累计输入 token": ('<polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>'
                        '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>',
                        "var(--accent-d)"),
-    "累计输出 token": ('<polyline points="7 15 12 10 17 15"/><line x1="12" y1="3" x2="12" y2="15"/>'
+    "累计输出 token": ('<polyline points="7 8 12 3 17 8"/><line x1="12" y1="3" x2="12" y2="15"/>'
                        '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>',
                        "var(--accent-d)"),
 }
@@ -5734,7 +5746,7 @@ def kpi_weights(items, cols, fs=18, pad=32, last_span=1, icon_pad=0):
     need = [0.0] * cols
     last_i = len(items) - 1
     for i, (k, v) in enumerate(items):
-        n = max(_text_px(str(v), fs), _text_px(str(k), 11.5) + icon_pad) + pad
+        n = max(_text_px(str(v), fs), _text_px(str(k), 12.5) + icon_pad) + pad
         if i == last_i and last_span > 1:
             per = n / float(last_span)
             start = i % cols
@@ -5777,7 +5789,7 @@ def kpi(items, fs=18, pad=32, animate_values=False, icons=False):
                      (span_attr, attrs, esc(value), lb))
     kpi_attr = ' data-anim="1"' if animate_values else ''
     return ('<div class="kpi"%s style="--kcols:%s">' %
-            (kpi_attr, kpi_weights(items, cols, fs, pad, last_span, 22 if icons else 0))
+            (kpi_attr, kpi_weights(items, cols, fs, pad, last_span, 29 if icons else 0))
             + "".join(cells) + '</div>')
 
 
@@ -7231,7 +7243,8 @@ def v_index(q, can_manage=True):
                 '<path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>') +
         nav_btn("/?refresh=1", "刷新",
                 '<polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/>'
-                '<path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>'))
+                '<path d="M3.51 9C4.54 6.09 7 3.91 10.01 3.22C13.02 2.54 16.18 3.45 18.36 5.64L23 10"/>'
+                '<path d="M20.49 15C19.46 17.91 17 20.09 13.99 20.78C10.98 21.46 7.82 20.55 5.64 18.36L1 14"/>'))
     body += ('<div class="toolbar"><nav class="tb-nav">%s%s</nav>'
              '<div class="tb-sort">%s<span class="tb-lab">排序</span>'
              '<span class="tb-seg">%s</span></div>'
