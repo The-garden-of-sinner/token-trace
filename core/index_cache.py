@@ -434,14 +434,20 @@ def load_local_many(wanted):
         if con is None:
             return {}
         try:
-            rows = con.execute("SELECT path, mtime_ns, size, payload FROM local_sessions")
-            for p, mt, sz, blob in rows:
-                sig = wanted.get(p)
-                if sig is not None and sig[0] == mt and sig[1] == sz:
-                    try:
-                        out[p] = _unpack(blob)
-                    except Exception:
-                        continue
+            keys = list(wanted.keys())
+            for i in range(0, len(keys), 500):
+                chunk = keys[i:i + 500]
+                qmarks = ",".join("?" * len(chunk))
+                rows = con.execute(
+                    "SELECT path, mtime_ns, size, payload FROM local_sessions "
+                    "WHERE path IN (" + qmarks + ")", chunk)
+                for p, mt, sz, blob in rows:
+                    sig = wanted.get(p)
+                    if sig is not None and sig[0] == mt and sig[1] == sz:
+                        try:
+                            out[p] = _unpack(blob)
+                        except Exception:
+                            continue
         except sqlite3.Error:
             return {}
     return out
@@ -575,6 +581,14 @@ def _unpack_u32(blob):
     return arr
 
 
+def _append_i32(mapping, gram, sid_id):
+    arr = mapping.get(gram)
+    if arr is None:
+        arr = array("I")
+        mapping[gram] = arr
+    arr.append(sid_id)
+
+
 def _apply_posting_deltas(cur, to_add, to_remove):
     """按 gram 批量更新 posting-BLOB（array('I')），单批写入比逐行 WITHOUT ROWID 快 40x。"""
     touched = set(to_add) | set(to_remove)
@@ -585,10 +599,8 @@ def _apply_posting_deltas(cur, to_add, to_remove):
     has_rows = cur.execute("SELECT 1 FROM gram_postings LIMIT 1").fetchone() is not None
     if has_rows:
         t_list = list(touched)
-        for i in range(0, 500 * ((len(t_list) + 499) // 500), 500):
+        for i in range(0, len(t_list), 500):
             chunk = t_list[i:i + 500]
-            if not chunk:
-                break
             qmarks = ",".join("?" * len(chunk))
             for g, blob in cur.execute(
                     "SELECT gram, sids FROM gram_postings WHERE gram IN (" + qmarks + ")",
@@ -625,20 +637,59 @@ def update_ngrams(entries, explicit=False):
     """批量写入 [(sid, fp, scope, grams_u32_bytes)] 到倒排 posting-BLOB 表（增量覆盖，不存原文）。"""
     if not _STATE["save_ngrams"] or not can_write(explicit=explicit) or not entries:
         return
+    # 同一批内按 sid 去重，保留最后一条，避免重复解压/更新
+    dedup = {}
+    for sid, fp, scope, grams in entries:
+        dedup[sid] = (fp, scope, grams)
     with _LOCK:
         con = _STATE["con"]
         if con is None:
             return
         try:
             cur = con.cursor()
-            to_add = {}
-            to_remove = {}
-            for sid, fp, scope, grams in entries:
+            sids = list(dedup.keys())
+            sid_info = {}
+            for i in range(0, len(sids), 500):
+                chunk = sids[i:i + 500]
+                qmarks = ",".join("?" * len(chunk))
+                for sid_id, sid, fp, sc in cur.execute(
+                        "SELECT sid_id, sid, fp, scope FROM sid_map "
+                        "WHERE sid IN (" + qmarks + ")", chunk):
+                    sid_info[sid] = (sid_id, fp, sc)
+
+            changed_existing = []
+            changed_new = []
+            for sid, (fp, scope, grams) in dedup.items():
                 fps = _fp_str(fp)
-                row = cur.execute(
-                    "SELECT sid_id, fp, scope FROM sid_map WHERE sid=?", (sid,)).fetchone()
+                row = sid_info.get(sid)
                 if row is not None and row[1] == fps and row[2] == scope:
                     continue
+                if row is not None:
+                    changed_existing.append((row[0], sid, fps, scope, grams))
+                else:
+                    changed_new.append((sid, fps, scope, grams))
+
+            if not changed_existing and not changed_new:
+                return
+
+            old_grams = {}
+            if changed_existing:
+                eids = [r[0] for r in changed_existing]
+                for i in range(0, len(eids), 500):
+                    chunk = eids[i:i + 500]
+                    qmarks = ",".join("?" * len(chunk))
+                    for sid_id, blob in cur.execute(
+                            "SELECT sid_id, grams FROM sid_grams "
+                            "WHERE sid_id IN (" + qmarks + ")", chunk):
+                        old_grams[sid_id] = blob
+
+            to_add = {}
+            to_remove = {}
+            map_updates = []
+            map_inserts = []
+            gram_upserts = []
+
+            for sid_id, sid, fps, scope, grams in changed_existing:
                 if isinstance(grams, (bytes, bytearray, memoryview)):
                     gbytes = bytes(grams)
                     new_arr = _unpack_u32(gbytes)
@@ -646,41 +697,50 @@ def update_ngrams(entries, explicit=False):
                     new_arr = array("I", sorted(set(grams or ())))
                     gbytes = new_arr.tobytes()
                 zbytes = zlib.compress(gbytes, level=1) if gbytes else b""
-                if row is not None:
-                    sid_id = row[0]
-                    old_row = cur.execute(
-                        "SELECT grams FROM sid_grams WHERE sid_id=?", (sid_id,)).fetchone()
-                    old_set = (set(_unpack_u32(zlib.decompress(old_row[0])))
-                               if (old_row is not None and old_row[0]) else set())
-                    new_set = set(new_arr)
-                    for g in old_set - new_set:
-                        s = to_remove.get(g)
-                        if s is None:
-                            to_remove[g] = {sid_id}
-                        else:
-                            s.add(sid_id)
-                    for g in new_set - old_set:
-                        s = to_add.get(g)
-                        if s is None:
-                            to_add[g] = [sid_id]
-                        else:
-                            s.append(sid_id)
-                    cur.execute("UPDATE sid_map SET fp=?, scope=? WHERE sid_id=?",
-                                (fps, scope, sid_id))
-                    cur.execute("INSERT OR REPLACE INTO sid_grams (sid_id, grams) VALUES (?, ?)",
-                                (sid_id, zbytes))
-                else:
-                    cur.execute("INSERT INTO sid_map (sid, fp, scope) VALUES (?, ?, ?)",
-                                (sid, fps, scope))
-                    sid_id = cur.lastrowid
-                    cur.execute("INSERT OR REPLACE INTO sid_grams (sid_id, grams) VALUES (?, ?)",
-                                (sid_id, zbytes))
+                old_blob = old_grams.get(sid_id)
+                old_set = (set(_unpack_u32(zlib.decompress(old_blob)))
+                           if old_blob else set())
+                new_set = set(new_arr)
+                for g in old_set - new_set:
+                    s = to_remove.get(g)
+                    if s is None:
+                        to_remove[g] = {sid_id}
+                    else:
+                        s.add(sid_id)
+                for g in new_set - old_set:
+                    _append_i32(to_add, g, sid_id)
+                map_updates.append((fps, scope, sid_id))
+                gram_upserts.append((sid_id, zbytes))
+
+            if changed_new:
+                max_row = cur.execute("SELECT COALESCE(MAX(sid_id), 0) FROM sid_map").fetchone()
+                next_id = (max_row[0] if max_row else 0) + 1
+                for sid, fps, scope, grams in changed_new:
+                    sid_id = next_id
+                    next_id += 1
+                    if isinstance(grams, (bytes, bytearray, memoryview)):
+                        gbytes = bytes(grams)
+                        new_arr = _unpack_u32(gbytes)
+                    else:
+                        new_arr = array("I", sorted(set(grams or ())))
+                        gbytes = new_arr.tobytes()
+                    zbytes = zlib.compress(gbytes, level=1) if gbytes else b""
+                    map_inserts.append((sid_id, sid, fps, scope))
+                    gram_upserts.append((sid_id, zbytes))
                     for g in new_arr:
-                        s = to_add.get(g)
-                        if s is None:
-                            to_add[g] = [sid_id]
-                        else:
-                            s.append(sid_id)
+                        _append_i32(to_add, g, sid_id)
+
+            if map_updates:
+                cur.executemany(
+                    "UPDATE sid_map SET fp=?, scope=? WHERE sid_id=?", map_updates)
+            if map_inserts:
+                cur.executemany(
+                    "INSERT INTO sid_map (sid_id, sid, fp, scope) VALUES (?, ?, ?, ?)",
+                    map_inserts)
+            if gram_upserts:
+                cur.executemany(
+                    "INSERT OR REPLACE INTO sid_grams (sid_id, grams) VALUES (?, ?)",
+                    gram_upserts)
             _apply_posting_deltas(cur, to_add, to_remove)
             con.commit()
         except sqlite3.Error:
@@ -759,14 +819,24 @@ def candidate_sids(term, fp_map, require_all_scope=False):
                     synced[sid_id] = sid
             if not synced:
                 return None
-            cur_ids = None
-            for g in grams:
-                row = con.execute(
-                    "SELECT sids FROM gram_postings WHERE gram=?", (g,)).fetchone()
-                if row is None or not row[0]:
+            u_grams = list(dict.fromkeys(grams))
+            blobs = []
+            for i in range(0, len(u_grams), 500):
+                chunk = u_grams[i:i + 500]
+                qmarks = ",".join("?" * len(chunk))
+                rows = con.execute(
+                    "SELECT gram, sids FROM gram_postings "
+                    "WHERE gram IN (" + qmarks + ")", chunk).fetchall()
+                blobs.extend(rows)
+            if len(blobs) < len(u_grams):
+                return set(), set(synced.values())
+            for _, blob in blobs:
+                if not blob:
                     return set(), set(synced.values())
-                ids = set(_unpack_u32(row[0]))
-                cur_ids = ids if cur_ids is None else (cur_ids & ids)
+            blobs.sort(key=lambda r: len(r[1]))
+            cur_ids = set(_unpack_u32(blobs[0][1]))
+            for _, blob in blobs[1:]:
+                cur_ids.intersection_update(_unpack_u32(blob))
                 if not cur_ids:
                     return set(), set(synced.values())
             matched = {synced[i] for i in cur_ids if i in synced}

@@ -961,24 +961,27 @@ def build_lines(path, line_nos, full=True, tokens=False):
     这些**跨行状态**不完整：它只用来产出块（块的类型、标签、字数、行号都只依赖
     本行），不能拿来算统计或渲染调用页。
     """
-    want = sorted({int(x) for x in line_nos})
+    want = sorted({int(x) for x in line_nos if int(x) >= 1})
     if not want:
         return [], [], {}, []
-    with open(path, "rb") as fh:
-        plain = fh.read().split(b"\n")
+    max_want = want[-1]
+    want_set = set(want)
     rows = []
-    for ln in want:
-        if ln < 1 or ln > len(plain):
-            continue
-        raw = plain[ln - 1].strip()
-        if not raw:
-            continue
-        try:
-            row = json.loads(raw)
-        except (ValueError, UnicodeError):
-            continue
-        if isinstance(row, dict):
-            rows.append((ln, row))
+    with open(path, "rb") as fh:
+        for ln, raw_line in enumerate(fh, 1):
+            if ln > max_want:
+                break
+            if ln not in want_set:
+                continue
+            raw = raw_line.strip()
+            if not raw:
+                continue
+            try:
+                row = _loads_bytes(raw)
+            except (ValueError, UnicodeError):
+                continue
+            if isinstance(row, dict):
+                rows.append((ln, row))
     return build(path, full=full, tokens=tokens, rows=rows)
 
 
@@ -2843,7 +2846,7 @@ def _find_worker(job):
                                             if not raw:
                                                 continue
                                             try:
-                                                d = json.loads(raw)
+                                                d = _loads_bytes(raw)
                                             except (ValueError, UnicodeError):
                                                 continue
                                             if isinstance(d, dict):
@@ -2853,23 +2856,45 @@ def _find_worker(job):
                     except (OSError, ValueError):
                         lines = None
                 if rows is None and lines is None:
-                    got = _line_scan_fast(path, needles, fold)
-                    if got is not None:
-                        starts, lns = got
-                        if not lns:
-                            rows = []
-                        else:
-                            pre = line_prefix(path, upto=lns[-1] + 2)
-                            if pre is not None and len(pre[1]) > lns[-1] and pre[0][lns[-1]] == starts[lns[-1]]:
-                                cum = pre[1]
-                                lines = []
-                                n_cum = len(cum)
-                                n_st = len(starts)
+                    # 合并原 3 次 open/mmap（扫命中 + 前缀 + 解码）为单次 mmap
+                    try:
+                        with open(path, "rb") as fh:
+                            size = os.fstat(fh.fileno()).st_size
+                            if not size:
+                                rows = []
+                            else:
+                                mm = _mmap.mmap(fh.fileno(), 0, access=_mmap.ACCESS_READ)
                                 try:
-                                    with open(path, "rb") as fh:
-                                        size = os.fstat(fh.fileno()).st_size
-                                        mm = _mmap.mmap(fh.fileno(), 0, access=_mmap.ACCESS_READ)
-                                        try:
+                                    starts = array("q")
+                                    pos = 0
+                                    while pos < size:
+                                        starts.append(pos)
+                                        q = mm.find(b"\n", pos)
+                                        if q < 0:
+                                            break
+                                        pos = q + 1
+                                    lns = _scan_mm_hit_lines(mm, size, starts, needles, fold)
+                                    if not lns:
+                                        rows = []
+                                    else:
+                                        upto = lns[-1] + 2
+                                        cum = array("i")
+                                        total_b = 0
+                                        ok_pre = True
+                                        n_st = len(starts)
+                                        limit_i = min(upto, n_st)
+                                        for i in range(limit_i):
+                                            s_pos = starts[i]
+                                            e_pos = starts[i + 1] - 1 if i + 1 < n_st else size
+                                            cum.append(total_b)
+                                            nb = _line_blocks(mm, s_pos, e_pos)
+                                            if nb is None:
+                                                ok_pre = False
+                                                break
+                                            total_b += nb
+                                        if ok_pre and len(cum) > lns[-1]:
+                                            lines = []
+                                            n_cum = len(cum)
                                             for li in lns:
                                                 if li + 1 < n_cum and cum[li + 1] == cum[li]:
                                                     continue
@@ -2879,15 +2904,15 @@ def _find_worker(job):
                                                 if not raw:
                                                     continue
                                                 try:
-                                                    d = json.loads(raw)
+                                                    d = _loads_bytes(raw)
                                                 except (ValueError, UnicodeError):
                                                     continue
                                                 if isinstance(d, dict):
                                                     lines.append((li + 1, d))
-                                        finally:
-                                            mm.close()
-                                except (OSError, ValueError):
-                                    lines = None
+                                finally:
+                                    mm.close()
+                    except (OSError, ValueError, IndexError):
+                        lines = None
                 if rows is None and lines is not None:
                     if not lines:
                         rows = []
@@ -3117,6 +3142,7 @@ def scan_all(force=False, light=False):
                 else:
                     still_changed.append((f, fsig))
             changed = still_changed
+    need_ngrams = []
     if not light and _IC.can_write(explicit=force) and _IC.options().get("save_ngrams"):
         ng_fps = _IC.synced_ngram_fps()
         in_changed = {f for f, _ in changed}
@@ -3126,8 +3152,23 @@ def scan_all(force=False, light=False):
             fsig = (st.st_mtime_ns, st.st_size)
             sid = os.path.basename(f)[:-6]
             if ng_fps.get(sid) not in ((repr(fsig), "blocks"), (repr(fsig), "all")):
-                changed.append((f, fsig))
+                if f in _SCAN_FILES:
+                    need_ngrams.append((sid, f, fsig))
+                else:
+                    changed.append((f, fsig))
     ext, local = _scan_sources(changed, force, light=light)
+    if need_ngrams:
+        ng_rows = _raw_bloom_worker((need_ngrams, True))
+        ng_entries = []
+        for sid, f, fsig, bf, gbytes in ng_rows:
+            hit = _SCAN_FILES.get(f)
+            if hit is not None and bf:
+                hit[1]["bloom"] = bf
+                hit[1]["bloom_scope"] = "all"
+            if gbytes is not None:
+                ng_entries.append((sid, fsig, "all", gbytes))
+        if ng_entries:
+            _IC.update_ngrams(ng_entries, explicit=force)
     if light:
         # 冷启动快速通道（首页）：只解首页需要的行类型，不写 _SCAN_FILES。
         # 若 _SCAN_FILES 里已有未变更的本地会话，也一并保留，绝不丢会话。
@@ -3175,9 +3216,11 @@ def scan_all(force=False, light=False):
                 for p, hit in _SCAN_FILES.items()
                 if p in alive and loc_sigs.get(p) != hit[0]
             ]
-            if missing_loc:
-                _IC.save_local_many(missing_loc, explicit=force)
-        _IC.save_local_many([], alive_paths=alive, explicit=force)
+            has_dead = any(p not in alive for p in loc_sigs)
+            if missing_loc or has_dead:
+                _IC.save_local_many(missing_loc,
+                                    alive_paths=alive if has_dead else None,
+                                    explicit=force)
         if removed_sids:
             _IC.drop_sids(removed_sids)
 

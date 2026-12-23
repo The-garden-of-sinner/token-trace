@@ -122,11 +122,12 @@ def _parse_json_bytes(line):
 
 
 def rows(path):
+    import io
     raw = _read_raw(path)
     want = _WANT_B
     used = _DSH_USED_TYPES
     type_rx = _DSH_TYPE_RX
-    for raw_line in raw.splitlines():
+    for raw_line in io.BytesIO(raw):
         line = raw_line.strip()
         if not line:
             continue
@@ -226,12 +227,13 @@ def parse(path, keep_ctx=True, tokens=True, lean=False):
             for item in rows(path):
                 yield item
             return
+        import io
         raw = _read_raw(path)
         want = _WANT_B
         used = _DSH_USED_TYPES
         type_rx = _DSH_TYPE_RX
         name_rx = _DSH_NAME_RX
-        for raw_line in raw.splitlines():
+        for raw_line in io.BytesIO(raw):
             line = raw_line.strip()
             if not line:
                 continue
@@ -315,7 +317,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False):
             src = msg.get("source") or {}
             model = str(src.get("model") or "")
             txt = _text(msg.get("content"))
-            out = _out_blocks(msg.get("content")) if keep_ctx else []
+            out = _out_blocks(msg.get("content")) if (keep_ctx and not lean) else []
             u = data.get("usage") or {}
             if u:
                 ip = int(u.get("inputTokens") or 0)

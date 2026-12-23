@@ -2839,9 +2839,16 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None,
     key = _search_cache_key(q, scope, sid, src, limit, cap, dfrom, dto)
     now = time.time()
     base = STORE.sessions(light_ok=True)
+    _idx_fp = [None]
+
+    def _get_fp():
+        if _idx_fp[0] is None:
+            _idx_fp[0] = _index_fingerprint(base)
+        return _idx_fp[0]
+
     hit = SEARCH_CACHE.get(key)
     if hit is not None and now - hit[1] < FIND_CACHE_TTL:
-        if hit[0] is base or (len(hit) > 5 and hit[5] == _index_fingerprint(base)):
+        if hit[0] is base or (len(hit) > 5 and hit[5] == _get_fp()):
             SEARCH_CACHE.move_to_end(key)
             if stats is not None:
                 stats["scanned"] = hit[3] if len(hit) > 3 else 0
@@ -2873,7 +2880,7 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None,
     ic_cand = None
     if not sid and _IC.enabled() and not os.environ.get("TRACE_NO_PREFILTER"):
         ic_cand = _IC.candidate_sids(
-            q, _index_fingerprint(base), require_all_scope=(scope in ("all", "outputs")))
+            q, _get_fp(), require_all_scope=(scope in ("all", "outputs")))
 
     def _bloom_may_hit(s, sc):
         if ic_cand is not None:
@@ -2934,7 +2941,12 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None,
             if not _bloom_may_hit(s, scope):
                 return False
             if "://" in path:
-                if ext_spec is not None and _block_rows_ext(s, q, ext_spec[0], ext_spec[1], rx) == []:
+                will_codex_early = (
+                    not sid and not no_linescan and scope in ("all", "blocks")
+                    and path.startswith("codex://") and bool(s.get("file"))
+                    and ext_spec is not None
+                )
+                if not will_codex_early and ext_spec is not None and _block_rows_ext(s, q, ext_spec[0], ext_spec[1], rx) == []:
                     return False
                 rem = limit - len(hits)
                 want = min(cap, rem) if cap else rem
@@ -2943,6 +2955,8 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None,
                     return False
                 if st_e in ("full", "complete") or (st_e == "done" and scope == "blocks"):
                     return _append_ext_rows(s, rows_e)
+                if will_codex_early and st_e == "fallback" and _block_rows_ext(s, q, ext_spec[0], ext_spec[1], rx) == []:
+                    return False
             elif local_spec is not None and path:
                 if (not sid and scope == "all" and not no_linescan):
                     # _search_session 先扫 blocks，收满 cap/limit 就直接退出，不进 outputs/turns；
@@ -3278,6 +3292,13 @@ def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto=""):
     now = time.time()
     with SEARCH_LOCK:
         base = STORE.sessions(light_ok=True)
+        _idx_fp = [None]
+
+        def _get_fp():
+            if _idx_fp[0] is None:
+                _idx_fp[0] = _index_fingerprint(base)
+            return _idx_fp[0]
+
         targets = _find_targets(base, sid, src)
         if not sid and (dfrom or dto):
             targets = _filter_sessions_mtime(targets, dfrom, dto, sorted_desc=False)
@@ -3290,7 +3311,7 @@ def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto=""):
         if key != full_key and not refresh:
             full_entry = FIND_CACHE.get(full_key)
             if full_entry is not None and now - full_entry["ts"] < FIND_CACHE_TTL:
-                if full_entry["fp"] == _index_fingerprint(base):
+                if full_entry["fp"] == _get_fp():
                     FIND_CACHE.move_to_end(full_key)
                     return _find_result(full_entry, targets, 0)
         if not targets:
@@ -3308,7 +3329,7 @@ def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto=""):
         uncached_targets = []
         bchecks = () if os.environ.get("TRACE_NO_PREFILTER") else bloom_mod.query_checks(term)
         ic_cand = (
-            _IC.candidate_sids(term, _index_fingerprint(base), require_all_scope=False)
+            _IC.candidate_sids(term, _get_fp(), require_all_scope=False)
             if (not sid and _IC.enabled() and not os.environ.get("TRACE_NO_PREFILTER"))
             else None
         )
@@ -10114,8 +10135,14 @@ def _session_may_hit(s, lo, hi):
     return not ((hi is not None and a > hi) or (lo is not None and b < lo))
 
 
-def _analytics_calls_env(q, max_limit=ANALYTICS_MAX_LIMIT, default_limit=200):
-    """跨会话扁平调用宽表的内部实现：返回 (信封, HTTP 状态码)。"""
+def _analytics_calls_env(q, max_limit=ANALYTICS_MAX_LIMIT, default_limit=200,
+                         stream_rows=False):
+    """跨会话扁平调用宽表的内部实现：返回 (信封, HTTP 状态码)。
+
+    排序模式只收集轻量 (sort_key, tie, s, idx_or_call) 元组并配合 heapq.nsmallest/
+    nlargest，仅对最终 [off:off+lim] 页构造 dict；stream_rows=True 且无排序时，
+    先做零分配计数，再返回生成器直喂流式 CSV/JSONL 导出。
+    """
     try:
         lo = _parse_bound(qstr(q, "from"))
         hi = _parse_bound(qstr(q, "to"), end=True)
@@ -10158,22 +10185,18 @@ def _analytics_calls_env(q, max_limit=ANALYTICS_MAX_LIMIT, default_limit=200):
     sid_f = qstr(q, "sid").strip()          # 精确匹配单个会话 id
     refresh = qstr(q, "refresh") == "1"
 
-    # refresh=1 会同时失效会话全文缓存（见 Store.sessions），让宽表与
-    # /api/sessions 看到同一份最新 jsonl；分页链接不再携带它，避免每页重扫。
     sessions = STORE.sessions(refresh=refresh)
     scope = PUBLIC_VIEW.get()
     if sid_f and scope is not None and any(
             s["id"] == sid_f and scope["rules"].enabled(s) for s in STORE.sessions(all_sessions=True)):
         return {"ok": False, "error": "unknown session: " + sid_f}, 404
-    total, rows = 0, []
-    end_off = off + lim
-    mat_off = 0 if sort_col else off
-    mat_end = (10 ** 18) if sort_col else end_off
+
     no_row_filter = lo is None and hi is None and not mf and not tf
-    # 模型名全库只有十几种，按 raw 缓存 display_model + canon_model，省去 4 万次重复查表
     mod_cache = {}
     canon_fn = G.canon_model
     disp_fn = display_model
+    cols_set = set(cols)
+    all_cols = len(cols) == len(ANALYTICS_FIELDS)
 
     def _mod_info(raw_m):
         v = mod_cache.get(raw_m)
@@ -10183,139 +10206,435 @@ def _analytics_calls_env(q, max_limit=ANALYTICS_MAX_LIMIT, default_limit=200):
             mod_cache[raw_m] = v
         return v
 
-    def _emit(full):
-        if sort_col is not None:
-            rows.append(tuple(full[k] for k in ANALYTICS_FIELDS))
-        else:
-            rows.append({k: full[k] for k in cols})
-
-    for s in sessions:
-        if src_f and (s.get("src") or "workbuddy") != src_f:
-            continue
-        if sid_f and s["id"] != sid_f:
-            continue
-        if not _session_may_hit(s, lo, hi):
-            continue
-        ws = s.get("ws") or ""
-        if wf and wf not in ws.lower():
-            continue
-        rc = s.get("rows_c")
-        if isinstance(rc, G.CallRows):
-            n_calls = len(rc)
-            if no_row_filter and (total >= mat_end or total + n_calls <= mat_off):
-                # 整段会话都在 [off, off+lim) 之外：O(1) 累加总数，零行遍历
-                total += n_calls
+    def _pick_sessions():
+        picked = []
+        for s in sessions:
+            if src_f and (s.get("src") or "workbuddy") != src_f:
                 continue
-            s_id = s["id"]
-            s_src = s.get("src") or "workbuddy"
-            s_sub = bool(s.get("is_sub"))
-            s_root = s.get("root") or ""
-            c_seq, c_ts, c_mod, c_tool = rc.seq, rc.ts, rc.model, rc.tool
-            c_pin, c_hit, c_pout, c_cr, c_turn = (
-                rc.pin, rc.hit, rc.pout, rc.credit, rc.turn)
-            c_cost = rc.cost
-            if no_row_filter:
-                lo_i = max(0, mat_off - total)
-                hi_i = min(n_calls, mat_end - total)
-                for i in range(lo_i, hi_i):
+            if sid_f and s["id"] != sid_f:
+                continue
+            if not _session_may_hit(s, lo, hi):
+                continue
+            ws = s.get("ws") or ""
+            if wf and wf not in ws.lower():
+                continue
+            picked.append(s)
+        return picked
+
+    picked_sessions = _pick_sessions()
+    day_fn = G.day_key
+
+    def _build_from_rc(s, rc, i):
+        pin = rc.pin[i]
+        hit = rc.hit[i]
+        ts = rc.ts[i]
+        if all_cols:
+            return {
+                "sid": s["id"], "seq": rc.seq[i], "ts": ts,
+                "date": day_fn(ts), "model": _mod_info(rc.model[i])[0],
+                "tool": rc.tool[i], "pin": pin, "hit": hit, "miss": pin - hit,
+                "pout": rc.pout[i], "credit": rc.credit[i],
+                "cost": round(rc.cost[i] or 0.0, 4),
+                "rate": (hit / pin) if pin else None,
+                "turn": rc.turn[i], "ws": s.get("ws") or "",
+                "src": s.get("src") or "workbuddy",
+                "is_sub": bool(s.get("is_sub")), "root": s.get("root") or "",
+            }
+        full = {}
+        if "sid" in cols_set:
+            full["sid"] = s["id"]
+        if "seq" in cols_set:
+            full["seq"] = rc.seq[i]
+        if "ts" in cols_set:
+            full["ts"] = ts
+        if "date" in cols_set:
+            full["date"] = day_fn(ts)
+        if "model" in cols_set:
+            full["model"] = _mod_info(rc.model[i])[0]
+        if "tool" in cols_set:
+            full["tool"] = rc.tool[i]
+        if "pin" in cols_set:
+            full["pin"] = pin
+        if "hit" in cols_set:
+            full["hit"] = hit
+        if "miss" in cols_set:
+            full["miss"] = pin - hit
+        if "pout" in cols_set:
+            full["pout"] = rc.pout[i]
+        if "credit" in cols_set:
+            full["credit"] = rc.credit[i]
+        if "cost" in cols_set:
+            full["cost"] = round(rc.cost[i] or 0.0, 4)
+        if "rate" in cols_set:
+            full["rate"] = (hit / pin) if pin else None
+        if "turn" in cols_set:
+            full["turn"] = rc.turn[i]
+        if "ws" in cols_set:
+            full["ws"] = s.get("ws") or ""
+        if "src" in cols_set:
+            full["src"] = s.get("src") or "workbuddy"
+        if "is_sub" in cols_set:
+            full["is_sub"] = bool(s.get("is_sub"))
+        if "root" in cols_set:
+            full["root"] = s.get("root") or ""
+        return {k: full[k] for k in cols}
+
+    def _build_from_dict(s, c):
+        ts = c.get("ts") or 0
+        pin = c.get("pin") or 0
+        hit = c.get("hit") or 0
+        if all_cols:
+            return {
+                "sid": s["id"], "seq": c.get("seq"), "ts": ts,
+                "date": fmt_ts(ts, "%Y-%m-%d", ""),
+                "model": _mod_info(c.get("model"))[0],
+                "tool": c.get("tool") or "", "pin": pin, "hit": hit, "miss": pin - hit,
+                "pout": c.get("pout") or 0, "credit": c.get("credit") or 0,
+                "cost": round(call_cost(c), 4),
+                "rate": (hit / pin) if pin else None,
+                "turn": c.get("turn", 0), "ws": s.get("ws") or "",
+                "src": s.get("src") or "workbuddy",
+                "is_sub": bool(s.get("is_sub")), "root": s.get("root") or "",
+            }
+        full = {}
+        if "sid" in cols_set:
+            full["sid"] = s["id"]
+        if "seq" in cols_set:
+            full["seq"] = c.get("seq")
+        if "ts" in cols_set:
+            full["ts"] = ts
+        if "date" in cols_set:
+            full["date"] = fmt_ts(ts, "%Y-%m-%d", "")
+        if "model" in cols_set:
+            full["model"] = _mod_info(c.get("model"))[0]
+        if "tool" in cols_set:
+            full["tool"] = c.get("tool") or ""
+        if "pin" in cols_set:
+            full["pin"] = pin
+        if "hit" in cols_set:
+            full["hit"] = hit
+        if "miss" in cols_set:
+            full["miss"] = pin - hit
+        if "pout" in cols_set:
+            full["pout"] = c.get("pout") or 0
+        if "credit" in cols_set:
+            full["credit"] = c.get("credit") or 0
+        if "cost" in cols_set:
+            full["cost"] = round(call_cost(c), 4)
+        if "rate" in cols_set:
+            full["rate"] = (hit / pin) if pin else None
+        if "turn" in cols_set:
+            full["turn"] = c.get("turn", 0)
+        if "ws" in cols_set:
+            full["ws"] = s.get("ws") or ""
+        if "src" in cols_set:
+            full["src"] = s.get("src") or "workbuddy"
+        if "is_sub" in cols_set:
+            full["is_sub"] = bool(s.get("is_sub"))
+        if "root" in cols_set:
+            full["root"] = s.get("root") or ""
+        return {k: full[k] for k in cols}
+
+    def _sort_val_rc(s, rc, i):
+        if sort_col == "credit":
+            return rc.credit[i]
+        if sort_col == "cost":
+            return round(rc.cost[i] or 0.0, 4)
+        if sort_col == "pin":
+            return rc.pin[i]
+        if sort_col == "hit":
+            return rc.hit[i]
+        if sort_col == "miss":
+            return rc.pin[i] - rc.hit[i]
+        if sort_col == "pout":
+            return rc.pout[i]
+        if sort_col == "ts":
+            return rc.ts[i]
+        if sort_col == "rate":
+            pin = rc.pin[i]
+            return (rc.hit[i] / pin) if pin else None
+        if sort_col == "seq":
+            return rc.seq[i]
+        if sort_col == "turn":
+            return rc.turn[i]
+        if sort_col == "model":
+            return _mod_info(rc.model[i])[0]
+        if sort_col == "tool":
+            return rc.tool[i]
+        if sort_col == "date":
+            return G.day_key(rc.ts[i])
+        if sort_col == "sid":
+            return s["id"]
+        if sort_col == "ws":
+            return s.get("ws") or ""
+        if sort_col == "src":
+            return s.get("src") or "workbuddy"
+        if sort_col == "is_sub":
+            return bool(s.get("is_sub"))
+        return s.get("root") or ""
+
+    def _sort_val_dict(s, c):
+        if sort_col == "credit":
+            return c.get("credit") or 0
+        if sort_col == "cost":
+            return round(call_cost(c), 4)
+        if sort_col == "pin":
+            return c.get("pin") or 0
+        if sort_col == "hit":
+            return c.get("hit") or 0
+        if sort_col == "miss":
+            return (c.get("pin") or 0) - (c.get("hit") or 0)
+        if sort_col == "pout":
+            return c.get("pout") or 0
+        if sort_col == "ts":
+            return c.get("ts") or 0
+        if sort_col == "rate":
+            pin = c.get("pin") or 0
+            return ((c.get("hit") or 0) / pin) if pin else None
+        if sort_col == "seq":
+            return c.get("seq")
+        if sort_col == "turn":
+            return c.get("turn", 0)
+        if sort_col == "model":
+            return _mod_info(c.get("model"))[0]
+        if sort_col == "tool":
+            return c.get("tool") or ""
+        if sort_col == "date":
+            return fmt_ts(c.get("ts") or 0, "%Y-%m-%d", "")
+        if sort_col == "sid":
+            return s["id"]
+        if sort_col == "ws":
+            return s.get("ws") or ""
+        if sort_col == "src":
+            return s.get("src") or "workbuddy"
+        if sort_col == "is_sub":
+            return bool(s.get("is_sub"))
+        return s.get("root") or ""
+
+    end_off = off + lim
+
+    if stream_rows and sort_col is None:
+        total = 0
+        for s in picked_sessions:
+            rc = s.get("rows_c")
+            if isinstance(rc, G.CallRows):
+                n_calls = len(rc)
+                if no_row_filter:
+                    total += n_calls
+                    continue
+                c_ts, c_mod, c_tool = rc.ts, rc.model, rc.tool
+                for i in range(n_calls):
                     ts = c_ts[i]
-                    raw_m = c_mod[i]
-                    model = _mod_info(raw_m)[0]
-                    pin = c_pin[i]
-                    hit = c_hit[i]
-                    pout = c_pout[i]
-                    full = {
-                        "sid": s_id, "seq": c_seq[i], "ts": ts,
-                        "date": G.day_key(ts), "model": model,
-                        "tool": c_tool[i], "pin": pin, "hit": hit, "miss": pin - hit,
-                        "pout": pout, "credit": c_cr[i],
-                        "cost": round(c_cost[i] or 0.0, 4),
-                        "rate": (hit / pin) if pin else None,
-                        "turn": c_turn[i], "ws": ws,
-                        "src": s_src, "is_sub": s_sub, "root": s_root,
-                    }
-                    _emit(full)
-                total += n_calls
-                continue
-            for i in range(n_calls):
-                ts = c_ts[i]
-                if (lo is not None and ts < lo) or (hi is not None and ts > hi):
-                    continue
-                raw_m = c_mod[i]
-                if mf:
-                    model, cm = _mod_info(raw_m)
-                    if cm != mf:
+                    if (lo is not None and ts < lo) or (hi is not None and ts > hi):
                         continue
-                tool = c_tool[i]
-                if tf and tf not in tool.lower():
+                    if mf and _mod_info(c_mod[i])[1] != mf:
+                        continue
+                    if tf and tf not in c_tool[i].lower():
+                        continue
+                    total += 1
+            else:
+                calls = rc if rc is not None else STORE.get(s["id"])["calls"]
+                if no_row_filter:
+                    total += len(calls)
                     continue
-                if mat_off <= total < mat_end:
-                    model = _mod_info(raw_m)[0]
-                    pin = c_pin[i]
-                    hit = c_hit[i]
-                    pout = c_pout[i]
-                    full = {
-                        "sid": s_id, "seq": c_seq[i], "ts": ts,
-                        "date": G.day_key(ts), "model": model,
-                        "tool": tool, "pin": pin, "hit": hit, "miss": pin - hit,
-                        "pout": pout, "credit": c_cr[i],
-                        "cost": round(c_cost[i] or 0.0, 4),
-                        "rate": (hit / pin) if pin else None,
-                        "turn": c_turn[i], "ws": ws,
-                        "src": s_src, "is_sub": s_sub, "root": s_root,
-                    }
-                    _emit(full)
-                total += 1
-            continue
-        calls = rc if rc is not None else STORE.get(s["id"])["calls"]
-        n_calls = len(calls)
-        if no_row_filter and (total >= mat_end or total + n_calls <= mat_off):
-            total += n_calls
-            continue
-        for c in calls:
-            ts = c.get("ts") or 0
-            if lo is not None or hi is not None:
-                try:
-                    tsf = float(ts)
-                except (TypeError, ValueError):
-                    tsf = 0.0
-                if (lo is not None and tsf < lo) or (hi is not None and tsf > hi):
-                    continue
-            raw_m = c.get("model")
-            if mf:
-                model, cm = _mod_info(raw_m)
-                if cm != mf:
-                    continue
-            tool = c.get("tool") or ""
-            if tf and tf not in tool.lower():
-                continue
-            if mat_off <= total < mat_end:
-                model = _mod_info(raw_m)[0]
-                pin = c.get("pin") or 0
-                hit = c.get("hit") or 0
-                full = {
-                    "sid": s["id"], "seq": c.get("seq"), "ts": ts,
-                    "date": fmt_ts(ts, "%Y-%m-%d", ""), "model": model,
-                    "tool": tool, "pin": pin, "hit": hit, "miss": pin - hit,
-                    "pout": c.get("pout") or 0, "credit": c.get("credit") or 0,
-                    "cost": round(call_cost(c), 4),
-                    "rate": (hit / pin) if pin else None,
-                    "turn": c.get("turn", 0), "ws": ws,
-                    "src": s.get("src") or "workbuddy",
-                    "is_sub": bool(s.get("is_sub")),
-                    "root": s.get("root") or "",
-                }
-                _emit(full)
-            total += 1
+                for c in calls:
+                    ts = c.get("ts") or 0
+                    if lo is not None or hi is not None:
+                        try:
+                            tsf = float(ts)
+                        except (TypeError, ValueError):
+                            tsf = 0.0
+                        if (lo is not None and tsf < lo) or (hi is not None and tsf > hi):
+                            continue
+                    if mf and _mod_info(c.get("model"))[1] != mf:
+                        continue
+                    if tf and tf not in (c.get("tool") or "").lower():
+                        continue
+                    total += 1
+        exported = max(0, min(total, end_off) - off)
 
+        def _row_iter():
+            seen = 0
+            for s in picked_sessions:
+                if seen >= end_off:
+                    break
+                rc = s.get("rows_c")
+                if isinstance(rc, G.CallRows):
+                    n_calls = len(rc)
+                    if no_row_filter and (seen + n_calls <= off):
+                        seen += n_calls
+                        continue
+                    if no_row_filter:
+                        lo_i = max(0, off - seen)
+                        hi_i = min(n_calls, end_off - seen)
+                        for i in range(lo_i, hi_i):
+                            yield _build_from_rc(s, rc, i)
+                        seen += n_calls
+                        continue
+                    c_ts, c_mod, c_tool = rc.ts, rc.model, rc.tool
+                    for i in range(n_calls):
+                        ts = c_ts[i]
+                        if (lo is not None and ts < lo) or (hi is not None and ts > hi):
+                            continue
+                        if mf and _mod_info(c_mod[i])[1] != mf:
+                            continue
+                        if tf and tf not in c_tool[i].lower():
+                            continue
+                        if off <= seen < end_off:
+                            yield _build_from_rc(s, rc, i)
+                        seen += 1
+                        if seen >= end_off:
+                            break
+                else:
+                    calls = rc if rc is not None else STORE.get(s["id"])["calls"]
+                    n_calls = len(calls)
+                    if no_row_filter and (seen + n_calls <= off):
+                        seen += n_calls
+                        continue
+                    for c in calls:
+                        if not no_row_filter:
+                            ts = c.get("ts") or 0
+                            if lo is not None or hi is not None:
+                                try:
+                                    tsf = float(ts)
+                                except (TypeError, ValueError):
+                                    tsf = 0.0
+                                if (lo is not None and tsf < lo) or (hi is not None and tsf > hi):
+                                    continue
+                            if mf and _mod_info(c.get("model"))[1] != mf:
+                                continue
+                            if tf and tf not in (c.get("tool") or "").lower():
+                                continue
+                        if off <= seen < end_off:
+                            yield _build_from_dict(s, c)
+                        seen += 1
+                        if seen >= end_off:
+                            break
+
+        latest = max((x.get("mtime") or 0) for x in sessions) if sessions else 0
+        resp = {
+            "ok": True,
+            "data": _row_iter(),
+            "meta": {"total": total, "offset": off, "limit": lim, "row_count": exported,
+                     "ts_unit": "unix_ms", "date_tz": "server local time",
+                     "fields": cols, "sort": None, "order": None, "sort_nulls": None,
+                     "model_key": "providerData.model（全库统一展示名）",
+                     "indexed_at": round(STORE._index_at, 3),
+                     "source_mtime_max": round(latest, 3),
+                     "data_as_of": fmt_ts(latest * 1000, "%Y-%m-%d %H:%M:%S", ""),
+                     "refreshed": refresh},
+        }
+        return resp, 200
+
+    total = 0
+    rows = []
     if sort_col is not None:
-        si = ANALYTICS_FIELDS.index(sort_col)
-        vals = [t for t in rows if t[si] is not None]
-        nulls = [t for t in rows if t[si] is None]
-        vals.sort(key=lambda t: t[si], reverse=(order == "desc"))
-        page = (vals + nulls)[off:off + lim]
-        cidx = [ANALYTICS_FIELDS.index(k) for k in cols]
-        rows = [{k: t[ci] for k, ci in zip(cols, cidx)} for t in page]
+        desc = (order == "desc")
+        vals = []
+        null_refs = []
+        for s in picked_sessions:
+            rc = s.get("rows_c")
+            if isinstance(rc, G.CallRows):
+                n_calls = len(rc)
+                c_ts, c_mod, c_tool = rc.ts, rc.model, rc.tool
+                for i in range(n_calls):
+                    if not no_row_filter:
+                        ts = c_ts[i]
+                        if (lo is not None and ts < lo) or (hi is not None and ts > hi):
+                            continue
+                        if mf and _mod_info(c_mod[i])[1] != mf:
+                            continue
+                        if tf and tf not in c_tool[i].lower():
+                            continue
+                    sv = _sort_val_rc(s, rc, i)
+                    if sv is None:
+                        null_refs.append((True, s, rc, i))
+                    else:
+                        vals.append((sv, -total if desc else total, True, s, rc, i))
+                    total += 1
+            else:
+                calls = rc if rc is not None else STORE.get(s["id"])["calls"]
+                for c in calls:
+                    if not no_row_filter:
+                        ts = c.get("ts") or 0
+                        if lo is not None or hi is not None:
+                            try:
+                                tsf = float(ts)
+                            except (TypeError, ValueError):
+                                tsf = 0.0
+                            if (lo is not None and tsf < lo) or (hi is not None and tsf > hi):
+                                continue
+                        if mf and _mod_info(c.get("model"))[1] != mf:
+                            continue
+                        if tf and tf not in (c.get("tool") or "").lower():
+                            continue
+                    sv = _sort_val_dict(s, c)
+                    if sv is None:
+                        null_refs.append((False, s, None, c))
+                    else:
+                        vals.append((sv, -total if desc else total, False, s, None, c))
+                    total += 1
+        need = end_off
+        if need <= len(vals):
+            picked_v = heapq.nlargest(need, vals) if desc else heapq.nsmallest(need, vals)
+            page_refs = [(t[2], t[3], t[4], t[5]) for t in picked_v[off:end_off]]
+        else:
+            vals.sort(reverse=desc)
+            combined = [(t[2], t[3], t[4], t[5]) for t in vals]
+            combined.extend(null_refs)
+            page_refs = combined[off:end_off]
+        rows = [_build_from_rc(s, rc, obj) if is_rc else _build_from_dict(s, obj)
+                for is_rc, s, rc, obj in page_refs]
+    else:
+        for s in picked_sessions:
+            rc = s.get("rows_c")
+            if isinstance(rc, G.CallRows):
+                n_calls = len(rc)
+                if no_row_filter and (total >= end_off or total + n_calls <= off):
+                    total += n_calls
+                    continue
+                if no_row_filter:
+                    lo_i = max(0, off - total)
+                    hi_i = min(n_calls, end_off - total)
+                    for i in range(lo_i, hi_i):
+                        rows.append(_build_from_rc(s, rc, i))
+                    total += n_calls
+                    continue
+                c_ts, c_mod, c_tool = rc.ts, rc.model, rc.tool
+                for i in range(n_calls):
+                    ts = c_ts[i]
+                    if (lo is not None and ts < lo) or (hi is not None and ts > hi):
+                        continue
+                    if mf and _mod_info(c_mod[i])[1] != mf:
+                        continue
+                    if tf and tf not in c_tool[i].lower():
+                        continue
+                    if off <= total < end_off:
+                        rows.append(_build_from_rc(s, rc, i))
+                    total += 1
+            else:
+                calls = rc if rc is not None else STORE.get(s["id"])["calls"]
+                n_calls = len(calls)
+                if no_row_filter and (total >= end_off or total + n_calls <= off):
+                    total += n_calls
+                    continue
+                for c in calls:
+                    if not no_row_filter:
+                        ts = c.get("ts") or 0
+                        if lo is not None or hi is not None:
+                            try:
+                                tsf = float(ts)
+                            except (TypeError, ValueError):
+                                tsf = 0.0
+                            if (lo is not None and tsf < lo) or (hi is not None and tsf > hi):
+                                continue
+                        if mf and _mod_info(c.get("model"))[1] != mf:
+                            continue
+                        if tf and tf not in (c.get("tool") or "").lower():
+                            continue
+                    if off <= total < end_off:
+                        rows.append(_build_from_dict(s, c))
+                    total += 1
 
     q_next = dict((k, v) for k, v in q.items() if k != "refresh")
     resp = paged(rows, total, off, lim, "/api/analytics/calls", q_next)
@@ -10392,13 +10711,14 @@ def analytics_export(q, fmt):
     """宽表 csv / jsonl 流式导出，返回 (状态码, ctype, 分块迭代器或错误体, 响应头)。"""
     q2 = dict((k, v) for k, v in q.items() if k != "format")
     resp, st = _analytics_calls_env(q2, max_limit=ANALYTICS_EXPORT_MAX,
-                                    default_limit=ANALYTICS_EXPORT_MAX)
+                                    default_limit=ANALYTICS_EXPORT_MAX,
+                                    stream_rows=True)
     if st != 200:
         return json_bytes(resp, st)
     rows, meta = resp["data"], resp["meta"]
     cols = meta["fields"]
     total = meta["total"]
-    exported = len(rows)
+    exported = meta.get("row_count") if hasattr(rows, "__next__") else len(rows)
     truncated = (meta.get("offset") or 0) + exported < total
     ts = time.strftime("%Y%m%d-%H%M%S")
     headers = (
