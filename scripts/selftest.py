@@ -703,6 +703,9 @@ def main():
           and ":start_service" in bat_src
           and "if errorlevel 1 (echo Not running on port %PORT%.& exit /b 1)" in bat_src,
           "Windows 单文件 bat 支持无头 start 与 status 退出码")
+    check("call :ensure_shortcut" in bat_src and ":ensure_shortcut" in bat_src
+          and '.shortcut-done' in bat_src,
+          "Windows 单文件首次双击自动创建桌面快捷方式（仅一次）")
 
     print("== 时间戳跨平台（Windows CRT 越界保护）==")
     check(T.fmt_ts(1780000000000).startswith("2026-"),
@@ -3598,6 +3601,12 @@ def main():
                    encoding="utf-8").read()
         check("Antigravity" in svg and "四个只读数据源" not in svg,
               "架构图包含 Antigravity（五源）")
+        check("供人直接阅读" in svg and "供 Agent 与程序调用" in svg
+              and not any(x in svg for x in ("重活全在后端", "原文一字不丢", "照样能用")),
+              "架构图标明页面与 API 两类入口且文风对齐 README")
+        check(rd.index("## 快速开始") < rd.index("## 给 Agent 读取会话")
+              < rd.index("## 安装与启动") and "见[安装与启动](#安装与启动)" in rd,
+              "README 快速开始置顶、详细安装章节后移并互相引用")
 
         print("== 同源校验：远程部署（--host 0.0.0.0 + 令牌） ==")
         class _Srv(object):

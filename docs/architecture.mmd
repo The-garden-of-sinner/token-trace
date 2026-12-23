@@ -6,7 +6,7 @@ flowchart TB
     B["Codex<br/>sessions/**/rollout-*.jsonl[.zst]<br/><small>token · 工具 · 轮次</small>"]
     C["ZCode<br/>cli/db/db.sqlite<br/><small>token · 工具 · 会话</small>"]
     D["DSH<br/>session.v4.jsonl.zstd<br/><small>usage · 多帧事件流</small>"]
-    AG["Antigravity<br/>conversations/*.db + brain 传录<br/><small>token · protobuf 遥测</small>"]
+    AG["Antigravity<br/>conversations/*.db + brain transcript<br/><small>token · protobuf 遥测</small>"]
 
     A -->|只读| E
     B -->|只读| E
@@ -14,7 +14,7 @@ flowchart TB
     D -->|只读| E
     AG -->|只读| E
 
-    E["sources/bridge.py · 统一入口<br/><small>scan_all() 合并五源摘要 · build(src://sid) 分发<br/>归一成同一套 ctx[] / calls[]</small>"]
+    E["sources/bridge.py · 统一入口<br/><small>scan_all() 合并五源摘要 · build(src://sid) 分发<br/>归一为同一套 ctx[] / calls[]</small>"]
 
     E -->|一次解析，派生索引一次算好| F
 
@@ -24,7 +24,7 @@ flowchart TB
 
     F --> G
 
-    subgraph L2["② 计算层 · 重活全在后端"]
+    subgraph L2["② 计算层 · 聚合与检索在后端"]
         G["call_state O(1) · call_outline · block_users<br/>find_blocks · search · trend_rows<br/>tool_stats · compact_rows · clamp_p"]
     end
 
@@ -32,11 +32,11 @@ flowchart TB
     G -->|一条 JSON| I
 
     subgraph L3["③ 输出层"]
-        H["HTML 渲染层<br/>page() 统一外壳 · 10–67 KB/页<br/>零 script · a href + details"]
-        I["JSON API 层<br/>22 个端点 · {ok, data, meta}<br/>offset/limit 分页 · Range 语义"]
+        H["HTML 页面 · 供人直接阅读<br/>page() 统一外壳 · 10–65 KB/页<br/>零 script · a href + details"]
+        I["JSON API · 供 Agent 与程序调用<br/>22 个只读端点 · {ok, data, meta}<br/>offset/limit 分页 · Range 语义"]
     end
 
-    H --> J["浏览器（零 JS / 零构建）· 脚本 curl"]
+    H --> J["浏览器 · Agent · 数据分析程序"]
     I --> J
 
     classDef src fill:#ddf4ff,stroke:#0969da,color:#1f2328;

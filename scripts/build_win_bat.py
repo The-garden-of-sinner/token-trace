@@ -95,6 +95,8 @@ echo   Token Trace v%VER%  -  local token trajectory viewer
 echo   ---------------------------------------------------------
 echo(
 
+rem First double-click also installs Desktop + Start Menu shortcuts (once).
+call :ensure_shortcut
 rem Already running? Just open the browser, never start a second process.
 call :service_running
 if not errorlevel 1 goto open
@@ -158,7 +160,7 @@ echo Token Trace %VER% - single-file launcher, no install needed.
 echo(
 echo Usage: TokenTrace.bat [command]
 echo(
-echo   (no arg)   Start the service and open the browser
+echo   (no arg)   Install shortcuts on first run, start the service and open the browser
 echo   start      Start the service without opening a browser
 echo   stop       Stop the service on the current port
 echo   status     Print /api/health as JSON (exit 1 if not running)
@@ -172,6 +174,13 @@ echo   TRACE_PORT=9000                    change port (default 8765)
 echo   TRACE_PYTHON=C:\path\python.exe   pick a Python 3.8+ interpreter
 echo(
 echo Home: https://github.com/The-garden-of-sinner/token-trace
+exit /b 0
+
+:ensure_shortcut
+if exist "%APPDIR%\.shortcut-done" exit /b 0
+call :shortcut
+if errorlevel 1 exit /b 0
+type nul > "%APPDIR%\.shortcut-done" 2>nul
 exit /b 0
 
 :shortcut

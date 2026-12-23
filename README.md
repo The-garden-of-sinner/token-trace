@@ -2,7 +2,7 @@
 
 逐调用回溯本机 AI 编程会话的 token、积分、缓存命中与上下文原文。
 
-支持 WorkBuddy、Codex、ZCode、DeepSeek Harness、Antigravity 五个数据源。页面零 JavaScript，仅依赖 Python 3.8+ 标准库。Linux 提供 deb 包与桌面图标，Windows 提供单文件 `.bat`。
+仅需 Python 3.8+ 标准库：提供供 Agent 与数据分析程序调用的只读 JSON API，也提供供人直接阅读的前端页面；页面零 JavaScript，低配机器也能流畅运行。支持 WorkBuddy、Codex、ZCode、DeepSeek Harness、Antigravity 五个数据源。
 
 当前版本 **v2.1.19**。
 
@@ -12,68 +12,14 @@
 
 ![Python](https://img.shields.io/badge/python-3.8%2B-blue) ![Harness](https://img.shields.io/badge/harness-5%20platforms-6f42c1) ![Frontend](https://img.shields.io/badge/frontend-0%20script-brightgreen) ![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![License](https://img.shields.io/badge/license-MITNC--1.0-green)
 
-## 安装与启动
+## 快速开始
 
-只需 Python 3.8+ 与浏览器。会话数据全程只读，首次运行无需配置。数据源路径见[支持的数据源](#支持的数据源)。
+下载单文件，双击即用，首次运行自动创建桌面快捷方式：
 
-### Linux
+- **Windows**：下载 [TokenTrace.bat](https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/TokenTrace.bat)，双击运行。
+- **Linux**：安装 [deb 包](https://github.com/The-garden-of-sinner/token-trace/releases/latest)，运行 `token-trace`；也可从应用菜单启动。
 
-deb 包（Debian / Ubuntu / 银河麒麟 / 统信 UOS / Deepin）：
-
-```bash
-V=2.1.19
-curl -fLO "https://github.com/The-garden-of-sinner/token-trace/releases/download/v$V/token-trace_${V}_all.deb"
-sudo dpkg -i "token-trace_${V}_all.deb"
-token-trace
-```
-
-`token-trace` 启动服务并打开浏览器；`token-trace status` 探活，`token-trace stop` 停止，`TRACE_PORT=9000 token-trace` 换端口。也可从应用菜单启动。deb 附带 Agent 技能文件 `/usr/share/token-trace/skills/token-trace/SKILL.md`。
-
-源码运行：
-
-```bash
-./start.sh                     # 启动并打开浏览器
-./start.sh status              # 探活：0 运行中，1 未运行或端口异常
-./start.sh stop                # 停止
-TRACE_PORT=9000 ./start.sh     # 换端口
-TRACE_NO_BROWSER=1 ./start.sh  # 后台启动，不开浏览器
-```
-
-源码未变时复用现有服务；服务、解析器或价格表更新后再次启动会自动重启并加载新源码，文档改动不触发重启。克隆到新机器先运行 `./install-desktop.sh` 安装桌面图标。`start.sh` 使用系统 `python3 -B`，关停旧实例走 `POST /shutdown`。[启动性能实测](token-trace-accelerate.md)
-
-### Windows
-
-下载 `TokenTrace.bat` 双击运行，单文件自包含：
-
-```powershell
-Invoke-WebRequest "https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/TokenTrace.bat" -OutFile TokenTrace.bat
-.\TokenTrace.bat
-.\TokenTrace.bat shortcut       # 首次创建桌面与开始菜单快捷方式
-```
-
-源码运行需要 PowerShell 5.1+：
-
-```powershell
-.\windows\start.cmd                    # 启动并打开浏览器
-.\windows\start.ps1 status             # 探活：0 运行中，1 未运行
-.\windows\start.ps1 stop               # 停止
-.\windows\start.ps1 restart            # 重启
-.\windows\start.ps1 -Port 9000         # 换端口
-.\windows\install-shortcut.ps1         # 首次创建快捷方式
-```
-
-数据目录默认 `%USERPROFILE%\.workbuddy`，可由 `-WorkBuddyHome` 或 `WORKBUDDY_HOME` 覆盖。
-
-Release 附 `SHA256SUMS`。`.bat` 为文本脚本，不适用 Authenticode 签名，完整性靠哈希核对：
-
-```bash
-sha256sum -c SHA256SUMS
-```
-```powershell
-Get-FileHash .\TokenTrace.bat -Algorithm SHA256
-```
-
-> GitHub 不可达或本地代理失效时，页面「检查更新」与「下载到本地」会自动绕过失效代理并回退到公共镜像（`ghfast.top` / `gh-proxy.com`）。自定义镜像用 `TRACE_MIRROR=https://ghfast.top token-trace` 启动，手动下载可在 URL 前加镜像前缀。镜像由第三方提供，仅改变下载来源，`SHA256SUMS` 校验不变。
+服务启动后访问 `http://127.0.0.1:8765/`。更多安装与启动方式见[安装与启动](#安装与启动)。
 
 ## 给 Agent 读取会话
 
@@ -138,6 +84,72 @@ Get-FileHash .\TokenTrace.bat -Algorithm SHA256
 ![Token 轨迹 · 架构图](docs/architecture.svg)
 
 五个源经 `sources/bridge.py` 归一为同一套 `ctx[]` / `calls[]`。`trace_server.py` 承载数据层、计算层与 HTML / JSON 输出，`gen_trace.py` 提供两种模式共用的解析原语。见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+
+## 安装与启动
+
+会话数据全程只读，首次运行无需配置，只需 Python 3.8+ 与浏览器。
+
+### Linux
+
+deb 包（Debian / Ubuntu / 银河麒麟 / 统信 UOS / Deepin）：
+
+```bash
+V=2.1.19
+curl -fLO "https://github.com/The-garden-of-sinner/token-trace/releases/download/v$V/token-trace_${V}_all.deb"
+sudo dpkg -i "token-trace_${V}_all.deb"
+token-trace
+```
+
+`token-trace` 启动服务并打开浏览器；`token-trace status` 探活，`token-trace stop` 停止，`TRACE_PORT=9000 token-trace` 换端口。deb 附带 Agent 技能文件 `/usr/share/token-trace/skills/token-trace/SKILL.md`。
+
+源码运行：
+
+```bash
+./start.sh                     # 启动并打开浏览器
+./start.sh status              # 探活：0 运行中，1 未运行或端口异常
+./start.sh stop                # 停止
+TRACE_PORT=9000 ./start.sh     # 换端口
+TRACE_NO_BROWSER=1 ./start.sh  # 后台启动，不开浏览器
+```
+
+源码未变时复用现有服务；服务、解析器或价格表更新后再次启动会自动重启并加载新源码，文档改动不触发重启。克隆到新机器先运行 `./install-desktop.sh` 安装桌面图标。`start.sh` 使用系统 `python3 -B`，关停旧实例走 `POST /shutdown`。[启动性能实测](token-trace-accelerate.md)
+
+### Windows
+
+单文件 `TokenTrace.bat` 自包含，首次双击自动创建桌面与开始菜单快捷方式并启动服务：
+
+```powershell
+Invoke-WebRequest "https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/TokenTrace.bat" -OutFile TokenTrace.bat
+.\TokenTrace.bat
+.\TokenTrace.bat start          # 后台启动，不开浏览器
+.\TokenTrace.bat status         # 探活：0 运行中，1 未运行
+.\TokenTrace.bat stop           # 停止
+```
+
+源码运行需要 PowerShell 5.1+：
+
+```powershell
+.\windows\start.cmd                    # 启动并打开浏览器
+.\windows\start.ps1 status             # 探活：0 运行中，1 未运行
+.\windows\start.ps1 stop               # 停止
+.\windows\start.ps1 restart            # 重启
+.\windows\start.ps1 -Port 9000         # 换端口
+.\windows\start.ps1 start -NoBrowser   # 后台启动，不开浏览器
+.\windows\install-shortcut.ps1         # 首次创建快捷方式
+```
+
+数据目录默认 `%USERPROFILE%\.workbuddy`，可由 `-WorkBuddyHome` 或 `WORKBUDDY_HOME` 覆盖。
+
+Release 附 `SHA256SUMS`。`.bat` 为文本脚本，不适用 Authenticode 签名，完整性靠哈希核对：
+
+```bash
+sha256sum -c SHA256SUMS
+```
+```powershell
+Get-FileHash .\TokenTrace.bat -Algorithm SHA256
+```
+
+> GitHub 不可达或本地代理失效时，页面「检查更新」与「下载到本地」会自动绕过失效代理并回退到公共镜像（`ghfast.top` / `gh-proxy.com`）。自定义镜像用 `TRACE_MIRROR=https://ghfast.top token-trace` 启动，手动下载可在 URL 前加镜像前缀。镜像由第三方提供，仅改变下载来源，`SHA256SUMS` 校验不变。
 
 ## 命令行
 
