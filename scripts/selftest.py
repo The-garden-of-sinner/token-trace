@@ -1378,12 +1378,14 @@ def main():
         wb_session = _plat("wb-ring", "workbuddy", sum(wb_models.values()), today)
         wb_session["models"] = wb_models
         wb_overview = T.index_overview([wb_session], focus="workbuddy")
-        wb_svg = re.search(r'<svg class="donut".*?</svg>', wb_overview).group()
-        check(wb_svg.count("<circle ") == 1 and wb_svg.count("<path ") == 5
-              and "stroke-dasharray" not in wb_svg and "dmask" not in wb_overview
+        wb_svg = re.search(r'<div class="donut".*?</div></div>', wb_overview).group()
+        check("conic-gradient(" in wb_svg
+              and len(re.findall(r'var\(--p\d+\)|#[0-9a-fA-F]{3,8}', wb_svg)) == 5
+              and "<path " not in wb_svg and "stroke-dasharray" not in wb_svg
+              and "dmask" not in wb_overview
               and "其他 4 个模型" in wb_overview
               and "45.9%" in wb_overview and "1.6%" in wb_overview,
-              "模型数超 5 时合并尾部为「其他 N 个模型」，图例固定 <=5 行、无 stroke-dasharray/dmask 且保留真实占比")
+              "模型数超 5 时合并尾部为「其他 N 个模型」，图例固定 <=5 行、纯 conic-gradient 无 SVG 弧线粘连且保留真实占比")
         wb_five = {"m1": 5000, "m2": 3000, "m3": 1500, "m4": 450, "m5": 50}
         s_five = _plat("wb-five", "workbuddy", sum(wb_five.values()), today)
         s_five["models"] = wb_five
@@ -1452,19 +1454,21 @@ def main():
         index = T.page("会话索引", [("索引", "")], wb_overview, need=("index",))
         check('class="boot"' not in index and '<script' not in index and '服务端渲染' in index,
               "单平台首页直接展示内容，渲染保持零脚本")
-        check('<g class="donut-arcs">' in wb_svg and "animation-delay" not in wb_svg
+        check('<div class="donut-arcs"' in wb_svg and "animation-delay" not in wb_svg
               and "stroke-dasharray" not in wb_svg and "stroke-dashoffset" not in wb_svg
-              and ".donut-arcs{animation:tt-ring-sweep" in T.CSS_VIZ,
-              "开放弧段共用一次扫圈动画，无描边虚线粘连线风险，轨道独立显示")
+              and "@property --tt-sweep" in T.CSS_VIZ
+              and "animation:tt-ring-sweep" in T.CSS_VIZ,
+              "环图改纯 CSS conic-gradient + @property --tt-sweep 扫圈动画，彻底消除 SVG 大圆弧粘连线风险")
         check(":root{view-transition-name:none}" in T.CSS
               and "html{scrollbar-gutter:stable}" in T.CSS
               and "::view-transition-old(trace-overview){animation:tt-overview-out .16s" in T.CSS
               and "::view-transition-new(trace-overview){animation:tt-overview-in .34s .06s" in T.CSS
               and "::view-transition-old(.metric-value):only-child{animation:tt-value-out .14s" in T.CSS
               and "::view-transition-new(.metric-value):only-child{animation:tt-value-in .32s .08s" in T.CSS
-              and ":root:active-view-transition .ovgrid .donut-arcs{animation:none}" in T.CSS
-              and "@keyframes tt-ring-sweep{from{opacity:.25;transform:scale(.97)}" in T.CSS_VIZ
+              and ":root:active-view-transition .ovgrid .donut-arcs{animation:none;--tt-sweep:360deg}" in T.CSS
+              and "@keyframes tt-ring-sweep{from{--tt-sweep:0deg}to{--tt-sweep:360deg}}" in T.CSS_VIZ
               and "clip-path:polygon" not in T.CSS_VIZ
+              and "#ttboot.now~.wrap .ovgrid .donut-arcs{animation-delay:.32s}" in T.BOOT_OFF
               and "@starting-style{.hero{opacity:.52;" in T.CSS_INDEX
               and ".session-row{display:grid;" in T.CSS_INDEX
               and "content-visibility:auto;contain-intrinsic-size:auto 54px" in T.CSS_INDEX
@@ -1473,7 +1477,7 @@ def main():
               and "dmask" not in T.CSS_INDEX
               and "animation-trigger:" not in T.CSS_INDEX
               and "::view-transition-new(root)" not in T.CSS,
-              "跨文档视图过渡旧 KPI 140ms 快退防残影、固定滚动条槽位、每条 session-row/subtree 离屏跳过绘制、过渡期跳过环图逐帧重绘")
+              "跨文档视图过渡旧 KPI 140ms 快退防残影、固定滚动条槽位、每条 session-row/subtree 离屏跳过绘制、过渡期跳过环图扫圈、加载完成衔接扫圈")
         boot_h = T.boot_page_head("会话索引", [("索引", "")], "加载中")
         stream_h = T.page_head_block("会话详情", [("索引", "/"), ("详情", "")], "加载中")
         from_hd = T.page_from_header(index)

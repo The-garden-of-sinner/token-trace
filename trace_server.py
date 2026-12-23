@@ -4326,9 +4326,9 @@ code{font:11.5px ui-monospace,monospace;background:var(--track);padding:1px 4px;
  ::view-transition-old(trace-platform):only-child{animation:tt-overview-out .16s var(--ease) both}
  ::view-transition-new(trace-platform){animation:none}
  :root:active-view-transition .hero{transition:none;opacity:1;transform:none}
- /* 切平台过渡期间 .ovgrid 作为整体快照交叉淡入，期间跳过环图 clip-path 逐帧重绘，
-    避免每帧失效整块 trace-overview 合成层导致掉帧；首开或无过渡时仍完整扫圈。 */
- :root:active-view-transition .ovgrid .donut-arcs{animation:none}
+ /* 切平台过渡期间 .ovgrid 作为整体快照交叉淡入，期间跳过环图扫圈避免双动画打架，
+    首开或无过渡时仍完整顺时针扫圈。 */
+ :root:active-view-transition .ovgrid .donut-arcs{animation:none;--tt-sweep:360deg}
  @supports (view-transition-class:metric-value){
   .hero .kpi,.kpi[data-anim="1"]{view-transition-name:none}
   .kpi-value{view-transition-name:var(--metric-name);view-transition-class:metric-value}
@@ -4376,9 +4376,10 @@ details.grp:nth-of-type(n+4){animation-delay:.14s}
 .back:hover{opacity:1;transform:translateY(-2px);color:var(--bg)}
 .back:active{transform:translateY(0)}
 .back .ar{font-size:15px;line-height:1}
-@media print{.back{display:none}.workspace-group,.session-row,.subtree,.row,.row.srow{content-visibility:visible!important}*{animation:none!important;transition:none!important}}
+@media print{.back{display:none}.workspace-group,.session-row,.subtree,.row,.row.srow{content-visibility:visible!important}.donut-arcs{--tt-sweep:360deg!important}*{animation:none!important;transition:none!important}}
 @media(prefers-reduced-motion:reduce){
  *{animation:none!important;transition:none!important}
+ .donut-arcs{--tt-sweep:360deg!important}
  ::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none!important}
 }
 @media(prefers-color-scheme:dark){:root{
@@ -4438,16 +4439,20 @@ CSS_VIZ = """
 .hm i:nth-of-type(-n+7)::after{left:0;transform:none}
 .hm i:nth-last-of-type(-n+7)::after{left:auto;right:0;transform:none}
 .hm i:nth-of-type(7n+1)::after{bottom:auto;top:calc(100% + 6px)}
+/* 环形图改纯 CSS conic-gradient + 静态径向遮罩：彻底避开 SVG 大圆弧 / stroke-dasharray
+   在 Chromium/Skia GPU 光栅化下的弦线三角粘连；扫圈用 @property --tt-sweep 顺时针揭开，
+   并把重绘隔离在 84px/112px 的 contain:strict 容器内，不失效整块 .ovgrid。 */
+@property --tt-sweep{syntax:"<angle>";inherits:false;initial-value:360deg}
 .donut-row{display:flex;align-items:center;gap:22px;flex-wrap:wrap}
-.donut-wrap{position:relative;width:112px;height:112px;flex:none}
-.donut{width:112px;height:112px;display:block}
-.donut circle,.donut path{fill:none;stroke-width:5.2}
-.donut .trk{stroke:var(--track)}
-/* 环弧入场只动 opacity / transform（合成线程）：整组 clip-path 多边形逐帧插值
-   既让每帧主线程重算重绘拖慢切页，又会在自交帧切出三角空洞；而逐段 dasharray
-   会触发 Chromium/Skia 虚线圆弧闭合弦粘连线。两者都不用，弧段保持开放 <path>。 */
-.donut-arcs{animation:tt-ring-sweep .34s var(--ease-in) backwards;transform-origin:50% 50%}
-@keyframes tt-ring-sweep{from{opacity:.25;transform:scale(.97)}to{opacity:1;transform:none}}
+.donut-wrap{position:relative;width:112px;height:112px;flex:none;contain:layout style paint;isolation:isolate}
+.donut{position:relative;width:112px;height:112px;border-radius:50%;background:var(--track);contain:strict;
+ -webkit-mask-image:radial-gradient(closest-side,transparent 62.8%,#000 63.8% 87.7%,transparent 88.7%);
+ mask-image:radial-gradient(closest-side,transparent 62.8%,#000 63.8% 87.7%,transparent 88.7%)}
+.donut-arcs{position:absolute;inset:0;border-radius:50%;
+ -webkit-mask-image:conic-gradient(#000 var(--tt-sweep,360deg),transparent var(--tt-sweep,360deg));
+ mask-image:conic-gradient(#000 var(--tt-sweep,360deg),transparent var(--tt-sweep,360deg));
+ animation:tt-ring-sweep .58s .12s var(--ease-in) backwards}
+@keyframes tt-ring-sweep{from{--tt-sweep:0deg}to{--tt-sweep:360deg}}
 .donut-wrap .ctr{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none}
 .donut-wrap .ctr b{font-size:16px;font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums;white-space:nowrap}
 .donut-wrap .ctr span{font-size:10px;color:var(--faint)}
@@ -4698,8 +4703,8 @@ details.grp{animation:none}
 .ovt:before{content:"";width:5px;height:5px;border-radius:50%;background:var(--accent);opacity:.75;flex:none}
 .ovgrid .donut-row{gap:10px;flex:1;align-items:center;flex-wrap:nowrap}
 .ovgrid .donut-wrap,.ovgrid .donut{width:84px;height:84px}
-/* 首开扫圈略短于切页 480ms 过渡，保证过渡结束时动画必然已走完不会重播 */
-.ovgrid .donut-arcs{animation-duration:.46s;animation-delay:0s}
+/* 扫圈略短且及时启动；切平台 View Transition 期间跳过扫圈避免双动画打架 */
+.ovgrid .donut-arcs{animation-duration:.52s;animation-delay:.04s}
 .ovgrid .donut-wrap .ctr b{font-size:13px}
 .ovgrid .slice{min-width:0;flex:1}
 .ovgrid .sl{font-size:10.5px;padding:3.5px 0;gap:6px}
@@ -4770,11 +4775,11 @@ details.grp{animation:none}
  font-size:11.5px;color:var(--muted);text-decoration:none;border:1px solid var(--line);
  border-radius:8px;background:var(--panel2);box-shadow:var(--shadow);
  transition:color .22s var(--ease),background-color .22s var(--ease),
-  border-color .22s var(--ease),transform .22s var(--ease),box-shadow .22s var(--ease)}
+  border-color .22s var(--ease),transform .22s var(--ease)}
 .tb-nav a svg{width:13px;height:13px;flex:none;color:var(--faint);
  transition:color .22s var(--ease)}
 .tb-nav a:hover{color:var(--accent-d);background:var(--accent-bg);
- border-color:var(--accent);transform:translateY(-1px);box-shadow:var(--shadow-card)}
+ border-color:var(--accent);transform:translateY(-1px)}
 .tb-nav a:hover svg{color:var(--accent-d)}
 /* 外链（同机用量监视）：只在对端探测通过时才出现，颜色比站内导航轻一点 */
 .tb-nav a.tb-ext{color:var(--link)}
@@ -5062,14 +5067,16 @@ BOOT_OFF = (
     '<style>'
     '#ttboot{animation:ttboot-out .14s var(--ease,cubic-bezier(.22,.68,.24,1)) forwards;pointer-events:none}'
     '#ttboot .bar i,#ttboot .dot{animation:none}'
-    '#ttboot.now{animation:ttboot-out .34s var(--ease,cubic-bezier(.22,.68,.24,1)) .1s forwards;pointer-events:none}'
+    '#ttboot.now{animation:ttboot-out .32s var(--ease,cubic-bezier(.22,.68,.24,1)) .12s forwards;pointer-events:none}'
     '#ttboot.now .bar i{animation:ttboot-done .18s var(--ease,cubic-bezier(.22,.68,.24,1)) forwards}'
     '#ttboot.now .dot{animation:none;opacity:1;transform:scale(1)}'
-    '#ttboot.now .bx{animation:ttboot-bx-out .28s var(--ease-in,cubic-bezier(.4,0,.2,1)) .08s forwards}'
-    '#ttboot.now~header{animation:ttboot-hd-in .38s var(--ease-in,cubic-bezier(.4,0,.2,1)) .12s backwards}'
-    '#ttboot.now~.wrap{animation:ttboot-pg-in .44s var(--ease-in,cubic-bezier(.4,0,.2,1)) .16s backwards}'
+    '#ttboot.now .bx{animation:ttboot-bx-out .26s var(--ease-in,cubic-bezier(.4,0,.2,1)) .1s forwards}'
+    '#ttboot.now~header{animation:ttboot-hd-in .38s var(--ease-in,cubic-bezier(.4,0,.2,1)) .14s backwards}'
+    '#ttboot.now~.wrap{animation:ttboot-pg-in .46s var(--ease-in,cubic-bezier(.4,0,.2,1)) .18s backwards}'
+    '#ttboot.now~.wrap .ovgrid .donut-arcs{animation-delay:.32s}'
     '@media(prefers-reduced-motion:reduce){#ttboot.now{animation:ttboot-out .12s forwards}'
-    '#ttboot.now .bar i,#ttboot.now .bx,#ttboot.now~header,#ttboot.now~.wrap{animation:none}}'
+    '#ttboot.now .bar i,#ttboot.now .bx,#ttboot.now~header,#ttboot.now~.wrap{animation:none}'
+    '#ttboot.now~.wrap .ovgrid .donut-arcs{animation:none;--tt-sweep:360deg}}'
     '</style>'
 )
 
@@ -5233,7 +5240,7 @@ _COMPOSED_CSS_CACHE = {}
 _STATIC_CSS_URLS = {}
 _STATIC_CSS_FILES = {}
 _NO_MOTION_CSS = ("\n@view-transition{navigation:none}"
-                  "\n.hero,.session-list,.session-row,.donut-arcs{animation:none;transition:none}")
+                  "\n.hero,.session-list,.session-row,.donut-arcs{animation:none;transition:none;--tt-sweep:360deg}")
 _NO_CV_CSS = "\n.workspace-group,.session-row,.subtree,.row,.row.srow{content-visibility:visible}"
 
 
@@ -5868,29 +5875,40 @@ def kh(n):
 
 
 def _donut_svg(segments, label):
-    """segments 为 (圆周百分比, 颜色)。每段用开放圆弧，避免闭合圆描边截断时出现弦。"""
-    center, radius = 21, 15.9155
-    paths = []
+    """segments 为 (圆周百分比, 颜色)。
+
+    使用纯 CSS conic-gradient + radial-gradient 静态环遮罩渲染，彻底消除 SVG
+    大圆弧 (<path A>) 或 stroke-dasharray 在 Chromium/Skia 下的弦线三角粘连；
+    扫圈动画由 @property --tt-sweep 驱动。
+    """
+    stops = []
     offset = 0.0
-    for frac, color in segments:
-        # 完整一圈也保留段间距。SVG 的 A 命令无法用重合端点表示整圆。
-        span = min(frac, 100.0)
-        span -= min(.6, span * .2)
+    valid = [(frac, color) for frac, color in segments if frac > 0]
+    single_full = (len(valid) == 1 and valid[0][0] >= 99.9)
+    for frac, color in valid:
+        if single_full:
+            stops.append("%s 0deg 360deg" % color)
+            break
+        span = min(frac, 100.0 - offset)
         if span <= 0:
-            continue
-        start = offset * math.tau / 100.0
-        end = (offset + span) * math.tau / 100.0
-        x0 = center + radius * math.sin(start)
-        y0 = center - radius * math.cos(start)
-        x1 = center + radius * math.sin(end)
-        y1 = center - radius * math.cos(end)
-        paths.append('<path d="M %.5f %.5f A %.4f %.4f 0 %d 1 %.5f %.5f" '
-                     'style="stroke:%s"/>' %
-                     (x0, y0, radius, radius, span > 50.0, x1, y1, color))
+            break
+        gap = min(0.6, span * 0.2)
+        draw = span - gap
+        start_deg = offset * 3.6
+        end_deg = (offset + draw) * 3.6
+        seg_end_deg = (offset + span) * 3.6
+        if draw > 0:
+            stops.append("%s %.2fdeg %.2fdeg" % (color, start_deg, end_deg))
+        if gap > 0:
+            stops.append("transparent %.2fdeg %.2fdeg" % (end_deg, seg_end_deg))
         offset += frac
-    return ('<svg class="donut" viewBox="0 0 42 42" role="img" aria-label="%s">'
-            '<circle class="trk" cx="21" cy="21" r="%.4f"/><g class="donut-arcs">%s</g></svg>' %
-            (esc(label), radius, "".join(paths)))
+    if stops:
+        arcs = ('<div class="donut-arcs" style="background:conic-gradient(%s)"></div>'
+                % ",".join(stops))
+    else:
+        arcs = '<div class="donut-arcs"></div>'
+    return ('<div class="donut" role="img" aria-label="%s">%s</div>' %
+            (esc(label), arcs))
 
 
 def compose_bar(comp):
