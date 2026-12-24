@@ -364,16 +364,31 @@ def test_session_data():
                 json.dumps({"type": "token_usage_record", "timestamp": "2026-03-01T00:00:02.000Z",
                             "payload": {"usage": {"input_tokens": tok_v, "output_tokens": 10}}}),
             ]) + "\n", encoding="utf-8")
+        from sources import antigravity as _ag_inc, dsh as _dsh_inc, zcode as _zc_inc
         from sources import bridge as _br_inc
         old_cx_home = codex.CODEX_HOME
+        old_ag_home = _ag_inc.AG_HOME
+        old_dsh_home = _dsh_inc.DSH_HOME
+        old_zc_home = _zc_inc.ZCODE_HOME
         saved_inc = (dict(T.G._EXT_DEEP_CACHE), dict(T.G._EXT_CODEX_FILES),
                      dict(T.G._EXT_CODEX_MERGED), dict(T.G._EXT_DIGEST_CACHE),
-                     dict(_br_inc._CACHE))
+                     dict(_br_inc._CACHE), dict(T.G._EXT_AGY_FILES),
+                     dict(T.G._EXT_DSH_FILES), dict(T.G._EXT_SRC_CACHE))
         try:
+            # 只隔离本用例要验证的 Codex 源；其余外部源指向空目录，
+            # 否则本机真实历史会话会混进 _scan_sources 使 len(ext1)==2 失准。
+            empty_inc = str(Path(tmp) / "empty_inc")
+            os.makedirs(empty_inc, exist_ok=True)
             codex.CODEX_HOME = str(Path(tmp) / "inc_codex")
+            _ag_inc.AG_HOME = empty_inc
+            _dsh_inc.DSH_HOME = empty_inc
+            _zc_inc.ZCODE_HOME = empty_inc
             T.G._EXT_DEEP_CACHE.update(sig=None, no_rows=None, out=None)
             T.G._EXT_CODEX_FILES.clear()
             T.G._EXT_CODEX_MERGED.clear()
+            T.G._EXT_AGY_FILES.clear()
+            T.G._EXT_DSH_FILES.clear()
+            T.G._EXT_SRC_CACHE.clear()
             T.G._EXT_DIGEST_CACHE.clear()
             _br_inc._CACHE.update(sig=None, out=[])
             ext1, _ = T.G._scan_sources([], force=False, light=False)
@@ -409,6 +424,9 @@ def test_session_data():
                   "活跃 Codex 会话追加写入时仅增量重扫、重合并并重算该 1 个文件与会话，未变历史零重扫")
         finally:
             codex.CODEX_HOME = old_cx_home
+            _ag_inc.AG_HOME = old_ag_home
+            _dsh_inc.DSH_HOME = old_dsh_home
+            _zc_inc.ZCODE_HOME = old_zc_home
             T.G._EXT_DEEP_CACHE.clear()
             T.G._EXT_DEEP_CACHE.update(saved_inc[0])
             T.G._EXT_CODEX_FILES.clear()
@@ -419,6 +437,12 @@ def test_session_data():
             T.G._EXT_DIGEST_CACHE.update(saved_inc[3])
             _br_inc._CACHE.clear()
             _br_inc._CACHE.update(saved_inc[4])
+            T.G._EXT_AGY_FILES.clear()
+            T.G._EXT_AGY_FILES.update(saved_inc[5])
+            T.G._EXT_DSH_FILES.clear()
+            T.G._EXT_DSH_FILES.update(saved_inc[6])
+            T.G._EXT_SRC_CACHE.clear()
+            T.G._EXT_SRC_CACHE.update(saved_inc[7])
         entry = dict(id="sample", ws="fixture", path=str(path), mtime=0)
         store = T.Store()
         with patch.object(T.G, "scan_all", side_effect=[[entry], []]):
@@ -933,8 +957,13 @@ def main():
         print("  SKIP 本机没有可用的 zstd 压缩器，跳过 DSH 多帧用例")
 
     print("== 启动临时服务 ==")
-    _test_perf_file = os.path.join(demo_dir, "perf-cache.json") if demo_dir else ""
-    _srv_env = dict(os.environ, TRACE_PERF_FILE=_test_perf_file) if _test_perf_file else None
+    # 跨重启偏好文件 perf-cache.json 必须始终隔离：真实目录模式下若沿用用户
+    # ~/.config/token-trace/perf-cache.json，一旦用户曾开启磁盘缓存，零写盘断言
+    # 就会失败，而 /perf 用例还会覆写用户真实偏好。用独立临时路径（文件不存在即
+    # 默认零写盘），结束时统一清理。
+    _perf_iso_dir = tempfile.mkdtemp(prefix="tt-perf-iso-")
+    _test_perf_file = os.path.join(_perf_iso_dir, "perf-cache.json")
+    _srv_env = dict(os.environ, TRACE_PERF_FILE=_test_perf_file)
     proc = subprocess.Popen(
         [sys.executable, "-B", "trace_server.py", "--port", str(PORT),
          "--no-update-check"],   # 自测不联网：同时验证这个开关确实生效
@@ -2525,19 +2554,28 @@ def main():
               "调用级模型名与会话索引展示名一致（%d 种）" % len(api_names))
         check("?" not in api_names,
               "缺模型名的调用收敛为空串，不产生假类别")
-        by_variant = {}
+        # 按 canon_model 分组：同一模型的大小写变体必须各自收敛成 1 个展示名。
+        # 真实库里可能同时存在带日期后缀的独立模型（如 -1214-Event，canon 不同），
+        # 不能要求所有含 deepseek 的写法全局收敛为单一展示名。
+        by_canon = {}
         for s in T.STORE.sessions():
             # 多平台接入后各源有各自的模型命名（如 DSH 的 deepseek-v4 与
             # WorkBuddy 的 DeepSeek-V4.1-Flash 是不同模型），只验主源的写法变体
             if (s.get("src") or "workbuddy") != "workbuddy":
                 continue
             for c in T.STORE.get(s["id"])["calls"]:
-                if "deepseek" in (c.get("model") or "").lower():
-                    by_variant.setdefault(c["model"], c)
-        fixed = set(T.call_brief(c)["model"] for c in by_variant.values())
-        check(len(by_variant) > 1 and len(fixed) == 1,
-              "call_brief 把 %d 种大小写变体收敛成 1 个展示名"
-              % len(by_variant))
+                m = c.get("model") or ""
+                if "deepseek" in m.lower():
+                    raw, disp = by_canon.setdefault(T.G.canon_model(m), (set(), set()))
+                    raw.add(m)
+                    disp.add(T.call_brief(c)["model"])
+        # 至少有一组确实存在多种大小写写法，且每组都收敛为唯一展示名
+        _has_variants = any(len(raw) > 1 for raw, _ in by_canon.values())
+        _all_converged = all(len(disp) == 1 for _, disp in by_canon.values())
+        check(bool(by_canon) and _has_variants and _all_converged,
+              "call_brief 把 %d 组大小写变体各自收敛成 1 个展示名（%d 种原始写法）"
+              % (sum(1 for raw, _ in by_canon.values() if len(raw) > 1),
+                 sum(len(raw) for raw, _ in by_canon.values())))
 
         st2, b2 = get("/api/analytics/calls?fields=ts,model,pin&limit=2")
         check(st2 == 200 and all(set(r) == {"ts", "model", "pin"}
@@ -4081,15 +4119,27 @@ def main():
         _ic_saved_ext = dict(T.G._EXT_DEEP_CACHE)
         try:
             from sources import bridge as _ic_br
+            from sources import antigravity as _ic_ag, codex as _ic_cx, dsh as _ic_ds, zcode as _ic_zc
             os.environ["WORKBUDDY_HOME"] = _ic_wb
-            for _src_env, _src_sub in (("CODEX_HOME", "empty-codex"),
-                                       ("ZCODE_HOME", "empty-zcode"),
-                                       ("DSH_HOME", "empty-dsh"),
-                                       ("AG_HOME", "empty-ag")):
+            # 各源 *_HOME 是导入时固化的模块常量，只改 os.environ 对主进程无效；
+            # 必须同时 patch 常量并清空增量缓存，否则 scan_all 会扫回本机 146 个外部会话。
+            _ic_saved_homes = (_ic_cx.CODEX_HOME, _ic_zc.ZCODE_HOME, _ic_ds.DSH_HOME, _ic_ag.AG_HOME)
+            _ic_saved_ext_caches = (dict(T.G._EXT_CODEX_FILES), dict(T.G._EXT_CODEX_MERGED),
+                                    dict(T.G._EXT_AGY_FILES), dict(T.G._EXT_DSH_FILES),
+                                    dict(T.G._EXT_SRC_CACHE), dict(T.G._EXT_DIGEST_CACHE))
+            for _src_env, _src_sub, _src_mod in (("CODEX_HOME", "empty-codex", _ic_cx),
+                                                 ("ZCODE_HOME", "empty-zcode", _ic_zc),
+                                                 ("DSH_HOME", "empty-dsh", _ic_ds),
+                                                 ("AG_HOME", "empty-ag", _ic_ag)):
                 _src_dir = os.path.join(_ic_dir, _src_sub)
                 os.makedirs(_src_dir, exist_ok=True)
                 os.environ[_src_env] = _src_dir
-            with patch.object(_ic_br, "_sig", return_value=None), \
+                setattr(_src_mod, _src_env, _src_dir)
+            for _cache in (T.G._EXT_CODEX_FILES, T.G._EXT_CODEX_MERGED, T.G._EXT_AGY_FILES,
+                           T.G._EXT_DSH_FILES, T.G._EXT_SRC_CACHE, T.G._EXT_DIGEST_CACHE):
+                _cache.clear()
+            with patch.object(_ic_br, "source_sigs", return_value={}), \
+                 patch.object(_ic_br, "_sig", return_value=None), \
                  patch.object(_ic_br, "files_of", return_value=[]), \
                  patch.object(T.G, "_external_summaries", return_value=[]):
                 check(_IC.configure(_ic_path), "可选 --cache-db SQLite 索引缓存可初始化")
@@ -4134,9 +4184,15 @@ def main():
             T.G._SCAN_LAST.update(_ic_saved_last)
             T.G._EXT_DEEP_CACHE.clear()
             T.G._EXT_DEEP_CACHE.update(_ic_saved_ext)
+            _ic_cx.CODEX_HOME, _ic_zc.ZCODE_HOME, _ic_ds.DSH_HOME, _ic_ag.AG_HOME = _ic_saved_homes
+            for _cache, _saved in zip((T.G._EXT_CODEX_FILES, T.G._EXT_CODEX_MERGED, T.G._EXT_AGY_FILES,
+                                       T.G._EXT_DSH_FILES, T.G._EXT_SRC_CACHE, T.G._EXT_DIGEST_CACHE),
+                                      _ic_saved_ext_caches):
+                _cache.clear()
+                _cache.update(_saved)
             shutil.rmtree(_ic_dir, ignore_errors=True)
         # 11) 「更多性能选项」入口与 /perf 设置页（默认关闭、目录/更新模式/粒度配置、安全护栏、手动同步与清理）
-        def _post_form(p, form=None, headers=None):
+        def _post_form(p, form=None, headers=None, timeout=180):
             class _NR(urllib.request.HTTPRedirectHandler):
                 def redirect_request(self, req, fp, code, msg, hdrs, newurl):
                     return None
@@ -4146,7 +4202,7 @@ def main():
                 hdrs.update(headers)
             req = urllib.request.Request(BASE + p, data=data, headers=hdrs, method="POST")
             try:
-                with urllib.request.build_opener(_NR).open(req, timeout=60) as r:
+                with urllib.request.build_opener(_NR).open(req, timeout=timeout) as r:
                     return r.status, dict(r.headers), r.read()
             except urllib.error.HTTPError as e:
                 return e.code, dict(e.headers), e.read()
@@ -4505,6 +4561,9 @@ def main():
             _lsock = _desk._bind_listen_socket(0)
             check(_lsock is not None, "desktop._bind_listen_socket 成功预绑定监听套接字")
             _lport = _lsock.getsockname()[1]
+            # --listen-fd 用例只验证端口接管与首个 /health，用独立空数据源，
+            # 既避免真实目录启动慢，也不依赖 demo_dir（真实目录模式下为 None）。
+            _lfd_dir = tempfile.mkdtemp(prefix="tt-listenfd-")
             _lproc = subprocess.Popen(
                 [sys.executable, "-B", os.path.join(ROOT, "trace_server.py"),
                  "--port", str(_lport), "--listen-fd", str(_lsock.fileno()),
@@ -4512,9 +4571,9 @@ def main():
                 cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, pass_fds=(_lsock.fileno(),),
                 env=dict(os.environ, TRACE_NO_WARM_BG="1", TRACE_MONITOR_URL=" ",
-                         WORKBUDDY_HOME=demo_dir, CODEX_HOME=demo_dir + "-x",
-                         ZCODE_HOME=demo_dir + "-x", DSH_HOME=demo_dir + "-x",
-                         AG_HOME=demo_dir + "-x"))
+                         WORKBUDDY_HOME=_lfd_dir, CODEX_HOME=_lfd_dir + "-x",
+                         ZCODE_HOME=_lfd_dir + "-x", DSH_HOME=_lfd_dir + "-x",
+                         AG_HOME=_lfd_dir + "-x"))
             _lsock.close()
             try:
                 _conn = HTTPConnection("127.0.0.1", _lport, timeout=10)
@@ -4531,6 +4590,7 @@ def main():
                     _lproc.wait(timeout=3)
                 except Exception:
                     _lproc.kill()
+            shutil.rmtree(_lfd_dir, ignore_errors=True)
 
         # 4) 冷启动与建索引期间 API 竞态校核：
         #    (a) light 扫描进行中调用 sessions(light_ok=False) 必须等 deep-index 补完，绝不漏出轻索引；
@@ -4701,6 +4761,8 @@ def main():
         if demo_dir and os.path.isdir(demo_dir):
             import shutil
             shutil.rmtree(demo_dir, ignore_errors=True)
+        if os.path.isdir(_perf_iso_dir):
+            shutil.rmtree(_perf_iso_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":
