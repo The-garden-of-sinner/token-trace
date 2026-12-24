@@ -16,8 +16,10 @@ SOURCE_HEADER = "X-Token-Trace-Source"
 
 def runtime_files():
     files = [ROOT / name for name in ("trace_server.py", "gen_trace.py", "pricing.py")]
-    for directory in ("core", "sources"):
-        files.extend(sorted((ROOT / directory).glob("*.py")))
+    for directory in ("core", "server", "sources"):
+        sub = ROOT / directory
+        if sub.is_dir():
+            files.extend(sorted(sub.glob("*.py")))
     version = ROOT / "VERSION"
     if not version.is_file():
         version = ROOT / "scripts" / "VERSION"
@@ -100,6 +102,57 @@ def stop_previous(port, token):
     raise RuntimeError("旧实例未释放端口 %d。" % port)
 
 
+def cmd_stop(port, token):
+    """只停止指定端口接受本次请求的实例，不按进程名发送信号。"""
+    url = "http://127.0.0.1:%d/" % port
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+    try:
+        headers = {"Authorization": "Bearer " + token} if token else {}
+        conn.request("POST", "/shutdown", headers=headers)
+        res = conn.getresponse()
+        res.read()
+        status = res.status
+    except (OSError, http.client.HTTPException):
+        print("未连接到端口 %d 上的 Token 轨迹服务" % port)
+        return 0
+    finally:
+        conn.close()
+    if status == 200:
+        print("Token 轨迹服务已停止（%s）" % url)
+        return 0
+    print("端口 %d 停止失败（HTTP %d），请检查端口和访问令牌。" % (port, status), file=sys.stderr)
+    return 1
+
+
+def cmd_status(port, token):
+    """探活并要求响应头来自 Token 轨迹，避免端口被其它程序占用时误判。"""
+    url = "http://127.0.0.1:%d/" % port
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+    try:
+        headers = {"Authorization": "Bearer " + token} if token else {}
+        conn.request("GET", "/api/health", headers=headers)
+        res = conn.getresponse()
+        res.read()
+        status = res.status
+        server = res.getheader("Server") or ""
+    except (OSError, http.client.HTTPException):
+        print("未连接到端口 %d 上的 Token 轨迹服务（可用 TRACE_NO_BROWSER=1 ./start.sh 启动）。" % port,
+              file=sys.stderr)
+        return 1
+    finally:
+        conn.close()
+    is_tt = server.lower().startswith("tokentrace/")
+    if status == 200 and is_tt:
+        print("Token 轨迹服务正在运行（%s）" % url)
+        return 0
+    if is_tt:
+        print("Token 轨迹服务响应异常（HTTP %d），请检查端口和访问令牌（TRACE_TOKEN）。" % status,
+              file=sys.stderr)
+        return 1
+    print("端口 %d 被其它服务占用（不是 Token 轨迹），未确认服务状态。" % port, file=sys.stderr)
+    return 1
+
+
 def ensure_service(port, token, open_early=False):
     # 在同一 checkout 同时双击只会重启一次。锁随启动器退出释放，无需写 PID 文件。
     import fcntl
@@ -164,6 +217,11 @@ def ensure_service(port, token, open_early=False):
 def main():
     port = int(os.environ.get("TRACE_PORT") or 8765)
     token = os.environ.get("TRACE_TOKEN") or ""
+    action = sys.argv[1] if len(sys.argv) > 1 else ""
+    if action == "stop":
+        raise SystemExit(cmd_stop(port, token))
+    if action == "status":
+        raise SystemExit(cmd_status(port, token))
     opened = ensure_service(port, token, open_early=(os.environ.get("TRACE_NO_BROWSER") != "1"))
     base = "http://127.0.0.1:%d/" % port
     if not opened:

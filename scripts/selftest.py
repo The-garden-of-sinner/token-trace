@@ -456,25 +456,77 @@ def test_session_data():
           and turns[1]["n"] == 2, "外部源轮次查找保持上下文边界、乱序调用和重复轮次的语义")
 
 
+@contextmanager
+def _stub_http_server(status_code, server_header="TokenTrace/2.1.19", body=b"ok"):
+    """纯标准库本地 HTTP 桩，用于无 curl 环境下实测 start.sh stop / status。"""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class _StubHandler(BaseHTTPRequestHandler):
+        def _reply(self):
+            self.send_response(status_code)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+
+        def version_string(self):
+            return server_header
+
+        def do_GET(self):
+            self._reply()
+
+        def do_POST(self):
+            self._reply()
+
+        def log_message(self, fmt, *args):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), _StubHandler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        yield srv.server_address[1]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        th.join(timeout=2)
+
+
+def _unused_local_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 def test_stop_launcher():
     if os.name != "posix":
         return
     with tempfile.TemporaryDirectory(prefix="tt-stop-test-") as tmp:
         root = Path(tmp)
-        # 所有外部操作都由夹具接管，即使启动器回归也不会向真实进程发送信号。
-        for name, script in (("curl", 'printf "%s" "$TEST_HTTP_CODE"'),
-                             ("pkill", 'touch "$TEST_SIGNAL"')):
+        # 注入 pkill 哨兵与坏 curl，验证停止仅走纯 Python HTTP 请求且不按进程名发信号。
+        for name, script in (("pkill", 'touch "$TEST_SIGNAL"'),
+                             ("curl", 'exit 99')):
             path = root / name
             path.write_text("#!/bin/sh\n" + script + "\n", encoding="ascii")
             path.chmod(0o700)
         signal = root / "signal"
-        env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], TEST_SIGNAL=str(signal), TRACE_TOKEN="")
-        for code, expected in (("000", 0), ("403", 1), ("200", 0)):
-            env["TEST_HTTP_CODE"] = code
-            result = subprocess.run(["bash", os.path.join(ROOT, "start.sh"), "stop"], env=env,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        base_env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"],
+                        TEST_SIGNAL=str(signal), TRACE_TOKEN="",
+                        TRACE_PYTHON=sys.executable)
+        cases = (("000", None, 0), ("403", 403, 1), ("200", 200, 0))
+        for label, http_code, expected in cases:
+            if http_code is None:
+                env = dict(base_env, TRACE_PORT=str(_unused_local_port()))
+                result = subprocess.run(["bash", os.path.join(ROOT, "start.sh"), "stop"], env=env,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+            else:
+                with _stub_http_server(http_code) as p:
+                    env = dict(base_env, TRACE_PORT=str(p))
+                    result = subprocess.run(["bash", os.path.join(ROOT, "start.sh"), "stop"], env=env,
+                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
             check(result.returncode == expected and not signal.exists(),
-                  "指定端口停止请求返回 %s 时，启动器反馈正确且不按进程名发送信号" % code)
+                  "指定端口停止请求返回 %s 时，启动器反馈正确且不按进程名发送信号" % label)
 
 
 def test_status_launcher():
@@ -482,22 +534,28 @@ def test_status_launcher():
         return
     with tempfile.TemporaryDirectory(prefix="tt-status-test-") as tmp:
         root = Path(tmp)
-        curl = root / "curl"
-        curl.write_text(
-            "#!/bin/sh\n"
-            "case \"$TEST_MODE\" in\n"
-            "  ok) printf 'HTTP/1.1 200 OK\\r\\nServer: TokenTrace/2.1.19\\r\\n\\r\\nok\\n__HTTP__200' ;;\n"
-            "  foreign) printf 'HTTP/1.1 200 OK\\r\\nServer: nginx\\r\\n\\r\\nok\\n__HTTP__200' ;;\n"
-            "  token) printf 'HTTP/1.1 403 Forbidden\\r\\nServer: TokenTrace/2.1.19\\r\\n\\r\\n\\n__HTTP__403' ;;\n"
-            "  down) printf '\\n__HTTP__000' ;;\n"
-            "esac\n", encoding="ascii")
-        curl.chmod(0o700)
-        env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], TRACE_TOKEN="")
-        for mode, expected, keyword in (("ok", 0, "正在运行"), ("foreign", 1, "其它服务"),
-                                        ("token", 1, "TRACE_TOKEN"), ("down", 1, "未连接")):
-            env["TEST_MODE"] = mode
-            result = subprocess.run(["bash", os.path.join(ROOT, "start.sh"), "status"], env=env,
-                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=5)
+        # 屏蔽 curl，验证无 curl 环境下 start.sh status 仍可通过 Python 准确探活。
+        bad_curl = root / "curl"
+        bad_curl.write_text("#!/bin/sh\nexit 99\n", encoding="ascii")
+        bad_curl.chmod(0o700)
+        base_env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"],
+                        TRACE_TOKEN="", TRACE_PYTHON=sys.executable)
+        cases = (
+            ("ok", (200, "TokenTrace/2.1.19"), 0, "正在运行"),
+            ("foreign", (200, "nginx"), 1, "其它服务"),
+            ("token", (403, "TokenTrace/2.1.19"), 1, "TRACE_TOKEN"),
+            ("down", None, 1, "未连接"),
+        )
+        for mode, stub, expected, keyword in cases:
+            if stub is None:
+                env = dict(base_env, TRACE_PORT=str(_unused_local_port()))
+                result = subprocess.run(["bash", os.path.join(ROOT, "start.sh"), "status"], env=env,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=5)
+            else:
+                with _stub_http_server(stub[0], stub[1]) as p:
+                    env = dict(base_env, TRACE_PORT=str(p))
+                    result = subprocess.run(["bash", os.path.join(ROOT, "start.sh"), "status"], env=env,
+                                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=5)
             out = result.stdout.decode("utf-8", "replace")
             check(result.returncode == expected and keyword in out,
                   "start.sh status 在 %s 情形返回 %d 并给出对应提示（实际 %d：%s）"
@@ -576,7 +634,7 @@ def test_desktop_launcher():
         app = Path(tmp) / "app"
         src = Path(ROOT)
         files = [src / name for name in ("start.sh", "trace_server.py", "gen_trace.py", "pricing.py", "scripts/VERSION")]
-        for folder in ("core", "sources"):
+        for folder in ("core", "server", "sources"):
             files.extend((src / folder).glob("*.py"))
         for file in files:
             dest = app / file.relative_to(src)
@@ -2005,7 +2063,9 @@ def main():
             check(False, "无 days 回退不抛异常（异常 %s）" % type(e).__name__)
 
         print("== 文案口径：token / 输入 / 输出 / 两栏布局 ==")
-        src = open(os.path.join(ROOT, "trace_server.py"), encoding="utf-8").read()
+        src = open(os.path.join(ROOT, "trace_server.py"), encoding="utf-8").read() + "".join(
+            open(os.path.join(ROOT, "server", fn), encoding="utf-8").read()
+            for fn in sorted(os.listdir(os.path.join(ROOT, "server"))) if fn.endswith(".py"))
         check('class="num">in %s' not in src and 'class="num">out %s' not in src,
               "列表行不再用 in/out 简写，统一为「输入」「输出」")
         check('"累计输入 tok"' not in src and '"输出 tok"' not in src

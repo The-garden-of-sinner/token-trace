@@ -38,6 +38,9 @@ install -m 644 "$ROOT/sources/"*.py "$STAGE/usr/share/$PKG/sources/"
 # day_key），漏装会让 deb 里的服务在解析第一条会话时 ModuleNotFoundError。
 mkdir -p "$STAGE/usr/share/$PKG/core"
 install -m 644 "$ROOT/core/"*.py "$STAGE/usr/share/$PKG/core/"
+# server/ 是 trace_server 的内部子包（样式 / HTML 视图 / JSON 分析 / 路由），必须整目录打包。
+mkdir -p "$STAGE/usr/share/$PKG/server"
+install -m 644 "$ROOT/server/"*.py "$STAGE/usr/share/$PKG/server/"
 # 应用菜单图标：desktop 里写图标名 token-trace，由 hicolor 主题解析
 install -m 644 "$ROOT/assets/token-trace.png" \
          "$STAGE/usr/share/icons/hicolor/256x256/apps/token-trace.png"
