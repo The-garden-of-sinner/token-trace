@@ -38,7 +38,7 @@
 都从它生成。新增端点只改这一处，分发与文档表同步生成。
 
 ```bash
-python3 -B scripts/selftest.py                    # 608 项检查
+python3 -B scripts/selftest.py                    # 613 项检查（Linux）
 TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 ```
 
@@ -53,7 +53,13 @@ TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 只读查询不写盘与 `write_files=false`。结束自动 `POST /shutdown` 退出，
 有失败返回 1。分页统一走 `clamp_p()`，与 `pager()` 同步夹取页码。
 
-实测本机一次跑完 **608 项全绿**，20 条 HTML 路由全部 200、零脚本，单页均 ≤ 200 KB 硬闸。
+实测 Linux 全量一次跑完 **613 项全绿**，20 条 HTML 路由全部 200、零脚本，单页均 ≤ 200 KB 硬闸。
+Windows 上实跑 **595 项**（跳过 18 项 POSIX/Linux 专属用例：`start.sh` 启停探活、
+Linux 桌面启动器与 `--listen-fd` 接管），本机剩 3 项平台环境相关失败
+（`start.sh status` 的 `python3` 解析、Linux `malloc_trim`）。
+依赖实时会话库的断言（`/stats` 会话数、逐块/逐调用行数、`from/to` 聚合、`cx=1`）
+在会话文件持续写入时会偶发漂移；把 `WORKBUDDY_HOME`、`CODEX_HOME`、`ZCODE_HOME`、
+`DSH_HOME`、`AG_HOME` 指向空目录可触发脚本内的隔离演示语料（冻结数据）复跑排除漂移。
 其中「真实累计输入 token」一项改为在主进程独立累加 `rawUsage` 原值后与 `build()` 结果比对：
 早期版本拿服务子进程与主进程的两次解析互比，遇到会话文件正在写入时会偶发误报，
 现在既不受数据漂移影响，也真正验证了「压缩修正没有改动真实账单」。

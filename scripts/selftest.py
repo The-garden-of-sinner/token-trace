@@ -4750,6 +4750,160 @@ def main():
                 check(_blocked, "Store.by_id 在公开视图失效后锁内刷新过滤映射，不泄露隐私会话")
             finally:
                 T.PUBLIC_VIEW.reset(_tok)
+
+            print("== 审计缺陷回归（缓存库归属 / CSV 公式注入 / API JSON 异常 / 外部源口径 / Cookie 编码）==")
+            # 1) 已有外部 SQLite / 普通文件不得被 --cache-db 或 /perf 改写或删除
+            with tempfile.TemporaryDirectory(prefix="tt-foreign-db-") as _fdb_dir:
+                import sqlite3 as _sq
+                _foreign_db = os.path.join(_fdb_dir, "other.sqlite")
+                _fc = _sq.connect(_foreign_db)
+                _fc.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)")
+                _fc.execute("INSERT INTO users VALUES (1, 'alice')")
+                _fc.commit()
+                _fc.close()
+                _raw_file = os.path.join(_fdb_dir, "notes.db")
+                with open(_raw_file, "wb") as _rf:
+                    _rf.write(b"plain text not sqlite")
+                _ok_fdb = T._IC.configure(_foreign_db, mode="auto")
+                _err_fdb = T._IC.last_error()
+                _ok_raw = T._IC.configure(_raw_file, mode="auto")
+                _err_raw = T._IC.last_error()
+                _rm_fdb = T._IC.delete_files(_foreign_db)
+                _rm_raw = T._IC.delete_files(_raw_file)
+                _fc2 = _sq.connect(_foreign_db)
+                _tbls2 = {r[0] for r in _fc2.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                _rows2 = _fc2.execute("SELECT id, name FROM users").fetchall()
+                _fc2.close()
+                _raw_after = open(_raw_file, "rb").read()
+                _fdb_srv = T.ThreadingHTTPServer(("127.0.0.1", 0), T.Handler)
+                _fdb_thr = _thr.Thread(target=_fdb_srv.serve_forever, daemon=True)
+                _fdb_thr.start()
+                try:
+                    _fc_http = T.http.client.HTTPConnection("127.0.0.1", _fdb_srv.server_address[1], timeout=5)
+                    _fdb_body = urlencode({
+                        "perf_opt": "1", "cache_enabled": "1", "update_mode": "auto",
+                        "cache_path": _foreign_db, "save_index": "1",
+                    }).encode("utf-8")
+                    _fc_http.request("POST", "/perf", body=_fdb_body, headers={
+                        "Content-Type": "application/x-www-form-urlencoded",
+                        "Content-Length": str(len(_fdb_body)),
+                    })
+                    _fdb_res = _fc_http.getresponse()
+                    _fdb_res.read()
+                    _st_fdb_http = _fdb_res.status
+                    _hd_fdb_http = {"Location": _fdb_res.getheader("Location") or ""}
+                    _fc_http.close()
+                finally:
+                    _fdb_srv.shutdown()
+                    _fdb_srv.server_close()
+                _owned_db = os.path.join(_fdb_dir, "owned.sqlite")
+                _ok_own = T._IC.configure(_owned_db, mode="auto")
+                _own_ok_chk = T._IC.is_owned_cache(_owned_db)
+                _rm_own = T._IC.delete_files(_owned_db)
+                check(not _ok_fdb and _err_fdb == "foreign_db"
+                      and not _ok_raw and _err_raw == "foreign_db"
+                      and _rm_fdb == 0 and _rm_raw == 0
+                      and _tbls2 == {"users"} and _rows2 == [(1, "alice")]
+                      and not os.path.exists(_foreign_db + "-wal")
+                      and _raw_after == b"plain text not sqlite"
+                      and _st_fdb_http == 303 and _hd_fdb_http.get("Location") == "/perf?err=foreign_db"
+                      and _ok_own and _own_ok_chk and _rm_own >= 1 and not os.path.exists(_owned_db),
+                      "已有非本程序 SQLite/普通文件拒绝写入与删除，自有缓存正常读写与清理")
+
+            # 2) CSV 导出防公式注入（仅对危险前导字符串加单引号，数值与常规文本不变）
+            from server.analytics import _export_cell
+            check(_export_cell("=SUM(A1:A2)") == "'=SUM(A1:A2)"
+                  and _export_cell("+1+1") == "'+1+1"
+                  and _export_cell("-2+3") == "'-2+3"
+                  and _export_cell("@cmd") == "'@cmd"
+                  and _export_cell("\t=1") == "'\t=1"
+                  and _export_cell(" =1+1") == "' =1+1"
+                  and _export_cell(-42) == -42
+                  and _export_cell(True) == "true"
+                  and _export_cell(None) == ""
+                  and _export_cell("/home/user/proj") == "/home/user/proj",
+                  "CSV _export_cell 对危险公式前缀字符串转义，数值/布尔/常规路径不受影响")
+
+            # 3) /api/* 内部抛出 KeyError 或 Exception 时统一返回 JSON 错误信封而非 HTML
+            _err_srv = T.ThreadingHTTPServer(("127.0.0.1", 0), T.Handler)
+            _err_thr = _thr.Thread(target=_err_srv.serve_forever, daemon=True)
+            _err_thr.start()
+            try:
+                _api_err_ok = True
+                for _exc in (KeyError("missing_key"), RuntimeError("boom")):
+                    with patch.object(T, "api_route", side_effect=_exc):
+                        _ec = T.http.client.HTTPConnection("127.0.0.1", _err_srv.server_address[1], timeout=3)
+                        _ec.request("GET", "/api/health")
+                        _er = _ec.getresponse()
+                        _eb = _er.read()
+                        _ect = _er.getheader("Content-Type") or ""
+                        _ec.close()
+                        _ej = json.loads(_eb.decode("utf-8"))
+                        if not (_er.status == 500 and _ect.startswith("application/json")
+                                and _ej.get("ok") is False and _ej.get("error")):
+                            _api_err_ok = False
+                check(_api_err_ok, "/api/* 意外异常（KeyError / Exception）返回 500 + JSON 错误信封而非 HTML")
+            finally:
+                _err_srv.shutdown()
+                _err_srv.server_close()
+
+            # 4) 外部源空模型名调用不写入 models，与 day_models 统计口径保持严格一致
+            from sources import antigravity as _ag_mod, dsh as _dsh_mod
+            _ag_parsed = {
+                "sid": "test-empty-model", "title": "t", "cwd": "/tmp", "bad": 0,
+                "calls": [
+                    {"model": "", "pin": 2000, "hit": 500, "pout": 100, "ts": 1780000001000, "turn": 1},
+                    {"model": "gemini-3.8-pro", "pin": 5000, "hit": 4000, "pout": 200, "ts": 1780000002000, "turn": 2},
+                    {"model": "zero-pin-model", "pin": 0, "hit": 0, "pout": 0, "ts": 1780000003000, "turn": 3},
+                ],
+            }
+            _ag_sum = _ag_mod._summary("/tmp/fake.db", _ag_parsed, 1780000003.0)
+            _dsh_parsed = {
+                "sid": "dsh-empty-model", "title": "t", "cwd": "/tmp", "bad": 0,
+                "depth": 0, "parent": "",
+                "calls": [
+                    {"model": "", "pin": 1500, "hit": 0, "pout": 50, "ts": 1780000001000, "turn": 1},
+                    {"model": "deepseek-v4.1", "pin": 3000, "hit": 1000, "pout": 80, "ts": 1780000002000, "turn": 2},
+                ],
+            }
+            _dsh_sum = _dsh_mod._summary("/tmp/fake.zstd", _dsh_parsed, 1780000002.0)
+            check("" not in _ag_sum["models"] and "zero-pin-model" not in _ag_sum["models"]
+                  and sum(_ag_sum["models"].values())
+                  == sum(v for mm in _ag_sum["day_models"].values() for v in mm.values()) == 5000
+                  and sum(b[0] for b in _ag_sum["days"].values()) == 7000
+                  and "" not in _dsh_sum["models"]
+                  and sum(_dsh_sum["models"].values())
+                  == sum(v for mm in _dsh_sum["day_models"].values() for v in mm.values()) == 3000,
+                  "外部源空模型名调用不混入 models，models 与 day_models 合计严格自洽")
+
+            # 5) 含分号/空格/百分号/中文的 token 写入 Cookie 时做百分号编码并可完整鉴权
+            _ck_tok_saved = T.TOKEN
+            T.TOKEN = "tok;with space=1%20中文"
+            _ck_srv = T.ThreadingHTTPServer(("127.0.0.1", 0), T.Handler)
+            _ck_thr = _thr.Thread(target=_ck_srv.serve_forever, daemon=True)
+            _ck_thr.start()
+            try:
+                _cc1 = T.http.client.HTTPConnection("127.0.0.1", _ck_srv.server_address[1], timeout=3)
+                _cc1.request("GET", "/?" + urlencode({"token": T.TOKEN}))
+                _cr1 = _cc1.getresponse()
+                _cr1.read()
+                _sc_hdr = _cr1.getheader("Set-Cookie") or ""
+                _cc1.close()
+                _cookie_kv = _sc_hdr.split(";", 1)[0]
+                _cc2 = T.http.client.HTTPConnection("127.0.0.1", _ck_srv.server_address[1], timeout=3)
+                _cc2.request("GET", "/api/health", headers={"Cookie": _cookie_kv})
+                _cr2 = _cc2.getresponse()
+                _cr2.read()
+                _cc2.close()
+                check(_cr1.status == 303 and _cookie_kv.startswith("trace_token=")
+                      and " " not in _cookie_kv and ";" not in _cookie_kv
+                      and "Secure" not in _sc_hdr and _cr2.status == 200,
+                      "含特殊字符的 token 经 URL 编码写入 Cookie 且不加 Secure，后续请求携带该 Cookie 正常通过鉴权")
+            finally:
+                T.TOKEN = _ck_tok_saved
+                _ck_srv.shutdown()
+                _ck_srv.server_close()
         finally:
             T.STORE = _saved_store
     finally:

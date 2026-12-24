@@ -137,6 +137,8 @@ HTTP 404。工作区默认规则覆盖该组的现有及后续会话。关闭会
 `X-Export-Truncated`（`true`/`false`）、`X-Export-Max`（导出上限 100000）。
 CSV 为 UTF-8 带 BOM、首行表头（顺序与 `fields` 一致）、`null` 写空串、布尔写 `true`/`false`、
 换行 `\n`；JSONL（`application/x-ndjson`）每行一个 JSON 对象，字段与 `fields` 投影一致。
+文本单元格以 `=` / `+` / `-` / `@`（或前置空白后接这些字符）开头时，会加单引号 `'` 前缀防公式注入；
+数值列与布尔不受影响。
 导出仍先做完整参数校验，非法参数返回普通 400 JSON 错误信封；默认不传 `limit` 时导出全部匹配行
 （最多 100000 行，超出用 `X-Export-Truncated: true` 标明，可用 `offset`/`limit` 分批取）。
 

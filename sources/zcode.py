@@ -260,7 +260,8 @@ def scan(con, home=None):
             pin += c_pin
             hit += c_hit
             pout += c_pout
-            models[m] = models.get(m, 0) + c_pin
+            if m:
+                models[m] = models.get(m, 0) + c_pin
             d = _day(ts)
             if d:
                 b = days.setdefault(d, [0, 0])

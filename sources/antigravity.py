@@ -713,7 +713,8 @@ def _summary(path, r, mtime):
     models, days, day_models, turns = {}, {}, {}, set()
     for c in cs:
         m = c["model"]
-        models[m] = models.get(m, 0) + c["pin"]
+        if m and c["pin"]:
+            models[m] = models.get(m, 0) + c["pin"]
         if c["ts"]:
             d = _day_key(c["ts"])
             if d:

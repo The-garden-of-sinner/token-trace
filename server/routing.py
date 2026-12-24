@@ -6,7 +6,7 @@ import re
 import threading
 import traceback
 from http.server import BaseHTTPRequestHandler
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
 _T = None
 ROUTE_SPEC = []
@@ -150,18 +150,22 @@ class Handler(BaseHTTPRequestHandler):
         """
         if not _T.TOKEN:
             return True
+        tok_b = _T.TOKEN.encode("utf-8")
         auth = self.headers.get("Authorization") or ""
-        if hmac.compare_digest(auth, "Bearer " + _T.TOKEN):
+        if hmac.compare_digest(auth.encode("utf-8"), b"Bearer " + tok_b):
             return True
         q = parse_qs(urlsplit(self.path).query).get("token", [""])[0]
-        if q and hmac.compare_digest(q, _T.TOKEN):
+        if q and hmac.compare_digest(q.encode("utf-8"), tok_b):
             self._set_cookie = True
             return True
         for part in (self.headers.get("Cookie") or "").split(";"):
             k, _, v = part.strip().partition("=")
-            if k == "trace_token" and hmac.compare_digest(v, _T.TOKEN):
+            if k == "trace_token" and hmac.compare_digest(unquote(v).encode("utf-8"), tok_b):
                 return True
         return False
+
+    def _token_cookie_header(self):
+        return "trace_token=%s; Path=/; HttpOnly; SameSite=Strict" % quote(_T.TOKEN, safe="")
 
     def _same_origin_ok(self):
         """挡住跨站请求与 DNS rebinding：来源必须同源，远程访问必须带令牌。
@@ -227,8 +231,7 @@ class Handler(BaseHTTPRequestHandler):
             for key, value in headers:
                 self.send_header(key, value)
             if getattr(self, "_set_cookie", False):
-                self.send_header("Set-Cookie",
-                                 "trace_token=%s; Path=/; HttpOnly; SameSite=Strict" % _T.TOKEN)
+                self.send_header("Set-Cookie", self._token_cookie_header())
             self.end_headers()
             if not getattr(self, "_head_only", False):
                 self.wfile.write(payload)
@@ -258,8 +261,7 @@ class Handler(BaseHTTPRequestHandler):
             for key, value in headers:
                 self.send_header(key, value)
             if getattr(self, "_set_cookie", False):
-                self.send_header("Set-Cookie",
-                                 "trace_token=%s; Path=/; HttpOnly; SameSite=Strict" % _T.TOKEN)
+                self.send_header("Set-Cookie", self._token_cookie_header())
             self.end_headers()
             for part in chunks:
                 self._chunk(part, flush=False)
@@ -286,8 +288,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Transfer-Encoding", "chunked")
             self.send_header("Cache-Control", "no-store")
             if getattr(self, "_set_cookie", False):
-                self.send_header("Set-Cookie",
-                                 "trace_token=%s; Path=/; HttpOnly; SameSite=Strict" % _T.TOKEN)
+                self.send_header("Set-Cookie", self._token_cookie_header())
             self.end_headers()
             self._chunk(first)
             try:
@@ -361,8 +362,7 @@ class Handler(BaseHTTPRequestHandler):
             clean_loc = _T._safe_local_target(path, clean_qs)
             self.send_response(303)
             self.send_header("Location", clean_loc)
-            self.send_header("Set-Cookie",
-                             "trace_token=%s; Path=/; HttpOnly; SameSite=Strict" % _T.TOKEN)
+            self.send_header("Set-Cookie", self._token_cookie_header())
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
@@ -671,18 +671,29 @@ class Handler(BaseHTTPRequestHandler):
                                                   out.encode("utf-8"))
             except KeyError as e:
                 stream = None
-                status = 404
-                ctype = "text/html; charset=utf-8"
-                payload = _T.page("404", [("索引", "/"), ("未找到", "")],
-                               '<div class="warn">%s</div><a class="btn" href="/">回索引</a>' %
-                               _T.esc(str(e))).encode("utf-8")
+                api_hdrs = ()
+                if path.startswith("/api/"):
+                    traceback.print_exc()
+                    status, ctype, payload = _T.json_bytes(
+                        {"ok": False, "error": "internal server error"}, 500)
+                else:
+                    status = 404
+                    ctype = "text/html; charset=utf-8"
+                    payload = _T.page("404", [("索引", "/"), ("未找到", "")],
+                                   '<div class="warn">%s</div><a class="btn" href="/">回索引</a>' %
+                                   _T.esc(str(e))).encode("utf-8")
             except Exception:
                 traceback.print_exc()
                 stream = None
-                status = 500
-                ctype = "text/html; charset=utf-8"
-                payload = _T.page("500", [("索引", "/"), ("错误", "")],
-                               '<div class="warn">服务端出错，详见终端日志。</div>').encode("utf-8")
+                api_hdrs = ()
+                if path.startswith("/api/"):
+                    status, ctype, payload = _T.json_bytes(
+                        {"ok": False, "error": "internal server error"}, 500)
+                else:
+                    status = 500
+                    ctype = "text/html; charset=utf-8"
+                    payload = _T.page("500", [("索引", "/"), ("错误", "")],
+                                   '<div class="warn">服务端出错，详见终端日志。</div>').encode("utf-8")
             # 流式分支用 soft：预热线程可能正持锁建索引，而我们要做的是「马上发骨架」。
             # 这一步只是「确认隐私设置没在请求过程中被改」，延后一拍不影响过滤结果。
             current = self._current_privacy(soft=stream is not None)
@@ -870,7 +881,8 @@ class Handler(BaseHTTPRequestHandler):
                                save_lines=save_lines, save_ngrams=save_ngrams,
                                forbid_dirs=forbid)
             if not ok:
-                self._perf_redirect("err=open_fail")
+                err_code = _T._IC.last_error() or "open_fail"
+                self._perf_redirect("err=" + err_code)
                 return
             _T._IC.save_pref(_T._IC.cache_path(), mode=mode, save_index=save_index,
                           save_lines=save_lines, save_ngrams=save_ngrams,

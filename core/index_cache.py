@@ -28,6 +28,11 @@ from core.bloom import query_grams_u32
 from core.privacy import _write_json, settings_lock
 
 SCHEMA_VER = "2"
+_CACHE_APP = "token-trace"
+_KNOWN_TABLES = frozenset((
+    "meta", "local_sessions", "ext_bundle", "line_prefixes",
+    "sid_map", "sid_grams", "gram_postings",
+))
 UPDATE_MODES = ("auto", "lazy", "readonly")
 _LOCK = threading.RLock()
 _STATE = {
@@ -38,6 +43,7 @@ _STATE = {
     "save_index": True,
     "save_lines": True,
     "save_ngrams": True,
+    "last_error": "",
 }
 
 
@@ -213,6 +219,60 @@ def cache_path():
     return _STATE["path"]
 
 
+def last_error():
+    return _STATE.get("last_error", "")
+
+
+def is_owned_cache(path):
+    """严格只读校验已有文件是否属于本程序缓存库，绝不改写、建表或删文件。
+
+    目标不存在或为 0 字节返回 True；非空文件必须具备 SQLite 头、只含本程序已知表、
+    且 meta 表含 schema_ver（若含 app 标记则必须为 token-trace）。
+    """
+    if not path or not os.path.exists(path):
+        return True
+    if not os.path.isfile(path):
+        return False
+    try:
+        if os.path.getsize(path) == 0:
+            return True
+        with open(path, "rb") as fh:
+            if fh.read(16) != b"SQLite format 3\x00":
+                return False
+    except OSError:
+        return False
+    con = None
+    try:
+        con = sqlite3.connect(
+            Path(path).resolve().as_uri() + "?mode=ro",
+            uri=True, timeout=2.0, check_same_thread=False)
+        tables = {
+            r[0] for r in con.execute(
+                "SELECT name FROM sqlite_master "
+                "WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+        }
+        if not tables or "meta" not in tables or not tables.issubset(_KNOWN_TABLES):
+            return False
+        meta_rows = dict(con.execute(
+            "SELECT k, v FROM meta WHERE k IN ('schema_ver', 'app')"
+        ).fetchall())
+        if not meta_rows.get("schema_ver"):
+            return False
+        app = meta_rows.get("app")
+        if app is not None and app != _CACHE_APP:
+            return False
+        return True
+    except sqlite3.Error:
+        return False
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except Exception:
+                pass
+
+
 def options():
     with _LOCK:
         return {
@@ -255,6 +315,7 @@ def _init_schema(con):
         for tbl in ("local_sessions", "ext_bundle", "line_prefixes",
                     "gram_postings", "sid_grams", "sid_map"):
             con.execute("DROP TABLE IF EXISTS " + tbl)
+    con.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('app', ?)", (_CACHE_APP,))
     con.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema_ver', ?)", (SCHEMA_VER,))
     con.execute(
         "CREATE TABLE IF NOT EXISTS local_sessions ("
@@ -296,14 +357,21 @@ def configure(path="", mode="auto", save_index=True, save_lines=True, save_ngram
         with _LOCK:
             _STATE["enabled"] = False
             _STATE["con"] = None
+            _STATE["last_error"] = ""
             _sync_gram_env()
         return False
     target = normalize_cache_path(path, forbid_dirs=forbid_dirs)
     with _LOCK:
+        _STATE["last_error"] = ""
+        con = None
         try:
+            if os.path.exists(target) and not is_owned_cache(target):
+                _STATE.update(enabled=False, path="", con=None, last_error="foreign_db")
+                _sync_gram_env()
+                return False
             if mode == "readonly":
                 if not os.path.isfile(target):
-                    _STATE.update(enabled=False, path=target, con=None)
+                    _STATE.update(enabled=False, path="", con=None, last_error="readonly_missing")
                     _sync_gram_env()
                     return False
                 con = sqlite3.connect(Path(target).resolve().as_uri() + "?mode=ro",
@@ -312,36 +380,37 @@ def configure(path="", mode="auto", save_index=True, save_lines=True, save_ngram
                 row = con.execute("SELECT v FROM meta WHERE k='schema_ver'").fetchone()
                 if row is None or row[0] != SCHEMA_VER:
                     con.close()
-                    _STATE.update(enabled=False, path=target, con=None)
+                    con = None
+                    _STATE.update(enabled=False, path=target, con=None, last_error="open_fail")
                     _sync_gram_env()
                     return False
             else:
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 con = sqlite3.connect(target, timeout=5.0, check_same_thread=False)
-                try:
-                    _init_schema(con)
-                except sqlite3.DatabaseError:
-                    con.close()
-                    for suf in ("", "-wal", "-shm"):
-                        try:
-                            os.remove(target + suf)
-                        except OSError:
-                            pass
-                    con = sqlite3.connect(target, timeout=5.0, check_same_thread=False)
-                    _init_schema(con)
-            _STATE.update(enabled=True, path=target, con=con)
+                _init_schema(con)
+            _STATE.update(enabled=True, path=target, con=con, last_error="")
             _sync_gram_env()
             return True
         except Exception:
-            _STATE.update(enabled=False, path=target, con=None)
+            if con is not None:
+                try:
+                    con.close()
+                except Exception:
+                    pass
+            _STATE.update(enabled=False, path="", con=None, last_error="open_fail")
             _sync_gram_env()
             return False
 
 
 def delete_files(path=""):
-    """关闭缓存并删除磁盘缓存文件（.sqlite / -wal / -shm），恢复零写盘状态。"""
+    """关闭缓存并删除磁盘缓存文件（.sqlite / -wal / -shm），恢复零写盘状态。
+
+    安全护栏：目标文件非空且无法确认为本程序缓存库时拒绝删除，避免误删其它数据库。
+    """
     target = path or _STATE["path"] or default_cache_path()
     close()
+    if os.path.exists(target) and not is_owned_cache(target):
+        return 0
     removed = 0
     for suf in ("", "-wal", "-shm"):
         p = target + suf

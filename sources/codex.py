@@ -593,13 +593,14 @@ def merge_parsed(items, mtime_map=None):
         turns = set()
         for c in billed:      # days 与 calls/pin 同口径
             m = c["model"]
-            models[m] = models.get(m, 0) + c["pin"]
+            if m and c["pin"]:
+                models[m] = models.get(m, 0) + c["pin"]
             d = _day(c["ts"])
             if d:
                 b = days.setdefault(d, [0, 0])
                 b[0] += c["pin"]
                 b[1] += 1
-                if m:
+                if m and c["pin"]:
                     dm = day_models.setdefault(d, {})
                     dm[m] = dm.get(m, 0) + c["pin"]
             if c["turn"]:

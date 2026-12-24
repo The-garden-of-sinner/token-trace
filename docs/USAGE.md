@@ -192,7 +192,7 @@ Windows 单文件版 `.\TokenTrace.bat status` / `.\TokenTrace.bat start`。
 | `--no-update-check` | `TRACE_NO_UPDATE_CHECK=1` | 关 | 永久禁用更新检查；页眉开关只对本次进程生效 |
 | `--cache` | — | `0`（自适应） | LRU 保留几个已解析会话；0 = 按会话数与设备内存自适应（见下行） |
 | `--cache-mb` | `TRACE_CACHE_MB` | `0`（自动探测） | 会话全文缓存的内存预算上限（MB）。低内存机器调小它更安全，代价是全库检索（`/stats`、`/find`）变慢；调大它能把全部会话驻留，全库请求稳定在亚秒级 |
-| `--cache-db` | `TRACE_INDEX_CACHE` | 关 | 可选 SQLite 持久化索引缓存（会话摘要、行前缀、n-gram 倒排表）；`--cache-db` 不带路径或 `TRACE_INDEX_CACHE=1` 时写系统缓存目录，也可给目录或文件路径；默认关闭、严格零写盘；写入位置受护栏限制，禁止项目源码目录与会话数据目录 |
+| `--cache-db` | `TRACE_INDEX_CACHE` | 关 | 可选 SQLite 持久化索引缓存（会话摘要、行前缀、n-gram 倒排表）；`--cache-db` 不带路径或 `TRACE_INDEX_CACHE=1` 时写系统缓存目录，也可给目录或文件路径；默认关闭、严格零写盘；写入位置受护栏限制，禁止项目源码目录与会话数据目录；目标已存在时须通过归属校验（SQLite 头、仅含本程序表且含 `meta.schema_ver`，带 `app` 标记则须为 `token-trace`），否则拒绝写入与删除并回 `/perf?err=foreign_db` |
 | `--warm` | — | 关 | 启动时预解析会话（换更快的首次搜索）。只预解析 WorkBuddy 主源、且在缓存预算内的那些（按 `mtime` 取最近的），不会把 LRU 洗一遍 |
 | 界面渲染优化开关 | `TRACE_NO_PERF_OPT=1` | — | 关掉静态 CSS 强缓存与离屏延迟渲染（退回单文件内联样式，适合保存离线单页）；与 `/perf` 设置页及页眉「性能优化」开关联动 |
 | 静态 CSS gzip 开关 | `TRACE_NO_GZIP=1` | — | 覆盖已保存的 `/perf` 偏好，关闭静态 `/static/*.css` 预压缩 gzip（传原始 CSS，内存省约 20 KB）；设 `TRACE_NO_GZIP=0` 可强制开启 |

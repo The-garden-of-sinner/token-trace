@@ -6401,6 +6401,9 @@ def main():
     except (OSError, ValueError) as exc:
         _close_unused_listen_fd()
         ap.error("无法加载隐私设置：%s" % exc)
+    if "\r" in a.token or "\n" in a.token:
+        _close_unused_listen_fd()
+        ap.error("--token 不能包含换行符")
     TOKEN = a.token
     saved_pref = _IC.load_pref()
     env_no_gz = _env_no_gzip()

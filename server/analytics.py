@@ -628,6 +628,10 @@ def analytics_calls(q):
     return _analytics_calls_env(q)
 
 
+_CSV_FORMULA_LEAD = ("=", "+", "-", "@", "\t", "\r")
+_CSV_FORMULA_STRIP = ("=", "+", "-", "@")
+
+
 def _export_cell(v):
     if v is None:
         return ""
@@ -635,6 +639,9 @@ def _export_cell(v):
         return "true"
     if v is False:
         return "false"
+    if isinstance(v, str) and v:
+        if v[0] in _CSV_FORMULA_LEAD or v.lstrip(" \t\r\n")[:1] in _CSV_FORMULA_STRIP:
+            return "'" + v
     return v
 
 
