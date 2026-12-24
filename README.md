@@ -2,7 +2,7 @@
 
 逐调用回溯本机 AI 编程会话的 token、积分、缓存命中与上下文原文。
 
-仅需 Python 3.8+ 标准库：为 Agent 与数据分析程序提供只读 JSON API，另有零 JavaScript 的前端可视化页面，低配机器也能流畅运行。支持 WorkBuddy、Codex、ZCode、DeepSeek Harness、Antigravity 五个数据源。
+仅需 Python 3.8+ 标准库：为 Agent 与数据分析程序提供只读 JSON API，另有零 JavaScript 的前端可视化页面，低配机器也能流畅运行。支持 *WorkBuddy*、*Codex*、*ZCode*、*DeepSeek Harness*、*Antigravity* 五个数据源。
 
 当前版本 **v2.1.19**。
 
@@ -45,7 +45,7 @@
 
 - **实例 2**：读取不同平台的任意会话，以使用 *Codex* 读取 *WorkBuddy* 会话为例
 
-  > 用 `tt` 读一下 WorkBuddy 做的 XXX，先审计有没有错漏，然后接着往下改。
+  > 用 `tt` 读一下 *WorkBuddy* 做的 XXX，先审计有没有错漏，然后接着往下改。
 
 - **实例 3**：读取被压缩前的原始信息，找回模型“遗忘”的内容
 
@@ -67,7 +67,7 @@
 
 ### 安装技能
 
-`SKILL.md` 可通过以下任一方式获取，路径均以 WorkBuddy 的 `~/.workbuddy/skills/token-trace/` 为例。
+`SKILL.md` 可通过以下任一方式获取，路径均以 *WorkBuddy* 的 `~/.workbuddy/skills/token-trace/` 为例。
 
 - **从运行中的服务导出**：点击页眉右上角「设置 → 导出 Agent 技能」下载 `SKILL.md`，或执行：
 
@@ -94,7 +94,7 @@
   mkdir -p ~/.workbuddy/skills/token-trace && curl -fsSL "https://raw.githubusercontent.com/The-garden-of-sinner/token-trace/main/skills/token-trace/SKILL.md" -o ~/.workbuddy/skills/token-trace/SKILL.md
   ```
 
-其他 Agent 的 skills 目录：Codex `~/.codex/skills/token-trace/`、DSH `~/.dsh/skills/token-trace/`、Antigravity `~/.gemini/antigravity/skills/token-trace/`。更多说明见 [docs/USAGE.md](docs/USAGE.md#agent-接入skill)。
+其他 Agent 的 skills 目录：*Codex* `~/.codex/skills/token-trace/`、*DSH* `~/.dsh/skills/token-trace/`、*Antigravity* `~/.gemini/antigravity/skills/token-trace/`。更多说明见 [docs/USAGE.md](docs/USAGE.md#agent-接入skill)。
 
 ## 架构
 
@@ -106,11 +106,11 @@
 
 | 平台 | 默认读取位置 | 粒度 | 备注 |
 | --- | --- | --- | --- |
-| **WorkBuddy** | `~/.workbuddy/projects/**/*.jsonl` + `workbuddy.db` | 调用 / 上下文块 / 积分 / 压缩事件 | 主源，唯一有真实积分口径 |
-| **Codex** | `~/.codex/sessions/**/rollout-*.jsonl[.zst]` | 调用 / 工具 / token | 多次 resume 按 `session_id` 合并去重 |
-| **ZCode** | `~/.zcode/cli/db/db.sqlite`（+ `model-io-*.jsonl`） | 调用 / 工具 / token | 逐调用认 `model_usage`，`turn_usage` 交叉校验 |
-| **DSH** | `~/.dsh/sessions/**/session.v4.jsonl.zstd` | 调用 / 消息块 / usage | 多帧 zstd，事件流到消息粒度 |
-| **Antigravity** | `~/.gemini/antigravity/conversations/*.db`（+ `brain/<sid>/transcript_full.jsonl`） | 调用 / token / 工具 | protobuf 遥测；新会话读 transcript，旧会话回退 `gen_metadata` |
+| ***WorkBuddy*** | `~/.workbuddy/projects/**/*.jsonl` + `workbuddy.db` | 调用 / 上下文块 / 积分 / 压缩事件 | 主源，唯一有真实积分口径 |
+| ***Codex*** | `~/.codex/sessions/**/rollout-*.jsonl[.zst]` | 调用 / 工具 / token | 多次 resume 按 `session_id` 合并去重 |
+| ***ZCode*** | `~/.zcode/cli/db/db.sqlite`（+ `model-io-*.jsonl`） | 调用 / 工具 / token | 逐调用认 `model_usage`，`turn_usage` 交叉校验 |
+| ***DSH*** | `~/.dsh/sessions/**/session.v4.jsonl.zstd` | 调用 / 消息块 / usage | 多帧 zstd，事件流到消息粒度 |
+| ***Antigravity*** | `~/.gemini/antigravity/conversations/*.db`（+ `brain/<sid>/transcript_full.jsonl`） | 调用 / token / 工具 | protobuf 遥测；新会话读 transcript，旧会话回退 `gen_metadata` |
 
 五个路径分别由 `WORKBUDDY_HOME`、`CODEX_HOME`、`ZCODE_HOME`、`DSH_HOME`、`AG_HOME` 覆盖。数据全程只读，单个源解析失败只跳过该源；未安装或无会话的平台在页面置灰。见 [docs/DATA.md](docs/DATA.md)。
 
