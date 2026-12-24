@@ -72,8 +72,15 @@ tar 成员与 gzip 容器头的 `mtime` 都固定为 0（`GzipFile(..., mtime=0)
 
 ## 版本与更新
 
-当前版本 **v2.1.19**（版本号写在 `scripts/VERSION`，去掉 `-exp` 后 GitHub Release 会进入 `/releases/latest`）：
+当前版本 **v2.2.0**（版本号写在 `scripts/VERSION`，去掉 `-exp` 后 GitHub Release 会进入 `/releases/latest`）：
 
+- **v2.2.0（2026-12-24）Agent 技能接入、启动器无 curl 化与性能/缓存优化**：
+  - **Agent 接入与技能**：新增 `skills/token-trace/SKILL.md`（简称 `tt`，先探活再取数、无头拉起、场景到端点）与 `/skill` 离线导出、设置菜单入口；README 重组并统一「双模式」术语、五个平台名斜体与隐私模式说明。
+  - **架构与启动器**：`trace_server.py` 拆分出 `server/` 子包（`theme.py` / `views.py` / `analytics.py` / `routing.py`）；`start.sh`、deb 入口与 `core/desktop.py` 新增 `status` / `stop`，改走纯 Python HTTP 并校验 `Server: TokenTrace/`、以 `POST /shutdown` 精确停服，不再依赖 curl/pkill；Windows 单文件 bat 支持 `start` 无头启动、首次运行自动创建快捷方式。
+  - **性能与缓存**：静态 CSS 预压缩 gzip（`/perf` 持久化开关、`TRACE_NO_GZIP=1` 可关闭、懒压缩）；JSON 响应改紧凑序列化；批量倒排/索引查询、零解码补建 ngram、调用排序 heapq、CSV/JSONL 真流式导出、单次 mmap 与去重预筛；聚合与工具排行优化、可选缓存偏好持久化。
+  - **界面与索引**：首页页眉 / 热力图 / KPI / 工具栏视觉优化与加载衔接动画，纯 CSS `conic-gradient` 环图；新增时间范围筛选与热力图按月裁剪；首页金额口径统一为 `_scan_acc` 快速扫；修复演示数据 assistant 最终回答重复计 usage 并重拍 `docs/demo*.png`。
+  - **发行与校验**：新增固定别名 `token-trace_all.deb`（`releases/latest/download/token-trace_all.deb` 永久直链，与当前版本 deb 字节相同）；`SHA256SUMS` 覆盖全部附件，校验命令改为 `sha256sum -c --ignore-missing SHA256SUMS`；`release.sh` 上传四个附件。
+  - **自检**：真实目录 609 项、演示模式 608 项全过。
 - **v2.1.19（2026-12-22）分析接口增强、并发/性能收口与许可证变更**：
   - **新增分析端点**：`/api/analytics/aggregate` 服务端分组聚合（8 维度、`meta.totals` 全量合计、LRU 缓存）、`/api/rank` 排行 JSON 分页、`/api/schema` 机器可读字段字典；`/api/analytics/calls` 新增 `sort`/`order` 排序与 `format=csv|jsonl` 流式导出（上限 100000 行）；`/api/stats` 新增 `ws` / `from` / `to` 会话级筛选与 `meta.units` 量纲；`/api/sessions` 新增筛选 / 分页 / 字段投影，新增 `/api/s/<sid>/diagnose`；`ROUTE_SPEC` 39 → 42 条（20 HTML + 22 JSON）。
   - **性能与并发**：`CallRows` 预计算逐调用 `cost` 列；`CALC_LOCK` 收窄为只包衍生缓存读写，快照与排序移到锁外；衍生缓存统一为 `OrderedDict` LRU（溢出逐出最旧条目）；`/api/sessions` 缓存改为 LRU + 8 MB 预算。

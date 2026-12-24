@@ -4,7 +4,7 @@
 
 仅需 Python 3.8+ 标准库：为 Agent 与数据分析程序提供只读 JSON API，另有零 JavaScript 的前端可视化页面，低配机器也能流畅运行。支持 *WorkBuddy*、*Codex*、*ZCode*、*DeepSeek Harness*、*Antigravity* 五个数据源。
 
-当前版本 **v2.1.19**。
+当前版本 **v2.2.0**。
 
 ![会话索引](docs/demo.png)
 
@@ -135,7 +135,7 @@
 deb 包（Debian / Ubuntu / 银河麒麟 / 统信 UOS / Deepin）：
 
 ```bash
-V=2.1.19
+V=2.2.0
 curl -fLO "https://github.com/The-garden-of-sinner/token-trace/releases/download/v$V/token-trace_${V}_all.deb"
 sudo dpkg -i "token-trace_${V}_all.deb"
 token-trace

@@ -3,7 +3,7 @@
 面向数据分析脚本、Notebook 与 BI 取数。网页版 `/api` 页是给人看的接口清单，本文补充
 **字段字典、量纲、取数范式与扩展性说明**。
 
-> **适用范围**：`v2.1.1` 及以上（分析端点自该版本起进入 Release）。当前 v2.1.19，20 个
+> **适用范围**：`v2.1.1` 及以上（分析端点自该版本起进入 Release）。当前 v2.2.0，20 个
 > HTML 页面 / 22 个 JSON 端点；`v2.1.1` 之前没有 `/api/analytics/calls`，端点也更少。
 > 任何版本都以服务自身的 `/api` 页为实时清单。
 
@@ -600,3 +600,4 @@ URL 与列表语义不变。
 | 2026-12-22（第九批） | `/api/analytics/calls` 新增 `format=csv\|jsonl` 流式导出：chunked 分块发送、CSV UTF-8 BOM + 表头、JSONL 每行一个对象、`Content-Disposition` 与 `X-Total-Count`/`X-Export-Count`/`X-Export-Truncated`/`X-Export-Max` 响应头，导出上限 100000 行（默认导出全部匹配行），非法 format/fields 仍返回 JSON 400 错误信封；端点计数不变，自检新增 5 项导出断言，共 578 项 |
 | 2026-12-22 v2.1.19 | 正式发布：汇总本日第二批至第九批改动（`/api/stats` 会话级筛选、`CALC_LOCK` 收窄、`CallRows` 预计算 `cost`、`/api/analytics/aggregate`、宽表 `sort/order`、`/api/rank`、`/api/schema`、`format=csv\|jsonl` 导出），以及 v2.1.18 之后的界面、价目表与解析性能改动；`ROUTE_SPEC` 42 条（20 HTML + 22 JSON）；许可证改为 MITNC-1.0（source-available，非 OSI 开源）；自检 578 项全过 |
 | 2026-12-22（收口） | 首页 `/` 的金额口径统一为 `_scan_acc` 快速扫（KPI / 会话行 / 工作区分组标题的估算成本改走 `session_cost()`，与同排调用/token/积分同源；`/api/sessions[].cost`、`/api/stats` 仍为 `digest` 逐调用精确汇总，JSON 契约不变）；`scripts/make_demo.py` 停止给 assistant 最终回答写 `rawUsage`（与真实 WorkBuddy 格式一致），消除演示配图里首页与统计页数据打架；三张 `docs/demo*.png` 重拍 |
+| 2026-12-24 v2.2.0 | Agent 技能与启动器 / 性能升级：新增 `skills/token-trace/SKILL.md` 与 `/skill` 离线导出；`/static/*.css` 支持预压缩 gzip（`/perf` 持久化开关、`TRACE_NO_GZIP=1`）；JSON 响应改紧凑序列化、CSV/JSONL 真流式导出与排序优化；新增时间范围筛选；JSON 端点与返回结构不变，`ROUTE_SPEC` 42 条（20 HTML + 22 JSON）；真实目录自检 609 项全过 |
