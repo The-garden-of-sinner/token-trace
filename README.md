@@ -12,14 +12,14 @@
 
 ![Python](https://img.shields.io/badge/python-3.8%2B-blue) ![Harness](https://img.shields.io/badge/harness-5%20platforms-6f42c1) ![Frontend](https://img.shields.io/badge/frontend-0%20script-brightgreen) ![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![License](https://img.shields.io/badge/license-MITNC--1.0-green)
 
-[快速开始](#快速开始) || [功能](#功能) || [Agent 接入](#agent-接入) || [架构](#架构) || [支持的数据源](#支持的数据源) || [设计约束](#设计约束) || [安装与启动](#安装与启动) || [命令行](#命令行) || [两种模式](#两种模式) || [文档](#文档)
+[快速开始](#快速开始) || [功能](#功能) || [Agent 接入](#agent-接入) || [架构](#架构) || [数据源](#数据源) || [设计约束](#设计约束) || [安装与启动](#安装与启动) || [命令行](#命令行) || [两种模式](#两种模式) || [文档](#文档)
 
 ## 快速开始
 
 下载单文件，双击即用，首次运行自动创建桌面快捷方式：
 
 - **Windows**：下载 [TokenTrace.bat](https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/TokenTrace.bat)，双击运行。
-- **Linux**：安装 [deb 包](https://github.com/The-garden-of-sinner/token-trace/releases/latest)，运行 `token-trace`；也可从应用菜单启动。
+- **Linux**：下载 [deb 包](https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/token-trace_2.1.19_all.deb) 并安装，运行 `token-trace`；也可从应用菜单启动。
 
 服务启动后访问 `http://127.0.0.1:8765/`。更多安装与启动方式见[安装与启动](#安装与启动)。
 
@@ -28,26 +28,42 @@
 面向一个核心问题：**每次调用到底花了多少、带了什么、为什么这么花**。
 
 - **逐调用取证**：每次调用的 token、积分、缓存命中与携带的上下文块都可逐条展开；块可看全文，也可反查被哪些调用带过
-- **工具与插件分析**：按工具、Shell 程序聚合调用次数与 token / 积分消耗，定位闲置却常驻上下文的插件，或某个自建工具的使用与开销
-- **压缩与上下文构成**：识别上下文压缩，只计本次实际带上的块；区分用户消息、后台任务、压缩摘要与子代理，压缩前原文可按关键字找回
-- **检索与取数**：全库全文与块检索、时间范围筛选（默认「全部」+ 自定义起止日历）、逐块与逐调用排行；22 个 JSON 端点提供跨会话宽表、分组聚合、CSV / JSONL 导出与字段字典
-- **隐私模式**：可为会话或工作区一键开启，隐私内容在详情与 JSON API 中均屏蔽，关闭需输入本机密码。[设置密码与使用说明](docs/USAGE.md#隐私模式)
+- **工具与插件分析**：按工具、Shell 程序聚合调用次数与 token / 积分消耗，可定位闲置却常驻上下文的插件，也可分析某个自建工具的使用与开销
+- **上下文构成**：区分用户消息、后台任务、压缩摘要与子代理，压缩前原文可按关键字找回
+- **检索与取数**：全库全文与块检索、时间范围筛选、逐块与逐调用排行；22 个 JSON 端点提供跨会话宽表、分组聚合、CSV / JSONL 导出与字段字典
+- **隐私模式**：可在界面选择会话或工作区开启隐私模式，隐私内容在详情与 JSON API 中均屏蔽，关闭需输入本机密码。[设置密码与使用说明](docs/USAGE.md#隐私模式)
 
 更多细节见 [docs/FEATURES.md](docs/FEATURES.md)。
 
 ## Agent 接入
 
-`token-trace` 简称 **`tt`**。Agent 通过本机只读 JSON API 读取其他平台的会话记录，作为跨会话、跨平台的共享上下文，直接说需求即可：
+`token-trace` 简称 **`tt`**。Agent 通过本机只读 JSON API 读取其他平台的会话记录（如果不希望隐私会话或工作区被 API 读取，可使用[隐私模式](docs/USAGE.md#隐私模式)进行屏蔽），**作为跨会话、跨平台的共享上下文**，直接说需求即可：
 
-> Codex，用 `tt` 读一下 WorkBuddy 做的 XXX，先审计有没有错漏，然后接着往下改。
+- **实例 1**：读取同一个平台的历史会话
 
-也常用于分析会话里花了什么、带了什么：
+  > 用 `tt` 读一下我上个月写工作报告 A 的会话，参考那个工作流程、资料和文风帮我写一下年度总结 B。
 
-> 用 `tt` 分析一下哪些插件我一直没用过、却一直在占我的上下文。
+- **实例 2**：读取不同平台的任意会话，以使用 *Codex* 读取 *WorkBuddy* 会话为例
 
-> 用 `tt` 分析一下我开发的 XXX 工具的调用情况和积分消耗，看看值不值得优化。
+  > 用 `tt` 读一下 WorkBuddy 做的 XXX，先审计有没有错漏，然后接着往下改。
 
-服务默认运行在 `http://127.0.0.1:8765`。支持 `SKILL.md` 的 Agent 加载 [skills/token-trace/SKILL.md](skills/token-trace/SKILL.md) 后，会先探活服务，未运行时无头拉起，再按需调用只读接口。服务默认在 10 小时无访问后自动停止。
+- **实例 3**：读取被压缩前的原始信息，找回模型“遗忘”的内容
+
+  > 你没有备份修改之前的工作报告吗？用 `tt` 读本次会话历史找回一下。
+  >
+  > 为什么这次跑不通？用 `tt` 读一下第一次测试跑通的时候使用的命令，当时看看是咋做的。
+
+也可用于**分析会话里花了什么、带了什么**：
+
+- **实例 4**：分析 Harness 注入的冗余插件或技能
+
+  > 用 `tt` 分析一下哪些插件我一直没用过、却一直在占我的上下文。
+
+- **实例 5**：分析某个工具或技能的开销，帮助进行性能优化
+
+  > 用 `tt` 分析一下 XXX 工具的调用情况和积分消耗，看看值不值得优化。
+
+服务默认运行在 `http://127.0.0.1:8765`。支持 `SKILL.md` 的 Agent 加载 [skills/token-trace/SKILL.md](skills/token-trace/SKILL.md) 后，会先探活服务，未运行时后台拉起，再按需调用只读接口。服务默认在 10 小时无访问后自动停止。
 
 ### 安装技能
 
@@ -86,7 +102,7 @@
 
 五个源经 `sources/bridge.py` 归一为同一套 `ctx[]` / `calls[]`。`trace_server.py` 承载入口、数据层与计算层，并将样式、HTML 视图、JSON 分析接口与 HTTP 路由拆分至 `server/` 内部子包；`gen_trace.py` 提供两种模式共用的解析原语。见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
-## 支持的数据源
+## 数据源
 
 | 平台 | 默认读取位置 | 粒度 | 备注 |
 | --- | --- | --- | --- |
