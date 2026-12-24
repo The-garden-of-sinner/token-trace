@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 创建 GitHub Release 并上传三个附件：.deb、自包含的单文件 Windows .bat、SHA256SUMS
+# 创建 GitHub Release 并上传四个附件：版本化 .deb、固定别名 .deb、单文件 Windows .bat、SHA256SUMS
 #
 #   ./scripts/release.sh            使用 scripts/VERSION
 #   ./scripts/release.sh <版本>      指定版本号（默认读 VERSION）
@@ -14,6 +14,7 @@ REPO="The-garden-of-sinner/token-trace"
 VERSION="${1:-$(cat "$DIR/VERSION")}"
 NOTES="${RELEASE_NOTES:-}"   # 可选：本次更新说明，插到 Release 正文「本次更新」一节
 DEB="$ROOT/dist/token-trace_${VERSION}_all.deb"
+ALIAS="$ROOT/dist/token-trace_all.deb"   # 不带版本号的固定别名，供 releases/latest/download 直链
 BAT="$ROOT/dist/TokenTrace.bat"
 SUMS="$ROOT/dist/SHA256SUMS"
 
@@ -41,6 +42,7 @@ echo "重建图标与单文件 Windows 启动器 ..."
 /usr/bin/python3 "$DIR/make_icon.py" >/dev/null
 /usr/bin/python3 "$DIR/build_win_bat.py" >/dev/null
 [ -f "$BAT" ] || { echo "生成 $BAT 失败"; exit 1; }
+cp "$DEB" "$ALIAS"
 echo "生成完整性清单 ..."
 /usr/bin/python3 "$DIR/make_checksums.py" >/dev/null
 [ -f "$SUMS" ] || { echo "生成 SHA256SUMS 失败"; exit 1; }
@@ -64,6 +66,13 @@ text = """## 安装
 sudo dpkg -i token-trace_{v}_all.deb
 ```
 
+不想记录版本号可直接用固定别名（始终指向最新版）：
+
+```bash
+curl -fLO https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/token-trace_all.deb
+sudo dpkg -i token-trace_all.deb
+```
+
 装好后从应用菜单打开「Token 轨迹」，或终端执行 `token-trace`。
 `token-trace stop` 停止，`token-trace status` 查看状态，`TRACE_PORT=9000 token-trace` 换端口。
 
@@ -83,7 +92,7 @@ Release 附 `SHA256SUMS`。`.bat` 是纯文本脚本，Windows 不支持对它�
 Authenticode 签名，因此用哈希清单核对发布产物：
 
 ```bash
-sha256sum -c SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
 ```
 ```powershell
 Get-FileHash .\\TokenTrace.bat -Algorithm SHA256
@@ -132,6 +141,7 @@ upload() {
 }
 
 upload "$DEB" "application/vnd.debian.binary-package" "$(basename "$DEB")"
+upload "$ALIAS" "application/vnd.debian.binary-package" "$(basename "$ALIAS")"
 upload "$BAT" "application/octet-stream" "$(basename "$BAT")"
 upload "$SUMS" "text/plain" "SHA256SUMS"
 

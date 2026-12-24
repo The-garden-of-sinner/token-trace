@@ -2,13 +2,14 @@
 
 ## 发行产物
 
-Release 提供两个安装包和一份校验清单。更多细节参阅 [README](../README.md) 的「一键安装」。
+Release 提供两个安装包（Linux deb 另有固定别名）和一份校验清单。更多细节参阅 [README](../README.md) 的「快速开始」。
 
 | 产物 | 平台 | 用法 |
 | --- | --- | --- |
 | `token-trace_<版本>_all.deb` | Debian / Ubuntu / 麒麟等 | `sudo dpkg -i ...`，应用菜单或终端 `token-trace` |
+| `token-trace_all.deb` | 同上 | 不带版本号的固定别名，与当前版本 deb 字节相同，供 `releases/latest/download` 直链 |
 | `TokenTrace.bat` | Windows | 双击，单文件自包含；`shortcut` 建带图标的快捷方式 |
-| `SHA256SUMS` | 全平台 | `sha256sum -c SHA256SUMS` 核对附件完整性 |
+| `SHA256SUMS` | 全平台 | `sha256sum -c --ignore-missing SHA256SUMS` 核对已下载附件的完整性 |
 
 ### Linux：deb 包
 
@@ -56,8 +57,9 @@ python3 scripts/make_icon.py         # -> assets/TokenTrace.ico / token-trace.pn
 python3 scripts/build_win_bat.py     # -> dist/TokenTrace.bat（自动内嵌图标）
 ./scripts/build_deb.sh               # -> dist/token-trace_<VERSION>_all.deb（需 dpkg-deb）
 python3 scripts/build_deb.py         # 无 dpkg-deb 时（如 Windows）的等价构建，纯标准库
+cp dist/token-trace_<VERSION>_all.deb dist/token-trace_all.deb  # 固定别名
 python3 scripts/make_checksums.py    # -> dist/SHA256SUMS
-./scripts/release.sh                 # tag 已推到远端后，建 Release 并上传三者
+./scripts/release.sh                 # tag 已推到远端后，建 Release 并上传四者
 ```
 
 版本号统一放在 `scripts/VERSION`；`dist/` 与 `.build/` 不入库。

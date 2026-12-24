@@ -19,7 +19,7 @@
 下载单文件，双击即用，首次运行自动创建桌面快捷方式：
 
 - **Windows**：下载 [TokenTrace.bat](https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/TokenTrace.bat)，双击运行。
-- **Linux**：下载 [deb 包](https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/token-trace_2.1.19_all.deb) 并安装，运行 `token-trace`；也可从应用菜单启动。
+- **Linux**：下载 [deb 包](https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/token-trace_all.deb) 并安装，运行 `token-trace`；也可从应用菜单启动。
 
 服务启动后访问 `http://127.0.0.1:8765/`。更多安装与启动方式见[安装与启动](#安装与启动)。
 
@@ -181,10 +181,10 @@ Invoke-WebRequest "https://github.com/The-garden-of-sinner/token-trace/releases/
 
 数据目录默认 `%USERPROFILE%\.workbuddy`，可由 `-WorkBuddyHome` 或 `WORKBUDDY_HOME` 覆盖。
 
-Release 附 `SHA256SUMS`。`.bat` 为文本脚本，不适用 Authenticode 签名，完整性靠哈希核对：
+Release 附 `SHA256SUMS`，列出全部附件（含始终指向最新版的 `token-trace_all.deb`）。`.bat` 为文本脚本，不适用 Authenticode 签名，完整性靠哈希核对；只下载其中一个附件时用 `--ignore-missing`：
 
 ```bash
-sha256sum -c SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
 ```
 ```powershell
 Get-FileHash .\TokenTrace.bat -Algorithm SHA256
