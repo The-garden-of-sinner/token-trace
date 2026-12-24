@@ -10,8 +10,8 @@
    与默认部署一致，Host 非 loopback（`--host 0.0.0.0`）时以合法令牌为准，否则
    `/shutdown` 与 `/download` 在远程访问下会恒 403。
    它是唯一的写操作端点（只让进程退出，不动磁盘）。
-6. **`start.sh stop` 的 `pkill` 兜底**在 PID namespace 隔离的环境（如 WorkBuddy 的
-   exec 沙箱）里看不到桌面进程，但优先走的 HTTP `/shutdown` 不受影响。
+6. **`start.sh stop` 仅通过本机 HTTP `POST /shutdown` 关停指定端口实例**（由 `core/desktop.py`
+   直连 loopback，不依赖 `curl`，也不按进程名发送信号以避免误杀同机多实例）；若服务进程已卡死无法响应 HTTP，需在本机手动结束对应 PID。
 7. **积分来自本地记录**，云端补扣或赠送的部分不在里面。
 8. **Windows 版已在真机试用，但覆盖面仍有限**：2026-11-07 在 Windows 上确认
    索引与会话概览可用，并据此修掉一处跨平台 bug —— 调用详情把毫秒时间戳直接

@@ -84,7 +84,7 @@
 
 ![Token 轨迹 · 架构图](docs/architecture.svg)
 
-五个源经 `sources/bridge.py` 归一为同一套 `ctx[]` / `calls[]`。`trace_server.py` 承载数据层、计算层与 HTML / JSON 输出，`gen_trace.py` 提供两种模式共用的解析原语。见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+五个源经 `sources/bridge.py` 归一为同一套 `ctx[]` / `calls[]`。`trace_server.py` 承载入口、数据层与计算层，并将样式、HTML 视图、JSON 分析接口与 HTTP 路由拆分至 `server/` 内部子包；`gen_trace.py` 提供两种模式共用的解析原语。见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ## 支持的数据源
 
@@ -137,7 +137,7 @@ TRACE_PORT=9000 ./start.sh     # 换端口
 TRACE_NO_BROWSER=1 ./start.sh  # 后台启动，不开浏览器
 ```
 
-源码未变时复用现有服务；服务、解析器或价格表更新后再次启动会自动重启并加载新源码，文档改动不触发重启。克隆到新机器先运行 `./install-desktop.sh` 安装桌面图标。`start.sh` 使用系统 `python3 -B`，关停旧实例走 `POST /shutdown`。[启动性能实测](token-trace-accelerate.md)
+源码未变时复用现有服务；服务、解析器或价格表更新后再次启动会自动重启并加载新源码，文档改动不触发重启。克隆到新机器先运行 `./install-desktop.sh` 安装桌面图标。`start.sh` 仅依赖 Python 3.8+ 标准库（按 `TRACE_PYTHON` → `/usr/bin/python3` → `PATH` 发现解释器），探活与关停均由 `core/desktop.py` 直连 loopback 完成，不依赖 `curl`，关停旧实例走 `POST /shutdown`。[启动性能实测](token-trace-accelerate.md)
 
 ### Windows
 

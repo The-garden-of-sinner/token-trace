@@ -6,9 +6,13 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `trace_server.py` | 完整模式：数据层 + 计算层 + HTML 渲染 + JSON API + HTTP 服务。隐私开关写入独立设置文件 |
+| `trace_server.py` | 完整模式入口：配置、数据层（`Store`）、搜索与排行计算、可视化原语及 `main()`；晚绑定并重导出 `server/` 符号，隐私开关写入独立设置文件 |
+| `server/` | `trace_server.py` 内部子包：`theme.py`（样式与 CSS 压缩）、`views.py`（HTML 视图）、`analytics.py`（JSON API / 宽表 / 聚合 / 排行导出 / 字段字典）、`routing.py`（`ROUTE_SPEC` / `Handler`） |
+| `core/` | 通用底层能力：`text.py`、`privacy.py`、`desktop.py`（Linux 启停探活与源码指纹）、`memory.py`、`bloom.py`、`index_cache.py` |
+| `sources/` | 五大只读数据源适配器（`codex` / `zcode` / `dsh` / `antigravity` / `_zstd`）与统一桥接层 `bridge.py` |
 | `gen_trace.py` | 解析原语 + 静态模式生成器；`build(path, full=True)` 供服务复用 |
-| `start.sh` / `install-desktop.sh` / `token-trace.desktop` | Linux 一键启动、启动器安装与模板 |
+| `pricing.py` | 公开刊例价估算表，用于跨平台成本排序与横向对比 |
+| `start.sh` / `install-desktop.sh` / `token-trace.desktop` | Linux 一键启动（纯 Python 探活与关停，不依赖 `curl`，支持 `TRACE_PYTHON`）、启动器安装与模板 |
 | `windows/` | Windows 版 `start.cmd` / `start.ps1` / `install-shortcut.ps1`，可选签名入口 `sign-release.ps1` |
 | `scripts/` | 发行构建（`build_win_bat.py`、`build_deb.sh`、`build_deb.py`、`release.sh`、`VERSION`）、回归自检（`selftest.py`）、独立压缩校验（`verify_compact.py`）、演示数据生成（`make_demo.py`，虚构排查会话）、图标生成（`make_icon.py`）、校验清单（`make_checksums.py`） |
 | `assets/` | `TokenTrace.ico`（内嵌进单 bat、供快捷方式用）与 `token-trace.png`（Linux hicolor 图标） |
@@ -28,13 +32,13 @@
 
 ## 路由声明与自检
 
-`trace_server.py` 里的 `ROUTE_SPEC` 是 **42 条**（20 HTML + 22 JSON）路由 / 端点的单一事实源。
+`server/routing.py` 定义并由 `trace_server.py` 重导出的 `ROUTE_SPEC` 是 **42 条**（20 HTML + 22 JSON）路由 / 端点的单一事实源。
 每条声明带 `pattern`（HTML 正则）、`view`（处理函数）、`route`（文档路径）、
 `doc`（说明）与 `sample`（自检样例）；`HTML_ROUTES` 分发表和 `/api` 文档页的两张表
 都从它生成。新增端点只改这一处，分发与文档表同步生成。
 
 ```bash
-python3 -B scripts/selftest.py                    # 603 项检查
+python3 -B scripts/selftest.py                    # 608 项检查
 TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 ```
 
@@ -49,7 +53,7 @@ TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 只读查询不写盘与 `write_files=false`。结束自动 `POST /shutdown` 退出，
 有失败返回 1。分页统一走 `clamp_p()`，与 `pager()` 同步夹取页码。
 
-实测本机一次跑完 **603 项全绿**，20 条 HTML 路由全部 200、零脚本，单页均 ≤ 200 KB 硬闸。
+实测本机一次跑完 **608 项全绿**，20 条 HTML 路由全部 200、零脚本，单页均 ≤ 200 KB 硬闸。
 其中「真实累计输入 token」一项改为在主进程独立累加 `rawUsage` 原值后与 `build()` 结果比对：
 早期版本拿服务子进程与主进程的两次解析互比，遇到会话文件正在写入时会偶发误报，
 现在既不受数据漂移影响，也真正验证了「压缩修正没有改动真实账单」。

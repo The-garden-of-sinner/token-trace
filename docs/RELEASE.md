@@ -20,21 +20,21 @@ token-trace status           # 查看状态
 TRACE_PORT=9000 token-trace  # 换端口
 ```
 
-装到 `/usr/share/token-trace/`（3 个顶层 `.py` + `sources/`、`core/` 两个包 + `docs/` + README + LICENSE）、`/usr/bin/token-trace`
+装到 `/usr/share/token-trace/`（3 个顶层 `.py` + `core/`、`server/`、`sources/` 三个包 + `docs/` + `skills/` + README + LICENSE）、`/usr/bin/token-trace`
 和 `/usr/share/applications/token-trace.desktop`。依赖只有 `python3 (>= 3.8)` ——
 探活与关停都走 Python 标准库，不依赖 `curl`；没有 `xdg-open` 时只打印 URL，不会失败。
 只读 `~/.workbuddy`，不写系统数据目录。
 
 ### Windows：单文件 bat
 
-`TokenTrace.bat` 是**自包含**的：17 个运行期模块（3 个顶层 `.py` + `core/` 7 个 +
-`sources/` 7 个）与 `assets/TokenTrace.ico` 经 zlib + base64 压缩后内嵌在文件尾部。双击时脚本自动寻找
+`TokenTrace.bat` 是**自包含**的：22 个运行期模块（3 个顶层 `.py` + `core/` 7 个 +
+`server/` 5 个 + `sources/` 7 个）与 `assets/TokenTrace.ico`、`skills/token-trace/SKILL.md` 经 zlib + base64 压缩后内嵌在文件尾部。双击时脚本自动寻找
 Python 3.8+（`py -3` → PATH → 常见安装目录 → WorkBuddy 内置运行时），把一段纯 ASCII
 loader 释放到 `%LOCALAPPDATA%\TokenTrace\launcher.py`，由它在内存里注册 `gen_trace`
 并启动服务，等就绪后打开浏览器。
 
 - 单文件放到任意目录均可运行，普通用户权限即可；
-- 正常启动只写 `launcher.py`（纯 ASCII），两个真实源码始终在内存里，避开中文 Windows
+- 正常启动只写 `launcher.py`（纯 ASCII），全部运行期模块源码始终在内存里，避开中文 Windows
   控制台的编码问题；图标只在 `shortcut` 子命令时释放为同目录 `TokenTrace.ico`。
   bat 本身纯 ASCII + CRLF、无 BOM，不写死任何路径；
 - 重复双击只开浏览器，不会多起进程；启动横幅带版本号；

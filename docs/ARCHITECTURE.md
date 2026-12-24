@@ -17,9 +17,10 @@
 
 ## 实现要点
 
-四层主体在 `trace_server.py`，解析原语在 `gen_trace.py`（`build`、`scan_all`、`brief`、
-`cmd_html`、`seg_user`），通用能力在 `core/`（`text` / `privacy` / `desktop` / `memory` /
-`bloom` / `index_cache`），五个平台在 `sources/`；两个模式共用同一套口径。
+入口、数据层与计算层在 `trace_server.py`，样式 / HTML 视图 / JSON 分析接口 / HTTP 路由拆分在 `server/`
+（`theme` / `views` / `analytics` / `routing`，通过 `bind()` 晚绑定宿主模块并由 `trace_server` 原名重导出，保持外部入口与单测兼容），
+解析原语在 `gen_trace.py`（`build`、`scan_all`、`brief`、`cmd_html`、`seg_user`），通用能力在 `core/`
+（`text` / `privacy` / `desktop` / `memory` / `bloom` / `index_cache`），五个平台在 `sources/`；两个模式共用同一套口径。
 
 架构图的源文件是 `docs/architecture.mmd`，改完导出 `docs/architecture.svg`（README 引用的是 SVG）。
 
@@ -89,7 +90,7 @@ token（按 `providerData.model` 分组，展示名取全库得票最多的写�
 静态模式（`gen_trace.py`）保留自己那套内联样式，继续作为浅色离线兜底，
 与完整模式的视觉增强互不影响。
 
-**跨平台要点。** 两个核心 Python 文件只依赖标准库：
+**跨平台要点。** 全部运行期 Python 模块只依赖标准库：
 
 - 数据目录由 `data_dir()` 统一解析，优先级 `WORKBUDDY_HOME` > `~/.workbuddy` >
   （仅 Windows）`APPDATA` / `LOCALAPPDATA`；

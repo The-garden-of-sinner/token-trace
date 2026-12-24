@@ -3,7 +3,7 @@
 """Build one self-contained Windows .bat for token-trace.
 
 The batch file carries the full source of every runtime module (trace_server.py,
-gen_trace.py, pricing.py and the sources/ package) plus the application icon as
+gen_trace.py, pricing.py, and the core/, server/, sources/ packages) plus the application icon as
 a zlib-compressed, base64-encoded blob. Double-clicking it needs no other project
 file: a tiny pure-ASCII loader is extracted into %LOCALAPPDATA%\\TokenTrace, which
 installs an in-memory import hook (MetaPathFinder) so absolute and relative

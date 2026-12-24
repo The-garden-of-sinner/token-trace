@@ -207,6 +207,7 @@ Windows 单文件版 `.\TokenTrace.bat status` / `.\TokenTrace.bat start`。
 | 字节预筛开关 | `TRACE_NO_PREFILTER=1` | — | 关掉外部源/回退路径上的文件级字节预筛，同上 |
 | 外部源预筛开关 | `TRACE_NO_EXTSCAN=1` | — | 只关掉 Codex / DSH 的原始 jsonl 字节预筛（保留 WorkBuddy 主源的行级路径），用于对照 |
 | 不开浏览器 | `TRACE_NO_BROWSER=1` | — | 无头 / 自动化场景 |
+| Python 解释器 | `TRACE_PYTHON` | 自动探测 | Linux `start.sh` 与 Windows `TokenTrace.bat` 指定 Python 3.8+ 路径；未设时 Linux 优先 `/usr/bin/python3`，回退 `PATH` 中的 `python3`（均不依赖 `curl`） |
 | 数据目录 | `WORKBUDDY_HOME` | `~/.workbuddy` | Windows 启动器也支持 `-WorkBuddyHome` |
 | 用量监视地址 | `TRACE_MONITOR_URL` | `http://127.0.0.1:8791/` | 同机监视器的地址；置空则关闭互链探测（不再尝试连接） |
 
