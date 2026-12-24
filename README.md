@@ -12,7 +12,7 @@
 
 ![Python](https://img.shields.io/badge/python-3.8%2B-blue) ![Harness](https://img.shields.io/badge/harness-5%20platforms-6f42c1) ![Frontend](https://img.shields.io/badge/frontend-0%20script-brightgreen) ![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![License](https://img.shields.io/badge/license-MITNC--1.0-green)
 
-[快速开始](#快速开始) || [功能](#功能) || [Agent 接入](#agent-接入) || [架构](#架构) || [数据源](#数据源) || [设计约束](#设计约束) || [安装与启动](#安装与启动) || [命令行](#命令行) || [两种模式](#两种模式) || [文档](#文档)
+[快速开始](#快速开始) || [功能](#功能) || [Agent 接入](#agent-接入) || [架构](#架构) || [数据源](#数据源) || [设计约束](#设计约束) || [安装与启动](#安装与启动) || [命令行](#命令行) || [双模式](#双模式) || [文档](#文档)
 
 ## 快速开始
 
@@ -100,7 +100,7 @@
 
 ![Token 轨迹 · 架构图](docs/architecture.svg)
 
-五个源经 `sources/bridge.py` 归一为同一套 `ctx[]` / `calls[]`。`trace_server.py` 承载入口、数据层与计算层，并将样式、HTML 视图、JSON 分析接口与 HTTP 路由拆分至 `server/` 内部子包；`gen_trace.py` 提供两种模式共用的解析原语。见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+五个源经 `sources/bridge.py` 归一为同一套 `ctx[]` / `calls[]`。`trace_server.py` 承载入口、数据层与计算层，并将样式、HTML 视图、JSON 分析接口与 HTTP 路由拆分至 `server/` 内部子包；`gen_trace.py` 提供双模式共用的解析原语。见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ## 数据源
 
@@ -206,7 +206,7 @@ python3 gen_trace.py --all                    # 取消 150 次调用上限，正
 
 `Ctrl+C` 停止服务。端口、访问令牌、缓存、隐私等配置项与 JSON API 速查见 [docs/USAGE.md](docs/USAGE.md)。
 
-## 两种模式
+## 双模式
 
 | 维度 | 完整模式（推荐） | 静态模式（离线兜底） |
 | --- | --- | --- |
@@ -217,7 +217,7 @@ python3 gen_trace.py --all                    # 取消 150 次调用上限，正
 | 额外要求 | 本地起服务 | 无，`file://` 双击即开 |
 | 适用 | 日常排查、看全文、脚本取数 | 分享、归档、无 Python 环境查看 |
 
-两种模式共用同一套解析原语，同一份数据的统计结果一致。
+双模式共用同一套解析原语，同一份数据的统计结果一致。
 
 ## 文档
 

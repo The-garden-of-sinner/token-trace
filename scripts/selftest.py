@@ -3731,7 +3731,7 @@ def main():
         check(rd.index("## 快速开始") < rd.index("## 功能") < rd.index("## Agent 接入")
               < rd.index("## 架构") < rd.index("## 数据源")
               < rd.index("## 安装与启动") and "见[安装与启动](#安装与启动)" in rd
-              and rd.index("## 命令行") < rd.index("## 两种模式") < rd.index("## 文档")
+              and rd.index("## 命令行") < rd.index("## 双模式") < rd.index("## 文档")
               and "[快速开始](#快速开始) || [功能](#功能)" in rd
               and "Claude Code" not in rd,
               "README 快速开始、功能、Agent 接入与架构前置，模式后移，顶部带章节跳转且不含 Claude Code")

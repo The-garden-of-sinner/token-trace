@@ -606,7 +606,7 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
 
     full=False（默认）：块正文与输出截到 MAX_TEXT，供纯静态单页使用，体积可控。
     full=True：保留全文，供后端服务按需分片读取，内容零丢失。
-    两种模式下 n 都是原文的真实字数，统计口径一致。
+    双模式下 n 都是原文的真实字数，统计口径一致。
 
     lean=True：块只留 k/l/n/ts/e，正文与命令摘要留空。统计派生只用长度与类型，
     所以摘要扫描可以不背正文（46 MB 会话的 ctx 从几十 MB 降到几十 KB）。此时
