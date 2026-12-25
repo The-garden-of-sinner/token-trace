@@ -169,6 +169,9 @@ function Stop-Service {
     if (-not (Test-TokenTraceHeader $h.Server)) {
         throw "端口 $Port 被其它服务占用（不是 Token 轨迹），拒绝停止。"
     }
+    if ($h.Code -ne 200) {
+        throw "端口 $Port 停止失败（HTTP $($h.Code)），请检查端口和访问令牌。"
+    }
     $r = Invoke-Local -Uri "$Base/shutdown" -Method 'POST' -TimeoutMs 2000
     if ($null -ne $r -and (Test-TokenTraceHeader $r.Server) -and $r.Code -eq 200) {
         Write-Host "Token 轨迹服务已停止（$Base）"
@@ -186,12 +189,18 @@ function Start-Service {
     } else {
         $Py = Resolve-Python
         Write-Host "正在启动 Token 轨迹服务…（$Py）"
-        # 通过环境变量传递令牌，避免明文出现在进程命令行参数中。
-        if ($Token) { $env:TRACE_TOKEN = $Token }
-        # Start-Process -ArgumentList 会把数组用空格拼成一行，
-        # 含中文/空格的脚本路径必须自己加双引号，否则会被拆成多个参数。
-        $argList = @('-B', ('"{0}"' -f $Server), '--port', $Port)
-        Start-Process -FilePath $Py -ArgumentList $argList -WindowStyle Hidden | Out-Null
+        # 通过环境变量传递令牌，避免明文出现在进程命令行参数中，并在启动后恢复调用方环境。
+        $hadPrevTok = Test-Path Env:TRACE_TOKEN
+        $prevTok = $env:TRACE_TOKEN
+        try {
+            if ($Token) { $env:TRACE_TOKEN = $Token }
+            # Start-Process -ArgumentList 会把数组用空格拼成一行，
+            # 含中文/空格的脚本路径必须自己加双引号，否则会被拆成多个参数。
+            $argList = @('-B', ('"{0}"' -f $Server), '--port', $Port)
+            Start-Process -FilePath $Py -ArgumentList $argList -WindowStyle Hidden | Out-Null
+        } finally {
+            if ($hadPrevTok) { $env:TRACE_TOKEN = $prevTok } else { Remove-Item Env:TRACE_TOKEN -ErrorAction SilentlyContinue }
+        }
         for ($i = 0; $i -lt 400; $i++) {
             if (Test-Service) { break }
             Start-Sleep -Milliseconds 25
@@ -222,6 +231,9 @@ switch ($Action) {
         for ($i = 0; $i -lt 120; $i++) {
             if (-not (Test-PortListening)) { break }
             Start-Sleep -Milliseconds 25
+        }
+        if (Test-PortListening) {
+            throw "旧实例未在预期时间内释放端口 $Port，已取消重启。"
         }
         Start-Service
     }

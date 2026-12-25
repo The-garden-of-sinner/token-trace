@@ -5242,6 +5242,119 @@ def main():
                   and _dsh_blm_ok and _dsh_sum2["agent_reqs"] == ["dsh-sub-2"]
                   and _z_ok and _lb_got == [0, None, None, None, 1],
                   "AGY 长度前缀解析、Codex null token、DSH lean 思考入 Bloom 与孙代理、ZCode 零时间戳/子代理与 _line_blocks 防护全过")
+
+            # 7) 复审补充回归：_zstd read_across_frames、bat --print-url/--stop、_args_blocks \u0020 与嵌套括号、peek_by_id 隐私窗口、codex BOM
+            import types as _types_r
+            _zsr_calls = []
+            class _FakeZDec(object):
+                def stream_reader(self, bio, read_across_frames=False):
+                    _zsr_calls.append(read_across_frames)
+                    class _R(object):
+                        def __enter__(self_r): return self_r
+                        def __exit__(self_r, *a): pass
+                        def read(self_r): return b"ok-multiframe"
+                    return _R()
+            _fake_zmod = _types_r.SimpleNamespace(ZstdDecompressor=_FakeZDec)
+            from sources import _zstd as _zs_r
+            with patch.dict(sys.modules, {"zstandard": _fake_zmod, "compression": None, "compression.zstd": None}):
+                _zdec_fn, _zdec_how = _zs_r._module()
+                _zdec_out = _zdec_fn(b"x") if _zdec_fn else b""
+            # _args_blocks 转义空白与伪深度穿透
+            _lb2 = (
+                b'{"type":"function_call","arguments":"' + b"\\u0020" * 15 + b'"}\n'
+                b'{"a":"}","b":{"arguments":"ok"},"type":"function_call"}\n'
+                b'{"type":"function_call","note":"{","arguments":"ok"}\n'
+            )
+            with tempfile.NamedTemporaryFile(delete=False) as _lbf2:
+                _lbf2.write(_lb2)
+                _lbf2_path = _lbf2.name
+            try:
+                with open(_lbf2_path, "rb") as _lfh2:
+                    _lmm2 = _mm_r.mmap(_lfh2.fileno(), 0, access=_mm_r.ACCESS_READ)
+                    try:
+                        _pos2 = 0
+                        _lb2_got = []
+                        while _pos2 < len(_lb2):
+                            _nl2 = _lmm2.find(b"\n", _pos2)
+                            _lb2_got.append(T.G._line_blocks(_lmm2, _pos2, _nl2))
+                            _pos2 = _nl2 + 1
+                    finally:
+                        _lmm2.close()
+            finally:
+                os.unlink(_lbf2_path)
+            # peek_by_id 在 _public_base is None 时不回落泄露隐私会话
+            from core import privacy as _priv_r
+            _pk_st = T.Store()
+            _pk_rules = _priv_r.PrivacyRules(sessions={"priv-s": True})
+            _pk_st._index = [{"id": "priv-s", "ws": "w"}, {"id": "pub-s", "ws": "w"}]
+            _pk_st._by_id = {x["id"]: x for x in _pk_st._index}
+            _pk_st._public_base = None
+            _pv_tok = T.PUBLIC_VIEW.set({"rules": _pk_rules, "display": {}})
+            try:
+                _pk_ok = (_pk_st.peek_by_id("priv-s") is None
+                          and _pk_st.peek_by_id("pub-s") is not None)
+            finally:
+                T.PUBLIC_VIEW.reset(_pv_tok)
+            # bat --print-url 与 --stop 行为
+            _bat_u_dir = tempfile.mkdtemp(prefix="tt-bat-url-")
+            try:
+                import base64 as _b64u, zlib as _zlibu
+                _lp_u = os.path.join(_bat_u_dir, "launcher.py")
+                _pk_u = _b64u.b64encode(_zlibu.compress(json.dumps({"dummy.py": "X=1"}).encode("utf-8"), 9)).decode("ascii")
+                with open(_lp_u, "w", encoding="ascii") as _lfu:
+                    _lfu.write(_bat_mod.LOADER_HEAD + _pk_u + "\n" + _bat_mod.LOADER_TAIL)
+                _pr_u = subprocess.run([sys.executable, "-B", _lp_u, "--print-url", "8765"],
+                                       env=dict(os.environ, TRACE_TOKEN="a&b=中文"),
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+                _pr_u_out = _pr_u.stdout.decode("utf-8").strip()
+                # --stop 遇到 /health 返回 401 且带 Server: TokenTrace/ 时不发 /shutdown
+                _s401_reqs = []
+                class _H401(T.BaseHTTPRequestHandler):
+                    def version_string(self): return "TokenTrace/test"
+                    def do_GET(self):
+                        _s401_reqs.append(("GET", self.path))
+                        self.send_response(401)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                    def do_POST(self):
+                        _s401_reqs.append(("POST", self.path))
+                        self.send_response(401)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                    def log_message(self, fmt, *args): pass
+                _srv401 = T.ThreadingHTTPServer(("127.0.0.1", 0), _H401)
+                _thr401 = _thr.Thread(target=_srv401.serve_forever, daemon=True)
+                _thr401.start()
+                try:
+                    _st_u = subprocess.run([sys.executable, "-B", _lp_u, "--stop", str(_srv401.server_address[1])],
+                                           env=dict(os.environ, TRACE_TOKEN="bad"),
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+                finally:
+                    _srv401.shutdown()
+                    _srv401.server_close()
+                _bat_ok2 = (_pr_u.returncode == 0
+                            and _pr_u_out == "http://127.0.0.1:8765/?token=a%26b%3D%E4%B8%AD%E6%96%87"
+                            and _st_u.returncode == 1
+                            and not any(m == "POST" for m, _ in _s401_reqs)
+                            and "--print-url" in _bat_mod.BAT_HEAD
+                            and "--stop" in _bat_mod.BAT_HEAD)
+            finally:
+                import shutil as _shutil_u
+                _shutil_u.rmtree(_bat_u_dir, ignore_errors=True)
+            # _scan_one_source 失败返回 None，且 Codex search_blocks_early 剥离首行 BOM
+            with patch("sources.bridge.scan_source", side_effect=RuntimeError("boom")):
+                _zcode_fail_none = T.G._scan_one_source("zcode") is None
+            with tempfile.NamedTemporaryFile(suffix=".jsonl", delete=False) as _cbf:
+                _cbf.write(b'\xef\xbb\xbf{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"BomNeedle99"}]}}\n')
+                _cbf_path = _cbf.name
+            try:
+                _c_st, _c_rows = _cx_r.search_blocks_early(_cbf_path, "BomNeedle99", [b"bomneedle99"], True, 10, T._hit_positions)
+            finally:
+                os.unlink(_cbf_path)
+            check(_zdec_how == "zstandard" and _zdec_out == b"ok-multiframe" and _zsr_calls == [True]
+                  and _lb2_got == [None, None, 1] and _pk_ok and _bat_ok2
+                  and _zcode_fail_none and _c_st == "done" and len(_c_rows) == 1,
+                  "复审补修回归：_zstd 跨帧参数、_args_blocks 转义/深度、peek_by_id 隐私窗口、bat --print-url/--stop、zcode 错误返回 None 与 Codex 首行 BOM 全过")
     finally:
         proc.terminate()
         try:

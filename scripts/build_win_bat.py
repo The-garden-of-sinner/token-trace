@@ -134,14 +134,22 @@ exit /b 0
 :open
 set "OPEN_URL=%URL%/"
 if defined TRACE_TOKEN (
-    for /f "delims=" %%U in ('%PYEXE% %PYARGS% -c "import os,sys,urllib.parse;print('http://127.0.0.1:'+sys.argv[1]+'/?token='+urllib.parse.quote(os.environ.get('TRACE_TOKEN',''),safe=''))" %PORT%') do set "OPEN_URL=%%U"
+    call :extract
+    if errorlevel 1 exit /b 1
+    for /f "delims=" %%U in ('"%PYEXE% %PYARGS% "%APPDIR%\launcher.py" --print-url %PORT%"') do set "OPEN_URL=%%U"
 )
 start "" "%OPEN_URL%"
-echo   Ready: %OPEN_URL%
+if defined TRACE_TOKEN (
+    echo   Ready: %URL%/ (token set)
+) else (
+    echo   Ready: %OPEN_URL%
+)
 exit /b 0
 
 :stop
-%PYEXE% %PYARGS% -c "import http.client,os,socket,sys;p=int(sys.argv[1]);tk=os.environ.get('TRACE_TOKEN','');h={'Authorization':'Bearer '+tk} if tk else {};s=socket.socket();s.settimeout(1);e=s.connect_ex(('127.0.0.1',p));s.close();e and (print('Not running on port '+str(p)+'.') or sys.exit(0));c=http.client.HTTPConnection('127.0.0.1',p,timeout=3);c.request('GET','/health',headers=h);r=c.getresponse();r.read();sv=(r.getheader('Server') or '').lower();c.close();(not sv.startswith('tokentrace/')) and (print('Port '+str(p)+' is used by another service.') or sys.exit(1));c=http.client.HTTPConnection('127.0.0.1',p,timeout=3);c.request('POST','/shutdown',body=b'',headers=h);r=c.getresponse();r.read();ok=(r.getheader('Server') or '').lower().startswith('tokentrace/') and r.status==200;c.close();print('Stopped.' if ok else 'Failed to stop on port '+str(p)+' (HTTP '+str(r.status)+'). Check TRACE_TOKEN.');sys.exit(0 if ok else 1)" %PORT%
+call :extract
+if errorlevel 1 exit /b 1
+%PYEXE% %PYARGS% "%APPDIR%\launcher.py" --stop %PORT%
 exit /b %ERRORLEVEL%
 
 :status
@@ -203,7 +211,11 @@ exit /b 0
 :extract
 rem Rewrite every time: a newer TokenTrace.bat may carry a newer payload.
 %PYEXE% %PYARGS% -c "import os,sys;L=open(sys.argv[1],'r',encoding='ascii').read().splitlines();i=L.index('__PY_BUNDLE__');j=L.index('__PY_END__');t=sys.argv[2]+'.'+str(os.getpid())+'.tmp';f=open(t,'w',encoding='ascii');f.write('\n'.join(L[i+1:j]));f.close();os.replace(t,sys.argv[2])" "%~f0" "%APPDIR%\launcher.py"
-if errorlevel 1 (echo Failed to unpack the bundled server.& exit /b 1)
+if errorlevel 1 (
+    del /q "%APPDIR%\launcher.py.*.tmp" 2>nul
+    echo Failed to unpack the bundled server.
+    exit /b 1
+)
 exit /b 0
 
 :probe
@@ -226,6 +238,58 @@ _S = \"\"\"
 
 LOADER_TAIL = """\"\"\"
 sys.dont_write_bytecode = True
+if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--print-url":
+    import urllib.parse
+    _p = int(sys.argv[2])
+    _tk = os.environ.get("TRACE_TOKEN", "")
+    _u = "http://127.0.0.1:%d/" % _p
+    print(_u + ("?token=" + urllib.parse.quote(_tk, safe="") if _tk else ""))
+    raise SystemExit(0)
+if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--stop":
+    import http.client, socket
+    _p = int(sys.argv[2])
+    _tk = os.environ.get("TRACE_TOKEN", "")
+    _h = {"Authorization": "Bearer " + _tk} if _tk else {}
+    _s = socket.socket()
+    _s.settimeout(1)
+    _err = _s.connect_ex(("127.0.0.1", _p))
+    _s.close()
+    if _err:
+        print("Not running on port %d." % _p)
+        raise SystemExit(0)
+    _c = None
+    try:
+        _c = http.client.HTTPConnection("127.0.0.1", _p, timeout=3)
+        _c.request("GET", "/health", headers=_h)
+        _r = _c.getresponse()
+        _r.read()
+        _st, _sv = _r.status, (_r.getheader("Server") or "").lower()
+        _c.close()
+        _c = None
+        if not _sv.startswith("tokentrace/"):
+            print("Port %d is used by another service." % _p)
+            raise SystemExit(1)
+        if _st != 200:
+            print("Failed to stop on port %d (HTTP %d). Check TRACE_TOKEN." % (_p, _st))
+            raise SystemExit(1)
+        _c = http.client.HTTPConnection("127.0.0.1", _p, timeout=3)
+        _c.request("POST", "/shutdown", body=b"", headers=_h)
+        _r = _c.getresponse()
+        _r.read()
+        _ok = (_r.getheader("Server") or "").lower().startswith("tokentrace/") and _r.status == 200
+        _st = _r.status
+        _c.close()
+        _c = None
+        if _ok:
+            print("Stopped.")
+            raise SystemExit(0)
+        print("Failed to stop on port %d (HTTP %d). Check TRACE_TOKEN." % (_p, _st))
+        raise SystemExit(1)
+    except (OSError, http.client.HTTPException) as _ex:
+        if _c is not None:
+            _c.close()
+        print("Failed to stop on port %d: %s" % (_p, _ex))
+        raise SystemExit(1)
 if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--wait-ready":
     import http.client, socket, time
     _p = int(sys.argv[2])

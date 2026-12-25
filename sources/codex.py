@@ -748,6 +748,8 @@ def search_blocks_early(file_path, term, needles, fold, max_rows, hit_fn):
                         pos = end + 1
                         continue
                     raw_b = mm[pos:end]
+                    if pos == 0 and raw_b.startswith(b"\xef\xbb\xbf"):
+                        raw_b = raw_b[3:]
                     hay = raw_b.lower() if fold else raw_b
                     line_hit = any(n in hay for n in needles)
                     if not line_hit:

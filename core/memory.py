@@ -9,6 +9,7 @@ macOS 用 free + inactive + speculative。三者都不包含 swap，够保守。
 """
 import os
 import sys
+import threading
 
 _MB = 1048576.0
 _DARWIN = sys.platform == "darwin"
@@ -175,25 +176,28 @@ def rss_mb():
 
 
 _LIBC = []
+_LIBC_LOCK = threading.Lock()
 
 
 def _get_libc():
     if not sys.platform.startswith("linux"):
         return None
     if not _LIBC:
-        libc = None
-        try:
-            import ctypes
-            try:
-                libc = ctypes.CDLL("libc.so.6")
-            except OSError:
-                # musl 等没有 soname 的发行版：从当前进程符号表取
-                libc = ctypes.CDLL(None)
-            if not hasattr(libc, "malloc_trim"):
+        with _LIBC_LOCK:
+            if not _LIBC:
                 libc = None
-        except (OSError, ImportError):
-            libc = None
-        _LIBC.append(libc)
+                try:
+                    import ctypes
+                    try:
+                        libc = ctypes.CDLL("libc.so.6")
+                    except OSError:
+                        # musl 等没有 soname 的发行版：从当前进程符号表取
+                        libc = ctypes.CDLL(None)
+                    if not hasattr(libc, "malloc_trim"):
+                        libc = None
+                except (OSError, ImportError):
+                    libc = None
+                _LIBC.append(libc)
     return _LIBC[0]
 
 

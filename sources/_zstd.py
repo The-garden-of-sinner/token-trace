@@ -191,7 +191,12 @@ def _module():
     try:
         import zstandard as m
         def _zstd_mod(raw, _m=m):
-            with _m.ZstdDecompressor().stream_reader(io.BytesIO(raw)) as r:
+            dec = _m.ZstdDecompressor()
+            try:
+                sr = dec.stream_reader(io.BytesIO(raw), read_across_frames=True)
+            except TypeError:
+                sr = dec.stream_reader(io.BytesIO(raw))
+            with sr as r:
                 return r.read()
         return _zstd_mod, "zstandard"
     except Exception:

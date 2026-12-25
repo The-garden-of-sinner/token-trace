@@ -993,6 +993,31 @@ _ROLE_RX = re.compile(br'"role"\s*:\s*"([a-zA-Z_-]+)"')
 _WS_B = (32, 9, 13, 10)
 
 
+def _json_top_depth_one(buf, limit):
+    """确认 buf[:limit] 结束时位于顶层 JSON 对象内（深度 1 且不在字符串内）。"""
+    if b"\\" not in buf[:limit] and buf.count(b"{", 0, limit) == 1 and buf.count(b"}", 0, limit) == 0:
+        return True
+    depth = 0
+    in_str = False
+    esc = False
+    for b in buf[:limit]:
+        if in_str:
+            if esc:
+                esc = False
+            elif b == 92:
+                esc = True
+            elif b == 34:
+                in_str = False
+        else:
+            if b == 34:
+                in_str = True
+            elif b == 123:
+                depth += 1
+            elif b == 125:
+                depth -= 1
+    return (not in_str) and depth == 1
+
+
 def _args_blocks(raw):
     """function_call 是否产出块：arguments 是非空字符串就 1，否则 0。
 
@@ -1015,7 +1040,7 @@ def _args_blocks(raw):
         pk -= 1
     if pk < 0 or raw[pk] not in (123, 44):     # '{' or ','
         return None
-    if raw.count(b"{", 0, k) - raw.count(b"}", 0, k) != 1:
+    if not _json_top_depth_one(raw, k):
         return None
     p = k + 11
     while p < n and raw[p] in _WS_B:
@@ -1038,9 +1063,8 @@ def _args_blocks(raw):
     i = 0
     while i < len(seg):
         c = seg[i]
-        if c == 92:                    # 反斜杠：跳过被转义的下一个字节
-            i += 2
-            continue
+        if c == 92:                    # 反斜杠（如 \u0020 / \t）：交由精确解码避免误判空白
+            return None
         if c == 34:
             close = i
             break
@@ -1048,7 +1072,7 @@ def _args_blocks(raw):
             has_non_ws = True
         i += 1
     if close < 0:
-        return 1 if has_non_ws else None   # 前 64 字节全空白/转义时回退精确解码
+        return 1 if has_non_ws else None   # 前 64 字节全空白时回退精确解码
     try:
         val = json.loads(b'"' + seg[:close] + b'"')
     except (ValueError, UnicodeError):
@@ -1082,7 +1106,7 @@ def _line_blocks(mm, start, end):
         return None                    # 行首没有 type：可能不是常规记录，交给解码
     if m.start() > 0 and head[m.start() - 1] == 92:
         return None
-    if head.count(b"{", 0, m.start()) - head.count(b"}", 0, m.start()) != 1:
+    if not _json_top_depth_one(head, m.start()):
         return None
     t = m.group(1)
     if t == b"function_call":
@@ -1095,7 +1119,7 @@ def _line_blocks(mm, start, end):
             return None
         if r.start() > 0 and head[r.start() - 1] == 92:
             return None
-        if head.count(b"{", 0, r.start()) - head.count(b"}", 0, r.start()) != 1:
+        if not _json_top_depth_one(head, r.start()):
             return None
         role = r.group(1)
         if role == b"assistant":
@@ -1904,14 +1928,14 @@ def _external_summaries(force):
 
 
 def _scan_one_source(name):
-    """子进程：只扫一个外部平台，失败退回空列表（外层仍能出完整索引）。"""
+    """子进程：只扫一个外部平台，失败返回 None（防止空结果污染缓存）。"""
     try:
         from sources import bridge
         return bridge.scan_source(name)
     except Exception as e:
         print("token-trace: %s 源跳过（%s: %s）" % (name, type(e).__name__, e),
               file=sys.stderr)
-        return []
+        return None
 
 
 def _scan_ext_file(job):
@@ -2561,8 +2585,12 @@ def _scan_sources(changed, force, light=False):
                                                or s.get("calls") or 0))
                         for src_name, f in f_exts:
                             raw_part = f.result()
-                            _EXT_SRC_CACHE[src_name] = (zcode_sigs, raw_part)
-                            part = [dict(s) for s in raw_part]
+                            if raw_part is None:
+                                ext_had_error = True
+                                part = _cached_whole_src(src_name)
+                            else:
+                                _EXT_SRC_CACHE[src_name] = (zcode_sigs, raw_part)
+                                part = [dict(s) for s in raw_part]
                             external.extend(part)
                             if not light and part:
                                 _submit_digests(part, lambda s: (s.get("calls") or 0))
@@ -2657,8 +2685,12 @@ def _scan_sources(changed, force, light=False):
         out_ext.extend(_assemble_dsh(new_ds))
         if "zcode" in dirty_whole_srcs:
             raw_part = _scan_one_source("zcode")
-            _EXT_SRC_CACHE["zcode"] = (zcode_sigs, raw_part)
-            out_ext.extend(dict(s) for s in raw_part)
+            if raw_part is None:
+                had_err = True
+                out_ext.extend(_cached_whole_src("zcode"))
+            else:
+                _EXT_SRC_CACHE["zcode"] = (zcode_sigs, raw_part)
+                out_ext.extend(dict(s) for s in raw_part)
         else:
             out_ext.extend(_cached_whole_src("zcode"))
         return out_ext, had_err

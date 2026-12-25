@@ -1560,11 +1560,15 @@ class Store(object):
         """无锁快查当前内存索引中的会话元数据，绝不触发重扫。"""
         if not SID_RE.fullmatch(sid or ""):
             return None
-        if all_sessions or PUBLIC_VIEW.get() is None:
+        scope = PUBLIC_VIEW.get()
+        if all_sessions or scope is None:
             return self._by_id.get(sid)
         if self._public_base is self._index:
             return self._public_by_id.get(sid)
-        return self._by_id.get(sid)
+        s = self._by_id.get(sid)
+        if s is None or scope["rules"].enabled(s):
+            return None
+        return s
 
     def by_id(self, sid, *, all_sessions=False):
         if not SID_RE.fullmatch(sid or ""):
@@ -1779,7 +1783,7 @@ def block_use_counts(d):
     return out
 
 
-_MODEL_MAP = {"key": None, "val": {}}
+_MODEL_MAP = {"ref": (None, {})}
 
 
 def session_model_map(sessions):
@@ -1811,10 +1815,11 @@ def model_display_map():
         return scope["models"]
     ss = STORE.sessions(light_ok=True)
     key = (id(ss), len(ss))
-    if _MODEL_MAP["key"] != key:
-        _MODEL_MAP["key"] = key
-        _MODEL_MAP["val"] = session_model_map(ss)
-    return _MODEL_MAP["val"]
+    cur_k, cur_v = _MODEL_MAP["ref"]
+    if cur_k != key:
+        cur_v = session_model_map(ss)
+        _MODEL_MAP["ref"] = (key, cur_v)
+    return cur_v
 
 
 _DISP_CACHE = {"gen": None, "val": {}}
@@ -1841,11 +1846,11 @@ def display_model(name):
             cache[name] = model_display_map().get(G.canon_model(name), name)
         return cache[name]
     ent = _DISP_CACHE["val"].get(name)
-    gen = _MODEL_MAP["key"]
+    gen, _ = _MODEL_MAP["ref"]
     if ent is not None and ent[0] is gen:
         return ent[1]
     m = model_display_map()
-    gen = _MODEL_MAP["key"]
+    gen, _ = _MODEL_MAP["ref"]
     c = _DISP_CACHE["val"]
     out = m.get(G.canon_model(name), name)
     if len(c) < 4096:
@@ -1936,8 +1941,7 @@ def _drop_derived_caches():
                   TOOL_CACHE, _OVERVIEW_CACHE, _HEATMAP_CACHE,
                   _SUBAGENT_REL_CACHE):
             c.clear()
-        _MODEL_MAP["key"] = None
-        _MODEL_MAP["val"] = {}
+        _MODEL_MAP["ref"] = (None, {})
         _DISP_CACHE["val"].clear()
     api_lock = globals().get("_API_CACHE_LOCK")
     if api_lock is not None:
@@ -6630,7 +6634,8 @@ def main():
             print(msg)
             trim_heap()
             warm_lines()
-    url = "http://%s:%d/" % (a.host, a.port)
+    host_url = ("[%s]" % a.host) if ":" in a.host else a.host
+    url = "http://%s:%d/" % (host_url, a.port)
     print("服务已启动: %s" % url)
     if TOKEN:
         print("  已启用访问令牌：浏览器用 %s?token=*** 打开，或带 Authorization: Bearer ***" % url)
