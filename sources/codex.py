@@ -93,9 +93,26 @@ def _raw_lines(path):
 
 
 def session_file_sigs(home=None):
-    """用 os.scandir 遍历 sessions/YYYY/MM/DD/rollout-*.jsonl[.zst]，直接复用 DirEntry.stat()。"""
-    root = os.path.join(home or CODEX_HOME, "sessions")
+    """用 os.scandir 遍历 sessions/YYYY/MM/DD/ 与 archived_sessions/ 下的 rollout-*.jsonl[.zst]。"""
+    base = home or CODEX_HOME
+    root = os.path.join(base, "sessions")
     out = []
+    # Codex 压缩维护会把旧 rollout 挪到扁平的 archived_sessions/，同样含用量记录。
+    archived = os.path.join(base, "archived_sessions")
+    try:
+        with os.scandir(archived) as a_it:
+            for fe in a_it:
+                name = fe.name
+                if not (name.startswith("rollout-")
+                        and name.endswith((".jsonl", ".jsonl.zst"))):
+                    continue
+                try:
+                    st = fe.stat()
+                except OSError:
+                    continue
+                out.append((fe.path, (st.st_mtime_ns, st.st_size)))
+    except OSError:
+        pass
     try:
         y_it = os.scandir(root)
     except OSError:
