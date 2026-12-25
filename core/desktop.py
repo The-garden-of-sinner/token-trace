@@ -36,11 +36,26 @@ def source_digest():
     return digest.hexdigest()
 
 
+def _auth_req(path, token):
+    """ASCII 令牌走 Authorization: Bearer；含非 ASCII（如中文）时回退 URL 编码 ?token=。
+
+    http.client 按 latin-1 编码请求头，而服务端按 UTF-8 对比 Authorization；
+    直接发非 ASCII 头会抛 UnicodeEncodeError 或编码错位。本机 127.0.0.1 路由已
+    剥离日志查询串并全端点接受 ?token=。
+    """
+    if not token:
+        return path, {}
+    if all(ord(ch) < 128 for ch in token):
+        return path, {"Authorization": "Bearer " + token}
+    sep = "&" if "?" in path else "?"
+    return path + sep + urlencode({"token": token}), {}
+
+
 def request(port, token, method, path, timeout=3):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
-        headers = {"Authorization": "Bearer " + token} if token else {}
-        conn.request(method, path, headers=headers)
+        req_path, headers = _auth_req(path, token)
+        conn.request(method, req_path, headers=headers)
         res = conn.getresponse()
         if res.status != 200 or not (res.getheader("Server") or "").lower().startswith("tokentrace/"):
             raise RuntimeError("端口 %d 未通过 Token 轨迹服务校验（HTTP %d），请检查端口和访问令牌。"
@@ -109,11 +124,12 @@ def stop_previous(port, token):
 def cmd_stop(port, token):
     """只停止指定端口通过身份校验的 Token 轨迹实例，不按进程名发送信号。"""
     url = "http://127.0.0.1:%d/" % port
-    headers = {"Authorization": "Bearer " + token} if token else {}
+    h_path, h_headers = _auth_req("/health", token)
+    s_path, s_headers = _auth_req("/shutdown", token)
     # 先探活确认 Server 头来自 TokenTrace/，避免向占用同端口的其它服务盲发 POST /shutdown。
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
     try:
-        conn.request("GET", "/health", headers=headers)
+        conn.request("GET", h_path, headers=h_headers)
         res = conn.getresponse()
         res.read()
         probe_status = res.status
@@ -131,7 +147,7 @@ def cmd_stop(port, token):
         return 1
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
     try:
-        conn.request("POST", "/shutdown", headers=headers)
+        conn.request("POST", s_path, headers=s_headers)
         res = conn.getresponse()
         res.read()
         status = res.status
@@ -151,10 +167,10 @@ def cmd_stop(port, token):
 def cmd_status(port, token):
     """探活并要求响应头来自 Token 轨迹，避免端口被其它程序占用时误判。"""
     url = "http://127.0.0.1:%d/" % port
+    a_path, a_headers = _auth_req("/api/health", token)
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
     try:
-        headers = {"Authorization": "Bearer " + token} if token else {}
-        conn.request("GET", "/api/health", headers=headers)
+        conn.request("GET", a_path, headers=a_headers)
         res = conn.getresponse()
         res.read()
         status = res.status

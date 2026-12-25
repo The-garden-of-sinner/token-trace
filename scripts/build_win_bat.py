@@ -114,7 +114,7 @@ call :start_service
 exit /b %ERRORLEVEL%
 
 :service_running
-%PYEXE% %PYARGS% -c "import http.client,os,sys;tk=os.environ.get('TRACE_TOKEN','');c=http.client.HTTPConnection('127.0.0.1',int(sys.argv[1]),timeout=1);c.request('GET','/health',headers={'Authorization':'Bearer '+tk} if tk else {});r=c.getresponse();ok=(r.getheader('Server') or '').lower().startswith('tokentrace/') and r.status==200 and r.read().strip()==b'ok';c.close();sys.exit(0 if ok else 1)" %PORT% >nul 2>&1
+%PYEXE% %PYARGS% -c "import http.client,os,sys,urllib.parse;tk=os.environ.get('TRACE_TOKEN','');asc=all(ord(x)<128 for x in tk);pth='/health' if (not tk or asc) else '/health?token='+urllib.parse.quote(tk,safe='');h={'Authorization':'Bearer '+tk} if (tk and asc) else {};c=http.client.HTTPConnection('127.0.0.1',int(sys.argv[1]),timeout=1);c.request('GET',pth,headers=h);r=c.getresponse();ok=(r.getheader('Server') or '').lower().startswith('tokentrace/') and r.status==200 and r.read().strip()==b'ok';c.close();sys.exit(0 if ok else 1)" %PORT% >nul 2>&1
 exit /b %ERRORLEVEL%
 
 :start_service
@@ -153,7 +153,7 @@ if errorlevel 1 exit /b 1
 exit /b %ERRORLEVEL%
 
 :status
-%PYEXE% %PYARGS% -c "import http.client,os,sys;tk=os.environ.get('TRACE_TOKEN','');c=http.client.HTTPConnection('127.0.0.1',int(sys.argv[1]),timeout=2);c.request('GET','/api/health',headers={'Authorization':'Bearer '+tk} if tk else {});r=c.getresponse();b=r.read();ok=(r.getheader('Server') or '').lower().startswith('tokentrace/') and r.status==200;c.close();ok and print(b.decode('utf-8','replace'));sys.exit(0 if ok else 1)" %PORT% 2>nul
+%PYEXE% %PYARGS% -c "import http.client,os,sys,urllib.parse;tk=os.environ.get('TRACE_TOKEN','');asc=all(ord(x)<128 for x in tk);pth='/api/health' if (not tk or asc) else '/api/health?token='+urllib.parse.quote(tk,safe='');h={'Authorization':'Bearer '+tk} if (tk and asc) else {};c=http.client.HTTPConnection('127.0.0.1',int(sys.argv[1]),timeout=2);c.request('GET',pth,headers=h);r=c.getresponse();b=r.read();ok=(r.getheader('Server') or '').lower().startswith('tokentrace/') and r.status==200;c.close();ok and print(b.decode('utf-8','replace'));sys.exit(0 if ok else 1)" %PORT% 2>nul
 if errorlevel 1 (echo Not running on port %PORT%.& exit /b 1)
 exit /b 0
 
@@ -245,11 +245,19 @@ if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--print-url"
     _u = "http://127.0.0.1:%d/" % _p
     print(_u + ("?token=" + urllib.parse.quote(_tk, safe="") if _tk else ""))
     raise SystemExit(0)
+def _tt_auth_req(_pth, _tk):
+    if not _tk:
+        return _pth, {}
+    if all(ord(_ch) < 128 for _ch in _tk):
+        return _pth, {"Authorization": "Bearer " + _tk}
+    import urllib.parse as _up
+    return _pth + ("&" if "?" in _pth else "?") + "token=" + _up.quote(_tk, safe=""), {}
 if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--stop":
     import http.client, socket
     _p = int(sys.argv[2])
     _tk = os.environ.get("TRACE_TOKEN", "")
-    _h = {"Authorization": "Bearer " + _tk} if _tk else {}
+    _hp, _h = _tt_auth_req("/health", _tk)
+    _sp, _sh = _tt_auth_req("/shutdown", _tk)
     _s = socket.socket()
     _s.settimeout(1)
     _err = _s.connect_ex(("127.0.0.1", _p))
@@ -260,7 +268,7 @@ if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--stop":
     _c = None
     try:
         _c = http.client.HTTPConnection("127.0.0.1", _p, timeout=3)
-        _c.request("GET", "/health", headers=_h)
+        _c.request("GET", _hp, headers=_h)
         _r = _c.getresponse()
         _r.read()
         _st, _sv = _r.status, (_r.getheader("Server") or "").lower()
@@ -273,7 +281,7 @@ if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--stop":
             print("Failed to stop on port %d (HTTP %d). Check TRACE_TOKEN." % (_p, _st))
             raise SystemExit(1)
         _c = http.client.HTTPConnection("127.0.0.1", _p, timeout=3)
-        _c.request("POST", "/shutdown", body=b"", headers=_h)
+        _c.request("POST", _sp, body=b"", headers=_sh)
         _r = _c.getresponse()
         _r.read()
         _ok = (_r.getheader("Server") or "").lower().startswith("tokentrace/") and _r.status == 200
@@ -294,7 +302,7 @@ if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--wait-ready
     import http.client, socket, time
     _p = int(sys.argv[2])
     _tk = os.environ.get("TRACE_TOKEN", "")
-    _h = {"Authorization": "Bearer " + _tk} if _tk else {}
+    _hp, _h = _tt_auth_req("/health", _tk)
     _d = time.time() + 15.0
     while time.time() < _d:
         try:
@@ -302,7 +310,7 @@ if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--wait-ready
                 pass
             _c = http.client.HTTPConnection("127.0.0.1", _p, timeout=1)
             try:
-                _c.request("GET", "/health", headers=_h)
+                _c.request("GET", _hp, headers=_h)
                 _r = _c.getresponse()
                 _sv = (_r.getheader("Server") or "").lower()
                 if _sv.startswith("tokentrace/") and _r.status == 200 and _r.read().strip() == b"ok":

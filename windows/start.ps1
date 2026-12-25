@@ -68,12 +68,18 @@ function Invoke-Local {
         [int]$TimeoutMs = 1000,
         [hashtable]$Headers = @{}
     )
+    $useQueryTok = $false
+    if ($Token -and ($Token -match '[^\x00-\x7f]')) {
+        $sep = if ($Uri -match '\?') { '&' } else { '?' }
+        $Uri = $Uri + $sep + 'token=' + [uri]::EscapeDataString($Token)
+        $useQueryTok = $true
+    }
     $req = [System.Net.HttpWebRequest]::Create($Uri)
     $req.Method = $Method
     $req.Timeout = $TimeoutMs
     $req.ReadWriteTimeout = $TimeoutMs
     $req.Proxy = $null
-    if ($Token -and -not $Headers.ContainsKey('Authorization')) {
+    if ($Token -and -not $useQueryTok -and -not $Headers.ContainsKey('Authorization')) {
         $req.Headers.Add('Authorization', "Bearer $Token")
     }
     foreach ($k in $Headers.Keys) { $req.Headers.Add($k, $Headers[$k]) }

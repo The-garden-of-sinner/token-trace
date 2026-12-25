@@ -248,9 +248,17 @@ def scan(con, home=None):
         ))
     part_ver = {}
     try:
-        for sid, cnt, max_rid in con.execute(
-                "select session_id, count(*), coalesce(max(rowid), 0) from part group by session_id"):
-            part_ver[sid] = (cnt, max_rid)
+        for sid, cnt, max_rid, max_upd in con.execute(
+                "select session_id, count(*), coalesce(max(rowid), 0), "
+                "coalesce(max(time_updated), 0) from part group by session_id"):
+            part_ver[sid] = (cnt, max_rid, max_upd)
+    except sqlite3.OperationalError:
+        try:
+            for sid, cnt, max_rid in con.execute(
+                    "select session_id, count(*), coalesce(max(rowid), 0) from part group by session_id"):
+                part_ver[sid] = (cnt, max_rid)
+        except sqlite3.Error:
+            part_ver = None
     except sqlite3.Error:
         part_ver = None
     try:
