@@ -1063,8 +1063,17 @@ def _args_blocks(raw):
     i = 0
     while i < len(seg):
         c = seg[i]
-        if c == 92:                    # 反斜杠（如 \u0020 / \t）：交由精确解码避免误判空白
-            return None
+        if c == 92:                    # 反斜杠：\uXXXX/空白转义不计为非空白，避免误判 \u0020 长空白串
+            if i + 1 >= len(seg):
+                break
+            nxt = seg[i + 1]
+            if nxt == 117:             # \uXXXX 可能编码空白，跳过 6 字节（畸形时 close=-1 自动回退）
+                i += 6
+                continue
+            if nxt not in (110, 114, 116, 102, 98):  # 非 \n \r \t \f \b（如 \" \\ \/）
+                has_non_ws = True
+            i += 2
+            continue
         if c == 34:
             close = i
             break
