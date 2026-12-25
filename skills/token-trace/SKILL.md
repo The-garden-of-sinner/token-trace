@@ -14,6 +14,7 @@ description: 通过本机 token-trace（简称 `tt`）只读 JSON API 查询 Wor
 ```bash
 PORT="${TRACE_PORT:-8765}"
 BASE="http://127.0.0.1:$PORT"
+# 若 TRACE_TOKEN 含中文等非 ASCII 字符，请改用 URL 编码的 ?token=... 参数（HTTP/1.1 请求头限 latin-1）
 AUTH=(); [ -n "${TRACE_TOKEN:-}" ] && AUTH=(-H "Authorization: Bearer $TRACE_TOKEN")
 
 # 唯一可信的探活判据：HTTP 200 且响应头含 Server: TokenTrace/...

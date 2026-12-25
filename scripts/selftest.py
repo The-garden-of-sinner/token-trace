@@ -5419,6 +5419,96 @@ def main():
                   and _lb2_got == [None, None, 1] and _pk_ok and _bat_ok2
                   and _zcode_fail_none and _c_st == "done" and len(_c_rows) == 1,
                   "复审补修回归：_zstd 跨帧参数、_args_blocks 转义/深度、peek_by_id 隐私窗口、bat --print-url/--stop、zcode 错误返回 None 与 Codex 首行 BOM 全过")
+
+            # 8) 非 ASCII 中文令牌启动器回退 + ZCode part.time_updated 签名 + SQLite _priv_stub 脱敏与解锁失效
+            _zh_tok = "中文口令-123"
+            _tok_prev = T.TOKEN
+            T.TOKEN = _zh_tok
+            _zh_srv = T.ThreadingHTTPServer(("127.0.0.1", 0), T.Handler)
+            _zh_thr = _thr.Thread(target=_zh_srv.serve_forever, daemon=True)
+            _zh_thr.start()
+            try:
+                _zh_port = _zh_srv.server_address[1]
+                _qp, _qh = _desk._auth_req("/api/health", _zh_tok)
+                _zh_ok = (_desk.cmd_status(_zh_port, _zh_tok) == 0
+                          and not _qh and "token=" in _qp
+                          and "token=" in open(os.path.join(ROOT, "windows", "start.ps1"), encoding="utf-8-sig").read())
+                with tempfile.TemporaryDirectory(prefix="tt-bat-zh-") as _bz_dir:
+                    import base64 as _b64z, zlib as _zlibz
+                    _lp_z = os.path.join(_bz_dir, "launcher.py")
+                    _pk_z = _b64z.b64encode(_zlibz.compress(json.dumps({"dummy.py": "X=1"}).encode("utf-8"), 9)).decode("ascii")
+                    with open(_lp_z, "w", encoding="ascii") as _lfz:
+                        _lfz.write(_bat_mod.LOADER_HEAD + _pk_z + "\n" + _bat_mod.LOADER_TAIL)
+                    _wr_z = subprocess.run([sys.executable, "-B", _lp_z, "--wait-ready", str(_zh_port)],
+                                           env=dict(os.environ, TRACE_TOKEN=_zh_tok),
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+                    _zh_ok = _zh_ok and _wr_z.returncode == 0
+            finally:
+                T.TOKEN = _tok_prev
+                _zh_srv.shutdown()
+                _zh_srv.server_close()
+
+            with tempfile.TemporaryDirectory(prefix="tt-zc-upd-") as _zcu_dir:
+                _zcu_db = os.path.join(_zcu_dir, "db.sqlite")
+                _zcu_con = sqlite3.connect(_zcu_db)
+                _zcu_con.executescript("""
+                    create table session (id text, title text, directory text, parent_id text, time_created integer, time_deleted integer);
+                    create table message (id text, session_id text, sequence integer, time_created integer, data text);
+                    create table part (id text, session_id text, message_id text, sequence integer, time_created integer, time_updated integer, data text);
+                    create table model_usage (session_id text, assistant_message_id text, started_at integer, attempt_index integer,
+                        model_id text, input_tokens integer, output_tokens integer, cache_read_input_tokens integer,
+                        turn_id integer, status text, trace_id text, time_to_first_token_ms integer, duration_ms integer, tool_call_count integer);
+                    insert into session values ('u1', 'Upd', '/tmp', null, 1780000000000, null);
+                    insert into part values ('p1', 'u1', 'm1', 0, 100, 200, '{"type":"text","text":"v1"}');
+                """)
+                _zcu_con.row_factory = sqlite3.Row
+                _v1 = _zc_r.scan(_zcu_con, home=_zcu_dir)[0]["_ver"]
+                _zcu_con.execute("update part set time_updated=300, data='{\"type\":\"text\",\"text\":\"v2\"}' where id='p1'")
+                _v2 = _zc_r.scan(_zcu_con, home=_zcu_dir)[0]["_ver"]
+                _zcu_con.close()
+                _zcu_ok = (_v1 == (1, 1, 200) and _v2 == (1, 1, 300))
+
+            with tempfile.TemporaryDirectory(prefix="tt-priv-stub-") as _ps_dir:
+                _ps_db = os.path.join(_ps_dir, "priv.sqlite")
+                _ps_old_en = T._IC.enabled()
+                _ps_old_st = T._IC.status()
+                _ps_old_fn = T._IC._PRIVACY_FN
+                try:
+                    T._IC.configure(_ps_db, mode="auto")
+                    _ps_rules_on = _priv_r.PrivacyRules(sessions={"ps1": True})
+                    _ps_rules_off = _priv_r.PrivacyRules()
+                    T._IC.set_privacy_fn(_ps_rules_on.enabled)
+                    _ps_item = {
+                        "id": "ps1", "path": "/tmp/ps1.jsonl", "ws": "w", "src": "workbuddy",
+                        "ai": "绝密标题", "turns": 2, "calls": 3, "pin": 500, "pout": 80,
+                        "hit": 200, "miss": 300, "credit": 1.2, "cost": 0.45,
+                        "rows_b": {"cmd": "secret"}, "rows_c": {"tool": "Bash"},
+                        "uses": [1], "digest": {"cold": []}, "bloom": b"\x01" * 16,
+                        "agent_calls": [123], "agent_reqs": ["ps1"],
+                    }
+                    T._IC.put_line_prefix("/tmp/ps1.jsonl", 10, 20, T._IC.array("q", [0]), T._IC.array("i", [0]), explicit=True)
+                    T._IC.save_local_many([("/tmp/ps1.jsonl", (10, 20), _ps_item)], explicit=True)
+                    _ps_loaded = T._IC.load_local_many({"/tmp/ps1.jsonl": (10, 20)}).get("/tmp/ps1.jsonl")
+                    _ps_lp = T._IC.get_line_prefix("/tmp/ps1.jsonl", 10, 20)
+                    T._IC.set_privacy_fn(_ps_rules_off.enabled)
+                    _ps_unlocked = T._IC.load_local_many({"/tmp/ps1.jsonl": (10, 20)})
+                    _ps_ok = (
+                        _ps_loaded is not None and _ps_loaded.get("_priv_stub") is True
+                        and _ps_loaded.get("ai") == "" and "rows_b" not in _ps_loaded
+                        and "rows_c" not in _ps_loaded and "digest" not in _ps_loaded
+                        and "bloom" not in _ps_loaded and _ps_loaded.get("agent_reqs") == []
+                        and _ps_loaded.get("pin") == 500 and _ps_loaded.get("pout") == 80
+                        and _ps_loaded.get("credit") == 1.2 and _ps_loaded.get("cost") == 0.45
+                        and _ps_lp is None and _ps_unlocked == {}
+                    )
+                finally:
+                    T._IC.set_privacy_fn(_ps_old_fn)
+                    if _ps_old_en and _ps_old_st.get("path"):
+                        T._IC.configure(_ps_old_st["path"], mode=_ps_old_st.get("mode", "auto"))
+                    else:
+                        T._IC.close()
+            check(_zh_ok and _zcu_ok and _ps_ok,
+                  "中文 TRACE_TOKEN 启动器回退 ?token=、ZCode part.time_updated 捕获原地更新与 SQLite _priv_stub 脱敏/解锁失效全过")
     finally:
         proc.terminate()
         try:

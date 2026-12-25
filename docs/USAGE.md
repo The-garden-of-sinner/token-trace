@@ -76,7 +76,7 @@
 | `GET /api/tools?sid=&src=&view=&tool=&offset=&limit=&refresh=` | 工具 usage 聚合 / Shell 程序频次；带 `tool` 时下钻到该工具的全部调用 |
 | `GET /api/s/<sid>/trend?g=&offset=&limit=` | 逐调用上下文演化：按类型组成、字数、命中率、积分与相邻 delta；每行带 `compact` |
 | `GET /api/s/<sid>/compact` | 压缩事件：真实 `pin`/`hit`/`credit` 与修正前后可见字数对照、`consistent` 计数 |
-| `POST /shutdown` | 停止服务，供 `start.sh stop` 调用；校验 Host / Origin / Sec-Fetch-Site |
+| `POST /shutdown` | 停止服务，供 `start.sh stop` 调用；校验 Host / Origin / Sec-Fetch-Site（其余状态变更操作 `/perf-toggle`、`/update-toggle`、`/check`、`/download` 同样只接受 `POST`） |
 
 ### 隐私模式
 
@@ -176,8 +176,8 @@ curl --noproxy '*' -sS "http://127.0.0.1:8765/api/s/<sid>/compact"
 技能不复制字段表，契约以服务自身的 `/api` / `GET /api/schema` 与 [API.md](API.md) 为准。
 
 启动 / 探活命令速查：`./start.sh status`（0=运行中，1=未运行 / 端口异常）、
-`TRACE_NO_BROWSER=1 ./start.sh`（无头、幂等启动）、`./start.sh stop`；deb 安装版对应
-`token-trace status` / `TRACE_NO_BROWSER=1 token-trace` / `token-trace stop`；Windows 源码
+`TRACE_NO_BROWSER=1 ./start.sh`（无头、幂等启动）、`./start.sh stop`、`./start.sh privacy-password`、`./start.sh help`（未知参数退出码 `2`）；deb 安装版对应
+`token-trace status` / `TRACE_NO_BROWSER=1 token-trace` / `token-trace stop` / `token-trace privacy-password` / `token-trace help`；Windows 源码
 `.\windows\start.ps1 status`（同样 0/1 退出码）与 `.\windows\start.ps1 start -NoBrowser`，
 Windows 单文件版 `.\TokenTrace.bat status` / `.\TokenTrace.bat start`。
 
@@ -187,12 +187,12 @@ Windows 单文件版 `.\TokenTrace.bat status` / `.\TokenTrace.bat start`。
 | --- | --- | --- | --- |
 | `--port` | `TRACE_PORT` | `8765` | 监听端口，启动器同样支持 |
 | `--host` | — | `127.0.0.1` | 绑定非本机地址时**必须**同时给 `--token`，否则拒绝启动 |
-| `--token` | `TRACE_TOKEN` | 空 | 访问令牌；非空时所有请求都要带 `?token=` 或 `Authorization: Bearer` |
+| `--token` | `TRACE_TOKEN` | 空 | 访问令牌；非空时所有请求都要带 `?token=` 或 `Authorization: Bearer`（启动器在令牌含中文等非 ASCII 字符时自动回退 URL 编码 `?token=`，避免 HTTP/1.1 头编码报错） |
 | `--idle-timeout` | `TRACE_IDLE_TIMEOUT` | `36000`（10 小时） | 无页面访问多少秒后自动停止；`0` 表示不自动停止 |
 | `--no-update-check` | `TRACE_NO_UPDATE_CHECK=1` | 关 | 永久禁用更新检查；页眉开关只对本次进程生效 |
 | `--cache` | — | `0`（自适应） | LRU 保留几个已解析会话；0 = 按会话数与设备内存自适应（见下行） |
 | `--cache-mb` | `TRACE_CACHE_MB` | `0`（自动探测） | 会话全文缓存的内存预算上限（MB）。低内存机器调小它更安全，代价是全库检索（`/stats`、`/find`）变慢；调大它能把全部会话驻留，全库请求稳定在亚秒级 |
-| `--cache-db` | `TRACE_INDEX_CACHE` | 关 | 可选 SQLite 持久化索引缓存（会话摘要、行前缀、n-gram 倒排表）；`--cache-db` 不带路径或 `TRACE_INDEX_CACHE=1` 时写系统缓存目录，也可给目录或文件路径；默认关闭、严格零写盘；写入位置受护栏限制，禁止项目源码目录与会话数据目录；目标已存在时须通过归属校验（SQLite 头、仅含本程序表且含 `meta.schema_ver`，带 `app` 标记则须为 `token-trace`），否则拒绝写入与删除并回 `/perf?err=foreign_db` |
+| `--cache-db` | `TRACE_INDEX_CACHE` | 关 | 可选 SQLite 持久化索引缓存（`SCHEMA_VER=3`，受限标签 JSON + 裸字节无 `pickle`；含会话摘要、行前缀、n-gram 倒排表；隐私会话仅存脱敏 `_priv_stub` 数值汇总，剥离标题、工具/命令明细、行前缀与倒排表）；`--cache-db` 不带路径或 `TRACE_INDEX_CACHE=1` 时写系统缓存目录，也可给目录或文件路径；默认关闭、严格零写盘；写入位置受护栏限制，禁止项目源码目录与会话数据目录；目标已存在时须通过归属校验（SQLite 头、仅含本程序表且含 `meta.schema_ver`，带 `app` 标记则须为 `token-trace`），否则拒绝写入与删除并回 `/perf?err=foreign_db` |
 | `--warm` | — | 关 | 启动时预解析会话（换更快的首次搜索）。只预解析 WorkBuddy 主源、且在缓存预算内的那些（按 `mtime` 取最近的），不会把 LRU 洗一遍 |
 | 界面渲染优化开关 | `TRACE_NO_PERF_OPT=1` | — | 关掉静态 CSS 强缓存与离屏延迟渲染（退回单文件内联样式，适合保存离线单页）；与 `/perf` 设置页及页眉「性能优化」开关联动 |
 | 静态 CSS gzip 开关 | `TRACE_NO_GZIP=1` | — | 覆盖已保存的 `/perf` 偏好，关闭静态 `/static/*.css` 预压缩 gzip（传原始 CSS，内存省约 20 KB）；设 `TRACE_NO_GZIP=0` 可强制开启 |

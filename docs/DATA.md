@@ -13,7 +13,8 @@
   按 `session_id` 分组、按 `(ts, pin, pout, model)` 去重后合并，否则同一次调用会被重复计入。
 - **压缩文件**：Codex 的 `.jsonl.zst` 与 DSH 的 `.jsonl.zstd` 都走 `sources/_zstd.py` ——
   ctypes 直连系统 libzstd（Linux `libzstd.so.1` / macOS `.dylib` / Windows `libzstd.dll`、
-  `zstd.dll`，含 PATH 与常见安装位置），找不到再退 `zstd` 命令行，仍不引入第三方包。
+  `zstd.dll`，含 PATH 与常见安装位置），找不到再退 `zstd` 命令行，最后才可选尝试
+  Python 3.14 标准库 `compression.zstd` 或环境已安装的 `zstandard`（`read_across_frames=True`）/ `pyzstd`，仍不引入必选第三方包。
   `rglob("*.jsonl")` 匹配不到压缩文件，必须单独枚举。
 - **DSH 是多帧 zstd**（每次 flush 追加一帧），只解第一帧会静默丢内容；`_zstd.py` 用
   `ZSTD_decompressStream` 循环解码。用量在 `assistant/message.data.usage`
@@ -23,6 +24,7 @@
   **不宣称** DSH projection 里的 surface 级 token 归属。
 - **ZCode** 的 `message.sequence` / `part.sequence` 实测全为 0，无法按序列切上下文，
   `ctxN` 只能按 `part.time_created` 推进（用 `<=`，才能把同一毫秒完成的工具结果算进去）；
+  `part` 变更签名同时纳入 `(count(*), max(rowid), max(time_updated))` 以捕获原地更新（老库无 `time_updated` 列时自动回退两列）；
   逐调用必须认 `model_usage`，`turn_usage` 只做交叉校验（实测两者 `sum(input)` 差 0.006%）。
 - **零输入调用**（`status=error/cancelled`）保留在调用列表里，但不计入命中率与积分 / 成本
   分母，与 WorkBuddy 侧口径一致。

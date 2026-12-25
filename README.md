@@ -141,7 +141,7 @@ sudo dpkg -i "token-trace_${V}_all.deb"
 token-trace
 ```
 
-`token-trace` 启动服务并打开浏览器；`token-trace status` 探活，`token-trace stop` 停止，`TRACE_PORT=9000 token-trace` 换端口。deb 附带 Agent 技能文件 `/usr/share/token-trace/skills/token-trace/SKILL.md`。
+`token-trace` 启动服务并打开浏览器；`token-trace status` 探活，`token-trace stop` 停止，`token-trace privacy-password` 管理隐私密码，`token-trace help` 查看用法，`TRACE_PORT=9000 token-trace` 换端口（未知参数会打印用法并以退出码 2 拒绝）。deb 附带 Agent 技能文件 `/usr/share/token-trace/skills/token-trace/SKILL.md`。
 
 源码运行：
 
@@ -149,6 +149,8 @@ token-trace
 ./start.sh                     # 启动并打开浏览器
 ./start.sh status              # 探活：0 运行中，1 未运行或端口异常
 ./start.sh stop                # 停止
+./start.sh privacy-password    # 设置或更改隐私密码
+./start.sh help                # 查看用法（未知参数返回退出码 2）
 TRACE_PORT=9000 ./start.sh     # 换端口
 TRACE_NO_BROWSER=1 ./start.sh  # 后台启动，不开浏览器
 ```

@@ -9,7 +9,7 @@
    `POST /shutdown` 校验 Host / Origin / Sec-Fetch-Site 与令牌：Host 为 loopback 时
    与默认部署一致，Host 非 loopback（`--host 0.0.0.0`）时以合法令牌为准，否则
    `/shutdown` 与 `/download` 在远程访问下会恒 403。
-   它是唯一的写操作端点（只让进程退出，不动磁盘）。
+   状态变更端点（`/shutdown`、`/session-privacy`、`/perf*`、`/perf-toggle`、`/update-toggle`、`/check`、`/download`）均只接受 `POST` 并校验同源。
 6. **`start.sh stop` 仅通过本机 HTTP `POST /shutdown` 关停指定端口实例**（由 `core/desktop.py`
    直连 loopback，不依赖 `curl`，也不按进程名发送信号以避免误杀同机多实例）；若服务进程已卡死无法响应 HTTP，需在本机手动结束对应 PID。
 7. **积分来自本地记录**，云端补扣或赠送的部分不在里面。
