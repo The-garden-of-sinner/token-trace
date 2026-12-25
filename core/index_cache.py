@@ -50,6 +50,35 @@ _STATE = {
     "save_ngrams": True,
     "last_error": "",
 }
+_PRIVACY_FN = None
+_PRIV_STRIP_KEYS = ("rows_b", "rows_c", "uses", "digest", "bloom", "bloom_scope", "_grams")
+
+
+def set_privacy_fn(fn):
+    """注册隐私判定回调（summary -> bool），落盘缓存时自动脱敏隐私会话。"""
+    global _PRIVACY_FN
+    _PRIVACY_FN = fn
+
+
+def is_private(summary):
+    fn = _PRIVACY_FN
+    if fn is None or not isinstance(summary, dict):
+        return False
+    try:
+        return bool(fn(summary))
+    except Exception:
+        return False
+
+
+def scrub_summary(summary):
+    """生成隐私会话的脱敏统计摘要：保留 token/积分/金额等全局汇总数字，
+    剥离标题、工具/命令明细、摘要明细与检索辅助字段，并打 _priv_stub 标记。"""
+    clean = {k: v for k, v in summary.items() if k not in _PRIV_STRIP_KEYS}
+    clean["ai"] = ""
+    clean["agent_calls"] = []
+    clean["agent_reqs"] = []
+    clean["_priv_stub"] = True
+    return clean
 
 
 def pref_path():
@@ -710,9 +739,17 @@ def load_local_many(wanted):
                     sig = wanted.get(p)
                     if sig is not None and sig[0] == mt and sig[1] == sz:
                         try:
-                            out[p] = _unpack(blob)
+                            summ = _unpack(blob)
                         except Exception:
                             continue
+                        if not isinstance(summ, dict):
+                            continue
+                        if summ.get("_priv_stub") and not is_private(summ):
+                            # 已解除隐私：丢弃磁盘脱敏存根，交由调用方重扫恢复完整元数据
+                            continue
+                        if is_private(summ) and not summ.get("_priv_stub"):
+                            summ = scrub_summary(summ)
+                        out[p] = summ
         except sqlite3.Error:
             return {}
     return out
@@ -731,12 +768,19 @@ def save_local_many(items, alive_paths=None, explicit=False):
         try:
             if items:
                 rows = []
+                priv_paths = []
                 for p, sig, summary in items:
-                    clean = {k: v for k, v in summary.items() if k != "_grams"}
+                    if is_private(summary) or summary.get("_priv_stub"):
+                        clean = scrub_summary(summary)
+                        priv_paths.append((p,))
+                    else:
+                        clean = {k: v for k, v in summary.items() if k != "_grams"}
                     rows.append((p, int(sig[0]), int(sig[1]), _pack(clean)))
                 con.executemany(
                     "INSERT OR REPLACE INTO local_sessions (path, mtime_ns, size, payload) "
                     "VALUES (?, ?, ?, ?)", rows)
+                if priv_paths:
+                    con.executemany("DELETE FROM line_prefixes WHERE path=?", priv_paths)
             if alive_paths is not None:
                 existing = [r[0] for r in con.execute("SELECT path FROM local_sessions")]
                 dead = [(p,) for p in existing if p not in alive_paths]
@@ -764,7 +808,14 @@ def load_ext_bundle(ext_sig, no_rows):
             row = con.execute(
                 "SELECT sig, no_rows, payload FROM ext_bundle WHERE key='ext'").fetchone()
             if row is not None and row[0] == sh and row[1] == nr:
-                return _unpack(row[2])
+                data = _unpack(row[2])
+                if not isinstance(data, list):
+                    return None
+                if any(isinstance(s, dict) and s.get("_priv_stub") and not is_private(s) for s in data):
+                    # 至少一个外部隐私存根已解除隐私：退回重扫恢复完整元数据
+                    return None
+                return [scrub_summary(s) if (isinstance(s, dict) and is_private(s) and not s.get("_priv_stub")) else s
+                        for s in data]
         except Exception:
             return None
     return None
@@ -776,7 +827,9 @@ def save_ext_bundle(ext_sig, no_rows, ext_list, explicit=False):
         return
     sh = _sig_hash(ext_sig)
     nr = 1 if no_rows else 0
-    clean = [{k: v for k, v in s.items() if k != "_grams"} for s in ext_list]
+    clean = [scrub_summary(s) if (is_private(s) or s.get("_priv_stub"))
+             else {k: v for k, v in s.items() if k != "_grams"}
+             for s in ext_list]
     with _LOCK:
         con = _STATE["con"]
         if con is None:
@@ -1003,6 +1056,24 @@ def update_ngrams(entries, explicit=False):
                     "INSERT OR REPLACE INTO sid_grams (sid_id, grams) VALUES (?, ?)",
                     gram_upserts)
             _apply_posting_deltas(cur, to_add, to_remove)
+            con.commit()
+        except sqlite3.Error:
+            try:
+                con.rollback()
+            except Exception:
+                pass
+
+
+def drop_line_prefixes(paths):
+    """删除指定本地文件的行前缀缓存（隐私屏蔽时调用；readonly 模式不写盘）。"""
+    if not _STATE["enabled"] or _STATE["mode"] == "readonly" or not paths:
+        return
+    with _LOCK:
+        con = _STATE["con"]
+        if con is None:
+            return
+        try:
+            con.executemany("DELETE FROM line_prefixes WHERE path=?", [(p,) for p in paths])
             con.commit()
         except sqlite3.Error:
             try:

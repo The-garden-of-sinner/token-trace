@@ -2234,12 +2234,12 @@ def _scan_sources(changed, force, light=False):
             sig_p, summ = hit
             grams = summ.pop("_grams", None)
             loc_items.append((p, sig_p, summ))
-            if grams is not None:
+            if grams is not None and not summ.get("_priv_stub") and not _IC.is_private(summ):
                 ng_entries.append((summ["id"], sig_p, "blocks", grams))
         if ext_list:
             for s in ext_list:
                 grams = s.pop("_grams", None)
-                if grams is not None:
+                if grams is not None and not s.get("_priv_stub") and not _IC.is_private(s):
                     efp = ("ext", s.get("mtime") or 0, s.get("turns") or 0,
                            s.get("calls") or 0, s.get("pin") or 0, s.get("pout") or 0)
                     ng_entries.append((s["id"], efp, "all", grams))
@@ -3219,7 +3219,8 @@ def scan_all(force=False, light=False):
         fsig = (st.st_mtime_ns, st.st_size)
         file_stats[f] = st
         hit = _SCAN_FILES.get(f)
-        if hit is None or hit[0] != fsig or (not light and not no_rows and "rows_b" not in hit[1]):
+        if hit is None or hit[0] != fsig or (
+                not light and not no_rows and "rows_b" not in hit[1] and not hit[1].get("_priv_stub")):
             changed.append((f, fsig))
     if _IC.enabled() and not force and changed:
         disk_hits = _IC.load_local_many(dict(changed))
@@ -3228,7 +3229,7 @@ def scan_all(force=False, light=False):
             for f, fsig in changed:
                 summ = disk_hits.get(f)
                 if summ is not None:
-                    if not light and not no_rows and "rows_b" not in summ:
+                    if not light and not no_rows and "rows_b" not in summ and not summ.get("_priv_stub"):
                         still_changed.append((f, fsig))
                         continue
                     if no_rows:
@@ -3248,8 +3249,11 @@ def scan_all(force=False, light=False):
                 continue
             fsig = (st.st_mtime_ns, st.st_size)
             sid = os.path.basename(f)[:-6]
+            hit_s = _SCAN_FILES.get(f)
+            if hit_s is not None and (hit_s[1].get("_priv_stub") or _IC.is_private(hit_s[1])):
+                continue
             if ng_fps.get(sid) not in ((repr(fsig), "blocks"), (repr(fsig), "all")):
-                if f in _SCAN_FILES:
+                if hit_s is not None:
                     need_ngrams.append((sid, f, fsig))
                 else:
                     changed.append((f, fsig))

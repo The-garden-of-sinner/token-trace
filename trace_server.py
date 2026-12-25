@@ -1122,9 +1122,22 @@ class Store(object):
         finally:
             self.lock.release()
 
+    def _drop_privacy_from_cache_locked(self):
+        if _IC.enabled() and _IC.writes_enabled() and (self.privacy.workspaces or self.privacy.sessions):
+            _priv_sids = [sid for sid, s in self._by_id.items() if self.privacy.enabled(s)]
+            if _priv_sids:
+                _IC.drop_sids(_priv_sids)
+                _priv_paths = [self._by_id[sid]["path"] for sid in _priv_sids
+                               if self._by_id[sid].get("path") and "://" not in self._by_id[sid]["path"]]
+                if _priv_paths:
+                    _IC.drop_line_prefixes(_priv_paths)
+
     def _use_privacy(self, rules, stamp):
         self.privacy = rules
         self._privacy_stamp = stamp
+        is_global = (self is globals().get("STORE"))
+        if is_global:
+            _IC.set_privacy_fn(rules.enabled)
         dropped = False
         for sid in list(self._cache):
             if rules.enabled(self._cache[sid]["s"]):
@@ -1139,10 +1152,48 @@ class Store(object):
             trim_heap()
         self._public_base = None
         _drop_derived_caches()
-        if _IC.enabled() and self._by_id:
+        if is_global:
+            # 解除隐私时若内存索引里持有磁盘脱敏存根，剔除存根并立即触发重扫以恢复标题/明细
+            need_rescan = False
+            for p, hit in list(G._SCAN_FILES.items()):
+                if hit[1].get("_priv_stub") and not rules.enabled(hit[1]):
+                    G._SCAN_FILES.pop(p, None)
+                    need_rescan = True
+            ext_out = G._EXT_DEEP_CACHE.get("out")
+            if ext_out and any(s.get("_priv_stub") and not rules.enabled(s) for s in ext_out):
+                G._EXT_DEEP_CACHE.update(sig=None, no_rows=None, out=None)
+                need_rescan = True
+            if need_rescan:
+                self._index_at = 0
+        if is_global and _IC.enabled() and _IC.writes_enabled() and self._by_id:
             hidden = [sid for sid, s in self._by_id.items() if rules.enabled(s)]
             if hidden:
                 _IC.drop_sids(hidden)
+                hidden_loc = []
+                has_hidden_ext = False
+                hidden_paths = []
+                for sid in hidden:
+                    s = self._by_id.get(sid)
+                    if not s:
+                        continue
+                    p = s.get("path") or ""
+                    if "://" in p:
+                        has_hidden_ext = True
+                    elif p:
+                        hidden_paths.append(p)
+                        hit = G._SCAN_FILES.get(p)
+                        if hit is not None:
+                            hidden_loc.append((p, hit[0], hit[1]))
+                if hidden_paths:
+                    _IC.drop_line_prefixes(hidden_paths)
+                if hidden_loc:
+                    _IC.save_local_many(hidden_loc, explicit=True)
+                if has_hidden_ext:
+                    ext_sig = G._EXT_DEEP_CACHE.get("sig")
+                    ext_out = G._EXT_DEEP_CACHE.get("out")
+                    ext_nr = bool(G._EXT_DEEP_CACHE.get("no_rows"))
+                    if ext_sig is not None and ext_out is not None:
+                        _IC.save_ext_bundle(ext_sig, ext_nr, ext_out, explicit=True)
 
     def is_cached(self, sid):
         """只查内存里有没有现成的派生对象，绝不触发解析。
@@ -1388,11 +1439,7 @@ class Store(object):
                                 self._cache.clear()
                             if self.auto:
                                 self._replan_cap()
-                            if _IC.enabled() and (self.privacy.workspaces or self.privacy.sessions):
-                                _priv_sids = [sid for sid, s in self._by_id.items()
-                                              if self.privacy.enabled(s)]
-                                if _priv_sids:
-                                    _IC.drop_sids(_priv_sids)
+                            self._drop_privacy_from_cache_locked()
                         if refresh:
                             trim_heap()
         if not refresh and not light_ok and not self._deep:
@@ -1446,11 +1493,7 @@ class Store(object):
                             self._deep = True
                             self._public_base = None      # 强制重算公开索引
                             _drop_derived_caches()        # 释放钉住旧轻索引的概览/API 缓存
-                            if _IC.enabled() and (self.privacy.workspaces or self.privacy.sessions):
-                                _priv_sids = [sid for sid, s in self._by_id.items()
-                                              if self.privacy.enabled(s)]
-                                if _priv_sids:
-                                    _IC.drop_sids(_priv_sids)
+                            self._drop_privacy_from_cache_locked()
                             swapped = True
             except Exception:
                 # 全量失败不能把其他页面卡在 _deep_ev 上：置位后它们用轻索引
@@ -1517,11 +1560,7 @@ class Store(object):
                             self._deep_ev.set()
                             if self.auto:
                                 self._replan_cap()
-                            if _IC.enabled() and (self.privacy.workspaces or self.privacy.sessions):
-                                _priv_sids = [sid for sid, s in self._by_id.items()
-                                              if self.privacy.enabled(s)]
-                                if _priv_sids:
-                                    _IC.drop_sids(_priv_sids)
+                            self._drop_privacy_from_cache_locked()
                 except Exception:
                     traceback.print_exc()
 
@@ -6311,7 +6350,12 @@ def _sync_disk_cache_now():
         if ng_entries:
             _IC.update_ngrams(ng_entries, explicit=True)
     if priv_sids:
+        priv_set = set(priv_sids)
         _IC.drop_sids(priv_sids)
+        _priv_paths = [s["path"] for s in sessions
+                       if s["id"] in priv_set and s.get("path") and "://" not in s["path"]]
+        if _priv_paths:
+            _IC.drop_line_prefixes(_priv_paths)
 
 
 def _cache_forbid_dirs():
@@ -6434,6 +6478,7 @@ def main():
     global STORE, TOKEN, UPDATE_OFF, GZIP_STATIC
     try:
         STORE = Store(a.cache, settings_path=privacy_path(), cache_mb=a.cache_mb)
+        _IC.set_privacy_fn(STORE.privacy.enabled)
     except (OSError, ValueError) as exc:
         _close_unused_listen_fd()
         ap.error("无法加载隐私设置：%s" % exc)
