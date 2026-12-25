@@ -2,7 +2,7 @@
 # 生成并安装桌面启动器：把模板里的 @EXEC@ 换成本机 start.sh 的绝对路径，
 # 同时把项目图标装进用户图标目录（模板里写的是图标名 token-trace）。
 # 克隆到任意目录后跑一次即可；不会修改仓库里的模板。
-set -u
+set -eu
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="$DIR/token-trace.desktop"
 OUT="$HOME/.local/share/applications/token-trace.desktop"

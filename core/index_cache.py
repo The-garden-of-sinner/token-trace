@@ -344,21 +344,30 @@ def _init_schema(con):
 
 def configure(path="", mode="auto", save_index=True, save_lines=True, save_ngrams=True,
               forbid_dirs=()):
-    """启用或更新持久化缓存参数；path 为空则关闭并保持偏好。"""
+    """启用或更新持久化缓存参数；path 为空则关闭并保持偏好。
+
+    校验或打开新库失败时保留原有可用连接，避免无效配置把正在运行的缓存冲掉。
+    """
     if mode not in UPDATE_MODES:
         mode = "auto"
-    close()
-    with _LOCK:
-        _STATE["mode"] = mode
-        _STATE["save_index"] = bool(save_index)
-        _STATE["save_lines"] = bool(save_lines)
-        _STATE["save_ngrams"] = bool(save_ngrams)
     if not path:
         with _LOCK:
-            _STATE["enabled"] = False
-            _STATE["con"] = None
-            _STATE["last_error"] = ""
+            old_con = _STATE["con"]
+            _STATE.update(
+                enabled=False,
+                con=None,
+                mode=mode,
+                save_index=bool(save_index),
+                save_lines=bool(save_lines),
+                save_ngrams=bool(save_ngrams),
+                last_error="",
+            )
             _sync_gram_env()
+            if old_con is not None:
+                try:
+                    old_con.close()
+                except Exception:
+                    pass
         return False
     target = normalize_cache_path(path, forbid_dirs=forbid_dirs)
     with _LOCK:
@@ -366,30 +375,42 @@ def configure(path="", mode="auto", save_index=True, save_lines=True, save_ngram
         con = None
         try:
             if os.path.exists(target) and not is_owned_cache(target):
-                _STATE.update(enabled=False, path="", con=None, last_error="foreign_db")
-                _sync_gram_env()
+                _STATE["last_error"] = "foreign_db"
                 return False
             if mode == "readonly":
                 if not os.path.isfile(target):
-                    _STATE.update(enabled=False, path="", con=None, last_error="readonly_missing")
-                    _sync_gram_env()
+                    _STATE["last_error"] = "readonly_missing"
                     return False
                 con = sqlite3.connect(Path(target).resolve().as_uri() + "?mode=ro",
                                       uri=True, timeout=5.0, check_same_thread=False)
-                # 校验库结构版本，不匹配则安全回退关闭（只读模式绝不改盘）
+                # 校验库结构版本，不匹配则安全回退（只读模式绝不改盘）
                 row = con.execute("SELECT v FROM meta WHERE k='schema_ver'").fetchone()
                 if row is None or row[0] != SCHEMA_VER:
                     con.close()
                     con = None
-                    _STATE.update(enabled=False, path=target, con=None, last_error="open_fail")
-                    _sync_gram_env()
+                    _STATE["last_error"] = "open_fail"
                     return False
             else:
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 con = sqlite3.connect(target, timeout=5.0, check_same_thread=False)
                 _init_schema(con)
-            _STATE.update(enabled=True, path=target, con=con, last_error="")
+            old_con = _STATE["con"]
+            _STATE.update(
+                enabled=True,
+                path=target,
+                con=con,
+                mode=mode,
+                save_index=bool(save_index),
+                save_lines=bool(save_lines),
+                save_ngrams=bool(save_ngrams),
+                last_error="",
+            )
             _sync_gram_env()
+            if old_con is not None and old_con is not con:
+                try:
+                    old_con.close()
+                except Exception:
+                    pass
             return True
         except Exception:
             if con is not None:
@@ -397,8 +418,7 @@ def configure(path="", mode="auto", save_index=True, save_lines=True, save_ngram
                     con.close()
                 except Exception:
                     pass
-            _STATE.update(enabled=False, path="", con=None, last_error="open_fail")
-            _sync_gram_env()
+            _STATE["last_error"] = "open_fail"
             return False
 
 

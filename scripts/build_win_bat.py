@@ -33,6 +33,7 @@ optional entry point for signing the PowerShell sources with your own certificat
 import base64
 import json
 import os
+import re
 import subprocess
 import sys
 import zlib
@@ -113,7 +114,7 @@ call :start_service
 exit /b %ERRORLEVEL%
 
 :service_running
-%PYEXE% %PYARGS% -c "import urllib.request,os,sys;tk=os.environ.get('TRACE_TOKEN','');req=urllib.request.Request('http://127.0.0.1:%PORT%/health');tk and req.add_header('Authorization','Bearer '+tk);sys.exit(0 if urllib.request.urlopen(req,timeout=1).read().strip()==b'ok' else 1)" >nul 2>&1
+%PYEXE% %PYARGS% -c "import http.client,os,sys;tk=os.environ.get('TRACE_TOKEN','');c=http.client.HTTPConnection('127.0.0.1',int(sys.argv[1]),timeout=1);c.request('GET','/health',headers={'Authorization':'Bearer '+tk} if tk else {});r=c.getresponse();ok=(r.getheader('Server') or '').lower().startswith('tokentrace/') and r.status==200 and r.read().strip()==b'ok';c.close();sys.exit(0 if ok else 1)" %PORT% >nul 2>&1
 exit /b %ERRORLEVEL%
 
 :start_service
@@ -121,8 +122,7 @@ call :service_running
 if not errorlevel 1 exit /b 0
 call :extract
 if errorlevel 1 exit /b 1
-if defined TRACE_TOKEN (set "TOKEN_ARG=--token %TRACE_TOKEN%") else (set "TOKEN_ARG=")
-start "Token Trace" /MIN %PYEXE% %PYARGS% "%APPDIR%\launcher.py" --port %PORT% %TOKEN_ARG%
+start "Token Trace" /MIN %PYEXE% %PYARGS% "%APPDIR%\launcher.py" --port %PORT%
 %PYEXE% %PYARGS% "%APPDIR%\launcher.py" --wait-ready %PORT% >nul 2>&1
 if errorlevel 1 (
     echo Service did not become ready on port %PORT%. Try "status" or check the minimized window.
@@ -133,18 +133,19 @@ exit /b 0
 
 :open
 set "OPEN_URL=%URL%/"
-if defined TRACE_TOKEN set "OPEN_URL=%URL%/?token=%TRACE_TOKEN%"
+if defined TRACE_TOKEN (
+    for /f "delims=" %%U in ('%PYEXE% %PYARGS% -c "import os,sys,urllib.parse;print('http://127.0.0.1:'+sys.argv[1]+'/?token='+urllib.parse.quote(os.environ.get('TRACE_TOKEN',''),safe=''))" %PORT%') do set "OPEN_URL=%%U"
+)
 start "" "%OPEN_URL%"
 echo   Ready: %OPEN_URL%
 exit /b 0
 
 :stop
-%PYEXE% %PYARGS% -c "import urllib.request,os;tk=os.environ.get('TRACE_TOKEN','');req=urllib.request.Request('http://127.0.0.1:%PORT%/shutdown',data=b'',method='POST');tk and req.add_header('Authorization','Bearer '+tk);urllib.request.urlopen(req,timeout=3).read()" >nul 2>&1
-if errorlevel 1 (echo Not running on port %PORT%.) else (echo Stopped.)
-exit /b 0
+%PYEXE% %PYARGS% -c "import http.client,os,socket,sys;p=int(sys.argv[1]);tk=os.environ.get('TRACE_TOKEN','');h={'Authorization':'Bearer '+tk} if tk else {};s=socket.socket();s.settimeout(1);e=s.connect_ex(('127.0.0.1',p));s.close();e and (print('Not running on port '+str(p)+'.') or sys.exit(0));c=http.client.HTTPConnection('127.0.0.1',p,timeout=3);c.request('GET','/health',headers=h);r=c.getresponse();r.read();sv=(r.getheader('Server') or '').lower();c.close();(not sv.startswith('tokentrace/')) and (print('Port '+str(p)+' is used by another service.') or sys.exit(1));c=http.client.HTTPConnection('127.0.0.1',p,timeout=3);c.request('POST','/shutdown',body=b'',headers=h);r=c.getresponse();r.read();ok=(r.getheader('Server') or '').lower().startswith('tokentrace/') and r.status==200;c.close();print('Stopped.' if ok else 'Failed to stop on port '+str(p)+' (HTTP '+str(r.status)+'). Check TRACE_TOKEN.');sys.exit(0 if ok else 1)" %PORT%
+exit /b %ERRORLEVEL%
 
 :status
-%PYEXE% %PYARGS% -c "import urllib.request,os;tk=os.environ.get('TRACE_TOKEN','');req=urllib.request.Request('http://127.0.0.1:%PORT%/api/health');tk and req.add_header('Authorization','Bearer '+tk);print(urllib.request.urlopen(req,timeout=2).read().decode())" 2>nul
+%PYEXE% %PYARGS% -c "import http.client,os,sys;tk=os.environ.get('TRACE_TOKEN','');c=http.client.HTTPConnection('127.0.0.1',int(sys.argv[1]),timeout=2);c.request('GET','/api/health',headers={'Authorization':'Bearer '+tk} if tk else {});r=c.getresponse();b=r.read();ok=(r.getheader('Server') or '').lower().startswith('tokentrace/') and r.status==200;c.close();ok and print(b.decode('utf-8','replace'));sys.exit(0 if ok else 1)" %PORT% 2>nul
 if errorlevel 1 (echo Not running on port %PORT%.& exit /b 1)
 exit /b 0
 
@@ -174,7 +175,8 @@ echo   help       Show this help
 echo(
 echo Environment:
 echo   TRACE_PORT=9000                    change port (default 8765)
-echo   TRACE_PYTHON=C:\path\python.exe   pick a Python 3.8+ interpreter
+echo   TRACE_TOKEN=secret                 require bearer/cookie access token
+echo   TRACE_PYTHON=C:\path\python.exe    pick a Python 3.8+ interpreter
 echo(
 echo Home: https://github.com/The-garden-of-sinner/token-trace
 exit /b 0
@@ -191,13 +193,16 @@ call :extract
 if errorlevel 1 exit /b 1
 %PYEXE% %PYARGS% "%APPDIR%\launcher.py" --write-icon
 if errorlevel 1 (echo Failed to write the application icon.& exit /b 1)
-powershell -NoProfile -ExecutionPolicy Bypass -Command "& {$w=New-Object -ComObject WScript.Shell; $dirs=@([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs')); foreach($d in $dirs){if(-not(Test-Path -LiteralPath $d)){[void](New-Item -ItemType Directory -Path $d -Force)}; $s=$w.CreateShortcut((Join-Path $d 'Token Trace.lnk')); $s.TargetPath='%~f0'; $s.WorkingDirectory='%~dp0'; $s.IconLocation='%APPDIR%\TokenTrace.ico,0'; $s.Description='Token Trace - local token trajectory viewer'; $s.Save()}; Write-Host 'Shortcuts created: Desktop + Start Menu.'}"
+set "TT_TARGET=%~f0"
+set "TT_WORKDIR=%~dp0"
+set "TT_ICON=%APPDIR%\TokenTrace.ico,0"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "& {$w=New-Object -ComObject WScript.Shell; $dirs=@([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs')); foreach($d in $dirs){if(-not(Test-Path -LiteralPath $d)){[void](New-Item -ItemType Directory -Path $d -Force)}; $s=$w.CreateShortcut((Join-Path $d 'Token Trace.lnk')); $s.TargetPath=$env:TT_TARGET; $s.WorkingDirectory=$env:TT_WORKDIR; $s.IconLocation=$env:TT_ICON; $s.Description='Token Trace - local token trajectory viewer'; $s.Save()}; Write-Host 'Shortcuts created: Desktop + Start Menu.'}"
 if errorlevel 1 (echo Failed to create shortcuts.& exit /b 1)
 exit /b 0
 
 :extract
 rem Rewrite every time: a newer TokenTrace.bat may carry a newer payload.
-%PYEXE% %PYARGS% -c "import sys;L=open(sys.argv[1]).read().splitlines();i=L.index('__PY_BUNDLE__');j=L.index('__PY_END__');open(sys.argv[2],'w').write('\n'.join(L[i+1:j]))" "%~f0" "%APPDIR%\launcher.py"
+%PYEXE% %PYARGS% -c "import os,sys;L=open(sys.argv[1],'r',encoding='ascii').read().splitlines();i=L.index('__PY_BUNDLE__');j=L.index('__PY_END__');t=sys.argv[2]+'.'+str(os.getpid())+'.tmp';f=open(t,'w',encoding='ascii');f.write('\n'.join(L[i+1:j]));f.close();os.replace(t,sys.argv[2])" "%~f0" "%APPDIR%\launcher.py"
 if errorlevel 1 (echo Failed to unpack the bundled server.& exit /b 1)
 exit /b 0
 
@@ -222,20 +227,24 @@ _S = \"\"\"
 LOADER_TAIL = """\"\"\"
 sys.dont_write_bytecode = True
 if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--wait-ready":
-    import socket, time, urllib.request
+    import http.client, socket, time
     _p = int(sys.argv[2])
-    _u = "http://127.0.0.1:%d/health" % _p
     _tk = os.environ.get("TRACE_TOKEN", "")
+    _h = {"Authorization": "Bearer " + _tk} if _tk else {}
     _d = time.time() + 15.0
     while time.time() < _d:
         try:
             with socket.create_connection(("127.0.0.1", _p), timeout=0.08):
                 pass
-            _r = urllib.request.Request(_u)
-            if _tk:
-                _r.add_header("Authorization", "Bearer " + _tk)
-            if urllib.request.urlopen(_r, timeout=1).read().strip() == b"ok":
-                raise SystemExit(0)
+            _c = http.client.HTTPConnection("127.0.0.1", _p, timeout=1)
+            try:
+                _c.request("GET", "/health", headers=_h)
+                _r = _c.getresponse()
+                _sv = (_r.getheader("Server") or "").lower()
+                if _sv.startswith("tokentrace/") and _r.status == 200 and _r.read().strip() == b"ok":
+                    raise SystemExit(0)
+            finally:
+                _c.close()
         except Exception:
             pass
         time.sleep(0.02)
@@ -272,7 +281,7 @@ class _MemFinder(importlib.abc.MetaPathFinder):
 
 sys.meta_path.insert(0, _MemFinder())
 sys._tt_bundle_mp_safe = True
-sys._tt_bundle_files = _PY
+sys._tt_bundle_files = _M
 if __name__ == "__main__":
     import trace_server
     trace_server.main()
@@ -284,8 +293,13 @@ def main():
         print("icon missing, generating it first ...")
         subprocess.check_call([sys.executable, "-B",
                                os.path.join(BASE, "scripts", "make_icon.py")])
-    with open(VERSION_FILE, "r", encoding="utf-8") as f:
-        ver = f.read().strip()
+    if len(sys.argv) > 1:
+        ver = sys.argv[1].strip()
+    else:
+        with open(VERSION_FILE, "r", encoding="utf-8") as f:
+            ver = f.read().strip()
+    if not re.match(r"^[0-9][0-9A-Za-z.+~-]*$", ver):
+        raise SystemExit("invalid version %r" % ver)
 
     mods = {}
     for name in SOURCES:

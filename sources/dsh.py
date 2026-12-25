@@ -113,12 +113,13 @@ def _parse_json_bytes(line):
     if line.startswith(b"\xef\xbb\xbf"):
         line = line[3:]
     try:
-        return _JDEC(line.decode("utf-8"))
+        obj = _JDEC(line.decode("utf-8"))
     except Exception:
         try:
-            return _JDEC(line.decode("utf-8", "replace"))
+            obj = _JDEC(line.decode("utf-8", "replace"))
         except Exception:
             return {"_bad": 1}
+    return obj if isinstance(obj, dict) else {"_bad": 1}
 
 
 def rows(path):
@@ -200,7 +201,7 @@ def _title(cands, cwd):
     return os.path.basename((cwd or "").rstrip("/\\")) or "(无标题)"
 
 
-def parse(path, keep_ctx=True, tokens=True, lean=False):
+def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
     """解析单个会话，返回 {ctx, calls, meta, title, sid, cwd, bad, depth}。
 
     keep_ctx=False 供 scan() / scan_one() 用：直接在字节层跳过 tool/result、
@@ -317,7 +318,16 @@ def parse(path, keep_ctx=True, tokens=True, lean=False):
             src = msg.get("source") or {}
             model = str(src.get("model") or "")
             txt = _text(msg.get("content"))
-            out = _out_blocks(msg.get("content")) if (keep_ctx and not lean) else []
+            if keep_ctx and not lean:
+                out = _out_blocks(msg.get("content"))
+            else:
+                out = []
+                if keep_ctx and bloom is not None:
+                    # lean 摘要路径丢弃 out 节省常驻内存，但 thinking/reasoning 仍须入 Bloom/倒排，
+                    # 否则带 scope=all/outputs 的搜索会出现假阴性。
+                    for ob in _out_blocks(msg.get("content")):
+                        if ob.get("text"):
+                            bloom.add(ob["text"])
             u = data.get("usage") or {}
             if u:
                 ip = int(u.get("inputTokens") or 0)
@@ -462,7 +472,7 @@ def _summary(path, r, mtime):
         "root": (r.get("parent") or "") if r["depth"] > 0 else "",
         "first_ts": r["calls"][0]["ts"] if r["calls"] else 0,
         "agent_calls": [],
-        "agent_reqs": [r["sid"]] if r["depth"] == 0 and r["sid"] else [],
+        "agent_reqs": [r["sid"]] if r["sid"] else [],
         "skipped": r["bad"], "meta_ok": True,
         "ws": r["cwd"] or "(未知工作区)", "src": "dsh",
         "raw_calls": len(r["calls"]), "file": path, "mtime": mtime,
@@ -502,7 +512,7 @@ def scan(home=None):
     return out
 
 
-def build(path, file_hint=None, tokens=True, lean=False):
+def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
     """伪路径 dsh://<sid> → (ctx, calls, meta, turns)。"""
     sid = path.split("://", 1)[1]
     cand = []
@@ -514,12 +524,14 @@ def build(path, file_hint=None, tokens=True, lean=False):
         # 旧写法按 basename 过滤永远落空，每次都解压全库日志。
         cand = [p for p in files
                 if sid in os.path.basename(os.path.dirname(p)) or sid in os.path.basename(p)] or files
+    cand_bloom = bloom if len(cand) == 1 else None
+    cand_lean = lean if (cand_bloom is not None or bloom is None) else False
     for p in cand:
         try:
-            if tokens and not lean:
+            if tokens and not cand_lean and cand_bloom is None:
                 r = parse(p, keep_ctx=True)
             else:
-                r = parse(p, keep_ctx=True, tokens=tokens, lean=lean)
+                r = parse(p, keep_ctx=True, tokens=tokens, lean=cand_lean, bloom=cand_bloom)
         except Exception:
             continue
         if r["sid"] != sid:
@@ -535,7 +547,7 @@ def build(path, file_hint=None, tokens=True, lean=False):
         meta = {"aiTitle": r["title"], "_compactions": [], "_skipped_lines": r["bad"]}
         return r["ctx"], cs, meta, turns
     if file_hint:
-        return build(path, file_hint=None, tokens=tokens, lean=lean)
+        return build(path, file_hint=None, tokens=tokens, lean=lean, bloom=bloom)
     raise KeyError("dsh session not found: " + sid)
 
 

@@ -67,10 +67,10 @@ curl --noproxy '*' -sS -D - -o /dev/null "${AUTH[@]}" "$BASE/api/health"
 ### 工具、聚合、排行与导出
 | 端点 | 用途 |
 | --- | --- |
-| `/api/tools?sid=&view=&tool=&offset=&limit=` | 按工具或 Shell 程序（`view=progs`）聚合调用与开销，带 `tool=` 可下钻 |
+| `/api/tools?sid=&src=&view=&tool=&offset=&limit=&refresh=` | 按工具或 Shell 程序（`view=progs`）聚合调用与开销，带 `tool=` 可下钻 |
 | `/api/stats?src=&ws=&from=&to=` | 跨会话汇总统计（`meta.units` 声明量纲） |
 | `/api/analytics/aggregate?by=&from=&to=&model=&ws=&tool=&src=&sid=&is_sub=&billed_only=&offset=&limit=&refresh=` | **服务端分组聚合**（`by` 任选 `day`/`week`/`hour`/`model`/`ws`/`tool`/`src`/`is_sub` 组合） |
-| `/api/analytics/calls?from=&to=&model=&ws=&tool=&sid=&fields=&sort=&order=&format=&offset=&limit=&refresh=` | 逐调用宽表（`fields=` 投影、`sort=` 排序、`limit<=500`；`format=csv\|jsonl` 流式导出上限 `100000` 行） |
+| `/api/analytics/calls?from=&to=&model=&ws=&tool=&src=&sid=&fields=&sort=&order=&format=&offset=&limit=&refresh=` | 逐调用宽表（`fields=` 投影、`sort=` 排序、`limit<=500`；`format=csv\|jsonl` 流式导出上限 `100000` 行） |
 | `/api/rank?what=block\|call&sort=&order=&k=&from=&to=&cx=&src=&offset=&limit=&refresh=` | 逐块 / 逐调用排行（`cx=1` 纳入压缩摘要，默认排除） |
 | `/api/schema` | 机器可读字段字典：列类型、单位、可空性与端点清单 |
 

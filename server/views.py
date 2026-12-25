@@ -2,6 +2,7 @@
 import datetime
 import os
 import re
+import shlex
 from urllib.parse import urlencode
 
 _T = None
@@ -186,7 +187,7 @@ def v_index(q, can_manage=True):
             qs.append(("to", dto))
         arrow = (" ↑" if asc else " ↓") if cur else ""
         return ('<a class="%s" href="/?%s" title="%s（点击切换正序 / 倒序）">%s%s</a>' %
-                ("on" if cur else "", urlencode(qs),
+                ("on" if cur else "", _T.esc(urlencode(qs)),
                  "按" + lab + "排序", lab, arrow))
     sort_links = "".join(_sort_link(k, lab) for k, lab in sort_opts)
     clear_q = [("sort", sort)] if sort != "mtime" else []
@@ -831,11 +832,15 @@ def _date_pick_widget(q, field, label, cur, date_href_fn, cal_href_fn,
         cal_field = ""
     try:
         cy, cm = (int(x) for x in cal_raw.split("-")[:2])
+        if not 1970 <= cy <= 2999:
+            raise ValueError
         datetime.date(cy, cm, 1)
     except (ValueError, TypeError):
         if cur:
             try:
                 cy, cm = (int(x) for x in cur.split("-")[:2])
+                if not 1970 <= cy <= 2999:
+                    raise ValueError
                 datetime.date(cy, cm, 1)
             except (ValueError, TypeError):
                 cy, cm = today.year, today.month
@@ -1203,7 +1208,7 @@ def v_tools(q, sid=None):
     body = ('<form class="searchbox" method="get" action="%s">'
             '%s'
             '<input type="text" name="q" value="%s" placeholder="筛选工具名 / 程序名">'
-            '<button type="submit">筛选</button></form>' % (base, hidden, _T.esc(raw_q)))
+            '<button type="submit">筛选</button></form>' % (_T.esc(base), hidden, _T.esc_attr(raw_q)))
     body += _T.kpi([("工具种类", _T.nfmt(len(st["tools"]))),
                  ("总调用", _T.nfmt(st["total_calls"])),
                  ("Shell 执行", _T.nfmt(st["shell_runs"])),
@@ -1530,6 +1535,7 @@ def v_stats(q):
                [("按刊例估算", "¥%.2f" % st["cost"]),
                 ("估算/万未命中", "¥%.3f" % st["unit_cost_miss"]),
                 ("成本构成", split_txt)], animate_values=True)
+    ss_pub = ss_all
     scope = _T.PUBLIC_VIEW.get()
     if scope is not None:
         full = _T.STORE.sessions(all_sessions=True)
@@ -1541,7 +1547,7 @@ def v_stats(q):
         ss_all = full
     # 两张卡片内容都偏窄，各占整行时右边大片留白；并排成左右两栏（窄屏回落单列）。
     body += ('<div class="viz2">' + _T.compose_bar(st["compose"]) +
-             _T._activity_heatmap_cached(ss_all, ss, src=src) + '</div>')
+             _T._activity_heatmap_cached(ss_pub, ss, src=src) + '</div>')
     body += ('<div class="note"><b>统计说明</b>：耗时 %d ms，覆盖 %d 个会话。'
              '<b>归档原文</b>为全量上下文块字符数汇总（包含保留供检索的历史块）；'
              '<b>可见峰值合计</b>为各会话单次请求可见上下文峰值之和%s。</div>' %
@@ -1562,7 +1568,7 @@ def v_stats(q):
         body += ('<a class="row" href="/s/%s/b/%d" style="--cols:64px 1fr 110px 76px">'
                  '<span class="idx">#%d</span><span class="grow">%s · %s</span>'
                  '<span class="num">%s 字</span><span class="num" style="color:var(--link-h)">全文 →</span></a>' %
-                 (_T.esc(x["sid"]), x["idx"], x["idx"], _T.TYPES.get(x["kind"], x["kind"]),
+                 (_T.esc(x["sid"]), x["idx"], x["idx"], _T.esc(_T.TYPES.get(x["kind"], x["kind"])),
                   _T.esc(x["label"]), _T.nfmt(x["chars"])))
     body += ('<h2>成本最高的 20 个块 <small>≈ 估算 token × 被携带次数 · '
              '不是真实账单，只衡量重复携带量</small></h2>')
@@ -1739,6 +1745,8 @@ def v_rank(q):
         cal_field = ""
     try:
         cy, cm = (int(x) for x in cal_raw.split("-")[:2])
+        if not 1970 <= cy <= 2999:
+            raise ValueError
         datetime.date(cy, cm, 1)
     except (ValueError, TypeError):
         cy, cm = today.year, today.month
@@ -2175,9 +2183,10 @@ def v_perf(q, can_manage=True):
     sync_dis = "" if (can_manage and _T._IC.writes_enabled()) else " disabled"
     clear_dis = "" if (can_manage and (st["enabled"] or st.get("file_exists"))) else " disabled"
     cli_path = cur_path if cur_path != def_path else ""
+    cli_q = shlex.quote(cli_path) if cli_path else ""
     cli_hint = ("python3 trace_server.py --cache-db%s\n# 或通过环境变量：\nTRACE_INDEX_CACHE=%s python3 trace_server.py"
-                % ((" " + cli_path) if cli_path else "",
-                   cli_path if cli_path else "1"))
+                % ((" " + cli_q) if cli_q else "",
+                   cli_q if cli_q else "1"))
     maint_split = (
         '<div class="perf-split">'
         '<div class="perf-card">'
@@ -2190,8 +2199,8 @@ def v_perf(q, can_manage=True):
         '<button class="btn perf-btn-danger" type="submit"%s>关闭并删除缓存文件</button></form>'
         '</div></div>'
         '<div class="perf-card">'
-        '<div><div class="perf-card-hd">%s<h2>下次启动自动沿用</h2></div>'
-        '<p class="perf-desc">页面设置不写项目配置。若希望重启服务时默认启用磁盘缓存，加上以下参数启动：</p></div>'
+        '<div><div class="perf-card-hd">%s<h2>命令行 / 环境变量显式指定</h2></div>'
+        '<p class="perf-desc">页面保存的磁盘缓存与非默认偏好已自动记住到用户配置目录，绝不写项目目录；如需临时覆盖，也可用以下参数启动：</p></div>'
         '<pre class="perf-cmd">%s</pre>'
         '</div></div>'
         % (ic_wrench, sync_dis, clear_dis, ic_term, _T.esc(cli_hint))

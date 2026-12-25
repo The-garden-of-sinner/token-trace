@@ -61,7 +61,7 @@
 | `GET /api/analytics/aggregate?by=&from=&to=&model=&ws=&tool=&src=&sid=&is_sub=&billed_only=&offset=&limit=&refresh=` | 服务端分组聚合：`by` 任选 `day` / `week` / `hour` / `model` / `ws` / `tool` / `src` / `is_sub` 组合；`meta.totals` 为全量合计 |
 | `GET /api/rank?what=&sort=&order=&k=&from=&to=&cx=&src=&offset=&limit=&refresh=` | 逐块 / 逐调用排行的 JSON 分页：`what=block\|call`，`share` 为该行 metric / 最大 metric |
 | `GET /api/schema` | 机器可读字段字典：宽表列 / 聚合维度与指标 / 排行行字段的类型、单位、可空与端点清单 |
-| `GET /api/analytics/calls?from=&to=&model=&ws=&tool=&sid=&fields=&refresh=&offset=&limit=` | 跨会话扁平调用宽表（18 列，含 `is_sub` / `root`；`sid` 精筛、`refresh=1` 强制重扫并给出数据新鲜度；字段与量纲见 [API.md](API.md)） |
+| `GET /api/analytics/calls?from=&to=&model=&ws=&tool=&src=&sid=&fields=&sort=&order=&format=&refresh=&offset=&limit=` | 跨会话扁平调用宽表（18 列，含 `is_sub` / `root`；`sid` 精筛、`refresh=1` 强制重扫并给出数据新鲜度；支持 `sort`/`order` 排序与 `format=csv\|jsonl` 流式导出；字段与量纲见 [API.md](API.md)） |
 | `GET /api/s/<sid>` | 会话统计 + 每轮摘要 + 冷启动调用号 |
 | `GET /api/s/<sid>/calls?offset=&limit=&turn=` | 调用列表（不含正文） |
 | `GET /api/s/<sid>/calls/<seq>` | 单次调用：usage、缓存边界、块总数、输出段索引 |
@@ -73,7 +73,7 @@
 | `GET /api/search?q=&sid=&scope=&limit=` | 全文搜索，返回命中位置、片段与跳转链接（块结果带 `part`） |
 | `GET /api/find?q=&sid=&offset=&limit=` | 按块聚合检索：命中块、块内命中数、命中分片与直跳链接 |
 | `GET /api/s/<sid>/blocks/<idx>/find?q=&offset=&limit=` | 单块内全部命中位置与所在分片（分页） |
-| `GET /api/tools?sid=&view=&tool=&offset=&limit=` | 工具 usage 聚合 / Shell 程序频次；带 `tool` 时下钻到该工具的全部调用 |
+| `GET /api/tools?sid=&src=&view=&tool=&offset=&limit=&refresh=` | 工具 usage 聚合 / Shell 程序频次；带 `tool` 时下钻到该工具的全部调用 |
 | `GET /api/s/<sid>/trend?g=&offset=&limit=` | 逐调用上下文演化：按类型组成、字数、命中率、积分与相邻 delta；每行带 `compact` |
 | `GET /api/s/<sid>/compact` | 压缩事件：真实 `pin`/`hit`/`credit` 与修正前后可见字数对照、`consistent` 计数 |
 | `POST /shutdown` | 停止服务，供 `start.sh stop` 调用；校验 Host / Origin / Sec-Fetch-Site |
@@ -102,15 +102,15 @@
 - 此设置保护 Token Trace 的网页和 API。客户端源日志、SQLite 和已生成的静态页由本机文件权限保护。对外部署反向代理时，在代理上屏蔽 `POST /session-privacy`，隐私开关继续通过本机地址管理。
 
 ```bash
-curl -s "http://127.0.0.1:8765/api/analytics/calls?limit=3" | python3 -m json.tool
-curl -s "http://127.0.0.1:8765/api/analytics/calls?sid=<sid>&refresh=1&limit=500" | python3 -m json.tool
-curl -s "http://127.0.0.1:8765/api/sessions" | python3 -m json.tool
-curl -s "http://127.0.0.1:8765/api/s/<sid>/calls?limit=5"
-curl -s "http://127.0.0.1:8765/api/s/<sid>/blocks/42?offset=0&limit=1000"
-curl -s "http://127.0.0.1:8765/api/search?q=缓存冷启动"
-curl -s "http://127.0.0.1:8765/api/find?q=缓存冷启动&limit=5"
-curl -s "http://127.0.0.1:8765/api/s/<sid>/blocks/42/find?q=缓存"
-curl -s "http://127.0.0.1:8765/api/s/<sid>/compact"
+curl --noproxy '*' -sS "http://127.0.0.1:8765/api/analytics/calls?limit=3" | python3 -m json.tool
+curl --noproxy '*' -sS "http://127.0.0.1:8765/api/analytics/calls?sid=<sid>&refresh=1&limit=500" | python3 -m json.tool
+curl --noproxy '*' -sS "http://127.0.0.1:8765/api/sessions" | python3 -m json.tool
+curl --noproxy '*' -sS "http://127.0.0.1:8765/api/s/<sid>/calls?limit=5"
+curl --noproxy '*' -sS "http://127.0.0.1:8765/api/s/<sid>/blocks/42?offset=0&limit=1000"
+curl --noproxy '*' -sS "http://127.0.0.1:8765/api/search?q=缓存冷启动"
+curl --noproxy '*' -sS "http://127.0.0.1:8765/api/find?q=缓存冷启动&limit=5"
+curl --noproxy '*' -sS "http://127.0.0.1:8765/api/s/<sid>/blocks/42/find?q=缓存"
+curl --noproxy '*' -sS "http://127.0.0.1:8765/api/s/<sid>/compact"
 ```
 
 `/health`（纯文本 `ok`）、`HEAD`、404 / 500 都按 HTTP 语义处理；响应带

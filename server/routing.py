@@ -54,7 +54,7 @@ def _build_routes():
         H(r"^/s/([0-9A-Za-z_-]+)/compact$", lambda q, m: _T.v_compact(q, m.group(1)),
           "GET /s/<sid>/compact", "压缩事件：真实账单与修正前后统计对照", "/s/{sid}/compact"),
         H(r"^/s/([0-9A-Za-z_-]+)/calls$", lambda q, m: _T.v_session(dict(q, view=["calls"]), m.group(1)),
-          "GET /s/<sid>/calls&p=", "会话按调用分页", "/s/{sid}/calls"),
+          "GET /s/<sid>/calls?p=", "会话按调用分页", "/s/{sid}/calls"),
         H(r"^/s/([0-9A-Za-z_-]+)/t/(\d+)$", lambda q, m: _T.v_turn(q, m.group(1), int(m.group(2))),
           "GET /s/<sid>/t/<n>", "单轮的全部调用", "/s/{sid}/t/1"),
         H(r"^/s/([0-9A-Za-z_-]+)/c/(\d+)$", lambda q, m: _T.v_call(q, m.group(1), int(m.group(2))),
@@ -75,7 +75,7 @@ def _build_routes():
           "跨会话全量聚合（src / ws / from / to 会话级筛选；meta.units 给字段量纲，"
           "meta.scope 注明 from/to 按会话 mtime 筛整段会话）",
           "/api/stats"),
-        A("/api/analytics/calls?from=&to=&model=&ws=&tool=&sid=&fields=&sort=&order=&format=&refresh=&offset=&limit=",
+        A("/api/analytics/calls?from=&to=&model=&ws=&tool=&src=&sid=&fields=&sort=&order=&format=&refresh=&offset=&limit=",
           "跨会话扁平调用宽表：sid 精筛、is_sub/root 列、sort/order 排序（null 排最后）、"
           "format=csv|jsonl 流式导出（上限 %d 行）、refresh=1 强制重扫并在 meta 给出数据新鲜度（详见 docs/API.md）"
           % _T.ANALYTICS_EXPORT_MAX,
@@ -110,7 +110,7 @@ def _build_routes():
           "按块精确检索：命中块、命中数、命中分片（支持按会话 mtime 筛时间范围）",
           "/api/find?q=token&limit=3"),
         A("/api/s/<sid>/blocks/<idx>/find?q=&offset=&limit=", "单块内全部命中位置与所在分片", "/api/s/{sid}/blocks/0/find?q=token&limit=3"),
-        A("/api/tools?sid=&view=&tool=&offset=&limit=", "工具聚合 / Shell 程序频次，带 tool 时下钻", "/api/tools?limit=3"),
+        A("/api/tools?sid=&src=&view=&tool=&offset=&limit=&refresh=", "工具聚合 / Shell 程序频次，带 tool 时下钻", "/api/tools?limit=3"),
         A("/api/s/<sid>/trend?g=&offset=&limit=", "逐调用上下文演化与相邻 delta", "/api/s/{sid}/trend?limit=3"),
         A("/api/s/<sid>/compact", "压缩事件：真实 pin/hit/credit 与修正前后可见字数对照", "/api/s/{sid}/compact"),
     ]
@@ -386,6 +386,10 @@ class Handler(BaseHTTPRequestHandler):
         api_hdrs = ()
         try:
             try:
+                if path in ("/update-toggle", "/perf-toggle", "/check", "/download") and getattr(self, "_head_only", False):
+                    self._reply(405, "text/plain; charset=utf-8", b"method not allowed",
+                                (("Allow", "GET"),))
+                    return
                 if path in ("/update-toggle", "/perf-toggle", "/check") and not self._same_origin_ok():
                     # 这几个端点会改进程状态 / 触发外联，必须挡住跨站 GET：
                     # <img src="http://127.0.0.1:8765/update-toggle?on=1"> 就能让
@@ -497,11 +501,10 @@ class Handler(BaseHTTPRequestHandler):
                         """详情页能流式就流式：先发页眉 + 骨架，解析完再补正文。
 
                         返回 (整页结果, None) 或 (None, (第一段, 取第二段的函数))。
-                        隐私预览页（v_private_summary）不解析文件、也不走这里。
+                        隐私预览页（v_private_summary）与 ?raw=1 纯文本响应不走这里。
                         """
                         sid = m.group(1) if m.groups() else ""
-                        if not (sid and not getattr(self, "_head_only", False)
-                                and not standalone and path.startswith("/s/")):
+                        if not (sid and not no_stream and path.startswith("/s/")):
                             return fn(q, m), None
                         first = _T.stream_head(sid, path)
                         if first is None:
@@ -571,7 +574,11 @@ class Handler(BaseHTTPRequestHandler):
                         if not _T.STORE.is_deep_ready() or want_refresh:
                             return (t_name, _needs[p_path],
                                     "正在准备全库统计与明细索引<br>首次启动后台建库中，完成后自动呈现")
-                        idx = _T.STORE._index
+                        idx = (_T.STORE._public_index
+                               if (_T.PUBLIC_VIEW.get() is not None
+                                   and _T.STORE._public_base is _T.STORE._index
+                                   and _T.STORE._public_index is not None)
+                               else _T.STORE._index)
                         n_ss = len(idx) if idx is not None else 0
                         if p_path == "/rank" and n_ss >= 50:
                             what = _T.qstr(qp, "what", "block")
@@ -602,7 +609,8 @@ class Handler(BaseHTTPRequestHandler):
                         return None
 
                     head_only = getattr(self, "_head_only", False)
-                    no_stream = head_only or standalone
+                    is_raw = _T.qstr(q, "raw") == "1"
+                    no_stream = head_only or standalone or is_raw
                     want_refresh = _T.qstr(q, "refresh") == "1"
                     if path == "/":
                         # 首页：仅冷启动（尚无内存索引）或显式刷新时先发加载动画；
@@ -735,11 +743,11 @@ class Handler(BaseHTTPRequestHandler):
         if (status == 200 and self.command == "GET" and not path.startswith("/api/")):
             _T.FIRST_HOME.set()
         if os.environ.get("TRACE_VERBOSE"):
+            _size_s = ("stream"
+                       if (stream is not None or not isinstance(payload, (bytes, bytearray)))
+                       else "%.1f KB" % (len(payload) / 1024.0))
             _T.sys.stderr.write("  %3d %6s %5d ms  %s\n" %
-                             (status,
-                              "stream" if stream is not None else
-                              "%.1f KB" % (len(payload) / 1024.0),
-                              (_T.time.time() - t0) * 1000, path))
+                             (status, _size_s, (_T.time.time() - t0) * 1000, path))
 
     def _current_privacy(self, soft=False):
         try:
@@ -854,9 +862,10 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeDecodeError):
             self._perf_redirect("err=bad_form")
             return
-        _T.PERF_OPT = _T.qstr(fields, "perf_opt") == "1"
-        if "gzip_static_present" in fields or "gzip_static" in fields:
-            _T.GZIP_STATIC = _T.qstr(fields, "gzip_static") == "1"
+        new_perf_opt = _T.qstr(fields, "perf_opt") == "1"
+        has_gz_field = ("gzip_static_present" in fields or "gzip_static" in fields)
+        new_gzip_static = (_T.qstr(fields, "gzip_static") == "1"
+                           if has_gz_field else _T.GZIP_STATIC)
         cache_on = _T.qstr(fields, "cache_enabled") == "1"
         mode = _T.qstr(fields, "update_mode", "auto")
         if mode not in _T._IC.UPDATE_MODES:
@@ -884,12 +893,16 @@ class Handler(BaseHTTPRequestHandler):
                 err_code = _T._IC.last_error() or "open_fail"
                 self._perf_redirect("err=" + err_code)
                 return
+            _T.PERF_OPT = new_perf_opt
+            _T.GZIP_STATIC = new_gzip_static
             _T._IC.save_pref(_T._IC.cache_path(), mode=mode, save_index=save_index,
                           save_lines=save_lines, save_ngrams=save_ngrams,
                           enabled=True, gzip_static=_T.GZIP_STATIC)
             print("已更新持久化索引缓存: %s（mode=%s，gzip=%s，已保存跨重启偏好）"
                   % (_T._IC.cache_path(), mode, "on" if _T.GZIP_STATIC else "off"))
         else:
+            _T.PERF_OPT = new_perf_opt
+            _T.GZIP_STATIC = new_gzip_static
             _T._IC.configure("", mode=mode, save_index=save_index,
                           save_lines=save_lines, save_ngrams=save_ngrams)
             if _T.GZIP_STATIC:

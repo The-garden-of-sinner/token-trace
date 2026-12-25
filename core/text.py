@@ -58,10 +58,11 @@ def _ms(v):
             v *= 1000.0
         iv = int(v)
         return iv if v == iv else v
-    if t is str and "T" in v:
+    if t is str and ("T" in v or "t" in v):
         try:
-            return int(datetime.datetime.fromisoformat(
-                v.strip().replace("Z", "+00:00")).timestamp() * 1000)
+            ms = int(datetime.datetime.fromisoformat(
+                v.strip().replace("Z", "+00:00").replace("z", "+00:00")).timestamp() * 1000)
+            return ms if ms > 0 else 0
         except Exception:
             return 0
     try:
@@ -70,8 +71,9 @@ def _ms(v):
         # 非纯数字字符串：按 ISO8601 解析（Codex rollout 用 2026-10-25T13:03:11.364Z）。
         # 必须放在 float 失败之后——ISO 字符串也以数字开头，不能靠前缀判断。
         try:
-            return int(datetime.datetime.fromisoformat(
-                str(v).strip().replace("Z", "+00:00")).timestamp() * 1000)
+            ms = int(datetime.datetime.fromisoformat(
+                str(v).strip().replace("Z", "+00:00").replace("z", "+00:00")).timestamp() * 1000)
+            return ms if ms > 0 else 0
         except Exception:
             return 0
     if not (x > 0):
@@ -117,6 +119,10 @@ def day_key(v):
     毫秒与秒均可接受；范围校验挡住 Windows CRT 对越界 localtime 抛 OSError(Errno 22)。
     """
     global _DAY_TZ
+    tz_key = (time.timezone, time.altzone, time.daylight)
+    if tz_key != _DAY_TZ:
+        _DAY_BUCKETS.clear()
+        _DAY_TZ = tz_key
     t = type(v)
     if t is int:
         if 100_000_000_000 < v < 100_000_000_000_000:
@@ -156,10 +162,6 @@ def day_key(v):
         cached = _DAY_BUCKETS.get(bucket)
         if cached is not None:
             return cached
-    tz_key = (time.timezone, time.altzone, time.daylight)
-    if tz_key != _DAY_TZ:
-        _DAY_BUCKETS.clear()
-        _DAY_TZ = tz_key
     try:
         res = time.strftime("%Y-%m-%d", time.localtime(sec))
     except (OSError, ValueError, OverflowError, TypeError):

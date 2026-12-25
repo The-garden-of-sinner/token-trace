@@ -42,7 +42,7 @@ def request(port, token, method, path, timeout=3):
         headers = {"Authorization": "Bearer " + token} if token else {}
         conn.request(method, path, headers=headers)
         res = conn.getresponse()
-        if res.status != 200 or not (res.getheader("Server") or "").startswith("TokenTrace/"):
+        if res.status != 200 or not (res.getheader("Server") or "").lower().startswith("tokentrace/"):
             raise RuntimeError("端口 %d 未通过 Token 轨迹服务校验（HTTP %d），请检查端口和访问令牌。"
                                % (port, res.status))
         if path == "/health" and res.read(3) != b"ok":
@@ -65,11 +65,15 @@ def probe(port, token, timeout=3, allow_reset=False):
 
 def _open_browser(port, token):
     if os.environ.get("TRACE_NO_BROWSER") == "1":
-        return
+        return False
     base = "http://127.0.0.1:%d/" % port
     url = base + ("?" + urlencode({"token": token}) if token else "")
-    subprocess.Popen(["xdg-open", url], stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        subprocess.Popen(["xdg-open", url], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return True
+    except OSError:
+        return False
 
 
 def _bind_listen_socket(port):
@@ -103,21 +107,41 @@ def stop_previous(port, token):
 
 
 def cmd_stop(port, token):
-    """只停止指定端口接受本次请求的实例，不按进程名发送信号。"""
+    """只停止指定端口通过身份校验的 Token 轨迹实例，不按进程名发送信号。"""
     url = "http://127.0.0.1:%d/" % port
+    headers = {"Authorization": "Bearer " + token} if token else {}
+    # 先探活确认 Server 头来自 TokenTrace/，避免向占用同端口的其它服务盲发 POST /shutdown。
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
     try:
-        headers = {"Authorization": "Bearer " + token} if token else {}
-        conn.request("POST", "/shutdown", headers=headers)
+        conn.request("GET", "/health", headers=headers)
         res = conn.getresponse()
         res.read()
-        status = res.status
+        probe_status = res.status
+        probe_server = res.getheader("Server") or ""
     except (OSError, http.client.HTTPException):
         print("未连接到端口 %d 上的 Token 轨迹服务" % port)
         return 0
     finally:
         conn.close()
-    if status == 200:
+    if not probe_server.lower().startswith("tokentrace/"):
+        print("端口 %d 被其它服务占用（不是 Token 轨迹），已取消停止操作。" % port, file=sys.stderr)
+        return 1
+    if probe_status != 200:
+        print("端口 %d 停止失败（HTTP %d），请检查端口和访问令牌。" % (port, probe_status), file=sys.stderr)
+        return 1
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+    try:
+        conn.request("POST", "/shutdown", headers=headers)
+        res = conn.getresponse()
+        res.read()
+        status = res.status
+        server = res.getheader("Server") or ""
+    except (OSError, http.client.HTTPException):
+        print("未连接到端口 %d 上的 Token 轨迹服务" % port)
+        return 0
+    finally:
+        conn.close()
+    if status == 200 and server.lower().startswith("tokentrace/"):
         print("Token 轨迹服务已停止（%s）" % url)
         return 0
     print("端口 %d 停止失败（HTTP %d），请检查端口和访问令牌。" % (port, status), file=sys.stderr)
@@ -191,8 +215,7 @@ def ensure_service(port, token, open_early=False):
         opened = False
         if open_early and listen_sock is not None:
             # 监听套接字已就绪，立即与后端初始化并行弹出浏览器，浏览器首包将展示加载动画。
-            _open_browser(port, token)
-            opened = True
+            opened = _open_browser(port, token)
         if wanted is None:
             wanted = source_digest()
         deadline = time.monotonic() + 15
@@ -216,7 +239,11 @@ def ensure_service(port, token, open_early=False):
 
 def main():
     port = int(os.environ.get("TRACE_PORT") or 8765)
+    if not 1 <= port <= 65535:
+        raise ValueError("TRACE_PORT 必须在 1..65535 之间（当前：%d）" % port)
     token = os.environ.get("TRACE_TOKEN") or ""
+    if "\r" in token or "\n" in token:
+        raise ValueError("TRACE_TOKEN 不能包含换行符")
     action = sys.argv[1] if len(sys.argv) > 1 else ""
     if action == "stop":
         raise SystemExit(cmd_stop(port, token))

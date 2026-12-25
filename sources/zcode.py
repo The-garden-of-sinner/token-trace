@@ -146,18 +146,25 @@ def blocks(con, sid, tokens=True):
                             "e": _est(txt) if tokens else 0, "src": "zcode"})
         elif t == "tool":
             name = p.get("tool") or ""
-            st = p.get("state") or {}
-            inp = st.get("input") or {}
+            st = p.get("state")
+            if not isinstance(st, dict):
+                st = {}
+            inp = st.get("input")
+            if not isinstance(inp, dict):
+                inp = {} if inp is None else {"value": inp}
             args = json.dumps(inp, ensure_ascii=False, indent=1)
             cmd = inp.get("command") or inp.get("file_path") or ""
+            cmd_s = cmd if isinstance(cmd, str) else str(cmd)
             ctx.append({"k": "tool_call", "l": "工具参数 · %s" % name, "n": len(args),
-                        "t": args, "c": str(cmd)[:120], "ts": ts,
+                        "t": args, "c": cmd_s[:120], "ts": ts,
                         "e": _est(args) if tokens else 0,
                         "src": "zcode"})
-            out = st.get("output") or ""
+            out = st.get("output")
             if out:
+                if not isinstance(out, str):
+                    out = json.dumps(out, ensure_ascii=False)
                 ctx.append({"k": "tool_result", "l": "工具返回 · %s" % name,
-                            "n": len(out), "t": out, "c": str(cmd)[:120], "ts": ts,
+                            "n": len(out), "t": out, "c": cmd_s, "ts": ts,
                             "e": _est(out) if tokens else 0, "src": "zcode"})
         elif t == "file":
             fn = p.get("filename") or "附件"
@@ -172,7 +179,7 @@ def system_prompts(modelio_files, limit=None):
     import hashlib
     seen, out = {}, []
     for fp in modelio_files:
-        with open(fp, errors="replace") as f:
+        with open(fp, encoding="utf-8", errors="replace") as f:
             for i, line in enumerate(f):
                 if limit and i >= limit:
                     break
@@ -214,7 +221,13 @@ def build(con, sid, tokens=True):
     j = 0
     for c in cs:
         ts = c["ts"]
-        while j < len(ctx) and 0 < (ctx[j]["ts"] or 0) <= ts:
+        while j < len(ctx):
+            bts = ctx[j]["ts"] or 0
+            if bts > 0:
+                if bts > ts:
+                    break
+            elif ts <= 0:
+                break
             j += 1
         c["ctxN"] = j
     row = con.execute("select title from session where id = ?", (sid,)).fetchone()
@@ -281,7 +294,7 @@ def scan(con, home=None):
             "days": days, "day_models": day_models, "agent": "zcode",
             "is_sub": 1 if s["parent_id"] else 0, "root": s["parent_id"] or "",
             "first_ts": cs[0][0] if cs else 0,
-            "agent_calls": [], "agent_reqs": [], "skipped": 0, "meta_ok": True,
+            "agent_calls": [], "agent_reqs": [sid] if sid else [], "skipped": 0, "meta_ok": True,
             "ws": s["directory"] or "", "src": "zcode",
             "raw_calls": len(cs),  # 含零输入调用，便于核对索引/会话页差异
             "mtime": (max_ts / 1000.0) if max_ts else fallback_mtime,

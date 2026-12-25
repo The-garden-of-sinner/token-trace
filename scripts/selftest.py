@@ -4906,6 +4906,342 @@ def main():
                 _ck_srv.server_close()
         finally:
             T.STORE = _saved_store
+
+        if True:
+            print("== 深度代码审阅回归（打包/启动器/并发/数据源/边界防护）==")
+            # 1) TokenTrace.bat 内嵌包保留 SKILL.md，且 build_deb.sh 校验版本并委托 desktop.py
+            import importlib.util as _ilu
+            _bat_mod_spec = _ilu.spec_from_file_location("_tt_build_bat", os.path.join(ROOT, "scripts", "build_win_bat.py"))
+            _bat_mod = _ilu.module_from_spec(_bat_mod_spec)
+            _bat_mod_spec.loader.exec_module(_bat_mod)
+            _bat_check_dir = tempfile.mkdtemp(prefix="tt-bat-skill-")
+            try:
+                _fake_mods = {"skills/token-trace/SKILL.md": "---\nname: token-trace\n---\nbody\n",
+                              "dummy_mod.py": "VAL = 42\n"}
+                import base64 as _b64, zlib as _zlib
+                _raw_m = json.dumps(_fake_mods).encode("utf-8")
+                _packed_m = _b64.b64encode(_zlib.compress(_raw_m, 9)).decode("ascii")
+                _loader_src = (_bat_mod.LOADER_HEAD + _packed_m + "\n"
+                               + _bat_mod.LOADER_TAIL.replace("    import trace_server\n    trace_server.main()\n",
+                                                              "    import json, sys\n    print(json.dumps(sorted(sys._tt_bundle_files)))\n"))
+                _loader_py = os.path.join(_bat_check_dir, "launcher.py")
+                with open(_loader_py, "w", encoding="ascii") as _lf:
+                    _lf.write(_loader_src)
+                _lr = subprocess.run([sys.executable, "-B", _loader_py],
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+                _bundle_keys = json.loads(_lr.stdout.decode("utf-8")) if _lr.returncode == 0 else []
+                check("skills/token-trace/SKILL.md" in _bundle_keys and "dummy_mod.py" in _bundle_keys
+                      and "http.client.HTTPConnection" in _bat_mod.BAT_HEAD
+                      and "urllib.request" not in _bat_mod.BAT_HEAD
+                      and "urllib.request" not in _bat_mod.LOADER_TAIL,
+                      "TokenTrace.bat 内嵌 sys._tt_bundle_files 保留 SKILL.md 且全路径改走 http.client 绕代理")
+            finally:
+                import shutil as _shutil_b
+                _shutil_b.rmtree(_bat_check_dir, ignore_errors=True)
+
+            _deb_sh = open(os.path.join(ROOT, "scripts", "build_deb.sh"), encoding="utf-8").read()
+            _bad_deb_sh = subprocess.run(["bash", os.path.join(ROOT, "scripts", "build_deb.sh"), "../evil"],
+                                         cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
+            check(_bad_deb_sh.returncode != 0
+                  and 'exec "$PY" -B "$APPDIR/core/desktop.py" "$1"' in _deb_sh
+                  and "urllib.request" not in _deb_sh,
+                  "build_deb.sh 校验非法版本号，且系统启动器 stop/status 委托 core/desktop.py（支持 TRACE_TOKEN/TRACE_PYTHON）")
+
+            # 2) core/desktop.py 拒绝停止第三方服务、无 xdg-open 不崩、非法端口/CRLF 令牌拒绝
+            from core import desktop as _desk
+            if os.name == "posix":
+                _f_reqs = []
+                class _ForeignH(T.BaseHTTPRequestHandler):
+                    def version_string(self):
+                        return "nginx/1.24"
+                    def do_GET(self):
+                        _f_reqs.append(("GET", self.path))
+                        self.send_response(200)
+                        self.send_header("Content-Length", "2")
+                        self.end_headers()
+                        self.wfile.write(b"ok")
+                    def do_POST(self):
+                        _f_reqs.append(("POST", self.path))
+                        self.send_response(200)
+                        self.send_header("Content-Length", "2")
+                        self.end_headers()
+                        self.wfile.write(b"ok")
+                    def log_message(self, fmt, *args):
+                        pass
+                _f_srv = T.ThreadingHTTPServer(("127.0.0.1", 0), _ForeignH)
+                _f_thr = _thr.Thread(target=_f_srv.serve_forever, daemon=True)
+                _f_thr.start()
+                try:
+                    _f_port = _f_srv.server_address[1]
+                    _f_env = dict(os.environ, TRACE_PORT=str(_f_port), TRACE_TOKEN="",
+                                  TRACE_PYTHON=sys.executable)
+                    _f_res = subprocess.run(["bash", os.path.join(ROOT, "start.sh"), "stop"],
+                                            cwd=ROOT, env=_f_env,
+                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+                    _sent_shutdown = any(m == "POST" and p == "/shutdown" for m, p in _f_reqs)
+                    check(_f_res.returncode == 1 and not _sent_shutdown,
+                          "start.sh stop 检测到非 TokenTrace 服务时拒绝发 POST /shutdown 并返回 1")
+                finally:
+                    _f_srv.shutdown()
+                    _f_srv.server_close()
+            with patch.object(_desk.subprocess, "Popen", side_effect=FileNotFoundError("xdg-open")):
+                check(_desk._open_browser(8765, "") is False,
+                      "desktop._open_browser 缺失 xdg-open 时安全返回 False 不抛异常")
+            _bad_p = subprocess.run([sys.executable, "-B", os.path.join(ROOT, "core", "desktop.py"), "status"],
+                                    env=dict(os.environ, TRACE_PORT="99999"),
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+            _bad_t = subprocess.run([sys.executable, "-B", os.path.join(ROOT, "core", "desktop.py"), "status"],
+                                    env=dict(os.environ, TRACE_TOKEN="bad\r\ntok"),
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+            check(_bad_p.returncode != 0 and _bad_t.returncode != 0,
+                  "desktop.py 拒绝越界 TRACE_PORT 与含 CRLF 的 TRACE_TOKEN")
+
+            # 3) _IC.configure() 原子性 + POST /perf 失败不污染 PERF_OPT / GZIP_STATIC
+            with tempfile.TemporaryDirectory(prefix="tt-atomic-ic-") as _at_dir:
+                _good_db = os.path.join(_at_dir, "good.sqlite")
+                _bad_db = os.path.join(_at_dir, "foreign.sqlite")
+                with open(_bad_db, "wb") as _bf:
+                    _bf.write(b"not a cache")
+                _ic_prev_en = T._IC.enabled()
+                _ic_prev_st = T._IC.status()
+                _po_prev, _gz_prev = T.PERF_OPT, T.GZIP_STATIC
+                try:
+                    _ok1 = T._IC.configure(_good_db, mode="auto")
+                    _ok2 = T._IC.configure(_bad_db, mode="auto")
+                    _still_good = (T._IC.enabled()
+                                   and T._IC.status().get("path") == os.path.realpath(_good_db))
+                    _pf_srv2 = T.ThreadingHTTPServer(("127.0.0.1", 0), T.Handler)
+                    _pf_thr2 = _thr.Thread(target=_pf_srv2.serve_forever, daemon=True)
+                    _pf_thr2.start()
+                    try:
+                        T.PERF_OPT = True
+                        T.GZIP_STATIC = True
+                        _p2_body = urlencode({
+                            "perf_opt": "0", "gzip_static": "0",
+                            "cache_enabled": "1", "cache_path": _bad_db,
+                            "update_mode": "auto", "save_index": "1",
+                        }).encode("utf-8")
+                        _p2c = T.http.client.HTTPConnection("127.0.0.1", _pf_srv2.server_address[1], timeout=3)
+                        _p2c.request("POST", "/perf", body=_p2_body, headers={
+                            "Content-Type": "application/x-www-form-urlencoded",
+                            "Content-Length": str(len(_p2_body)),
+                        })
+                        _p2r = _p2c.getresponse()
+                        _p2r.read()
+                        _p2_loc = _p2r.getheader("Location") or ""
+                        _p2c.close()
+                        check(_ok1 and not _ok2 and _still_good
+                              and _p2r.status == 303 and _p2_loc == "/perf?err=foreign_db"
+                              and T.PERF_OPT is True and T.GZIP_STATIC is True,
+                              "_IC.configure 失败保留原活跃缓存，且 POST /perf 失败不提前改写 PERF_OPT / GZIP_STATIC")
+                    finally:
+                        _pf_srv2.shutdown()
+                        _pf_srv2.server_close()
+                finally:
+                    T.PERF_OPT, T.GZIP_STATIC = _po_prev, _gz_prev
+                    if _ic_prev_en and _ic_prev_st.get("path"):
+                        T._IC.configure(_ic_prev_st["path"], mode=_ic_prev_st.get("mode", "auto"))
+                    else:
+                        T._IC.close()
+
+            # 4) 冷会话 ?raw=1、HEAD 拒绝变更路由、TRACE_VERBOSE 流式导出、fields 去重与日历越界保护
+            _r_srv = T.ThreadingHTTPServer(("127.0.0.1", 0), T.Handler)
+            _r_thr = _thr.Thread(target=_r_srv.serve_forever, daemon=True)
+            _r_thr.start()
+            try:
+                _r_port = _r_srv.server_address[1]
+                # HEAD 对变更类 GET 路由返回 405 且不修改状态
+                _po_before = T.PERF_OPT
+                _head_ok = True
+                for _hp in ("/perf-toggle?on=0", "/update-toggle?on=1", "/check", "/download"):
+                    _hc = T.http.client.HTTPConnection("127.0.0.1", _r_port, timeout=3)
+                    _hc.request("HEAD", _hp)
+                    _hr = _hc.getresponse()
+                    _hr.read()
+                    _allow = _hr.getheader("Allow") or ""
+                    _hc.close()
+                    if _hr.status != 405 or _allow != "GET":
+                        _head_ok = False
+                check(_head_ok and T.PERF_OPT == _po_before,
+                      "HEAD /perf-toggle /update-toggle /check /download 返回 405 且不改服务端状态")
+
+                # 冷会话 ?raw=1 不走 HTML 骨架流式路径，稳定返回 200 text/plain
+                _raw_ss = T.STORE.sessions()
+                if _raw_ss:
+                    _rsid = _raw_ss[0]["id"]
+                    T.STORE._cache.pop(_rsid, None)
+                    _orig_sb = _raw_ss[0].get("source_bytes", 0)
+                    _raw_ss[0]["source_bytes"] = 5 * 1024 * 1024
+                    try:
+                        _would_stream = T.stream_head(_rsid, "/s/%s/b/0" % _rsid) is not None
+                        _rc = T.http.client.HTTPConnection("127.0.0.1", _r_port, timeout=5)
+                        _rc.request("GET", "/s/%s/b/0?raw=1" % _rsid)
+                        _rr = _rc.getresponse()
+                        _rb = _rr.read()
+                        _rct = _rr.getheader("Content-Type") or ""
+                        _rc.close()
+                        check(_would_stream and _rr.status == 200 and _rct.startswith("text/plain") and b"<!doctype" not in _rb.lower(),
+                              "大文件冷会话 /s/<sid>/b/0?raw=1 直接返回纯文本而不崩溃或误发 HTML 骨架")
+                    finally:
+                        _raw_ss[0]["source_bytes"] = _orig_sb
+
+                # TRACE_VERBOSE 开启时流式导出 CSV/JSONL 不触发 len(generator) TypeError
+                with patch.dict(os.environ, {"TRACE_VERBOSE": "1"}):
+                    _vc_ok = True
+                    for _fmt in ("csv", "jsonl"):
+                        _vc = T.http.client.HTTPConnection("127.0.0.1", _r_port, timeout=5)
+                        _vc.request("GET", "/api/analytics/calls?format=%s&limit=3" % _fmt)
+                        _vr = _vc.getresponse()
+                        _vr.read()
+                        _vc.close()
+                        if _vr.status != 200:
+                            _vc_ok = False
+                    check(_vc_ok, "TRACE_VERBOSE=1 时 /api/analytics/calls?format=csv|jsonl 流式导出正常返回 200")
+
+                # fields 重复 18 次不绕过投影，且 schema 包含 format 筛选项
+                _dup_f = ",".join(["sid"] * len(T.ANALYTICS_FIELDS))
+                _fc = T.http.client.HTTPConnection("127.0.0.1", _r_port, timeout=5)
+                _fc.request("GET", "/api/analytics/calls?fields=%s&limit=2" % _dup_f)
+                _fr = _fc.getresponse()
+                _fj = json.loads(_fr.read().decode("utf-8"))
+                _fc.close()
+                _rows_dup = _fj.get("data") or []
+                _fc2 = T.http.client.HTTPConnection("127.0.0.1", _r_port, timeout=5)
+                _fc2.request("GET", "/api/schema")
+                _fr2 = _fc2.getresponse()
+                _fj2 = json.loads(_fr2.read().decode("utf-8"))
+                _fc2.close()
+                check(_fr.status == 200 and all(list(r.keys()) == ["sid"] for r in _rows_dup)
+                      and "format" in (_fj2["data"]["fields"]["analytics_calls"]["filterable"])
+                      and all("&p=" not in r["route"] or "?" in r["route"] for r in T.ROUTE_SPEC),
+                      "fields 重复列名去重投影、schema 含 format 且 ROUTE_SPEC 查询串合法")
+
+                # 日历年份越界 (?cal=9999-12 / ?cal=0001-01) 返回 200 不抛 OverflowError 500
+                _cal_ok = True
+                for _cp in ("/?cal=9999-12&calfield=from", "/?cal=0001-01&calfield=from",
+                            "/rank?cal=9999-12&calfield=from", "/rank?cal=0001-01&calfield=from"):
+                    _cc = T.http.client.HTTPConnection("127.0.0.1", _r_port, timeout=5)
+                    _cc.request("GET", _cp)
+                    _cr = _cc.getresponse()
+                    _cr.read()
+                    _cc.close()
+                    if _cr.status != 200:
+                        _cal_ok = False
+                check(_cal_ok, "首页与 /rank 越界日历参数 cal=9999-12 / 0001-01 均安全夹取返回 200")
+            finally:
+                _r_srv.shutdown()
+                _r_srv.server_close()
+
+            # 5) trend_rows 冷启动下标对齐 + pricing 负 token 裁剪 + core.text/_ms + memory.trim_supported
+            _tr_d = {
+                "s": {"id": "tr-test"},
+                "ctx": [{"k": "user", "n": 100}, {"k": "tool_result", "n": 200}],
+                "calls": [
+                    {"seq": 1, "turn": 1, "ctxN": 1, "vf": 0, "pin": 1000, "hit": 0, "pout": 50, "credit": 0.1, "compact": False},
+                    {"seq": 2, "turn": 1, "ctxN": 2, "vf": 0, "pin": 2000, "hit": 100, "pout": 50, "credit": 0.2, "compact": False},
+                ],
+                "turns": [{"i": 1, "q": "hi"}],
+                "cold": {1},
+                "pref": [0, 100, 300],
+            }
+            _tr_rows, _, _ = T.trend_rows(_tr_d)
+            import pricing as _pr_mod
+            from core import text as _ct_mod, memory as _cm_mod
+            check(_tr_rows[0]["cold"] is False and _tr_rows[1]["cold"] is True
+                  and _pr_mod.cost_cny("Hy4", -100, -50, -20) == 0.0
+                  and _pr_mod.cost_split("Hy4", -100, -50, -20) == (0.0, 0.0, 0.0)
+                  and _ct_mod._ms("1969-12-31T23:59:59Z") == 0
+                  and _ct_mod._ms("2026-01-01t00:00:00z") > 0
+                  and isinstance(_cm_mod.trim_supported(), bool),
+                  "trend_rows 冷启动 0-based 下标对齐、pricing 负 token 裁剪、_ms 与 trim_supported 边界正确")
+
+            # 6) 数据源与 gen_trace 关键修复回归（AGY/DSH/Codex/ZCode/_line_blocks）
+            from sources import antigravity as _ag_r, codex as _cx_r, dsh as _dsh_r, zcode as _zc_r
+            from core import bloom as _blm_r
+            _m_step = _ag_r._LAST_STEP_RE.search(b"last_step_index\x12\x0242\x32\x01x")
+            _step_ok = (_m_step is not None and len(_m_step.group(1)) == 1
+                        and b"last_step_index\x12\x0242\x32\x01x"[_m_step.end():_m_step.end() + _m_step.group(1)[0]] == b"42")
+            _cx_norm = _cx_r._normalize_calls([
+                {"ts": 1000, "model": "gpt-6.2-sol", "ctxN": 1, "turn": 1, "tool": "",
+                 "_legacy": ({"input_tokens": None, "cached_input_tokens": None, "output_tokens": None}, None)},
+                {"ts": 2000, "model": "gpt-6.2-sol", "ctxN": 2, "turn": 1, "tool": "",
+                 "_legacy": ({"input_tokens": 500, "cached_input_tokens": 100, "output_tokens": 50}, None)},
+            ])
+            # DSH lean=True 时 thinking 块仍进 Bloom，且孙代理带 agent_reqs
+            _dsh_bf = _blm_r.BloomBuilder()
+            with tempfile.TemporaryDirectory(prefix="tt-dsh-blm-") as _db_dir:
+                _dsh_f = os.path.join(_db_dir, "session.v4.jsonl")
+                _dsh_lines = [
+                    json.dumps({"type": "session", "id": "dsh-sub-2", "delegationDepth": 2, "parentSessionId": "dsh-sub-1"}),
+                    json.dumps({"type": "assistant/message", "time": 1780000001000,
+                                "data": {"message": {"content": [{"type": "thinking", "thinking": "UniqueSecretReasoningToken9876"},
+                                                                 {"type": "text", "text": "done"}]},
+                                         "usage": {"inputTokens": 100, "cacheReadTokens": 0, "cacheWriteTokens": 0, "outputTokens": 10}}}),
+                ]
+                with open(_dsh_f, "w", encoding="utf-8") as _dfh:
+                    _dfh.write("\n".join(_dsh_lines) + "\n")
+                _dsh_r.parse(_dsh_f, keep_ctx=True, lean=True, bloom=_dsh_bf)
+                _dsh_sum2 = _dsh_r._summary(_dsh_f, _dsh_r.parse(_dsh_f, keep_ctx=False), 1780000001.0)
+            _dsh_blm_ok = _blm_r.may_contain(_dsh_bf.finish(), _blm_r.query_checks("UniqueSecretReasoningToken9876"))
+            # ZCode 首块 ts=0 不锁死 ctxN + scan 写 agent_reqs 支持子代理挂载
+            with tempfile.TemporaryDirectory(prefix="tt-zc-reg-") as _zc_dir:
+                os.makedirs(os.path.join(_zc_dir, "cli", "db"), exist_ok=True)
+                _zc_db = os.path.join(_zc_dir, "cli", "db", "db.sqlite")
+                _zcon = sqlite3.connect(_zc_db)
+                _zcon.executescript("""
+                    create table session (id text, title text, directory text, parent_id text, time_created integer, time_deleted integer);
+                    create table message (id text, session_id text, sequence integer, time_created integer, data text);
+                    create table part (id text, session_id text, message_id text, sequence integer, time_created integer, data text);
+                    create table model_usage (session_id text, assistant_message_id text, started_at integer, attempt_index integer,
+                        model_id text, input_tokens integer, output_tokens integer, cache_read_input_tokens integer,
+                        turn_id integer, status text, trace_id text, time_to_first_token_ms integer, duration_ms integer, tool_call_count integer);
+                    insert into session values ('p1', 'Parent', '/tmp', null, 1780000000000, null);
+                    insert into session values ('c1', 'Child', '/tmp', 'p1', 1780000001000, null);
+                    insert into message values ('m1', 'p1', 0, 0, '{"role":"user"}');
+                    insert into message values ('m2', 'p1', 0, 1780000000500, '{"role":"assistant"}');
+                    insert into part values ('pt1', 'p1', 'm1', 0, 0, '{"type":"text","text":"hello"}');
+                    insert into part values ('pt2', 'p1', 'm2', 0, 1780000000500, '{"type":"text","text":"world"}');
+                    insert into model_usage values ('p1', 'm2', 1780000001000, 0, 'glm-5.4', 500, 50, 0, 1, 'ok', '', 10, 20, 0);
+                """)
+                _zcon.commit()
+                _zcon.row_factory = sqlite3.Row
+                _zctx, _zcs, _, _ = _zc_r.build(_zcon, "p1")
+                _zss = _zc_r.scan(_zcon, home=_zc_dir)
+                _zcon.close()
+                _zby = {s["id"]: s for s in _zss}
+                _z_ok = (_zcs[0]["ctxN"] == 2
+                         and _zby["zcode-p1"]["agent_reqs"] == ["p1"]
+                         and _zby["zcode-c1"]["root"] == "p1")
+            # gen_trace._line_blocks 空行/截断/嵌套 type/超长空白 arguments/BOM
+            import mmap as _mm_r
+            _lb_samples = (
+                b"\n"
+                b'{"type":"function_call_result","content":"truncated\n'
+                b'{"nested":{"type":"function_call_result"},"type":"reasoning"}\n'
+                b'{"type":"function_call","arguments":"' + b" " * 80 + b'"}\n'
+                b'\xef\xbb\xbf{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}\n'
+            )
+            with tempfile.NamedTemporaryFile(delete=False) as _lbf:
+                _lbf.write(_lb_samples)
+                _lbf_path = _lbf.name
+            try:
+                with open(_lbf_path, "rb") as _lfh:
+                    _lmm = _mm_r.mmap(_lfh.fileno(), 0, access=_mm_r.ACCESS_READ)
+                    try:
+                        _pos = 0
+                        _lb_got = []
+                        while _pos < len(_lb_samples):
+                            _nl = _lmm.find(b"\n", _pos)
+                            _lb_got.append(T.G._line_blocks(_lmm, _pos, _nl))
+                            _pos = _nl + 1
+                    finally:
+                        _lmm.close()
+            finally:
+                os.unlink(_lbf_path)
+            check(_step_ok and len(_cx_norm) == 1 and _cx_norm[0]["pin"] == 500
+                  and _dsh_blm_ok and _dsh_sum2["agent_reqs"] == ["dsh-sub-2"]
+                  and _z_ok and _lb_got == [0, None, None, None, 1],
+                  "AGY 长度前缀解析、Codex null token、DSH lean 思考入 Bloom 与孙代理、ZCode 零时间戳/子代理与 _line_blocks 防护全过")
     finally:
         proc.terminate()
         try:

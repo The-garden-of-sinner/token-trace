@@ -1125,6 +1125,8 @@ class Store(object):
         if dropped:
             # 刚把隐私会话的全文抖掉，顺手把空闲堆还回去。
             trim_heap()
+        self._public_base = None
+        _drop_derived_caches()
         if _IC.enabled() and self._by_id:
             hidden = [sid for sid, s in self._by_id.items() if rules.enabled(s)]
             if hidden:
@@ -1432,6 +1434,11 @@ class Store(object):
                             self._deep = True
                             self._public_base = None      # 强制重算公开索引
                             _drop_derived_caches()        # 释放钉住旧轻索引的概览/API 缓存
+                            if _IC.enabled() and (self.privacy.workspaces or self.privacy.sessions):
+                                _priv_sids = [sid for sid, s in self._by_id.items()
+                                              if self.privacy.enabled(s)]
+                                if _priv_sids:
+                                    _IC.drop_sids(_priv_sids)
                             swapped = True
             except Exception:
                 # 全量失败不能把其他页面卡在 _deep_ev 上：置位后它们用轻索引
@@ -1447,8 +1454,9 @@ class Store(object):
             if swapped:
                 trim_heap()
                 if os.environ.get("TRACE_VERBOSE"):
-                    sys.stderr.write("  全量索引就绪：%d 个会话，RSS %.1f MB\n"
-                                     % (len(idx), mem.rss_mb()))
+                    _rmb = mem.rss_mb()
+                    sys.stderr.write("  全量索引就绪：%d 个会话，RSS %s\n"
+                                     % (len(idx), ("%.1f MB" % _rmb) if _rmb is not None else "未知"))
 
         self._deep_thread = threading.Thread(target=run, name="deep-index", daemon=True)
         self._deep_thread.start()
@@ -1554,9 +1562,8 @@ class Store(object):
             return None
         if all_sessions or PUBLIC_VIEW.get() is None:
             return self._by_id.get(sid)
-        idx = self._public_by_id
-        if idx:
-            return idx.get(sid)
+        if self._public_base is self._index:
+            return self._public_by_id.get(sid)
         return self._by_id.get(sid)
 
     def by_id(self, sid, *, all_sessions=False):
@@ -1924,11 +1931,19 @@ def _drop_derived_caches():
     清掉会让「重建索引但签名未变」的检索重扫全库（实测 6.66 s），
     把内存回收的收益换成了一次无谓的全量扫描。
     """
-    for c in (_GS_CACHE, _RANK_CACHE, _RANK_SORTED, _RANK_FILT,
-              TOOL_CACHE, _OVERVIEW_CACHE, _HEATMAP_CACHE,
-              _SUBAGENT_REL_CACHE, _API_SESSIONS_CACHE, _API_STATS_CACHE,
-              _AGG_CACHE):
-        c.clear()
+    with CALC_LOCK:
+        for c in (_GS_CACHE, _RANK_CACHE, _RANK_SORTED, _RANK_FILT,
+                  TOOL_CACHE, _OVERVIEW_CACHE, _HEATMAP_CACHE,
+                  _SUBAGENT_REL_CACHE):
+            c.clear()
+        _MODEL_MAP["key"] = None
+        _MODEL_MAP["val"] = {}
+        _DISP_CACHE["val"].clear()
+    api_lock = globals().get("_API_CACHE_LOCK")
+    if api_lock is not None:
+        with api_lock:
+            for c in (_API_SESSIONS_CACHE, _API_STATS_CACHE, _AGG_CACHE):
+                c.clear()
 
 
 _GS_CACHE = OrderedDict()
@@ -2411,10 +2426,13 @@ def _line_prefix_cached(path, explicit=False):
         st = os.stat(path)
     except OSError:
         return None
-    ent = LINE_CACHE.get(path)
-    if ent is not None and ent[0] == st.st_mtime_ns and ent[1] == st.st_size:
-        with LINE_CACHE_LOCK:
+    with LINE_CACHE_LOCK:
+        ent = LINE_CACHE.get(path)
+        if ent is not None and ent[0] == st.st_mtime_ns and ent[1] == st.st_size:
             LINE_CACHE.move_to_end(path)
+        else:
+            ent = None
+    if ent is not None:
         if explicit and _IC.can_write(explicit=True) and _IC.options().get("save_lines"):
             _IC.put_line_prefix(path, ent[0], ent[1], ent[2], ent[3], explicit=True)
         return ent[2], ent[3]
@@ -3487,7 +3505,7 @@ def trend_rows(d, granularity="call"):
             "rate": c["hit"] / c["pin"] if c["pin"] else 0,
             "credit": c.get("credit") or 0, "ts": c.get("ts") or 0,
             "comp": {k: acc[k][n] - acc[k][lo] for k in ORDER},
-            "cold": c["seq"] in cold,
+            "cold": i in cold,
             "compact": c["seq"] in compact_seqs,
             "href": "/s/%s/c/%d" % (sid, i + 1),
         })
@@ -4278,6 +4296,8 @@ def stream_tail(view, q, m, head_bytes=0):
     try:
         out = view(q, m)
         doc = out[2] if isinstance(out, tuple) else out
+        if isinstance(doc, (bytes, bytearray)):
+            doc = doc.decode("utf-8", "replace")
     except KeyError as e:
         doc = page("404", [("索引", "/"), ("未找到", "")],
                    '<div class="warn">%s</div><a class="btn" href="/">回索引</a>' % esc(str(e)))
@@ -6629,7 +6649,12 @@ def main():
         srv = _AdoptedServer((a.host, a.port), Handler, listen_fd)
         listen_fd = None
     else:
-        srv = ThreadingHTTPServer((a.host, a.port), Handler)
+        if ":" in a.host:
+            class _IPv6Server(ThreadingHTTPServer):
+                address_family = socket.AF_INET6
+            srv = _IPv6Server((a.host, a.port), Handler)
+        else:
+            srv = ThreadingHTTPServer((a.host, a.port), Handler)
     srv.daemon_threads = True
     srv.first_index_sent = threading.Event()
     if a.idle_timeout > 0:

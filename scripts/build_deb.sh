@@ -11,6 +11,15 @@ MAINTAINER="The-garden-of-sinner <50914620+The-garden-of-sinner@users.noreply.gi
 HOMEPAGE="https://github.com/The-garden-of-sinner/token-trace"
 
 VERSION="${1:-$(cat "$DIR/VERSION")}"
+case "$VERSION" in
+    ""|*[^0-9A-Za-z.+~-]*)
+        echo "非法版本号 '$VERSION'：只允许数字、字母与 . + ~ -（且以数字开头）" >&2
+        exit 1 ;;
+    [0-9]*) ;;
+    *)
+        echo "非法版本号 '$VERSION'：必须以数字开头" >&2
+        exit 1 ;;
+esac
 ARCH="all"
 STAGE="$ROOT/.build/${PKG}_${VERSION}_${ARCH}"
 OUT="$ROOT/dist/${PKG}_${VERSION}_${ARCH}.deb"
@@ -28,8 +37,9 @@ mkdir -p "$STAGE/DEBIAN" \
 install -m 644 "$ROOT/trace_server.py" "$ROOT/gen_trace.py" "$ROOT/pricing.py" "$STAGE/usr/share/$PKG/"
 install -m 644 "$ROOT/README.md" "$ROOT/token-trace-accelerate.md" "$ROOT/LICENSE" "$STAGE/usr/share/$PKG/"
 # 版本号：trace_server 优先读程序目录的 VERSION，源码运行读 scripts/VERSION。
-# 只有这一个来源，代码里不再抄常量，发版时不会两边对不上。
-install -m 644 "$ROOT/scripts/VERSION" "$STAGE/usr/share/$PKG/VERSION"
+# 显式传参构建时写入目标版本号，与 DEBIAN/control 保持同一事实源。
+printf '%s\n' "$VERSION" > "$STAGE/usr/share/$PKG/VERSION"
+chmod 644 "$STAGE/usr/share/$PKG/VERSION"
 # v1.3.0：pricing 与 sources/ 是运行期硬依赖（import pricing / from sources
 # import bridge），漏装会让 deb 里的服务在第一个请求前就 ImportError。
 mkdir -p "$STAGE/usr/share/$PKG/sources"
@@ -57,54 +67,33 @@ cat > "$STAGE/usr/bin/$PKG" <<'LAUNCHER'
 #!/bin/sh
 # token-trace system launcher. Data stays in ~/.workbuddy, read-only.
 set -u
-PORT="${TRACE_PORT:-8765}"
-URL="http://127.0.0.1:$PORT"
 APPDIR=/usr/share/token-trace
+
+PY="${TRACE_PYTHON:-}"
+if [ -n "$PY" ]; then
+    if [ ! -x "$PY" ]; then
+        PY="$(command -v "$PY" 2>/dev/null || true)"
+    fi
+elif [ -x /usr/bin/python3 ]; then
+    PY=/usr/bin/python3
+else
+    PY="$(command -v python3 2>/dev/null || true)"
+fi
+if [ -z "$PY" ] || [ ! -x "$PY" ]; then
+    echo "未找到可用的 Python 3 解释器（可设置 TRACE_PYTHON 指定路径）。" >&2
+    exit 1
+fi
 
 case "${1:-}" in
     privacy-password)
-        exec python3 -B "$APPDIR/trace_server.py" --set-privacy-password
+        exec "$PY" -B "$APPDIR/trace_server.py" --set-privacy-password
         ;;
-    stop)
-        if python3 -c "import urllib.request;urllib.request.urlopen(urllib.request.Request('$URL/shutdown',data=b'',method='POST'),timeout=3).read()" >/dev/null 2>&1; then
-            echo "Stopped."
-        else
-            echo "Not running on port $PORT."
-        fi
-        exit 0
-        ;;
-    status)
-        # 探活并确认响应来自 Token 轨迹：0=运行中，1=未运行 / 端口被其它程序占用 / 令牌不符。
-        python3 - "$URL/api/health" "${TRACE_TOKEN:-}" "$PORT" <<'PY'
-import http.client, sys
-from urllib.parse import urlsplit
-u = urlsplit(sys.argv[1])
-token, port = sys.argv[2], sys.argv[3]
-conn = http.client.HTTPConnection(u.hostname, u.port, timeout=2)
-try:
-    conn.request("GET", u.path, headers={"Authorization": "Bearer " + token} if token else {})
-    res = conn.getresponse()
-    server = res.getheader("Server") or ""
-except OSError:
-    print("未连接到端口 %s 上的 Token 轨迹服务（可用 TRACE_NO_BROWSER=1 token-trace 启动）。" % port,
-          file=sys.stderr)
-    sys.exit(1)
-finally:
-    conn.close()
-if not server.startswith("TokenTrace/"):
-    print("端口 %s 被其它服务占用（不是 Token 轨迹）。" % port, file=sys.stderr)
-    sys.exit(1)
-if res.status != 200:
-    print("Token 轨迹服务响应异常（HTTP %d），请检查端口和访问令牌（TRACE_TOKEN）。" % res.status,
-          file=sys.stderr)
-    sys.exit(1)
-print("Token 轨迹服务正在运行（%s://%s:%s）" % (u.scheme, u.hostname, u.port))
-PY
-        exit $?
+    stop|status)
+        exec "$PY" -B "$APPDIR/core/desktop.py" "$1"
         ;;
 esac
 
-exec python3 -B "$APPDIR/core/desktop.py"
+exec "$PY" -B "$APPDIR/core/desktop.py"
 LAUNCHER
 chmod 755 "$STAGE/usr/bin/$PKG"
 

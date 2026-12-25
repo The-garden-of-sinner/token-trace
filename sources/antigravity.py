@@ -294,7 +294,7 @@ _F_4 = frozenset((4,))
 _F_2 = frozenset((2,))
 _F_2_3 = frozenset((2, 3))
 _F_20 = frozenset((20,))
-_LAST_STEP_RE = re.compile(rb"last_step_index\x12.(\d+)")
+_LAST_STEP_RE = re.compile(rb"last_step_index\x12(.)", re.S)
 
 
 def _tool_label(names):
@@ -390,19 +390,33 @@ def _gen_record(blob):
     think = f4[9][1] if 9 in f4 and f4[9][0] == "v" else 0
     text = f4[10][1] if 10 in f4 and f4[10][0] == "v" else 0
     m = _LAST_STEP_RE.search(e[1])
-    step_idx = (int(m.group(1)) + 1) if m else None
+    step_idx = None
+    if m:
+        vlen = m.group(1)[0]
+        vraw = e[1][m.end():m.end() + vlen]
+        if len(vraw) == vlen and vraw.isdigit():
+            step_idx = int(vraw) + 1
     return {"model": model or "unknown", "pin": uncached + cached,
             "hit": cached, "pout": out, "think": think, "text": text,
             "step_idx": step_idx}
 
 
-def _ts_map(con, calls_only=False):
-    """idx -> Unix 秒（float）。实测 gen_metadata 全部 idx 都能取到时间。"""
+def _ts_map(con, idxs=None):
+    """idx -> Unix 秒（float）。"""
     out = {}
-    sql = "select idx, metadata from steps"
-    if calls_only:
-        sql += " where idx in (select idx from gen_metadata)"
-    for idx, meta in con.execute(sql):
+    if idxs is None:
+        rows_it = con.execute("select idx, metadata from steps")
+    else:
+        want = sorted(int(i) for i in idxs if i is not None)
+        if not want:
+            return out
+        rows_it = []
+        for off in range(0, len(want), 500):
+            chunk = want[off:off + 500]
+            qmarks = ",".join("?" * len(chunk))
+            rows_it.extend(con.execute(
+                "select idx, metadata from steps where idx in (" + qmarks + ")", chunk))
+    for idx, meta in rows_it:
         if not meta:
             continue
         e = _proto_pick(bytes(meta), _F1).get(1)
@@ -508,11 +522,11 @@ def _transcript_calls(sid, home=None):
     if sig is None:
         return [], None
     # 紧凑版 transcript.jsonl 与 transcript_full.jsonl 的 PLANNER_RESPONSE 用量字段完全一致，
-    # 且省去未截断的巨型工具输出；仅当紧凑版存在且与 full 同步（mtime 差 <= 2s）时优先读它。
+    # 且省去未截断的巨型工具输出；仅当紧凑版存在且不旧于 full 时优先读它，避免漏读最新调用。
     read_p = p
     cp = _transcript_compact_path(sid, home)
     csig = _file_sig(cp)
-    if csig is not None and csig[1] > 0 and csig[1] < sig[1] and csig[0] >= sig[0] - 2_000_000_000:
+    if csig is not None and csig[1] > 0 and csig[1] < sig[1] and csig[0] >= sig[0]:
         read_p = cp
     out = []
     loads = json.loads
@@ -565,9 +579,7 @@ def _step_context(con, ts_map, tokens=True):
             txt = _step_text(pl, 19, 2)
             kind, label, name = "user", "用户输入", ""
         elif st == 15:
-            tl = _step15_tools(pl)
-            if tl:
-                s15_tools[idx] = tl
+            s15_tools[idx] = _step15_tools(pl)
             txt = _step_text(pl, 20, 3)
             kind, label, name = "assistant", "助手回复", ""
         else:
@@ -590,9 +602,7 @@ def _s15_tools(con):
     out = {}
     for idx, payload in con.execute(
             "select idx, step_payload from steps where step_type=15 order by idx"):
-        tl = _step15_tools(bytes(payload or b""))
-        if tl:
-            out[idx] = tl
+        out[idx] = _step15_tools(bytes(payload or b""))
     return out
 
 
@@ -644,15 +654,20 @@ def parse(path, keep_ctx=True, home=None, tokens=True):
             rows = tr
         else:
             if not keep_ctx:
-                ts_map = _ts_map(con, calls_only=True)
+                want_idxs = set(gen)
+                for r in gen.values():
+                    if r.get("step_idx") is not None:
+                        want_idxs.add(r["step_idx"])
+                ts_map = _ts_map(con, idxs=want_idxs)
             rows = []
             for idx in sorted(gen):
                 r = gen[idx]
                 si = r.get("step_idx")
-                tool = (s15_tools.get(si, "") if si is not None else "") or s15_tools.get(idx, "")
+                has_si = si is not None and si in s15_tools
+                tool = s15_tools[si] if has_si else s15_tools.get(idx, "")
                 ts_sec = ts_map.get(si, 0) if (si is not None and si in ts_map) else ts_map.get(idx, 0)
                 rows.append({
-                    "idx": si if (si is not None and si in s15_tools) else idx,
+                    "idx": si if has_si else idx,
                     "pin": r["pin"], "hit": r["hit"], "pout": r["pout"],
                     "ts": int(ts_sec * 1000),
                     "model": r["model"], "tool": tool,
@@ -689,7 +704,8 @@ def session_signature(path, home=None):
     """内外两层索引共用这组 stat；缓存命中时无需读取 transcript 正文。"""
     sid = os.path.splitext(os.path.basename(path))[0]
     return tuple(_file_sig(p) for p in
-                 (path, path + "-wal", _transcript_path(sid, home), _annotation_path(sid, home)))
+                 (path, path + "-wal", _transcript_path(sid, home),
+                  _transcript_compact_path(sid, home), _annotation_path(sid, home)))
 
 
 def _parse_cached(path, key, home=None):
@@ -707,13 +723,14 @@ def _parse_cached(path, key, home=None):
 
 def _summary(path, r, mtime):
     cs = r["calls"]
-    pin = sum(c["pin"] for c in cs)
-    hit = sum(c["hit"] for c in cs)
-    pout = sum(c["pout"] for c in cs)
+    billed = [c for c in cs if c["pin"]]
+    pin = sum(c["pin"] for c in billed)
+    hit = sum(c["hit"] for c in billed)
+    pout = sum(c["pout"] for c in billed)
     models, days, day_models, turns = {}, {}, {}, set()
-    for c in cs:
+    for c in billed:
         m = c["model"]
-        if m and c["pin"]:
+        if m:
             models[m] = models.get(m, 0) + c["pin"]
         if c["ts"]:
             d = _day_key(c["ts"])
@@ -721,13 +738,13 @@ def _summary(path, r, mtime):
                 b = days.setdefault(d, [0, 0])
                 b[0] += c["pin"]
                 b[1] += 1
-                if m and c["pin"]:
+                if m:
                     dm = day_models.setdefault(d, {})
                     dm[m] = dm.get(m, 0) + c["pin"]
         turns.add(c["turn"])
     return {
         "path": _PREFIX + r["sid"], "id": "antigravity-" + r["sid"],
-        "ai": r["title"], "turns": len(turns), "calls": len(cs),
+        "ai": r["title"], "turns": len(turns), "calls": len(billed),
         "credit": 0, "pin": pin, "pout": pout, "hit": hit,
         "miss": pin - hit, "rate": (hit / pin) if pin else 0,
         "models": models, "votes": {k: {k: v} for k, v in models.items()},
@@ -779,7 +796,7 @@ def search_blocks_early(db_path, term, max_rows, hit_fn):
                 rows.append((cur_idx, kind, label, len(txt), txt, mpos[0]))
                 if max_rows and len(rows) >= max_rows:
                     return "full", rows
-        if not rows:
+        if not rows and not may_have_turn:
             return "empty", []
         if not may_have_turn:
             return "complete", rows

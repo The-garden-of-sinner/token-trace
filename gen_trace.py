@@ -1007,6 +1007,16 @@ def _args_blocks(raw):
     k = raw.find(b'"arguments"')
     if k < 0:
         return 0                       # build(): args 不是非空字符串 → 不出块
+    # 确认 "arguments" 处于顶层 JSON 对象键位置，避免误匹配嵌套对象或字符串内文本
+    if k > 0 and raw[k - 1] == 92:
+        return None
+    pk = k - 1
+    while pk >= 0 and raw[pk] in _WS_B:
+        pk -= 1
+    if pk < 0 or raw[pk] not in (123, 44):     # '{' or ','
+        return None
+    if raw.count(b"{", 0, k) - raw.count(b"}", 0, k) != 1:
+        return None
     p = k + 11
     while p < n and raw[p] in _WS_B:
         p += 1
@@ -1024,6 +1034,7 @@ def _args_blocks(raw):
         return 0
     seg = raw[q:q + 64]
     close = -1
+    has_non_ws = False
     i = 0
     while i < len(seg):
         c = seg[i]
@@ -1033,9 +1044,11 @@ def _args_blocks(raw):
         if c == 34:
             close = i
             break
+        if c not in _WS_B:
+            has_non_ws = True
         i += 1
     if close < 0:
-        return 1                       # 至少 64 字，strip 后必定非空
+        return 1 if has_non_ws else None   # 前 64 字节全空白/转义时回退精确解码
     try:
         val = json.loads(b'"' + seg[:close] + b'"')
     except (ValueError, UnicodeError):
@@ -1057,10 +1070,20 @@ def _line_blocks(mm, start, end):
     里可以引用标签名本身（本项目自己的对话就出现过），任何数标记的启发式都会
     被这种自我指涉的语料击穿。好在 user 行只占 5.9% 字节，其余行只看行首。
     """
+    if end <= start:
+        return 0
+    if mm[start] in _WS_B and not mm[start:end].strip():
+        return 0
+    if not _buf_ends_brace(mm, start, end):
+        return None                    # 截断/非对象行交由上层解码保持与 _rows() 严格一致
     head = mm[start:min(end, start + 512)]
     m = _TY_RX.search(head)
     if not m:
         return None                    # 行首没有 type：可能不是常规记录，交给解码
+    if m.start() > 0 and head[m.start() - 1] == 92:
+        return None
+    if head.count(b"{", 0, m.start()) - head.count(b"}", 0, m.start()) != 1:
+        return None
     t = m.group(1)
     if t == b"function_call":
         return _args_blocks(mm[start:end])
@@ -1070,13 +1093,17 @@ def _line_blocks(mm, start, end):
         r = _ROLE_RX.search(head, m.end())
         if not r:
             return None
+        if r.start() > 0 and head[r.start() - 1] == 92:
+            return None
+        if head.count(b"{", 0, r.start()) - head.count(b"}", 0, r.start()) != 1:
+            return None
         role = r.group(1)
         if role == b"assistant":
             return 1
         if role != b"user":
             return 0
         try:
-            d = json.loads(mm[start:end].decode("utf-8", "replace").strip())
+            d = json.loads(mm[start:end].decode("utf-8", "replace").lstrip("\ufeff").strip())
         except (ValueError, UnicodeError):
             return 0                   # 坏行：_rows() 也会跳过它
         if not isinstance(d, dict):
@@ -2307,6 +2334,8 @@ def _scan_sources(changed, force, light=False):
             fsig = sig_maps["codex"].get(p)
             if r is not None and fsig is not None:
                 _EXT_CODEX_FILES[p] = (fsig, r)
+            elif r is None:
+                _EXT_CODEX_FILES.pop(p, None)
         groups = {}
         sid_order = []
         for p, fsig in codex_sigs:
@@ -2358,6 +2387,8 @@ def _scan_sources(changed, force, light=False):
             asig = sig_maps["antigravity"].get(p)
             if s is not None and asig is not None:
                 _EXT_AGY_FILES[p] = (asig, s)
+            elif s is None:
+                _EXT_AGY_FILES.pop(p, None)
         out_ag = []
         for p, _asig in agy_sigs:
             hit = _EXT_AGY_FILES.get(p)
@@ -2370,6 +2401,8 @@ def _scan_sources(changed, force, light=False):
             dsig = sig_maps["dsh"].get(p)
             if s is not None and dsig is not None:
                 _EXT_DSH_FILES[p] = (dsig, s)
+            elif s is None:
+                _EXT_DSH_FILES.pop(p, None)
         out_ds = []
         for p, _dsig in dsh_sigs:
             hit = _EXT_DSH_FILES.get(p)
@@ -2472,19 +2505,22 @@ def _scan_sources(changed, force, light=False):
                         fut_single_map = {pool.submit(_scan_existing, p): p for p in wb_big}
                         fut_batch_set = {pool.submit(_scan_chunk, wb_small[i:i + 8])
                                          for i in range(0, len(wb_small), 8)}
+                    ext_had_error = False
                     if need_ext and ext_light_reuse is None:
                         external = []
                         if bridge is not None:
                             new_cx = []
                             for f in f_codex_single:
                                 it = f.result()
-                                if it[1]:
-                                    new_cx.append(it)
+                                if it[1] is None:
+                                    ext_had_error = True
+                                new_cx.append(it)
                             f_codex_single.clear()
                             for f in f_codex_batch:
                                 for it in f.result():
-                                    if it[1]:
-                                        new_cx.append(it)
+                                    if it[1] is None:
+                                        ext_had_error = True
+                                    new_cx.append(it)
                             f_codex_batch.clear()
                             part = _assemble_codex(new_cx)
                             external.extend(part)
@@ -2501,8 +2537,9 @@ def _scan_sources(changed, force, light=False):
                             new_ag = []
                             for f in f_agy_batch:
                                 for it in f.result():
-                                    if it[1]:
-                                        new_ag.append(it)
+                                    if it[1] is None:
+                                        ext_had_error = True
+                                    new_ag.append(it)
                             f_agy_batch.clear()
                             part = _assemble_agy(new_ag)
                             external.extend(part)
@@ -2511,8 +2548,9 @@ def _scan_sources(changed, force, light=False):
                             new_ds = []
                             for f in f_dsh_batch:
                                 for it in f.result():
-                                    if it[1]:
-                                        new_ds.append(it)
+                                    if it[1] is None:
+                                        ext_had_error = True
+                                    new_ds.append(it)
                             f_dsh_batch.clear()
                             part = _assemble_dsh(new_ds)
                             external.extend(part)
@@ -2584,7 +2622,8 @@ def _scan_sources(changed, force, light=False):
                     if need_ext:
                         if not light:
                             _prune_digest_cache(external)
-                        remember_ext(external)
+                        if not ext_had_error:
+                            remember_ext(external)
                     _persist_deep(paths, external if need_ext else None)
                 return external, local
         except (ImportError, OSError, RuntimeError):
@@ -2592,25 +2631,29 @@ def _scan_sources(changed, force, light=False):
 
     def _scan_external_incremental():
         if bridge is None:
-            return _external_summaries(force)
+            return _external_summaries(force), False
         out_ext = []
+        had_err = False
         new_cx = []
         for p in codex_changed:
             it = _scan_ext_file(("codex", p))
-            if it[1]:
-                new_cx.append(it)
+            if it[1] is None:
+                had_err = True
+            new_cx.append(it)
         out_ext.extend(_assemble_codex(new_cx))
         new_ag = []
         for p in agy_changed:
             it = _scan_ext_file(("antigravity", p))
-            if it[1]:
-                new_ag.append(it)
+            if it[1] is None:
+                had_err = True
+            new_ag.append(it)
         out_ext.extend(_assemble_agy(new_ag))
         new_ds = []
         for p in dsh_changed:
             it = _scan_ext_file(("dsh", p))
-            if it[1]:
-                new_ds.append(it)
+            if it[1] is None:
+                had_err = True
+            new_ds.append(it)
         out_ext.extend(_assemble_dsh(new_ds))
         if "zcode" in dirty_whole_srcs:
             raw_part = _scan_one_source("zcode")
@@ -2618,20 +2661,25 @@ def _scan_sources(changed, force, light=False):
             out_ext.extend(dict(s) for s in raw_part)
         else:
             out_ext.extend(_cached_whole_src("zcode"))
-        return out_ext
+        return out_ext, had_err
 
     if light:
         local = [s for s in (_scan_light_file(p)[1] for p in paths) if s]
         if need_ext:
-            external = _scan_external_incremental()
-            remember_ext(external)
+            external, ext_had_error = _scan_external_incremental()
+            if not ext_had_error:
+                remember_ext(external)
         return external, local
     save([(p, _scan_existing(p)) for p in paths], sigs)
     if need_ext:
-        external = ext_light_reuse if ext_light_reuse is not None else _scan_external_incremental()
+        if ext_light_reuse is not None:
+            external, ext_had_error = ext_light_reuse, False
+        else:
+            external, ext_had_error = _scan_external_incremental()
         _attach_ext_digests(external, sig_maps=sig_maps, no_rows=no_rows, keep_g=keep_g)
         _prune_digest_cache(external)
-        remember_ext(external)
+        if not ext_had_error:
+            remember_ext(external)
     _persist_deep(paths, external if need_ext else None)
     return external, None
 
@@ -3013,7 +3061,7 @@ def _search_worker_lite(job):
                 continue
         try:
             ctx, calls, _meta, turns = build(path, full=True, tokens=False, file_hint=file_hint)
-        except (OSError, ValueError, KeyError):
+        except Exception:
             continue
         start = len(hits)
         if scope in ("all", "blocks"):
@@ -3125,11 +3173,12 @@ def scan_all(force=False, light=False):
     files = [f for f, _ in file_entries]
     file_stats = {}
     changed = []
+    no_rows = bool(os.environ.get("TRACE_NO_ROWS"))
     for f, st in file_entries:
         fsig = (st.st_mtime_ns, st.st_size)
         file_stats[f] = st
         hit = _SCAN_FILES.get(f)
-        if hit is None or hit[0] != fsig:
+        if hit is None or hit[0] != fsig or (not light and not no_rows and "rows_b" not in hit[1]):
             changed.append((f, fsig))
     if _IC.enabled() and not force and changed:
         disk_hits = _IC.load_local_many(dict(changed))
@@ -3138,6 +3187,13 @@ def scan_all(force=False, light=False):
             for f, fsig in changed:
                 summ = disk_hits.get(f)
                 if summ is not None:
+                    if not light and not no_rows and "rows_b" not in summ:
+                        still_changed.append((f, fsig))
+                        continue
+                    if no_rows:
+                        summ.pop("rows_b", None)
+                        summ.pop("rows_c", None)
+                        summ.pop("uses", None)
                     _SCAN_FILES[f] = fsig, summ
                 else:
                     still_changed.append((f, fsig))
@@ -3203,11 +3259,14 @@ def scan_all(force=False, light=False):
     sig = meta_ok, meta_sig, tuple(sig_files)
 
     alive = set(files)
+    alive_sids = {os.path.basename(p)[:-6] for p in alive}
     removed_sids = []
     for p in list(_SCAN_FILES):
         if p not in alive:
             _SCAN_FILES.pop(p, None)
-            removed_sids.append(os.path.basename(p)[:-6])
+            sid = os.path.basename(p)[:-6]
+            if sid not in alive_sids:
+                removed_sids.append(sid)
     if _IC.enabled():
         if _IC.can_write(explicit=force) and _IC.options().get("save_index"):
             loc_sigs = _IC.cached_local_sigs()
@@ -3387,29 +3446,41 @@ h2 small{{font-weight:400;color:#B4B2A9;font-size:11.5px;margin-left:8px}}
 
 
 def main():
-    args = [a for a in sys.argv[1:] if not a.startswith("-")]
-    base = os.path.dirname(os.path.abspath(__file__))
+    args = []
     out = None
-    if "-o" in sys.argv:
-        out = sys.argv[sys.argv.index("-o") + 1]
+    limit = MAX_CALLS
+    it = iter(sys.argv[1:])
+    for a in it:
+        if a == "-o":
+            try:
+                out = next(it)
+            except StopIteration:
+                print("错误：-o 缺少输出路径", file=sys.stderr)
+                sys.exit(2)
+        elif a == "--all":
+            limit = 0
+        elif not a.startswith("-"):
+            args.append(a)
+    base = os.path.dirname(os.path.abspath(__file__))
 
     if not args:
         outdir = os.path.join(base, "trace")
         os.makedirs(outdir, exist_ok=True)
         sessions = scan_all()
-        limit = 0 if "--all" in sys.argv else MAX_CALLS
         ok = 0
         for s in sessions:
             try:
                 ctx, calls, meta, turns = build(s["path"])
                 ctx, calls, turns, dropped = trim(ctx, calls, turns, limit)
                 page = render(ctx, calls, meta, turns, s["path"], back="index.html", trimmed=dropped)
-                open(os.path.join(outdir, "s-%s.html" % s["id"]), "w", encoding="utf-8").write(page)
+                with open(os.path.join(outdir, "s-%s.html" % s["id"]), "w", encoding="utf-8") as fh:
+                    fh.write(page)
                 ok += 1
             except Exception as e:
                 print("  跳过 %s: %s" % (s["id"][:8], e))
         ix = os.path.join(outdir, "index.html")
-        open(ix, "w", encoding="utf-8").write(render_index(sessions))
+        with open(ix, "w", encoding="utf-8") as fh:
+            fh.write(render_index(sessions))
         print("%d/%d 个会话 -> %s" % (ok, len(sessions), outdir))
         print("索引: %s" % ix)
         return
@@ -3417,9 +3488,9 @@ def main():
     src = args[0]
     out = out or os.path.join(base, "token-trace.html")
     ctx, calls, meta, turns = build(src)
-    limit = 0 if "--all" in sys.argv else MAX_CALLS
     ctx, calls, turns, dropped = trim(ctx, calls, turns, limit)
-    open(out, "w", encoding="utf-8").write(render(ctx, calls, meta, turns, src, trimmed=dropped))
+    with open(out, "w", encoding="utf-8") as fh:
+        fh.write(render(ctx, calls, meta, turns, src, trimmed=dropped))
     print("%d 次调用 / %d 轮 / %d 个上下文块 -> %s" % (len(calls), len(turns), len(ctx), out))
 
 

@@ -21,11 +21,11 @@ SUMS="$ROOT/dist/SHA256SUMS"
 [ -f "$DEB" ] || { echo "找不到 $DEB，先运行 ./scripts/build_deb.sh $VERSION"; exit 1; }
 
 # 校验文档版本号同步
-if ! grep -q "$VERSION" "$ROOT/README.md"; then
+if ! grep -Fq -- "$VERSION" "$ROOT/README.md"; then
     echo "README.md 缺少当前版本号 $VERSION，请先同步文档"
     exit 1
 fi
-if ! grep -q "$VERSION" "$ROOT/docs/API.md"; then
+if ! grep -Fq -- "$VERSION" "$ROOT/docs/API.md"; then
     echo "docs/API.md 缺少当前版本号 $VERSION，请先同步文档"
     exit 1
 fi
@@ -39,25 +39,25 @@ if ! git -C "$ROOT" ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/
 fi
 
 echo "重建图标与单文件 Windows 启动器 ..."
-/usr/bin/python3 "$DIR/make_icon.py" >/dev/null
-/usr/bin/python3 "$DIR/build_win_bat.py" >/dev/null
+/usr/bin/python3 -B "$DIR/make_icon.py" >/dev/null
+/usr/bin/python3 -B "$DIR/build_win_bat.py" "$VERSION" >/dev/null
 [ -f "$BAT" ] || { echo "生成 $BAT 失败"; exit 1; }
 cp "$DEB" "$ALIAS"
 echo "生成完整性清单 ..."
-/usr/bin/python3 "$DIR/make_checksums.py" >/dev/null
+/usr/bin/python3 -B "$DIR/make_checksums.py" "$VERSION" >/dev/null
 [ -f "$SUMS" ] || { echo "生成 SHA256SUMS 失败"; exit 1; }
 
 TOKEN_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/github/token"
 [ -f "$TOKEN_FILE" ] || { echo "缺少 $TOKEN_FILE"; exit 1; }
 GH_TOKEN="$(cat "$TOKEN_FILE")"
 
-BODY="$(/usr/bin/python3 - "$VERSION" "$NOTES" <<'PY'
+BODY="$(/usr/bin/python3 -B - "$VERSION" "$NOTES" <<'PY'
 import json, sys
 v, notes = sys.argv[1], sys.argv[2]
 text = """## 安装
 
 从本页 **Assets** 下载附件即可，不用 clone 仓库。README 的
-[一键安装](https://github.com/The-garden-of-sinner/token-trace#2-安装与发行)
+[安装与启动](https://github.com/The-garden-of-sinner/token-trace#安装与启动)
 有可直接复制的命令。
 
 **Linux（Debian / Ubuntu / 麒麟等）**
@@ -74,17 +74,16 @@ sudo dpkg -i token-trace_all.deb
 ```
 
 装好后从应用菜单打开「Token 轨迹」，或终端执行 `token-trace`。
-`token-trace stop` 停止，`token-trace status` 查看状态，`TRACE_PORT=9000 token-trace` 换端口。
+`token-trace stop` 停止，`token-trace status` 查看状态，`token-trace privacy-password` 管理隐私密码，`TRACE_PORT=9000 token-trace` 换端口。
 
 **Windows（单文件）**
 
 下载 `TokenTrace.bat` 双击即可 —— 自包含，**不需要 clone 仓库，也不需要其他文件**。
 脚本自动寻找 Python 3.8+，把内置服务释放到 `%LOCALAPPDATA%\\TokenTrace\\`，
-等待就绪后打开 http://127.0.0.1:8765。重复双击只开浏览器，不会多起进程。
+首次双击自动创建桌面 / 开始菜单快捷方式，等待就绪后打开 http://127.0.0.1:8765。重复双击只开浏览器，不会多起进程。
 
-首次运行执行 `TokenTrace.bat shortcut` 可创建带图标的桌面 / 开始菜单快捷方式；
-`help` / `version` 查看用法与版本。命令行还支持 `stop` / `status`，
-`TRACE_PORT=9000` 换端口，`TRACE_PYTHON` 指定 Python 路径。
+命令行支持 `start`（无头启动）/ `stop` / `status` / `privacy-password` / `shortcut` / `help` / `version`，
+`TRACE_PORT=9000` 换端口，`TRACE_TOKEN` 设置访问令牌，`TRACE_PYTHON` 指定 Python 路径。
 
 ## 完整性校验
 
@@ -100,10 +99,9 @@ Get-FileHash .\\TokenTrace.bat -Algorithm SHA256
 
 ## 说明
 
-- 两个产物只读本机会话数据（WorkBuddy `~/.workbuddy`、Codex `~/.codex`、ZCode `~/.zcode`），不写源文件、不需要第三方包；外部平台目录不存在时自动跳过，不影响 WorkBuddy 主源。唯一的外联是启动时查一次 GitHub 最新版本（只写内存、可 `--no-update-check` 关闭）。
+- 两个产物只读本机会话数据（WorkBuddy `~/.workbuddy`、Codex `~/.codex`、ZCode `~/.zcode`、DSH `~/.dsh`、Antigravity `~/.gemini/antigravity`），不写源文件、不需要第三方包；外部平台目录不存在时自动跳过，不影响 WorkBuddy 主源。唯一的外联是可选的 GitHub 最新版本检查（默认关闭，只写内存，可 `--no-update-check` 彻底禁用）。
 - 页面零 JavaScript，每次只渲染一屏；全部调用与原文均可逐条回溯。
-- **Windows 版尚未在真实 Windows 机器上验证**：中文/空格用户名、`-WindowStyle` 隐藏效果、
-  中文路径传参等待目标机实测。Linux deb 内的源码已在本机实跑验证。
+- Windows 版已在真机初步试用，覆盖边界见 [docs/LIMITS.md](https://github.com/The-garden-of-sinner/token-trace/blob/main/docs/LIMITS.md)。Linux deb 内的源码已在本机实跑验证。
 """.format(v=v)
 if notes:
     text = text.replace("## 说明", "## 本次更新\n\n" + notes + "\n\n## 说明")
@@ -121,21 +119,22 @@ RESP="$(curl -sS -X POST \
   -H "Accept: application/vnd.github+json" \
   "https://api.github.com/repos/$REPO/releases" \
   -d "$BODY")"
-REL_ID="$(printf '%s' "$RESP" | /usr/bin/python3 -c 'import json,sys;print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+REL_ID="$(printf '%s' "$RESP" | /usr/bin/python3 -B -c 'import json,sys;print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
 if [ -z "$REL_ID" ]; then
     echo "创建失败："; printf '%s\n' "$RESP" | head -20; exit 1
 fi
 echo "release id = $REL_ID"
 
 upload() {
-    local file="$1" ctype="$2" name="$3" resp url
+    local file="$1" ctype="$2" name="$3" enc resp url
+    enc="$(/usr/bin/python3 -B -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$name")"
     echo "上传 $name ..."
     resp="$(curl -sS -X POST \
       -H "Authorization: Bearer $GH_TOKEN" \
       -H "Content-Type: $ctype" \
       --data-binary "@$file" \
-      "https://uploads.github.com/repos/$REPO/releases/$REL_ID/assets?name=$name")"
-    url="$(printf '%s' "$resp" | /usr/bin/python3 -c 'import json,sys;print(json.load(sys.stdin).get("browser_download_url",""))' 2>/dev/null || true)"
+      "https://uploads.github.com/repos/$REPO/releases/$REL_ID/assets?name=$enc")"
+    url="$(printf '%s' "$resp" | /usr/bin/python3 -B -c 'import json,sys;print(json.load(sys.stdin).get("browser_download_url",""))' 2>/dev/null || true)"
     [ -n "$url" ] || { echo "上传失败："; printf '%s\n' "$resp" | head -20; exit 1; }
     echo "  $url"
 }

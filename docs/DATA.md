@@ -27,7 +27,7 @@
 - **零输入调用**（`status=error/cancelled`）保留在调用列表里，但不计入命中率与积分 / 成本
   分母，与 WorkBuddy 侧口径一致。
 - **成本 `cost` 为全平台口径**：WorkBuddy 与 Codex / ZCode / DSH / Antigravity 一样，都按
-  `pricing.py` 刊例价逐调用估算（`code = cost_cny` 汇总，`≈¥` 展示，不是账单）；
+  `pricing.py` 刊例价逐调用估算（`pricing.cost_cny` 汇总，`≈¥` 展示，不是账单）；
   **积分 `credit` 只有 WorkBuddy 有**。外部平台的页面里不出现任何积分字样：分组标题给
   `≈¥x.xx` 小计，工具 / 调用 / 冷启动等列表行里原本写死 `0.00 分` 那一格改成
   `≈¥x.xx`（拿不到估算值时留破折号），排序也改按估算成本。WorkBuddy 侧以真实积分为

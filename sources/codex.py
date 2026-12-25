@@ -146,9 +146,9 @@ def session_files(home=None):
 def rows(path):
     if path.endswith(".zst"):
         with open(path, "rb") as f:
-            stream = io.TextIOWrapper(io.BytesIO(_zdec(f.read())), encoding="utf-8", errors="replace")
+            stream = io.TextIOWrapper(io.BytesIO(_zdec(f.read())), encoding="utf-8-sig", errors="replace")
     else:
-        stream = open(path, encoding="utf-8", errors="replace")
+        stream = open(path, encoding="utf-8-sig", errors="replace")
     with stream:
         for line in stream:
             if line.isspace():
@@ -453,7 +453,7 @@ def _normalize_calls(raw):
         delta = {}
         for k, f in (("input_tokens", "pin"), ("cached_input_tokens", "hit"),
                      ("output_tokens", "pout")):
-            cur = src.get(k, 0)
+            cur = src.get(k) or 0
             delta[f] = max(0, cur - prev.get(k, 0)) if tot else cur
             prev[k] = cur
         if not any(delta.values()):
@@ -650,10 +650,14 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
         # parse 完整解析」，同一个文件被读两遍（冷进程里 _PARSED 空，代价翻倍，
         # 实测外部源摘要预热 6.6 s 里一半是这重复）。候选通常 1–3 个文件，直接
         # 完整解析反而更快。
+        # 多候选文件时先不向共享 bloom 灌入，避免无关分片污染目标会话位图；
+        # 保留 ctx 正文交给上层 gen_trace.build() 对唯一胜出的 best 统一写入。
+        cand_bloom = bloom if len(cand) == 1 else None
+        cand_lean = lean if (cand_bloom is not None or bloom is None) else False
         for p in cand:
             seen.add(p)
             try:
-                r = parse(p, tokens=tokens, lean=lean, bloom=bloom)
+                r = parse(p, tokens=tokens, lean=cand_lean, bloom=cand_bloom)
             except Exception:
                 continue
             if r["sid"] == sid and (best is None or len(r["calls"]) > len(best["calls"])):
@@ -675,9 +679,11 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
                 continue
             if r is not None and r["sid"] == sid:
                 matched.append(p)
+        mat_bloom = bloom if len(matched) == 1 else None
+        mat_lean = lean if (mat_bloom is not None or bloom is None) else False
         for p in matched:
             try:
-                r = parse(p, tokens=tokens, lean=lean, bloom=bloom)
+                r = parse(p, tokens=tokens, lean=mat_lean, bloom=mat_bloom)
             except Exception:
                 continue
             if r["sid"] == sid and (best is None or len(r["calls"]) > len(best["calls"])):
@@ -730,7 +736,7 @@ def search_blocks_early(file_path, term, needles, fold, max_rows, hit_fn):
                     fast_cnt = None
                     if p_off > 0:
                         tm = _FAST_TYPE_RX.search(hb, 0, p_off)
-                        if tm is not None:
+                        if tm is not None and hb.count(b"{", 0, tm.start()) == 1:
                             top_t = tm.group(1)
                             if top_t != b"response_item":
                                 fast_cnt = 0
@@ -745,7 +751,7 @@ def search_blocks_early(file_path, term, needles, fold, max_rows, hit_fn):
                     hay = raw_b.lower() if fold else raw_b
                     line_hit = any(n in hay for n in needles)
                     if not line_hit:
-                        if fast_cnt == 1:
+                        if fast_cnt == 1 and raw_b.rstrip(b" \t\r\n").endswith(b"}"):
                             blk_idx += 1
                             pos = end + 1
                             continue

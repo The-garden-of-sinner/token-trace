@@ -13,9 +13,9 @@
 .PARAMETER NoBrowser
     只起服务不开浏览器（无头 / 自动化）
 .PARAMETER WorkBuddyHome
-    覆盖数据目录（需仓库先实现 data_dir() 读 WORKBUDDY_HOME）
+    覆盖数据目录（设置 WORKBUDDY_HOME）
 .PARAMETER Token
-    访问令牌，也可由环境变量 TRACE_TOKEN 提供。设置后启动参数带 --token，
+    访问令牌，也可由环境变量 TRACE_TOKEN 提供。设置后通过环境变量 TRACE_TOKEN 传入服务进程，
     所有请求自动加 Authorization: Bearer，浏览器首访用 ?token= 种 Cookie。
     别名 ShutdownToken 保留兼容。
 .EXAMPLE
@@ -38,6 +38,9 @@ param(
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 if (-not $Token -and $env:TRACE_TOKEN) { $Token = $env:TRACE_TOKEN }
+if (-not $NoBrowser -and $env:TRACE_NO_BROWSER -and $env:TRACE_NO_BROWSER -notin @('0', 'false', 'False', 'FALSE')) {
+    $NoBrowser = $true
+}
 
 # Windows 控制台默认 GBK，强制 Python 走 UTF-8，避免中文输出乱码
 $env:PYTHONUTF8 = '1'
@@ -77,18 +80,31 @@ function Invoke-Local {
     try {
         $resp = $req.GetResponse()
         $code = [int]$resp.StatusCode
+        $server = $resp.Headers['Server']
         $sr = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
         $body = $sr.ReadToEnd()
         $sr.Close(); $resp.Close()
-        return @{ Code = $code; Body = $body }
+        return @{ Code = $code; Body = $body; Server = $server }
     } catch [System.Net.WebException] {
-        if ($_.Exception.Response) {
-            return @{ Code = [int]$_.Exception.Response.StatusCode; Body = '' }
+        $errResp = $_.Exception.Response
+        if ($errResp) {
+            try {
+                $code = [int]$errResp.StatusCode
+                $server = $errResp.Headers['Server']
+                return @{ Code = $code; Body = ''; Server = $server }
+            } finally {
+                try { $errResp.Close() } catch { }
+            }
         }
         return $null
     } catch {
         return $null
     }
+}
+
+function Test-TokenTraceHeader {
+    param($Server)
+    return ($null -ne $Server -and $Server.ToString().StartsWith('TokenTrace/', [System.StringComparison]::OrdinalIgnoreCase))
 }
 
 function Test-PortListening {
@@ -107,11 +123,27 @@ function Test-PortListening {
 function Test-Service {
     if (-not (Test-PortListening)) { return $false }
     $r = Invoke-Local -Uri "$Base/health" -TimeoutMs 1000
-    # 不只认 200，还认 body == "ok"，避免端口被别的服务占用时误判
-    return ($null -ne $r -and $r.Code -eq 200 -and $r.Body.Trim() -eq 'ok')
+    # 认 Server: TokenTrace/ + 200 + body == "ok"，避免端口被别的服务占用时误判
+    return ($null -ne $r -and (Test-TokenTraceHeader $r.Server) -and $r.Code -eq 200 -and $r.Body.Trim() -eq 'ok')
+}
+
+function Test-Python38 {
+    param([string]$Exe)
+    if (-not $Exe -or -not (Test-Path -LiteralPath $Exe)) { return $false }
+    if ($Exe -like '*\WindowsApps\python*.exe') { return $false }
+    try {
+        & $Exe -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 8) else 1)" 2>$null | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    }
 }
 
 function Resolve-Python {
+    if ($env:TRACE_PYTHON) {
+        if (Test-Python38 $env:TRACE_PYTHON) { return $env:TRACE_PYTHON }
+        throw "TRACE_PYTHON 指定的解释器不可用或版本低于 3.8：$($env:TRACE_PYTHON)"
+    }
     foreach ($n in @('py', 'python', 'python3')) {
         $c = Get-Command $n -ErrorAction SilentlyContinue
         if (-not $c) { continue }
@@ -119,18 +151,26 @@ function Resolve-Python {
         if ((Split-Path -Leaf $p) -ieq 'py.exe') {
             try {
                 $real = (& $p -3 -c "import sys; print(sys.executable)" 2>$null | Select-Object -First 1)
-                if ($real -and (Test-Path -LiteralPath $real.Trim())) { return $real.Trim() }
+                if ($real -and (Test-Python38 $real.Trim())) { return $real.Trim() }
             } catch { }
             continue
         }
-        return $p
+        if (Test-Python38 $p) { return $p }
     }
-    throw '找不到 Python 3。请安装 Python 3.8+ 并勾选 Add to PATH，或安装 py 启动器。'
+    throw '找不到 Python 3.8+。请安装 Python 3.8+ 并勾选 Add to PATH，或设置 TRACE_PYTHON。'
 }
 
 function Stop-Service {
+    $h = Invoke-Local -Uri "$Base/health" -TimeoutMs 1000
+    if ($null -eq $h) {
+        Write-Host "未连接到端口 $Port 上的 Token 轨迹服务"
+        return
+    }
+    if (-not (Test-TokenTraceHeader $h.Server)) {
+        throw "端口 $Port 被其它服务占用（不是 Token 轨迹），拒绝停止。"
+    }
     $r = Invoke-Local -Uri "$Base/shutdown" -Method 'POST' -TimeoutMs 2000
-    if ($null -ne $r -and $r.Code -eq 200) {
+    if ($null -ne $r -and (Test-TokenTraceHeader $r.Server) -and $r.Code -eq 200) {
         Write-Host "Token 轨迹服务已停止（$Base）"
         return
     }
@@ -146,10 +186,11 @@ function Start-Service {
     } else {
         $Py = Resolve-Python
         Write-Host "正在启动 Token 轨迹服务…（$Py）"
+        # 通过环境变量传递令牌，避免明文出现在进程命令行参数中。
+        if ($Token) { $env:TRACE_TOKEN = $Token }
         # Start-Process -ArgumentList 会把数组用空格拼成一行，
         # 含中文/空格的脚本路径必须自己加双引号，否则会被拆成多个参数。
         $argList = @('-B', ('"{0}"' -f $Server), '--port', $Port)
-        if ($Token) { $argList += @('--token', ('"{0}"' -f $Token)) }
         Start-Process -FilePath $Py -ArgumentList $argList -WindowStyle Hidden | Out-Null
         for ($i = 0; $i -lt 400; $i++) {
             if (Test-Service) { break }
@@ -176,7 +217,14 @@ switch ($Action) {
     }
     'start'   { Start-Service }
     'stop'    { Stop-Service }
-    'restart' { Stop-Service; Start-Sleep -Milliseconds 400; Start-Service }
+    'restart' {
+        Stop-Service
+        for ($i = 0; $i -lt 120; $i++) {
+            if (-not (Test-PortListening)) { break }
+            Start-Sleep -Milliseconds 25
+        }
+        Start-Service
+    }
     'status'  {
         if (Test-Service) {
             $r = Invoke-Local -Uri "$Base/api/health" -TimeoutMs 2000

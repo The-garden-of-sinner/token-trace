@@ -14,6 +14,7 @@ Windows `Get-FileHash <文件> -Algorithm SHA256`。
 """
 import hashlib
 import os
+import sys
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DIST = os.path.join(BASE, "dist")
@@ -21,21 +22,33 @@ OUT = os.path.join(DIST, "SHA256SUMS")
 
 
 def main():
-    with open(os.path.join(BASE, "scripts", "VERSION"), encoding="utf-8") as f:
-        version = f.read().strip()
-    want = {"TokenTrace.bat", "token-trace_%s_all.deb" % version,
-            "token-trace_all.deb"}
+    if len(sys.argv) > 1:
+        version = sys.argv[1].strip()
+    else:
+        with open(os.path.join(BASE, "scripts", "VERSION"), encoding="utf-8") as f:
+            version = f.read().strip()
+    deb_name = "token-trace_%s_all.deb" % version
+    alias_name = "token-trace_all.deb"
+    want = {"TokenTrace.bat", deb_name, alias_name}
+    if not os.path.isdir(DIST):
+        raise SystemExit("dist/ 目录不存在（先构建 deb 与 bat）")
     files = sorted(p for p in os.listdir(DIST)
                    if p in want and os.path.isfile(os.path.join(DIST, p)))
     missing = want - set(files)
     if missing:
         raise SystemExit("dist/ 缺少本次发布产物：%s（先构建 deb 与 bat）"
                          % ", ".join(sorted(missing)))
+    hashes = {}
     lines = ["# token-trace release assets - SHA256",
              "# Linux: sha256sum -c --ignore-missing SHA256SUMS"]
     for name in files:
         with open(os.path.join(DIST, name), "rb") as f:
-            lines.append("%s  %s" % (hashlib.sha256(f.read()).hexdigest(), name))
+            digest = hashlib.sha256(f.read()).hexdigest()
+        hashes[name] = digest
+        lines.append("%s  %s" % (digest, name))
+    if hashes[alias_name] != hashes[deb_name]:
+        raise SystemExit("固定别名 %s 与 %s 的 SHA256 不一致，请先重新复制覆盖"
+                         % (alias_name, deb_name))
     with open(OUT, "w", encoding="ascii", newline="\n") as f:
         f.write("\n".join(lines) + "\n")
     print("SHA256SUMS: %d 个产物 -> %s" % (len(files), OUT))

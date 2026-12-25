@@ -230,6 +230,10 @@ def cost_split(model, pin, hit, pout):
         hit = int(hit or 0)
     if type(pout) is not int:
         pout = int(pout or 0)
+    if pin < 0:
+        pin = 0
+    if pout < 0:
+        pout = 0
     if hit < 0:
         hit = 0
     elif hit > pin:
@@ -250,6 +254,10 @@ def cost_cny(model, pin, hit, pout):
         hit = int(hit or 0)
     if type(pout) is not int:
         pout = int(pout or 0)
+    if pin < 0:
+        pin = 0
+    if pout < 0:
+        pout = 0
     if hit < 0:
         hit = 0
     elif hit > pin:

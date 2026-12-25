@@ -119,7 +119,7 @@ def _analytics_calls_env(q, max_limit=ANALYTICS_MAX_LIMIT, default_limit=200,
 
     raw = _T.qstr(q, "fields").strip()
     if raw:
-        cols = [x.strip() for x in raw.split(",") if x.strip()]
+        cols = list(dict.fromkeys(x.strip() for x in raw.split(",") if x.strip()))
         bad = [x for x in cols if x not in ANALYTICS_FIELDS]
         if bad:
             return ({"ok": False,
@@ -162,7 +162,7 @@ def _analytics_calls_env(q, max_limit=ANALYTICS_MAX_LIMIT, default_limit=200,
     canon_fn = _T.G.canon_model
     disp_fn = _T.display_model
     cols_set = set(cols)
-    all_cols = len(cols) == len(ANALYTICS_FIELDS)
+    all_cols = (cols == list(ANALYTICS_FIELDS))
 
     def _mod_info(raw_m):
         v = mod_cache.get(raw_m)
@@ -1181,7 +1181,7 @@ def schema_doc():
                 "sortable": list(ANALYTICS_FIELDS),
                 "filterable": ["from", "to", "model", "ws", "tool", "sid",
                                "src", "refresh", "fields", "sort", "order",
-                               "offset", "limit"],
+                               "format", "offset", "limit"],
             },
             "analytics_aggregate": {
                 "dimensions": {

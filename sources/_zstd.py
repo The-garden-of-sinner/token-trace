@@ -10,6 +10,7 @@ macOS 的 libzstd.dylib、Windows 的 libzstd.dll / zstd.dll），找不到再�
 """
 import ctypes
 import ctypes.util
+import io
 import os
 import shutil
 import subprocess
@@ -70,10 +71,13 @@ _HINTS = (
 
 DEC = None          # 解析一次后缓存：callable(bytes) -> bytes，或 False 表示不可用
 _REASON = ""
+_LOAD_LOCK = threading.Lock()
 
 
 def _win_hints():
     """Windows 没有系统级 libzstd，沿 PATH 和几个常见安装位置找。"""
+    if os.name != "nt":
+        return []
     out = []
     dirs = [d for d in os.environ.get("PATH", "").split(os.pathsep) if d]
     for base in (os.environ.get("ProgramFiles", r"C:\Program Files"),
@@ -160,10 +164,12 @@ def _cli():
         return None, ""
 
     def dec(raw):
+        kw = {"input": raw, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE,
+              "timeout": 180}
+        if os.name == "nt":
+            kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
-            r = subprocess.run([exe, "-dc", "-q"], input=raw,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               timeout=180)
+            r = subprocess.run([exe, "-dc", "-q"], **kw)
         except (OSError, subprocess.SubprocessError) as e:
             raise RuntimeError("zstd 命令行不可用：%s" % e)
         if r.returncode != 0:
@@ -184,7 +190,10 @@ def _module():
         pass
     try:
         import zstandard as m
-        return (lambda raw: m.ZstdDecompressor().decompress(raw)), "zstandard"
+        def _zstd_mod(raw, _m=m):
+            with _m.ZstdDecompressor().stream_reader(io.BytesIO(raw)) as r:
+                return r.read()
+        return _zstd_mod, "zstandard"
     except Exception:
         pass
     try:
@@ -199,27 +208,30 @@ def _load():
     global DEC, _REASON
     if DEC is not None:
         return DEC
-    tried = []
-    for c in _candidates():
-        try:
-            dec = _bind(ctypes.CDLL(c))
-        except (OSError, AttributeError) as e:
-            tried.append("%s(%s)" % (c, type(e).__name__))
-            continue
-        DEC = dec
+    with _LOAD_LOCK:
+        if DEC is not None:
+            return DEC
+        tried = []
+        for c in _candidates():
+            try:
+                dec = _bind(ctypes.CDLL(c))
+            except (OSError, AttributeError) as e:
+                tried.append("%s(%s)" % (c, type(e).__name__))
+                continue
+            DEC = dec
+            return DEC
+        dec, how = _cli()
+        if dec:
+            DEC = dec
+            return DEC
+        dec, how = _module()
+        if dec:
+            DEC = dec
+            return DEC
+        DEC = False
+        _REASON = ("系统里没有可用的 zstd（试过 %s）"
+                   % (", ".join(tried[:4]) or "ctypes 候选库"))
         return DEC
-    dec, how = _cli()
-    if dec:
-        DEC = dec
-        return DEC
-    dec, how = _module()
-    if dec:
-        DEC = dec
-        return DEC
-    DEC = False
-    _REASON = ("系统里没有可用的 zstd（试过 %s）"
-               % (", ".join(tried[:4]) or "ctypes 候选库"))
-    return DEC
 
 
 def available():

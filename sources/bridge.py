@@ -147,7 +147,7 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
         finally:
             con.close()
     elif path.startswith("dsh://"):
-        ctx, calls, meta, _ = dsh.build(path, file_hint=file_hint, tokens=tokens, lean=lean)
+        ctx, calls, meta, _ = dsh.build(path, file_hint=file_hint, tokens=tokens, lean=lean, bloom=bloom)
     elif path.startswith("antigravity://"):
         ctx, calls, meta, _ = antigravity.build(path, tokens=tokens)
     else:
