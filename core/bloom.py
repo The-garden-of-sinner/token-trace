@@ -45,14 +45,19 @@ _T256 = bytes(_T256)
 #    可在 ~1 ms 内零分配直接退出。
 GRAM_CAP = 50_000
 RAW_GRAM_CAP = 400_000
+# 倒排索引（keep_grams=True）使用更高的独立上限：常规与大会话仍保留精确 gram 集合；
+# 仅超大规模异常会话（如数百 MB 随机文本）放弃入倒排（返回 grams=None + 全 1 位图），
+# 检索时自动回退流式扫描，仍保证零假阴性且不阻塞同步。
+KEEP_GRAM_CAP = 120_000
+KEEP_RAW_GRAM_CAP = 2_000_000
 
 
 def _hashes_from_tokens(seen_b, cap=None, raw_cap=None):
     """把已去重的原始 UTF-8 token 集合提取为去重后的 uint32 crc32 gram 集合。
 
     `cap`（唯一 gram 上限）或 `raw_cap`（原始发射量保护上限）非空且超限时立即返回 None，
-    调用方按全 1 饱和位图处理（may_contain 恒为 True，零假阴性不变）。
-    启用倒排表（keep_grams）时两者都必须传 None，保证 gram 集合精确。"""
+    调用方按全 1 饱和位图处理（may_contain 恒为 True，零假阴性不变）；
+    keep_grams=True 超限时同时返回 grams=None，跳过入倒排以回退流式扫描。"""
     g_raw = set()
     cjk_tokens = []
     raw_cnt = 0
@@ -179,10 +184,10 @@ class BloomBuilder(object):
         self._flush()
         u32 = _hashes_from_tokens(
             self._seen_b,
-            cap=None if self._keep_grams else GRAM_CAP,
-            raw_cap=None if self._keep_grams else RAW_GRAM_CAP)
+            cap=KEEP_GRAM_CAP if self._keep_grams else GRAM_CAP,
+            raw_cap=KEEP_RAW_GRAM_CAP if self._keep_grams else RAW_GRAM_CAP)
         self._seen_b.clear()
-        if u32 is None:                 # 饱和：全 1 位图，零假阴性不变
+        if u32 is None:                 # 饱和：全 1 位图，零假阴性不变；keep_grams 返回 None 跳过入倒排
             self._bloom = b"\xff" * BLOOM_BYTES
             self._u32 = None
             return
@@ -195,10 +200,10 @@ class BloomBuilder(object):
         return self._bloom
 
     def grams_u32(self):
-        """返回排序后的 array('I').tobytes() 紧凑字节串（每 gram 4 字节，零 Python 对象开销）。"""
+        """返回排序后的 array('I').tobytes()；若超出 keep_grams 上限而饱和则返回 None（跳过入倒排）。"""
         self._finalize()
         if self._u32 is None:
-            return b""
+            return None
         return pack_u32(self._u32)
 
 
@@ -235,11 +240,11 @@ def bloom_from_raw_bytes(raw_bytes, keep_grams=False):
             seen_b.update(" ".join(extra).encode("utf-8", "ignore").translate(_T256).split())
     u32 = _hashes_from_tokens(
         seen_b,
-        cap=None if keep_grams else GRAM_CAP,
-        raw_cap=None if keep_grams else RAW_GRAM_CAP)
-    if u32 is None:                     # 饱和：全 1 位图（keep_grams 时不走这里）
+        cap=KEEP_GRAM_CAP if keep_grams else GRAM_CAP,
+        raw_cap=KEEP_RAW_GRAM_CAP if keep_grams else RAW_GRAM_CAP)
+    if u32 is None:                     # 饱和：全 1 位图，keep_grams 返回 None 跳过入倒排（零假阴性）
         bf = b"\xff" * BLOOM_BYTES
-        return (bf, pack_u32(())) if keep_grams else bf
+        return (bf, None) if keep_grams else bf
     bf = _bloom_from_u32(u32)
     if keep_grams:
         return bf, pack_u32(u32)

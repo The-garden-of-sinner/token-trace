@@ -203,7 +203,7 @@ def rates_for(model):
         if not r:
             r = FALLBACK
             for key in _KEYS_BY_LEN:
-                if k.startswith(key):
+                if k == key or k.startswith(key + "-"):
                     r = RATES[key]
                     break
         if len(_RATE_CACHE) < 512:

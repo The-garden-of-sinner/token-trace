@@ -1986,6 +1986,13 @@ def main():
                   and pricing.rates_for("claude-sonnet-5.5-medium")[:3]
                   == pricing.rates_for("claude-sonnet-5-5-medium")[:3],
                   "价目表：hy4-flash/m4-highspeed 不被前缀吃掉，GPT-6.3/Step5/MiniMax/Qwen4 已收录")
+            check(pricing.price_src("hy40") == "fallback"
+                  and pricing.price_src("kimi-k3.2") == "fallback"
+                  and pricing.price_src("minimax-m3.5") == "fallback"
+                  and pricing.price_src("claude-sonnet-50") == "fallback"
+                  and pricing.price_src("hy4-20261201") == "list"
+                  and pricing.price_src("kimi-k3-turbo") == "list",
+                  "价目表：前缀匹配必须带 '-' 分隔符，新代模型不误标官方价")
         finally:
             T.STORE = orig_store
         # 平台切换：没有会话的平台置灰并写明原因，有数据的可点
@@ -4081,8 +4088,15 @@ def main():
         _bb_keep = _blm.BloomBuilder(keep_grams=True)
         _bb_keep.add("alpha beta gamma")
         _bb_keep.finish()
-        check(len(_bb_keep.grams_u32()) > 0,
-              "keep_grams 启用时不走饱和封顶，保留精确 gram 集合")
+        _bb_keep_over = _blm.BloomBuilder(keep_grams=True)
+        _bb_keep_over.add("a" * (_blm.KEEP_RAW_GRAM_CAP + 100))
+        _bf_keep_over = _bb_keep_over.finish()
+        check(len(_bb_keep.grams_u32()) > 0
+              and _bf_keep_over == b"\xff" * _blm.BLOOM_BYTES
+              and _bb_keep_over.grams_u32() is None
+              and _blm.bloom_from_raw_bytes(b"a" * (_blm.KEEP_RAW_GRAM_CAP + 100), keep_grams=True)
+                  == (b"\xff" * _blm.BLOOM_BYTES, None),
+              "keep_grams 常规会话保留精确 gram 集合，超出独立保护上限时返回 grams=None 跳过入倒排（零假阴性）")
         # 10) 可选持久化 SQLite 索引缓存 + posting-BLOB n-gram 倒排表（在隔离临时库验证，不受本机活跃会话追加写与 base64 干扰）
         from core import index_cache as _IC
         check(not _IC.enabled() and json.loads(get("/api/health")[1])["data"]["index_cache"]["enabled"] is False,
@@ -4942,10 +4956,17 @@ def main():
             _deb_sh = open(os.path.join(ROOT, "scripts", "build_deb.sh"), encoding="utf-8").read()
             _bad_deb_sh = subprocess.run(["bash", os.path.join(ROOT, "scripts", "build_deb.sh"), "../evil"],
                                          cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
+            _sh_help = subprocess.run(["bash", os.path.join(ROOT, "start.sh"), "--help"],
+                                      cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+            _sh_bad = subprocess.run(["bash", os.path.join(ROOT, "start.sh"), "restart"],
+                                     cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
             check(_bad_deb_sh.returncode != 0
                   and 'exec "$PY" -B "$APPDIR/core/desktop.py" "$1"' in _deb_sh
-                  and "urllib.request" not in _deb_sh,
-                  "build_deb.sh 校验非法版本号，且系统启动器 stop/status 委托 core/desktop.py（支持 TRACE_TOKEN/TRACE_PYTHON）")
+                  and "urllib.request" not in _deb_sh
+                  and _sh_help.returncode == 0
+                  and _sh_bad.returncode == 2
+                  and "exit 2" in _deb_sh,
+                  "build_deb.sh 校验非法版本号并委托 desktop.py；start.sh 与系统启动器白名单拒绝未知参数")
 
             # 2) core/desktop.py 拒绝停止第三方服务、无 xdg-open 不崩、非法端口/CRLF 令牌拒绝
             from core import desktop as _desk

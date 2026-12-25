@@ -30,13 +30,23 @@ if [ -z "$PY" ] || [ ! -x "$PY" ]; then
 fi
 
 case "${1:-}" in
+    ""|desktop)
+        # 老版桌面快捷方式没有 desktop 参数，两种入口使用同一套判断。
+        exec "$PY" -B "$DIR/core/desktop.py"
+        ;;
     privacy-password)
         exec "$PY" -B "$DIR/trace_server.py" --set-privacy-password
         ;;
     stop|status)
         exec "$PY" -B "$DIR/core/desktop.py" "$1"
         ;;
+    -h|--help|help)
+        echo "用法: $0 [desktop|stop|status|privacy-password|help]"
+        exit 0
+        ;;
+    *)
+        echo "未知参数: $1" >&2
+        echo "用法: $0 [desktop|stop|status|privacy-password|help]" >&2
+        exit 2
+        ;;
 esac
-
-# 老版桌面快捷方式没有 desktop 参数，两种入口使用同一套判断。
-exec "$PY" -B "$DIR/core/desktop.py"

@@ -85,15 +85,25 @@ if [ -z "$PY" ] || [ ! -x "$PY" ]; then
 fi
 
 case "${1:-}" in
+    ""|desktop)
+        exec "$PY" -B "$APPDIR/core/desktop.py"
+        ;;
     privacy-password)
         exec "$PY" -B "$APPDIR/trace_server.py" --set-privacy-password
         ;;
     stop|status)
         exec "$PY" -B "$APPDIR/core/desktop.py" "$1"
         ;;
+    -h|--help|help)
+        echo "用法: $0 [desktop|stop|status|privacy-password|help]"
+        exit 0
+        ;;
+    *)
+        echo "未知参数: $1" >&2
+        echo "用法: $0 [desktop|stop|status|privacy-password|help]" >&2
+        exit 2
+        ;;
 esac
-
-exec "$PY" -B "$APPDIR/core/desktop.py"
 LAUNCHER
 chmod 755 "$STAGE/usr/bin/$PKG"
 
