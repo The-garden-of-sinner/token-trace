@@ -15,20 +15,25 @@
 """
 
 from array import array
+import base64
 import hashlib
 import json
 import os
 from pathlib import Path
-import pickle
 import sqlite3
+import struct
+import sys
 import threading
 import zlib
 
 from core.bloom import query_grams_u32
 from core.privacy import _write_json, settings_lock
 
-SCHEMA_VER = "2"
+SCHEMA_VER = "3"
 _CACHE_APP = "token-trace"
+_MAX_DECOMPRESS_BYTES = 128 * 1024 * 1024
+_ALLOWED_ARRAY_CODES = frozenset(("I", "i", "q", "d"))
+_TYPE_TAG = "__tt__"
 _KNOWN_TABLES = frozenset((
     "meta", "local_sessions", "ext_bundle", "line_prefixes",
     "sid_map", "sid_grams", "gram_postings",
@@ -494,12 +499,160 @@ def status():
             return st
 
 
+def _decompress_bounded(blob):
+    decomp = zlib.decompressobj()
+    raw = decomp.decompress(blob, _MAX_DECOMPRESS_BYTES + 1)
+    if len(raw) > _MAX_DECOMPRESS_BYTES or decomp.unconsumed_tail:
+        raise ValueError("cache payload exceeds size limit")
+    raw += decomp.flush()
+    if len(raw) > _MAX_DECOMPRESS_BYTES:
+        raise ValueError("cache payload exceeds size limit")
+    return raw
+
+
+def _encode_val(obj):
+    t = type(obj)
+    if obj is None or t is bool or t is int or t is float or t is str:
+        return obj
+    if t is dict:
+        if _TYPE_TAG in obj:
+            return {_TYPE_TAG: "d", "v": {k: _encode_val(v) for k, v in obj.items()}}
+        out = {}
+        for k, v in obj.items():
+            if type(k) is not str:
+                raise TypeError("unsupported dict key type: %s" % type(k).__name__)
+            out[k] = _encode_val(v)
+        return out
+    if t is list:
+        return [_encode_val(x) for x in obj]
+    if t is tuple:
+        return {_TYPE_TAG: "t", "v": [_encode_val(x) for x in obj]}
+    if t is bytes:
+        return {_TYPE_TAG: "b", "v": base64.b64encode(obj).decode("ascii")}
+    if t is bytearray:
+        return {_TYPE_TAG: "b", "v": base64.b64encode(bytes(obj)).decode("ascii")}
+    if t is array:
+        if obj.typecode not in _ALLOWED_ARRAY_CODES:
+            raise TypeError("unsupported array typecode: %s" % obj.typecode)
+        return {_TYPE_TAG: "a", "tc": obj.typecode,
+                "v": base64.b64encode(obj.tobytes()).decode("ascii")}
+    tname = t.__name__
+    if tname in ("BlockRows", "CallRows"):
+        import gen_trace as _G
+        if tname == "BlockRows" and isinstance(obj, _G.BlockRows):
+            return {_TYPE_TAG: "br", "v": [
+                list(obj.k), list(obj.l), list(obj.c), list(obj.p),
+                _encode_val(obj.n), _encode_val(obj.e), _encode_val(obj.ts),
+            ]}
+        if tname == "CallRows" and isinstance(obj, _G.CallRows):
+            return {_TYPE_TAG: "cr", "v": [
+                _encode_val(obj.seq), _encode_val(obj.pin), _encode_val(obj.hit),
+                _encode_val(obj.pout), _encode_val(obj.ts),
+                list(obj.model), list(obj.tool),
+                _encode_val(obj.credit), _encode_val(obj.turn), _encode_val(obj.cost),
+            ]}
+    raise TypeError("unsupported cache value type: %s" % tname)
+
+
+def _decode_val(obj):
+    t = type(obj)
+    if obj is None or t is bool or t is int or t is float or t is str:
+        return obj
+    if t is list:
+        return [_decode_val(x) for x in obj]
+    if t is not dict:
+        raise ValueError("unexpected json type: %s" % t.__name__)
+    if _TYPE_TAG not in obj:
+        return {k: _decode_val(v) for k, v in obj.items()}
+    tag = obj[_TYPE_TAG]
+    if tag == "d":
+        inner = obj["v"]
+        if type(inner) is not dict:
+            raise ValueError("invalid escaped dict")
+        return {k: _decode_val(v) for k, v in inner.items()}
+    if tag == "t":
+        inner = obj["v"]
+        if type(inner) is not list:
+            raise ValueError("invalid tuple payload")
+        return tuple(_decode_val(x) for x in inner)
+    if tag == "b":
+        inner = obj["v"]
+        if type(inner) is not str:
+            raise ValueError("invalid bytes payload")
+        return base64.b64decode(inner.encode("ascii"), validate=True)
+    if tag == "a":
+        tc = obj["tc"]
+        inner = obj["v"]
+        if tc not in _ALLOWED_ARRAY_CODES or type(inner) is not str:
+            raise ValueError("invalid array payload")
+        raw = base64.b64decode(inner.encode("ascii"), validate=True)
+        arr = array(tc)
+        if len(raw) % arr.itemsize:
+            raise ValueError("misaligned array payload")
+        arr.frombytes(raw)
+        return arr
+    if tag == "br":
+        vals = obj["v"]
+        if type(vals) is not list or len(vals) != 7:
+            raise ValueError("invalid BlockRows payload")
+        import gen_trace as _G
+        intern = sys.intern
+        k, l, c, p, n, e, ts = vals
+        return _G.BlockRows(
+            tuple(intern(x) for x in k),
+            tuple(intern(x) for x in l),
+            tuple(c),
+            tuple(intern(x) if x else "" for x in p),
+            _decode_val(n), _decode_val(e), _decode_val(ts),
+        )
+    if tag == "cr":
+        vals = obj["v"]
+        if type(vals) is not list or len(vals) != 10:
+            raise ValueError("invalid CallRows payload")
+        import gen_trace as _G
+        intern = sys.intern
+        seq, pin, hit, pout, ts, model, tool, credit, turn, cost = vals
+        return _G.CallRows(
+            _decode_val(seq), _decode_val(pin), _decode_val(hit),
+            _decode_val(pout), _decode_val(ts),
+            tuple(intern(x) if x else "" for x in model),
+            tuple(intern(x) if x else "" for x in tool),
+            _decode_val(credit), _decode_val(turn), _decode_val(cost),
+        )
+    raise ValueError("unknown cache tag: %r" % (tag,))
+
+
 def _pack(obj):
-    return zlib.compress(pickle.dumps(obj, protocol=4), level=1)
+    raw = json.dumps(_encode_val(obj), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return zlib.compress(raw, level=1)
 
 
 def _unpack(blob):
-    return pickle.loads(zlib.decompress(blob))
+    raw = _decompress_bounded(blob)
+    return _decode_val(json.loads(raw.decode("utf-8")))
+
+
+def _pack_line_prefix(starts, cum):
+    sb = starts.tobytes()
+    cb = cum.tobytes()
+    return zlib.compress(struct.pack("<I", len(sb)) + sb + cb, level=1)
+
+
+def _unpack_line_prefix(blob):
+    raw = _decompress_bounded(blob)
+    if len(raw) < 4:
+        raise ValueError("truncated line prefix")
+    slen = struct.unpack("<I", raw[:4])[0]
+    if 4 + slen > len(raw):
+        raise ValueError("invalid line prefix length")
+    sb = raw[4:4 + slen]
+    cb = raw[4 + slen:]
+    starts, cum = array("q"), array("i")
+    if len(sb) % starts.itemsize or len(cb) % cum.itemsize:
+        raise ValueError("misaligned line prefix")
+    starts.frombytes(sb)
+    cum.frombytes(cb)
+    return starts, cum
 
 
 def _sig_hash(sig_obj):
@@ -591,7 +744,7 @@ def save_local_many(items, alive_paths=None, explicit=False):
                     con.executemany("DELETE FROM local_sessions WHERE path=?", dead)
                     con.executemany("DELETE FROM line_prefixes WHERE path=?", dead)
             con.commit()
-        except sqlite3.Error:
+        except (sqlite3.Error, ValueError, TypeError):
             try:
                 con.rollback()
             except Exception:
@@ -633,7 +786,7 @@ def save_ext_bundle(ext_sig, no_rows, ext_list, explicit=False):
                 "INSERT OR REPLACE INTO ext_bundle (key, sig, no_rows, payload) "
                 "VALUES ('ext', ?, ?, ?)", (sh, nr, _pack(clean)))
             con.commit()
-        except sqlite3.Error:
+        except (sqlite3.Error, ValueError, TypeError):
             try:
                 con.rollback()
             except Exception:
@@ -653,11 +806,7 @@ def get_line_prefix(path, mtime_ns, size):
                 (path,)).fetchone()
             if row is None or row[0] != mtime_ns or row[1] != size:
                 return None
-            sb, cb = _unpack(row[2])
-            starts, cum = array("q"), array("i")
-            starts.frombytes(sb)
-            cum.frombytes(cb)
-            return starts, cum
+            return _unpack_line_prefix(row[2])
         except Exception:
             return None
 
@@ -670,12 +819,12 @@ def put_line_prefix(path, mtime_ns, size, starts, cum, explicit=False):
         if con is None:
             return
         try:
-            blob = _pack((starts.tobytes(), cum.tobytes()))
+            blob = _pack_line_prefix(starts, cum)
             con.execute(
                 "INSERT OR REPLACE INTO line_prefixes (path, mtime_ns, size, payload) "
                 "VALUES (?, ?, ?, ?)", (path, int(mtime_ns), int(size), blob))
             con.commit()
-        except sqlite3.Error:
+        except (sqlite3.Error, ValueError, TypeError):
             try:
                 con.rollback()
             except Exception:

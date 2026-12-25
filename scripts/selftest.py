@@ -4185,6 +4185,30 @@ def main():
                 _cand_after = _IC.candidate_sids("AlphaNeedle_TokenTrace", _fp_map, require_all_scope=False)
                 check(_cand_after is None or _drop_sid not in _cand_after[1],
                       "隐私/移除会话调用 drop_sids 后立即从倒排表清除")
+                # 安全解码验证：无 pickle、拒绝恶意 pickle payload，且 schema_ver == "3"
+                import pickle as _pk_chk, zlib as _zl_chk, sqlite3 as _sq_chk
+                _evil_flag = []
+                _evil_blob = _zl_chk.compress(_pk_chk.dumps({"__tt__": "p"}))
+                _bad_con = _sq_chk.connect(_ic_path)
+                _bad_con.execute(
+                    "UPDATE local_sessions SET payload=? WHERE path=?",
+                    (_evil_blob, os.path.join(_ic_proj, "icache-s2.jsonl")))
+                _bad_con.commit()
+                _bad_con.close()
+                _tampered = _IC.load_local_many({
+                    os.path.join(_ic_proj, "icache-s2.jsonl"): (
+                        os.stat(os.path.join(_ic_proj, "icache-s2.jsonl")).st_mtime_ns,
+                        os.stat(os.path.join(_ic_proj, "icache-s2.jsonl")).st_size)})
+                _src_ic = open(os.path.join(ROOT, "core", "index_cache.py"), encoding="utf-8").read()
+                _arr_q = _IC.array("q", [0, 12, 34])
+                _arr_i = _IC.array("i", [0, 1, 2])
+                _lp_rt = _IC._unpack_line_prefix(_IC._pack_line_prefix(_arr_q, _arr_i))
+                check("import pickle" not in _src_ic and _IC.SCHEMA_VER == "3"
+                      and not _tampered
+                      and _lp_rt == (_arr_q, _arr_i)
+                      and _IC._unpack(_IC._pack({"__tt__": "raw", "b": b"\x01\x02", "t": (1, "x")}))
+                          == {"__tt__": "raw", "b": b"\x01\x02", "t": (1, "x")},
+                      "index_cache 移除 pickle 改用受限 JSON + 裸字节（SCHEMA_VER=3），拒载篡改载荷")
         finally:
             _IC.close()
             for _ek, _ev in _ic_saved_env.items():
