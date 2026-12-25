@@ -610,7 +610,8 @@ def update_result_modal():
                    "可用 <code>TRACE_MIRROR=https://ghfast.top</code> 启动后重试。"
                    % esc(dl.get("info") or "网络或校验失败"))
             acts = ('<a class="btn" href="#">关闭</a>'
-                    '<a class="btn" href="/download">重试下载</a>')
+                    '<form class="act-form" method="post" action="/download">'
+                    '<button class="btn" type="submit">重试下载</button></form>')
     elif UPDATE_OFF:
         eyebrow, title, msg = ("更新检查", "检查已禁用",
                                "服务通过 <code>--no-update-check</code> 启动，本机不做版本检查。")
@@ -622,7 +623,8 @@ def update_result_modal():
                "<code>TRACE_MIRROR=https://ghfast.top</code> 指定自定义镜像后重试。"
                % esc(UPDATE.get("error", "网络连接异常")))
         acts = ('<a class="btn" href="#">关闭</a>'
-                '<a class="btn on" href="/check">重新检查</a>')
+                '<form class="act-form" method="post" action="/check">'
+                '<button class="btn on" type="submit">重新检查</button></form>')
     elif update_newer():
         eyebrow = "更新检查"
         title = "有可用更新 v%s" % esc(UPDATE.get("latest"))
@@ -630,7 +632,8 @@ def update_result_modal():
         msg = ("当前运行版本 v%s，前往发布页查看更新说明与安装包%s。"
                % (esc(APP_VERSION), via))
         acts = ('<a class="btn" href="#">知道了</a>'
-                '<a class="btn" href="/download">下载到本地</a>'
+                '<form class="act-form" method="post" action="/download">'
+                '<button class="btn" type="submit">下载到本地</button></form>'
                 '<a class="btn on" href="%s" target="_blank" rel="noopener">'
                 '打开 Release ↗</a>' % esc(UPDATE.get("url") or RELEASES_URL))
     else:
@@ -734,11 +737,13 @@ def update_tools():
             '<span class="sw-tg" aria-hidden="true"><i></i></span></span>' % ic_auto)
     elif UPDATE.get("auto", False):
         auto_row = (
-            '<a class="cfg-item sw on" role="switch" aria-checked="true" '
-            'href="/update-toggle?on=0" title="点击关闭自动检查更新">'
+            '<form class="act-form" method="post" action="/update-toggle">'
+            '<input type="hidden" name="on" value="0">'
+            '<button class="cfg-item sw on" type="submit" role="switch" aria-checked="true" '
+            'title="点击关闭自动检查更新">'
             '%s<span class="cfg-meta"><span class="sw-t">自动检查更新</span>'
             '<span class="cfg-sub">启动时比对版本 · 不上传本地数据</span></span>'
-            '<span class="sw-tg" aria-hidden="true"><i></i></span></a>' % ic_auto)
+            '<span class="sw-tg" aria-hidden="true"><i></i></span></button></form>' % ic_auto)
     else:
         auto_row = (
             '<a class="cfg-item sw" role="switch" aria-checked="false" '
@@ -758,7 +763,9 @@ def update_tools():
         '不会上传任何本地数据，是否确定开启？</p>'
         '<div class="upd-acts">'
         '<a class="btn" href="#">取消</a>'
-        '<a class="btn on" href="/update-toggle?on=1">确定开启</a>'
+        '<form class="act-form" method="post" action="/update-toggle">'
+        '<input type="hidden" name="on" value="1">'
+        '<button class="btn on" type="submit">确定开启</button></form>'
         '</div></div></div>')
 
     ic_on = _IC.enabled()
@@ -767,7 +774,9 @@ def update_tools():
         '<div class="cfg-item perf-ctl">%s'
         '<span class="cfg-meta">'
         '<span class="perf-main">'
-        '<a class="sw-link" href="/perf-toggle?on=%s">性能优化</a>'
+        '<form class="act-form" method="post" action="/perf-toggle">'
+        '<input type="hidden" name="on" value="%s">'
+        '<button class="sw-link" type="submit">性能优化</button></form>'
         '<span class="tip-wrap" tabindex="0" aria-label="性能优化说明">'
         '<span class="tip-ic" aria-hidden="true">i</span>'
         '<span class="tip-pop" id="perf-tip" role="tooltip">'
@@ -777,14 +786,16 @@ def update_tools():
         '</span></span></span>'
         '<span class="cfg-sub">静态 CSS 强缓存 · 离屏延迟渲染</span>'
         '</span>'
-        '<a class="sw%s" role="switch" aria-checked="%s" aria-label="性能优化" '
-        'href="/perf-toggle?on=%s" aria-describedby="perf-tip">'
-        '<span class="sw-tg" aria-hidden="true"><i></i></span></a></div>'
+        '<form class="act-form" method="post" action="/perf-toggle">'
+        '<input type="hidden" name="on" value="%s">'
+        '<button class="sw%s" type="submit" role="switch" aria-checked="%s" aria-label="性能优化" '
+        'aria-describedby="perf-tip">'
+        '<span class="sw-tg" aria-hidden="true"><i></i></span></button></form></div>'
         % (ic_zap,
            perf_next,
+           perf_next,
            " on" if PERF_OPT else "",
-           "true" if PERF_OPT else "false",
-           perf_next)
+           "true" if PERF_OPT else "false")
     )
     ic_sliders = (
         '<svg class="cfg-ic" width="15" height="15" viewBox="0 0 24 24" fill="none" '
@@ -813,8 +824,9 @@ def update_tools():
                    % (esc(UPDATE.get("latest")), esc(UPDATE.get("latest"))))
         ver_sub = "发现新版本 v%s，点击查看详情" % esc(UPDATE.get("latest"))
     else:
-        ver_btn = ('<a class="upd-ver" href="/check" '
-                   'title="主动比对版本：检查后在本页弹出结果浮窗">检查更新</a>')
+        ver_btn = ('<form class="act-form" method="post" action="/check">'
+                   '<button class="upd-ver" type="submit" '
+                   'title="主动比对版本：检查后在本页弹出结果浮窗">检查更新</button></form>')
         if UPDATE_OFF:
             ver_sub = "已禁用联网版本比对"
         elif UPDATE.get("state") == "error":

@@ -149,6 +149,10 @@ h1{grid-column:1;grid-row:2;font-size:20px;font-weight:550;letter-spacing:-.01em
 .cfg-item{display:flex;align-items:center;gap:9px;
  padding:7px 8px;border-radius:9px;color:var(--fg);text-decoration:none;
  transition:background-color .16s var(--ease),color .16s var(--ease)}
+.act-form{display:contents;margin:0}
+button.cfg-item,button.sw,button.sw-link,button.upd-ver,button.btn{font:inherit;cursor:pointer;appearance:none;-webkit-appearance:none}
+button.cfg-item{width:100%;border:0;background:transparent;text-align:left}
+button.sw,button.sw-link{padding:0;border:0;background:transparent;text-align:left}
 .cfg-item:hover{background:var(--track)}
 .cfg-item:hover>.cfg-ic{color:var(--accent-d)}
 .cfg-meta{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}

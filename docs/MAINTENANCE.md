@@ -38,7 +38,7 @@
 都从它生成。新增端点只改这一处，分发与文档表同步生成。
 
 ```bash
-python3 -B scripts/selftest.py                    # 626 项检查（Linux）
+python3 -B scripts/selftest.py                    # 629 项检查（Linux）
 TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 ```
 
@@ -53,7 +53,7 @@ TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 只读查询不写盘与 `write_files=false`。结束自动 `POST /shutdown` 退出，
 有失败返回 1。分页统一走 `clamp_p()`，与 `pager()` 同步夹取页码。
 
-实测 Linux 全量一次跑完 **626 项全绿**，20 条 HTML 路由全部 200、零脚本，单页均 ≤ 200 KB 硬闸。
+实测 Linux 全量一次跑完 **629 项全绿**，20 条 HTML 路由全部 200、零脚本，单页均 ≤ 200 KB 硬闸。
 Windows 上实跑 **595 项**（跳过 18 项 POSIX/Linux 专属用例：`start.sh` 启停探活、
 Linux 桌面启动器与 `--listen-fd` 接管），本机剩 3 项平台环境相关失败
 （`start.sh status` 的 `python3` 解析、Linux `malloc_trim`）。

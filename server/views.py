@@ -2274,9 +2274,9 @@ def v_api_doc(q):
     body += ('<div class="apirow"><code>POST /shutdown</code>'
              '<span>停止服务（<code>start.sh stop</code> 用；校验 Host/Origin/Sec-Fetch-Site，'
              '配置令牌时还需鉴权）</span></div>')
-    body += ('<div class="apirow"><code>GET /download</code>'
+    body += ('<div class="apirow"><code>POST /download</code>'
              '<span>下载最新版资产到 <code>~/Downloads/token-trace-updates</code> 并校验 '
-             'SHA256，只下载不安装；同样校验同源</span></div>')
+             'SHA256，只下载不安装；同样校验同源（<code>GET</code>/<code>HEAD</code> 返回 405）</span></div>')
     body += ('<h2>调用示例</h2><pre class="text">'
              'curl -s "http://127.0.0.1:8765/api/sessions" | python3 -m json.tool\n'
              'curl -s "http://127.0.0.1:8765/api/s/&lt;sid&gt;/calls?limit=5"\n'

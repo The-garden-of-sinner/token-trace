@@ -386,75 +386,9 @@ class Handler(BaseHTTPRequestHandler):
         api_hdrs = ()
         try:
             try:
-                if path in ("/update-toggle", "/perf-toggle", "/check", "/download") and getattr(self, "_head_only", False):
+                if path in ("/update-toggle", "/perf-toggle", "/check", "/download"):
                     self._reply(405, "text/plain; charset=utf-8", b"method not allowed",
-                                (("Allow", "GET"),))
-                    return
-                if path in ("/update-toggle", "/perf-toggle", "/check") and not self._same_origin_ok():
-                    # 这几个端点会改进程状态 / 触发外联，必须挡住跨站 GET：
-                    # <img src="http://127.0.0.1:8765/update-toggle?on=1"> 就能让
-                    # 任意网页静默修改进程偏好。
-                    self._reply(403, "text/plain; charset=utf-8", b"forbidden")
-                    return
-                if path == "/perf-toggle":
-                    # 标题栏性能优化开关：切换同源静态 CSS 强缓存 vs 单文件内联模式。
-                    _T.PERF_OPT = (q.get("on") or [""])[0] == "1"
-                    print("性能优化已%s" % ("开启" if _T.PERF_OPT else "关闭"))
-                    self.send_response(303)
-                    self.send_header("Location", self._safe_referer() or "/")
-                    self.send_header("Cache-Control", "no-store")
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                    return
-                if path == "/update-toggle":
-                    # 标题栏开关：只切进程内 auto 标志，开启时顺手查一次。
-                    # 回跳只认本机同源 Referer；启动参数关掉时这里也不重新打开。
-                    on = (q.get("on") or [""])[0] == "1"
-                    if not _T.UPDATE_OFF:
-                        with _T.UPDATE_LOCK:
-                            _T.UPDATE["auto"] = on
-                            if not on:
-                                _T.UPDATE.update(state="off", latest="", url="",
-                                              at=0.0, error="")
-                        if on:
-                            threading.Thread(target=_T.check_update, daemon=True).start()
-                        print("自动检查更新已%s" % ("开启" if on else "关闭"))
-                    self.send_response(303)
-                    self.send_header("Location", self._safe_referer() or "/")
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                    return
-                if path == "/check":
-                    # 手动检查更新：查完不渲染独立结果页，303 回来源页带 #upd-result，
-                    # 由页面里的结果浮窗按 UPDATE 状态显示四种结果。Referer 只接受
-                    # 本机同源，外站一律回首页，不给开放跳转留口子。
-                    if not _T.UPDATE_OFF:
-                        _T.UPDATE.pop("download", None)      # 新一轮检查，旧下载结果作废
-                        _T.check_update(force=True)
-                    back = self._safe_referer() or "/"
-                    back += ("&" if "?" in back else "?") + "_upd=1"
-                    self.send_response(303)
-                    self.send_header("Location", back + "#upd-result")
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                    return
-                if path == "/download":
-                    # 可选 L2：下载最新版资产并校验 SHA256，只写下载目录，不安装。
-                    # 同源校验与 /shutdown 共用，避免任意网页触发联网写盘。
-                    if not self._same_origin_ok():
-                        self._reply(403, "application/json; charset=utf-8",
-                                    b'{"ok":false,"error":"forbidden"}')
-                        return
-                    _T.UPDATE.pop("download", None)
-                    ok, info = _T.download_update()
-                    _T.UPDATE["download"] = {"ok": ok, "path": info if ok else "",
-                                          "info": info, "at": _T.time.time()}
-                    back = self._safe_referer() or "/"
-                    back += ("&" if "?" in back else "?") + "_upd=1"
-                    self.send_response(303)
-                    self.send_header("Location", back + "#upd-result")
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
+                                (("Allow", "POST"),))
                     return
                 if path == "/favicon.ico":
                     self.send_response(204)
@@ -915,10 +849,86 @@ class Handler(BaseHTTPRequestHandler):
         _T.FIND_CACHE.clear()
         self._perf_redirect("saved=1")
 
+    def _read_action_fields(self, raw_query):
+        """读取状态变更 POST 表单字段（兼容查询串参数，限制 1 KB）。"""
+        fields = parse_qs(raw_query)
+        try:
+            raw_len = self.headers.get("Content-Length", "0")
+            size = int(raw_len) if raw_len else 0
+            if size < 0 or size > 1024 or self.headers.get("Transfer-Encoding"):
+                self._drain_body()
+                return None
+            body = self.rfile.read(size) if size else b""
+            if body and self.headers.get_content_type() == "application/x-www-form-urlencoded":
+                for k, v in parse_qs(body.decode("utf-8"), keep_blank_values=True).items():
+                    fields[k] = v
+        except (ValueError, UnicodeDecodeError):
+            return None
+        return fields
+
+    def _redirect_303(self, location):
+        self.send_response(303)
+        self.send_header("Location", location)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _post_action(self, path, raw_query):
+        if not self._same_origin_ok():
+            self._drain_body()
+            if path == "/download":
+                self._reply(403, "application/json; charset=utf-8",
+                            b'{"ok":false,"error":"forbidden"}')
+            else:
+                self._reply(403, "text/plain; charset=utf-8", b"forbidden")
+            return
+        fields = self._read_action_fields(raw_query)
+        if fields is None:
+            self._reply(400, "text/plain; charset=utf-8", b"bad request")
+            return
+        if path == "/perf-toggle":
+            _T.PERF_OPT = (fields.get("on") or [""])[0] == "1"
+            print("性能优化已%s" % ("开启" if _T.PERF_OPT else "关闭"))
+            self._redirect_303(self._safe_referer() or "/")
+            return
+        if path == "/update-toggle":
+            on = (fields.get("on") or [""])[0] == "1"
+            if not _T.UPDATE_OFF:
+                with _T.UPDATE_LOCK:
+                    _T.UPDATE["auto"] = on
+                    if not on:
+                        _T.UPDATE.update(state="off", latest="", url="",
+                                         at=0.0, error="")
+                if on:
+                    threading.Thread(target=_T.check_update, daemon=True).start()
+                print("自动检查更新已%s" % ("开启" if on else "关闭"))
+            self._redirect_303(self._safe_referer() or "/")
+            return
+        if path == "/check":
+            if not _T.UPDATE_OFF:
+                _T.UPDATE.pop("download", None)
+                _T.check_update(force=True)
+            back = self._safe_referer() or "/"
+            back += ("&" if "?" in back else "?") + "_upd=1"
+            self._redirect_303(back + "#upd-result")
+            return
+        if path == "/download":
+            _T.UPDATE.pop("download", None)
+            ok, info = _T.download_update()
+            _T.UPDATE["download"] = {"ok": ok, "path": info if ok else "",
+                                     "info": info, "at": _T.time.time()}
+            back = self._safe_referer() or "/"
+            back += ("&" if "?" in back else "?") + "_upd=1"
+            self._redirect_303(back + "#upd-result")
+            return
+
     def do_POST(self):
-        """一键停止、隐私管理与性能设置：均校验同源，避免跨站修改状态。"""
+        """一键停止、隐私管理、性能设置与状态变更操作：均校验同源，避免跨站修改状态。"""
         _T.touch_activity()
         url = urlsplit(self.path)
+        if url.path in ("/perf-toggle", "/update-toggle", "/check", "/download"):
+            self._post_action(url.path, url.query)
+            return
         if url.path == "/session-privacy":
             self._post_privacy(url.query)
             return

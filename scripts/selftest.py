@@ -1614,18 +1614,20 @@ def main():
                   "没查到新版本时不出现提示条")
             check('class="updbox"' in quiet
                   and '<span class="sw-t">自动检查更新</span>' in quiet
-                  and 'href="/update-toggle?on=0"' in quiet
+                  and 'action="/update-toggle"' in quiet
+                  and 'name="on" value="0"' in quiet
                   and 'aria-checked="true"' in quiet,
-                  "开启态点一下即关，零脚本")
+                  "开启态点一下即关，零脚本 POST 表单")
             check('class="hd-top"' in quiet
                   and quiet.index('class="updbox"') < quiet.index('class="hdrow"')
                   and 'class="hdrow"' in quiet,
                   "更新控件独占页眉右上角（面包屑行），与平台切换分行")
             css = T._squeeze_css(T.CSS)
-            check('<a class="upd-ver" href="/check" '
-                  'title="主动比对版本：检查后在本页弹出结果浮窗">检查更新</a>' in quiet
+            check('<form class="act-form" method="post" action="/check">'
+                  '<button class="upd-ver" type="submit" '
+                  'title="主动比对版本：检查后在本页弹出结果浮窗">检查更新</button></form>' in quiet
                   and "版本检查 ↗" not in quiet,
-                  "「检查更新」无箭头，同窗口走 /check 检查并弹出结果浮窗")
+                  "「检查更新」无箭头，同窗口走 POST /check 检查并弹出结果浮窗")
             check('id="upd-result"' in quiet
                   and ".upd-result:target{display:flex}" in css
                   and "已是最新版本" in quiet
@@ -1649,7 +1651,7 @@ def main():
                   and ".upd-scrim,.upd-card{animation:none}" in css,
                   "确认层重做：可点遮罩关闭、轻模糊与克制上浮，减弱动态偏好下停动画")
             check(quiet.index('href="#">取消</a>')
-                  < quiet.index('href="/update-toggle?on=1">确定开启</a>')
+                  < quiet.index('action="/update-toggle"><input type="hidden" name="on" value="1"><button class="btn on" type="submit">确定开启</button>')
                   and ".upd-acts .btn{font-size:12px;padding:6px 16px;" in css,
                   "确认层按钮分层：取消在前，实心主按钮「确定开启」在右")
             check('<details class="cfg">' in quiet
@@ -1672,7 +1674,7 @@ def main():
                   and ".upd-cur code{background:var(--track);color:var(--accent-d);"
                       "padding:0 4px; border:1px solid var(--upd-bd);"
                       "border-radius:2px}" in css
-                  and ">检查更新</a>" in quiet,
+                  and ">检查更新</button>" in quiet,
                   "页眉收纳为齿轮设置菜单（<details class=cfg>）：含性能、更新、离线导出、重扫与 GitHub Issue 反馈")
             check(".upd-ver{display:inline-flex;align-items:center;flex:none;padding:3px 10px; "
                   "border:1px solid var(--upd-bd);border-radius:6px;background:var(--track); " in css
@@ -1693,7 +1695,7 @@ def main():
                   and '<a href="/stats">全局统计</a>' not in quiet
                   and '<a href="/rank">筛选与排序</a>' not in quiet
                   and 'href="/api">API</a>' not in quiet
-                  and 'href="/check"' not in quiet[quiet.index("<footer>"):]
+                  and 'action="/check"' not in quiet[quiet.index("<footer>"):]
                   and "· 检查更新" not in quiet
                   and "© 大晋帝国之谶" in quiet
                   and T.ZHIHU_URL in quiet and T.GITHUB_URL in quiet
@@ -1722,7 +1724,7 @@ def main():
             T.UPDATE.update(state="error", error="URLError: timed out", latest="", url="")
             err = T.page("索引", [("索引", "")], "<p>x</p>")
             check("检查未完成" in err and "URLError: timed out" in err
-                  and 'href="/check">重新检查</a>' in err,
+                  and 'action="/check"><button class="btn on" type="submit">重新检查</button>' in err,
                   "检查失败时浮窗显示原因并给重试入口")
             T.UPDATE.update(auto=False, state="off", latest="", url="")
             off = T.page("索引", [("索引", "")], "<p>x</p>")
@@ -1797,7 +1799,7 @@ def main():
                                   "at": 1.0})
         dlf = T.page("索引", [("索引", "")], "<p>x</p>")
         check("下载未完成" in dlf and "TRACE_MIRROR" in dlf
-              and 'href="/download">重试下载' in dlf,
+              and 'action="/download"><button class="btn" type="submit">重试下载</button>' in dlf,
               "下载失败时给出原因、镜像提示与重试入口")
         T.UPDATE.update(state="off", latest="", url="")
         T.UPDATE.pop("download", None)
@@ -3801,20 +3803,34 @@ def main():
               and (hv.get("update") or {}).get("auto") is False,
               "/api/health 暴露版本号与自动检查开关（v%s / %s，--no-update-check 生效）"
               % (hv.get("version"), (hv.get("update") or {}).get("state")))
-        st_chk, hd_chk, _ = get_noredirect(
+        def _post_noredirect(path, form=None, headers=None, timeout=120):
+            class _NR(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, req, fp, code, msg, hdrs, newurl):
+                    return None
+            data = urlencode(form).encode("utf-8") if form is not None else b""
+            hdrs = {"Content-Type": "application/x-www-form-urlencoded"} if form is not None else {}
+            if headers:
+                hdrs.update(headers)
+            req = urllib.request.Request(BASE + path, data=data, headers=hdrs, method="POST")
+            try:
+                with urllib.request.build_opener(_NR).open(req, timeout=timeout) as r:
+                    return r.status, dict(r.headers), r.read()
+            except urllib.error.HTTPError as e:
+                return e.code, dict(e.headers), e.read()
+        st_chk, hd_chk, _ = _post_noredirect(
             "/check", headers={"Referer": BASE + "/stats?x=1"})
         loc_chk = hd_chk.get("Location", "")
         check(st_chk == 303 and loc_chk == "/stats?x=1&_upd=1#upd-result",
-              "/check 查完 303 回来源页带 #upd-result，不渲染独立结果页（%s %s）"
+              "POST /check 查完 303 回来源页带 #upd-result，不渲染独立结果页（%s %s）"
               % (st_chk, loc_chk))
-        st_evil, hd_evil, _ = get_noredirect(
+        st_evil, hd_evil, _ = _post_noredirect(
             "/check", headers={"Referer": "https://evil.example/x"})
         check(st_evil == 303 and hd_evil.get("Location") == "/?_upd=1#upd-result",
               "外站 Referer 一律回首页，不给开放跳转留口子")
-        st_dl, hd_dl, _ = get_noredirect(
+        st_dl, hd_dl, _ = _post_noredirect(
             "/download", headers={"Referer": BASE + "/stats"})
         check(st_dl == 303 and hd_dl.get("Location") == "/stats?_upd=1#upd-result",
-              "/download 同源校验后 303 回原页；--no-update-check 下不联网")
+              "POST /download 同源校验后 303 回原页；--no-update-check 下不联网")
         st_back, b_back = get("/?_upd=1")
         check(st_back == 200 and b'class="boot"' not in b_back,
               "带 _upd=1 回跳的首页直接展示检查结果")
@@ -3944,8 +3960,9 @@ def main():
         h_on_txt = b_h_on.decode("utf-8", "replace")
         css_links = re.findall(r'<link rel="stylesheet" href="(/static/[a-z0-9_-]+\.css)"', h_on_txt)
         check(st_h_on == 200 and "性能优化" in h_on_txt and 'id="perf-tip"' in h_on_txt
-              and 'href="/perf-toggle?on=0"' in h_on_txt and len(css_links) >= 1,
-              "性能优化默认开启：页眉提供开关与 ⓘ 说明浮层，页面使用同源 /static/*.css")
+              and 'action="/perf-toggle"' in h_on_txt and 'name="on" value="0"' in h_on_txt
+              and len(css_links) >= 1,
+              "性能优化默认开启：页眉提供 POST 开关与 ⓘ 说明浮层，页面使用同源 /static/*.css")
         st_css_200, hd_css_200, b_css_200 = get_noredirect(css_links[0])
         etag_css = hd_css_200.get("ETag") or ""
         st_css_304, _, _ = get_noredirect(css_links[0], headers={"If-None-Match": etag_css})
@@ -3961,17 +3978,18 @@ def main():
               and etag_gz.endswith('-gz"') and etag_gz != etag_css
               and len(b_gz) * 2 < len(b_css_200) and st_gz_304 == 304,
               "同源静态 CSS 支持预压缩 gzip 协商与独立 ETag 304")
-        st_p403, _, _ = get_noredirect("/perf-toggle?on=0", headers={"Origin": "https://evil.example"})
-        st_poff, hd_poff, _ = get_noredirect("/perf-toggle?on=0", headers={"Referer": BASE + "/stats"})
+        st_p403, _, _ = _post_noredirect("/perf-toggle", {"on": "0"}, headers={"Origin": "https://evil.example"})
+        st_poff, hd_poff, _ = _post_noredirect("/perf-toggle", {"on": "0"}, headers={"Referer": BASE + "/stats"})
         st_h_off, b_h_off = get("/")
         h_off_txt = b_h_off.decode("utf-8", "replace")
-        st_pon, _, _ = get_noredirect("/perf-toggle?on=1", headers={"Referer": BASE + "/"})
+        st_pon, _, _ = _post_noredirect("/perf-toggle", {"on": "1"}, headers={"Referer": BASE + "/"})
         check(st_p403 == 403 and st_poff == 303 and hd_poff.get("Location") == "/stats"
               and st_h_off == 200 and '<link rel="stylesheet"' not in h_off_txt and "<style>" in h_off_txt
               and "content-visibility:visible" in h_off_txt
-              and 'href="/perf-toggle?on=1"' in h_off_txt and len(b_h_off) > len(b_h_on) + 25000
+              and 'action="/perf-toggle"' in h_off_txt and 'name="on" value="1"' in h_off_txt
+              and len(b_h_off) > len(b_h_on) + 25000
               and st_pon == 303,
-              "性能优化开关受同源保护：关闭后退回全量内联单文件 HTML（零外链样式表且恢复可见渲染），重开恢复瘦身")
+              "性能优化 POST 开关受同源保护：关闭后退回全量内联单文件 HTML（零外链样式表且恢复可见渲染），重开恢复瘦身")
         st_sa, hd_sa, b_sa = get_noredirect("/?standalone=1&download=1")
         sa_txt = b_sa.decode("utf-8", "replace")
         st_h_after, b_h_after = get("/")
@@ -5095,20 +5113,21 @@ def main():
             _r_thr.start()
             try:
                 _r_port = _r_srv.server_address[1]
-                # HEAD 对变更类 GET 路由返回 405 且不修改状态
+                # GET 与 HEAD 对状态变更路由均返回 405（Allow: POST）且不修改服务端状态
                 _po_before = T.PERF_OPT
-                _head_ok = True
-                for _hp in ("/perf-toggle?on=0", "/update-toggle?on=1", "/check", "/download"):
-                    _hc = T.http.client.HTTPConnection("127.0.0.1", _r_port, timeout=3)
-                    _hc.request("HEAD", _hp)
-                    _hr = _hc.getresponse()
-                    _hr.read()
-                    _allow = _hr.getheader("Allow") or ""
-                    _hc.close()
-                    if _hr.status != 405 or _allow != "GET":
-                        _head_ok = False
-                check(_head_ok and T.PERF_OPT == _po_before,
-                      "HEAD /perf-toggle /update-toggle /check /download 返回 405 且不改服务端状态")
+                _method_ok = True
+                for _mth in ("GET", "HEAD"):
+                    for _hp in ("/perf-toggle?on=0", "/update-toggle?on=1", "/check", "/download"):
+                        _hc = T.http.client.HTTPConnection("127.0.0.1", _r_port, timeout=3)
+                        _hc.request(_mth, _hp)
+                        _hr = _hc.getresponse()
+                        _hr.read()
+                        _allow = _hr.getheader("Allow") or ""
+                        _hc.close()
+                        if _hr.status != 405 or _allow != "POST":
+                            _method_ok = False
+                check(_method_ok and T.PERF_OPT == _po_before,
+                      "GET / HEAD 访问 /perf-toggle /update-toggle /check /download 均返回 405 (Allow: POST) 且不改服务端状态")
 
                 # 冷会话 ?raw=1 不走 HTML 骨架流式路径，稳定返回 200 text/plain
                 _raw_ss = T.STORE.sessions()
