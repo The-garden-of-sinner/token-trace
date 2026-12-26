@@ -82,6 +82,12 @@ tar 成员与 gzip 容器头的 `mtime` 都固定为 0（`GzipFile(..., mtime=0)
 
 仓库版本号保存在 `scripts/VERSION`。已发布版本和附件以 [GitHub Releases](https://github.com/The-garden-of-sinner/token-trace/releases) 为准。
 
+### v2.4.0 等待另一位 Agent 完成本轮工作
+
+- 在接手方运行一次 `tt wait SID --reply --json`，获取本轮状态、结束时间和可核实的正式答复。只要状态可去掉 `--reply`。用 `--next` 等启动后出现的第一轮，`--timeout` 控制总等待秒数。
+- Codex 和 DeepSeek Harness 识别原生轮次事件。缺少终态时默认报告未知。仅在显式开启 `--allow-idle` 时给出静默候选，候选不带确认结束时间。
+- 新增只读 `GET /api/s/<sid>/turn-status`。会话设为私密后，新请求不再返回内容。升级后从新启动器打开一次应用，确保 CLI 和服务均支持等待。
+
 ### v2.3.0 跨 Agent 工作交接与开销对照
 
 - 在项目目录运行 `tt handoff --here`。只有一个匹配时直接查看；有多个会话时先选 SID。交接单区分已完成、曾失败和待验证，保留回查原文的块号。

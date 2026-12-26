@@ -9,6 +9,8 @@
 
 **v2.3.0** 构建有 30 个 JSON 端点，含两个只读交接入口和[用量前后对照](#用量前后对照)。[交接协议](#按证据交接)与新增查询需要配套的服务版本。
 
+**v2.4.0** 构建有 31 个 JSON 端点，新增[轮次状态](#轮次状态)。需要持续等待时优先运行 `tt wait SID --reply --json`，命令会处理游标、截止时间和退避。
+
 ---
 
 ## 1 HTML 与 JSON 的关系
@@ -134,6 +136,44 @@ v2.3.0 提供 `GET /api/s/<sid>/handoff?budget_chars=900&fresh=1`。与 `brief` 
 `budget_chars` 范围 100 至 100000，默认 900。只统计上述字段的 `text` 字符，整条取舍，元数据和块号不计入。各栏轮流取证据，默认共 9 条，预算每增加 100 字可再列 1 条，最多 100 条。重复的异步统计等只展示最近一条，编号冲突分别保留。`meta.omitted` 分栏报告未展示条数。`meta.parts`、`skipped_lines`、`tool_results`、`last_compaction` 和 `coverage` 描述可见范围。
 
 若有最近压缩点，`meta.pre_compaction_user_idx` 和 `meta.post_compaction_user_idx` 分别给出压缩前最后一条、压缩后第一条可识别的用户请求块号。跳过已识别的注入、任务包装及压缩摘要。缺少对应请求或没有压缩点时返回 `null`。Codex 压缩标记本身不占块，压缩后的首条请求可能与标记同号。块号只表示位置，不能推断两条请求属于同一任务或仍在模型可见范围内。
+
+### 轮次状态
+
+`GET /api/s/<sid>/turn-status` 立即返回一个公开会话的状态快照。每次查询都会检查可见性，不长期占用 HTTP 连接。没有提供 SID 以外的选会话方式。一次工作可以含有多次模型调用和进度播报。目标轮次与页面按照用户块划分的轮次号不一定相同。
+
+| 参数 | 用法 |
+| --- | --- |
+| 无 | 查询最近一轮，取得 `meta.anchor` 和 `meta.cursor` |
+| `turn` | 传入之前的 `meta.anchor` 固定同一轮。不要传消息块号或 `data.turn_id` |
+| `after` | 传入开始观察时的 `meta.cursor`。返回之后新出现的第一轮，尚未出现时为 `waiting`。此时保留原游标，选中后改用 `turn` |
+| `reply=1` | 明确终态时请求 `data.final_reply`，最多 4000 字符 |
+| `reply=1&candidate=1` | 允许读取未确认结束的候选答复 `data.candidate_reply`。该请求不能证明静默持续时长 |
+
+`turn` 与 `after` 互斥，使用同一 SID 的不透明值。格式错误或参数重复返回 400。隐藏和不存在的会话都返回 404。历史被替换、目标轮次丢失或文件归属不明时不能拿新一轮的回复补位。
+
+以下为虚构的已完成结果节选。只有终态事件、没有对应公开消息块时，仍可返回明确状态，答复与块号为 `null`。
+
+```json
+{
+  "ok": true,
+  "data": {
+    "sid": "codex-example", "turn_id": "turn-7", "status": "completed",
+    "basis": "task_complete", "reason": null,
+    "ended_at": "2026-12-27T00:12:29.000+08:00",
+    "observed_at": "2026-12-27T00:12:31.200+08:00",
+    "refs": [7, 12], "reply_idx": 12, "truncated": false,
+    "final_reply": "检查已结束，仍有一项未通过。"
+  },
+  "meta": {"time_basis": "completed_at", "reply_pending": false}
+}
+```
+
+- `data.status` 为 `running`、`waiting`、`completed`、`failed`、`aborted` 或 `unknown`。其中 `running` 只表示有开始记录、尚未读到终态。服务没有探测 Agent 进程是否存活。CLI 另有 `timeout` 和 `idle`，见[等待规则与退出码](USAGE.md#等待一轮工作结束)。
+- `data.basis` 给出原始事件类型或候选请求依据，`reason` 说明无法判断的原因。`refs` 为可复核的会话块号，`reply_idx` 为答复块号，0 是合法编号。终态事件本身不新增消息块。查看完整回复时检查 `truncated` 并用原始块接口回查。
+- `ended_at` 优先使用来源的完成时间，缺失时使用终态记录时间，分别对应 `meta.time_basis=completed_at` 和 `event`。没有可信时间时为 `null`。`observed_at` 为状态查询时间，`last_activity_at` 为最近可定位的活动时间。时间是含时区的 ISO 8601，不用文件 mtime 推算结束时刻。
+- `meta.activity` 只用于同一目标的变化检测。`idle_eligible` 表示可以开始观察静默，`retryable` 表示快照可能正在写入，`reply_pending` 表示 Codex 终态对应的公开正文尚未确认。CLI 会对缺正文做短暂复核。等待结果另带 `data.already_finished`、`meta.elapsed_seconds` 和 `meta.polls`，不透传内部游标。
+- Codex 关联 [原生轮次事件](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/protocol.rs#L2348-L2378)与[正式消息阶段](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/models.rs#L994-L1004)。仅有进度、单次调用或可恢复错误不触发完成。多分片归属不明确时返回 `multiple_parts`。DeepSeek Harness 按[原生 turn/end 原因](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/core/session/src/types.ts#L202-L231)区分完成、错误、中断和未知。旧记录若只含消息则无法还原强终态。
+- WorkBuddy、ZCode、Antigravity 的助手消息最多作为静默候选。已知待决工具、审批、子代理或不完整快照阻止静默判定。完成回复不代表代码检查通过。请按当前授权另查 `handoff` 和原始回执。
 
 ### WorkBuddy 执行证据
 

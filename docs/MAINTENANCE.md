@@ -16,7 +16,7 @@
 | `windows/` | 源码启动器 `start.cmd` / `start.ps1`、查询入口 `bin/tt.cmd`、快捷方式和 PATH 注册脚本 `install-shortcut.ps1`、可选签名入口 `sign-release.ps1` |
 | `scripts/` | 发行构建（`build_win_bat.py`、`build_deb.sh`、`build_deb.py`、`release.sh`、`VERSION`）、回归自检（`selftest.py`）、独立压缩校验（`verify_compact.py`）、演示数据生成（`make_demo.py`，虚构排查会话）、图标生成（`make_icon.py`）、校验清单（`make_checksums.py`） |
 | `assets/` | `TokenTrace.ico`（内嵌进单 bat、供快捷方式用）与 `token-trace.png`（Linux hicolor 图标） |
-| `skills/` | `skills/token-trace/SKILL.md` 提供 Agent 接入技能（探活、无头拉起、30 个只读端点与故障处置） |
+| `skills/` | `skills/token-trace/SKILL.md` 提供 Agent 接入技能（探活、无头拉起、31 个只读端点与故障处置） |
 | `docs/` | `API.md`（程序接入指南：字段字典、量纲、pandas 示例与扩展性评估）；`architecture.svg` / `architecture.mmd` 架构图与图源；`demo.png`（会话索引）、`demo-session.png`（会话概览）与 `demo-stats.png`（全局统计）界面截图，均由 `scripts/make_demo.py` 的虚构数据渲染 |
 | `REVIEW_CHANGES.md` | 安全与跨平台改造的分阶段变更记录 |
 | `.gitignore` | 排除含会话原文的静态页与运行时产物 |
@@ -32,7 +32,7 @@
 
 ## 路由声明与自检
 
-`server/routing.py` 定义并由 `trace_server.py` 重导出的 `ROUTE_SPEC` 是 **50 条**（20 HTML + 30 JSON）路由 / 端点的单一事实源。
+`server/routing.py` 定义并由 `trace_server.py` 重导出的 `ROUTE_SPEC` 是 **51 条**（20 HTML + 31 JSON）路由 / 端点的单一事实源。
 每条声明带 `pattern`（HTML 正则）、`view`（处理函数）、`route`（文档路径）、
 `doc`（说明）与 `sample`（自检样例）；`HTML_ROUTES` 分发表和 `/api` 文档页的两张表
 都从它生成。新增 JSON 端点需要同步 `server/analytics.py` 的分发和路由声明，新增模块还需纳入 Windows 打包清单。
@@ -46,6 +46,12 @@ python3 -B scripts/test_waste.py                  # 去重、重复行、注入�
 python3 -B scripts/test_compare.py                # 事件日、相邻等长区间、失败后重试和基期缺失
 python3 -B scripts/test_wheel.py                  # 离线构建白名单、内容校验、安装后的命令与服务
 python3 -B scripts/test_mcp.py                    # stdio 握手、消息边界、绑定会话与隐私切换
+python3 -B scripts/test_codex_turns.py            # Codex 事件、消息阶段与索引兼容
+python3 -B scripts/test_dsh_turns.py              # DSH 终态、工具审批与继承记录
+python3 -B scripts/test_turn_status.py            # 轮次关联、游标、权限和未变快照复用
+python3 -B scripts/test_wait_sources.py           # 三种弱信号来源的候选与阻断条件
+python3 -B scripts/test_waiting.py                # 假时钟、断线、截止时间与退出码
+python3 -B scripts/test_wait_e2e.py               # 临时 HTTP 服务、独立 CLI 和动态追加的虚构事件
 python3 -B scripts/benchmark_handoff.py            # 三种 CLI 的固定任务对照，--json 展开逐例结果
 python3 -B scripts/selftest.py                    # 全站检查
 TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
@@ -56,7 +62,7 @@ TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 `selftest.py` 起临时服务（默认 8899）后依次核对以下项目。声明无重复且与分发逐条一致、
 全部 view 可调用、20 个 HTML 路由的状态码 / 单页 ≤ 200 KB / 严格零脚本
 （`<script>`、内联事件、`javascript:`、外链资源与 `<link>` 全为 0）/ 页脚体积与
-实际响应一致、30 个 API 的 `{ok:true}` 信封、`/api` 文档覆盖全部声明、
+实际响应一致、31 个 API 的 `{ok:true}` 信封、`/api` 文档覆盖全部声明、
 **压缩感知专项**（方向一致、旧块仍可打开、区间外返回 `None`、
 真实 `pin` 不受影响、未压缩会话 `vf` 全 0）、7 个分页路由 `p=999` 不出现空表、
 首页放大索引 33 / 132 / 400 会话均 ≤ 200 KB、空库首页样式完整、
