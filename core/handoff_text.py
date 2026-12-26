@@ -14,7 +14,7 @@ def basis(row):
     labels = {"exit_code": "退出码", "heuristic": "输出推断", "diff": "差异回执",
               "receipt": "写入回执", "log": "日志", "scope": "范围待核对", "missing": "证据不足",
               "output": "输出统计", "conflict": "证据冲突", "git_status": "当时的 Git 状态",
-              "assistant": "助手陈述"}
+              "assistant": "助手陈述", "git": "Git 回执", "blocked": "工具拦截"}
     basis = labels[row["basis"]]
     if row["basis"] == "exit_code":
         basis += " %d" % row.get("exit_code", row.get("execution", {}).get("exit_code"))

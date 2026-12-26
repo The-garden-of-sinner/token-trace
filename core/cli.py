@@ -280,6 +280,10 @@ def execution_label(item):
     state = {"pending": "未见最终结果", "ambiguous": "编号关联有歧义"}.get(run["state"], "进程结果待核实")
     if run["state"] == "exited":
         state = "进程退出码 %d" % run["exit_code"]
+    if run["state"] == "reported":
+        state = "后台输出已返回"
+        if run["reported_exit"] is not None:
+            state += "，脚本输出 EXIT=%d" % run["reported_exit"]
     if any(s["via"] == "session_hint" for s in steps):
         state += "，进程编号来自脚本提示"
     return "%s [%s]" % (refs, state)

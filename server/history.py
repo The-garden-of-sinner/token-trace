@@ -1,7 +1,7 @@
 """只摘录可定位的历史消息与操作，保留执行结果与助手说法的区别。"""
 import re
 from core.events import arguments, is_shell
-from . import codex_runs
+from . import codex_runs, workbuddy_runs
 from .retrieval import BadQuery, number, param
 
 
@@ -86,7 +86,8 @@ def actions(s, ctx):
 def action_evidence(s, ctx):
     """最终进程输出只供搜索和摘录，不能把整段正文放进操作元数据。"""
     sid = s["id"]
-    runs = codex_runs.executions(ctx) if s["src"] == "codex" else {}
+    adapter = {"codex": codex_runs, "workbuddy": workbuddy_runs}.get(s["src"])
+    runs = adapter.executions(ctx) if adapter else {}
     for i, b in enumerate(ctx):
         if b["k"] != "tool_call":
             continue
@@ -96,12 +97,17 @@ def action_evidence(s, ctx):
         cmd = b["c"] if op == "shell" else ""
         files = paths(b) if op != "shell" else []
         run, output = runs.get(i, (None, None))
-        if run and op == "shell":
+        if run and run["state"] == "reported":
+            status = run["reported_status"]
+            basis, code = ("heuristic" if status != "unknown" else "none"), None
+        elif run and op == "shell":
             # 直接启动的进程才代表这条 Shell 命令。运行中输出不能用于推断通过。
             code = run["exit_code"]
             status, basis = ("unknown", "none") if code is None else (
                 "ok" if code == 0 else "failed", "exit_code")
         else:
+            if s["src"] == "workbuddy" and b.get("tool") == "Bash" and result and result.get("exit_code") is None:
+                result = dict(result, exit_code=workbuddy_runs.foreground(result["t"]))
             status, basis, code = outcome(b, result, cmd)
         row = {"sid": sid, "src": s["src"], "idx": i, "seq": b.get("seq"), "ts": b.get("ts"),
                "tool": b.get("tool", ""), "operation": op, "command": cmd, "files": files,

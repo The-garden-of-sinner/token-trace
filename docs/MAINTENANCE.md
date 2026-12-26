@@ -41,6 +41,7 @@
 python3 -B scripts/test_windows.py                # Windows 部署、迁移和运行实例复用
 python3 -B scripts/test_agent.py                  # 五源操作、文件筛选、命令状态、刷新、隐私和 CLI 回归
 python3 -B scripts/test_handoff.py                # server/handoff.py 的证据、候选、分页与隐私回归
+python3 -B scripts/test_workbuddy_runs.py         # WorkBuddy 用户包装、编辑回执、后台轮询和 Git 收尾
 python3 -B scripts/benchmark_handoff.py            # 三种 CLI 的固定任务对照，--json 展开逐例结果
 python3 -B scripts/selftest.py                    # 全站检查
 TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py

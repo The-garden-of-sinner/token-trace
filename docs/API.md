@@ -132,6 +132,14 @@ HTTP 404。工作区默认规则覆盖该组的现有及后续会话。关闭会
 
 `budget_chars` 范围 100 至 100000，默认 900。只统计上述字段的 `text` 字符，整条取舍，元数据和块号不计入。各栏轮流取证据，默认共 9 条，预算每增加 100 字可再列 1 条，最多 100 条。重复的异步统计等只展示最近一条，编号冲突分别保留。`meta.omitted` 分栏报告未展示条数。`meta.parts`、`skipped_lines`、`tool_results`、`last_compaction` 和 `coverage` 描述可见范围。
 
+### WorkBuddy 执行证据
+
+前台 Bash 优先使用结构化退出码，缺失时仅识别完整的 Stdout、Stderr、Exit Code、Signal 封装。后台启动请求通过同会话的唯一任务编号关联 `TaskOutput`，`execution.steps[].via=task_id`。命令必须一致，运行中、增量残片或冲突编号不能证明检查通过。
+
+`execution.state=reported` 表示收到了完整的终态输出，`final_idx` 指向该块。检查命令紧随的 `echo EXIT=$?` 与检查汇总能互相印证时，`reported_status` 和 `reported_exit` 记录文本判断。顶层 `status_basis` 为 `heuristic` 或 `none`，历史脚本打印的数字不会被当作原生进程退出码。缺少证据时仍按块号核实。
+
+交接会识别 `user_query` 内的用户请求、与写入目标一致的成功回执，以及命令与返回相符的 Git 提交、推送和跟踪状态。它们只说明历史操作。重新提交、清理、推送等仍需依据当前请求和授权判断。
+
 ### Codex 异步执行
 
 `/api/actions` 和 `/api/s/<sid>/brief` 在识别到异步启动时，为启动操作附加可选的 `execution`。顶层 `result_idx` 始终指向启动请求的直接返回。轮询仍是独立操作，不改变原始块号和调用计数。

@@ -2,10 +2,13 @@
 import re
 
 from . import history, retrieval
+from .workbuddy_runs import STATS as _STAT
 
 
 # 固定类别，不用标题、提示词、工具参数或日志行充当结论。
 _GOALS = (
+    (r"清理.*(?:push|推送)", "核对清理和 Git 推送"),
+    (r"\bpush\b|推送", "核对 Git 推送"),
     (r"回滚|rollback", "核对回滚步骤"),
     (r"压测|阈值", "核查性能指标"),
     (r"索引|建表", "核对数据库变更"),
@@ -26,7 +29,6 @@ _CHECK = re.compile(
 _BUILD = re.compile(r"^(?:make|(?:go|cargo|dotnet|npm run|pnpm|yarn)\s+build|cmake\s+--build)(?=\s|$)", re.I)
 _CI = re.compile(r"^gh\s+run\s+view\b(?:\s+([0-9]{1,14})\b)?")
 _PATCH = re.compile(r"^\s*text\(\s*await\s+tools\.apply_patch\((?:String\.raw)?\x60\*\*\* Begin Patch\r?\n")
-_STAT = re.compile(r"(?m)^[ \t]*共\s*([0-9]{1,7})\s*项检查[，,]\s*失败\s*([0-9]{1,7})\s*项\s*$")
 _NO_TESTS = re.compile(r"(?im)^(?:[ \t=]*no tests (?:ran|collected)|Ran 0 tests\b|[ \t=]*0 passed\b)")
 _DIFF = re.compile(r"(?m)^@@ [+-]\d+(?:,\d+)? [+-]\d+(?:,\d+)? @@")
 _SENSITIVE = re.compile(r"secret|passwd|password|credential|private|access.key|token|\.env|id_rsa|\.pem", re.I)
@@ -39,7 +41,10 @@ def _goal(ctx):
         b = ctx[i]
         if b["k"] != "user" or b.get("origin") in ("compact", "injected", "task"):
             continue
-        text = b["t"].strip()[:2000]
+        text = b["t"].strip()
+        if text.startswith("<user_query>") and text.endswith("</user_query>"):
+            text = text[len("<user_query>"):-len("</user_query>")].strip()
+        text = text[:2000]
         if not text or text.startswith(("<", "# AGENTS.md instructions")):
             continue
         topic = next((label for regex, label in _GOALS if re.search(regex, text, re.I)), "查看最近用户请求")
@@ -77,6 +82,23 @@ def _fact(kind, text, basis, a):
 def _check(a, result):
     """命令状态只用于对应进程。拒绝把管道末端、日志或混合输出解释成测试全过。"""
     cmd = a["command"].strip()
+    run = a.get("execution", {})
+    if run.get("state") == "reported":
+        if a["status"] == "unknown":
+            yield "pending", _fact("unconfirmed", "后台输出已返回，检查结果待核对", "missing", a)
+        else:
+            stats = _STAT.search(result)
+            text = ("自检输出报告 %s 项检查，失败 %s 项" % stats.groups()
+                    if stats else "检查脚本报告非零状态")
+            yield ("completed" if a["status"] == "ok" else "failed"), _fact("test", text, "heuristic", a)
+        return
+    if result.startswith("Error: PreToolUse:Bash hook blocked this tool call:"):
+        yield "failed", _fact("blocked", "工具调用被拦截，未确认执行", "blocked", a)
+        return
+    git = _git_receipt(cmd, result) if a["status"] == "ok" else None
+    if git:
+        yield "completed", _fact(git[0], git[1], "git", a)
+        return
     ci = _CI.search(cmd)
     log = history._LOG_READER.search(cmd)
     fail = history._FAILURE.search(result)
@@ -86,7 +108,7 @@ def _check(a, result):
             yield "pending", _fact("unconfirmed", "查询未见工具返回", "missing", a)
             return
         if fail:
-            yield "pending", _fact("ci_log" if ci else "log", label + " 的输出含失败信息", "log", a)
+            yield "pending", _fact("ci_log" if ci else "log", label + (" 的" if ci else "") + "输出含失败信息", "log", a)
         if a["status"] == "failed":
             yield "failed", _fact("command", "读取日志的进程失败", a["status_basis"], a)
         elif ci and not fail:
@@ -118,6 +140,22 @@ def _check(a, result):
         yield "completed", _fact(kind, label + ("进程正常退出" if basis == "exit_code" else "输出显示通过"), basis, a)
 
 
+def _git_receipt(cmd, result):
+    """命令和回执同时匹配才报告历史 Git 事实，不从 push 管道的退出码推断已发布。"""
+    sub = re.search(r"(?:^|&&|;)\s*git\s+(commit|push|status)\b", cmd)
+    if not sub:
+        return None
+    if result.startswith("Stdout: "):
+        result = result[8:].partition("\nStderr: ")[0]
+    if sub[1] == "push" and re.search(r"(?m)^To \S+\r?\n\s+[0-9a-f]{7,40}\.\.[0-9a-f]{7,40}\s+\S+ -> \S+\s*$", result):
+        return "git_push", "当时收到 Git 推送范围回执"
+    if sub[1] == "status" and re.search(r"(?m)^## [^\s.][^\s]*\.\.\.\S+\r?$", result):
+        return "git_tracking", "当时跟踪状态未显示领先或落后"
+    if sub[1] == "commit" and re.search(r"(?m)^\[\S+ [0-9a-f]{7,40}\] ", result):
+        return "git_commit", "当时收到本地提交回执"
+    return None
+
+
 def _operation(a, result, request):
     if a.get("execution", {}).get("state") == "ambiguous":
         yield "pending", _fact("ambiguous", "异步编号冲突，退出结果无法归属", "conflict", a)
@@ -129,6 +167,12 @@ def _operation(a, result, request):
             yield "pending", _fact("write", label + " 回执含失败信息", "conflict", a)
         elif _DIFF.search(result) and re.search(r"(?m)^[+-][^+-]", result):
             yield "completed", _fact("write", label + " 返回修改差异", "diff", a)
+        elif (a["src"] == "workbuddy" and len(a["files"]) == 1 and
+              result.strip() == "Successfully edited file: " + a["files"][0]):
+            if "/.workbuddy/memory/" in ("/" + a["files"][0].replace("\\", "/")):
+                yield "completed", _fact("note", "收到本地记忆文件编辑回执", "receipt", a)
+            else:
+                yield "completed", _fact("write", label + " 收到编辑回执", "receipt", a)
         elif a["status"] == "ok" or result.strip() in ("Done", "Done!", "Success", "OK"):
             yield "completed", _fact("write", label + " 收到写入回执", "receipt", a)
         else:
@@ -208,6 +252,7 @@ def _observations(d):
 
 # 优先保留能改变下一步的证据。各组独立保留历史，不用后来一次通过抹去失败。
 _PRIORITY = {"conflict": 10, "ambiguous": 10, "ci_log": 9, "recheck": 8, "report": 7, "test": 6, "write": 6,
+             "git_push": 9, "git_tracking": 8, "git_commit": 6, "blocked": 5,
              "build": 5, "compound": 5, "scope": 4, "log": 4, "patch": 3, "claim": 3, "unconfirmed": 2}
 _NEXT = {
     "ci_log": "核对 CI 对应的提交是否包含这次改动",
@@ -224,6 +269,14 @@ _NEXT = {
 
 def _next(groups, goal):
     pending = groups["pending"]
+    push = next((r for r in groups["completed"] if r["kind"] == "git_push"), None)
+    tracking = next((r for r in groups["completed"] if r["kind"] == "git_tracking"), None)
+    if (push and tracking and tracking["refs"][0] > push["refs"][-1]
+            and (not goal or goal["refs"][0] < push["refs"][0])
+            and not any(r["refs"][-1] > push["refs"][-1] and r is not tracking
+                        for group in groups.values() for r in group)):
+        return {"text": "推送已有历史回执，先核对当前分支和工作区", "refs": push["refs"] + tracking["refs"],
+                "kind": "workspace"}
     if pending and pending[0]["kind"] == "ambiguous":
         return {"text": "按请求和编号核对每次轮询的归属", "refs": pending[0]["refs"], "kind": "missing"}
     if pending and pending[0]["kind"] in _NEXT:
@@ -261,18 +314,15 @@ def report(host, d, q):
     data = dict(mode="handoff", sid=s["id"], src=s["src"], goal=goal, next=first,
                 completed=[], failed=[], pending=[])
     used = len(first["text"]) + (len(goal["text"]) if goal else 0)
-    # 各栏轮流取完整记录，空栏的名额留给其他栏，避免短交接也丢掉连续改动。
+    # 各栏先给一条，再按证据优先级和时间分配。连续旧日志不能挤掉近期验证。
     slots = min(100, max(9, budget // 100))
-    for i in range(min(slots, max(map(len, groups.values())))):
-        for section in ("pending", "failed", "completed"):
-            rows = groups[section]
-            if not slots or i >= len(rows):
-                continue
-            item = rows[i]
-            if used + len(item["text"]) <= budget:
-                data[section].append(item)
-                used += len(item["text"])
-                slots -= 1
+    choices = [(i > 0, -_PRIORITY.get(item["kind"], 1), -item["refs"][-1], section, item)
+               for section, rows in groups.items() for i, item in enumerate(rows[:slots])]
+    for _, _, _, section, item in sorted(choices, key=lambda x: x[:3]):
+        if slots and used + len(item["text"]) <= budget:
+            data[section].append(item)
+            used += len(item["text"])
+            slots -= 1
     omitted = {key: count - len(data[key]) for key, count in totals.items()}
     markers = d.get("compacts") or []
     return host.env(data, budget_chars=budget, used_chars=used, omitted=omitted,
