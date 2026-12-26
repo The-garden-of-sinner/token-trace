@@ -1,6 +1,6 @@
 ---
 name: token-trace
-description: 用本机 token-trace（简称 tt）跨 WorkBuddy、Codex、ZCode、DSH、Antigravity 接续会话、找回压缩前的原文、复核历史命令与文件修改、分析 token 和工具开销。用户提到 tt、token-trace、8765，或要求读取某平台的历史任务再继续时使用。
+description: 用本机 token-trace（简称 tt）跨 WorkBuddy、Codex、ZCode、DSH、Antigravity 接续会话、等待另一位 Agent 结束本轮工作、核实最终回复和结束时间、找回压缩前的原文、复核历史操作、分析 token 和工具开销。用户提到 tt、token-trace、8765，或要求接手历史任务、守候指定 Agent 会话时使用。
 ---
 
 # 用 `tt` 接手历史任务

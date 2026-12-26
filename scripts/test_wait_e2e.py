@@ -132,6 +132,20 @@ class WaitProcess(unittest.TestCase):
         finally:
             PrivacyRules().save(self.privacy)
 
+    def test_windows_bundle(self):
+        from scripts import build_win_bat
+        from scripts.test_windows import package
+        bat = package(self.home/"TokenTrace.bat", (ROOT/"scripts/VERSION").read_text().strip())
+        # 独立样本，避免其他用例产生的终态影响验证。
+        other = self.source.with_name("rollout-bat.jsonl")
+        other.write_bytes(rollout(begin("bat")+done("bat"), sid="bat"))
+        proc = subprocess.run([sys.executable, "-B", "-I", "-X", "utf8", "-c", build_win_bat.BOOTSTRAP,
+                               str(bat), "q", "wait", "codex-bat", "--reply", "--json", "--timeout", "12"],
+                              cwd=self.home, env=dict(self.env, LOCALAPPDATA=str(self.home)),
+                              capture_output=True, encoding="utf8", timeout=20, check=True)
+        data = json.loads(proc.stdout)["data"]
+        self.assertEqual((data["status"], data["final_reply"]), ("completed", "answer-bat"))
+
 
 if __name__ == "__main__":
     unittest.main()

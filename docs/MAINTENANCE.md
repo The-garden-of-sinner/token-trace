@@ -70,7 +70,7 @@ TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 只读查询不写盘与 `write_files=false`。结束自动 `POST /shutdown` 退出，
 有失败返回 1。分页统一走 `clamp_p()`，与 `pager()` 同步夹取页码。
 
-v2.3.0 在 Linux 隔离演示库上通过 **661 项自检**。20 条 HTML 路由全部返回 200，页面不含脚本，单页均 ≤ 200 KB。
+v2.4.0 在 Linux 隔离演示库上通过 **662 项自检**。20 条 HTML 路由全部返回 200，页面不含脚本，单页均 ≤ 200 KB。
 Windows 上实跑 **595 项**（跳过 18 项 POSIX/Linux 专属用例：`start.sh` 启停探活、
 Linux 桌面启动器与 `--listen-fd` 接管），本机剩 3 项平台环境相关失败
 （`start.sh status` 的 `python3` 解析、Linux `malloc_trim`）。

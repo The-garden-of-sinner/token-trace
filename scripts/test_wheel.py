@@ -80,6 +80,11 @@ class WheelTests(unittest.TestCase):
         env["TRACE_PORT"] = "no-service"
         sample = query("demo", "--handoff", "--json")
         self.assertEqual(sample["data"]["next"]["refs"], [72, 73])
+        from scripts.test_codex_turns import rollout
+        from scripts.test_turn_status import begin, done
+        source = Path(env["CODEX_HOME"])/"sessions"/"2026"/"12"/"27"/"rollout-sample.jsonl"
+        source.parent.mkdir(parents=True)
+        source.write_bytes(rollout(begin("wheel")+done("wheel")))
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             env["TRACE_PORT"] = str(sock.getsockname()[1])
@@ -96,6 +101,9 @@ class WheelTests(unittest.TestCase):
                 self.fail("临时服务未就绪")
             self.assertEqual(query("handoff", "--here", "--json")["data"]["mode"], "empty")
             self.assertIsNone(query("compare", "--here", "--json")["data"]["delta"]["miss"])
+            result = query("wait", "codex-sample", "--reply", "--json", "--timeout", "12")
+            self.assertEqual(result["data"]["final_reply"], "answer-wheel")
+            self.assertTrue(result["data"]["already_finished"])
         finally:
             if process.poll() is None:
                 process.terminate()

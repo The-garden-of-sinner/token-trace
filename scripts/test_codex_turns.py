@@ -25,8 +25,8 @@ def message(text, role="assistant", **extra):
                   content=[dict(type="input_text" if role == "user" else "output_text", text=text)], **extra)
 
 
-def rollout(rows):
-    meta = record("session_meta", id="sample", cwd="/project")
+def rollout(rows, sid="sample"):
+    meta = record("session_meta", id=sid, cwd="/project")
     return "".join(json.dumps(row, ensure_ascii=False)+"\n" for row in [meta, *rows]).encode("utf8")
 
 
