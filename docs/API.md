@@ -132,6 +132,8 @@ v2.3.0 提供 `GET /api/s/<sid>/handoff?budget_chars=900&fresh=1`。与 `brief` 
 
 `budget_chars` 范围 100 至 100000，默认 900。只统计上述字段的 `text` 字符，整条取舍，元数据和块号不计入。各栏轮流取证据，默认共 9 条，预算每增加 100 字可再列 1 条，最多 100 条。重复的异步统计等只展示最近一条，编号冲突分别保留。`meta.omitted` 分栏报告未展示条数。`meta.parts`、`skipped_lines`、`tool_results`、`last_compaction` 和 `coverage` 描述可见范围。
 
+若有最近压缩点，`meta.pre_compaction_user_idx` 和 `meta.post_compaction_user_idx` 分别给出压缩前最后一条、压缩后第一条可识别的用户请求块号。跳过已识别的注入、任务包装及压缩摘要。缺少对应请求或没有压缩点时返回 `null`。Codex 压缩标记本身不占块，压缩后的首条请求可能与标记同号。块号只表示位置，不能推断两条请求属于同一任务或仍在模型可见范围内。
+
 ### WorkBuddy 执行证据
 
 前台 Bash 优先使用结构化退出码，缺失时仅识别完整的 Stdout、Stderr、Exit Code、Signal 封装。后台启动请求通过同会话的唯一任务编号关联 `TaskOutput`，`execution.steps[].via=task_id`。命令必须一致，运行中、增量残片或冲突编号不能证明检查通过。

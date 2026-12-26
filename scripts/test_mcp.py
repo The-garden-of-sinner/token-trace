@@ -47,6 +47,9 @@ class Protocol(unittest.TestCase):
         doc = json.loads(rows[3]["result"]["content"][0]["text"])
         self.assertTrue(doc["meta"]["demo"])
         self.assertEqual(doc["data"]["next"]["refs"], [72, 73])
+        self.assertEqual(doc["meta"]["pre_compaction_user_idx"], 53)
+        self.assertEqual(doc["meta"]["post_compaction_user_idx"], 61)
+        self.assertNotIn("singleflight", str(doc))
         self.assertEqual(rows[4]["error"]["code"], -32602)
 
     def test_no_scope_or_bad_sid(self):

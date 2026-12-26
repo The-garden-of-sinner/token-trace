@@ -49,6 +49,31 @@ class Evidence(unittest.TestCase):
         self.assertIn("18427", text(doc))
         self.assertNotIn("gh run", str(doc))
 
+    def test_requests_around_compaction(self):
+        doc = report(demo.sample())
+        self.assertIn("用户请求  压缩前 #53 · 压缩后 #61", text(doc))
+        self.assertNotIn("singleflight", str(doc))
+        rows = [("user", "<user_query>secretBefore</user_query>"),
+                ("user", "# AGENTS.md instructions"), ("user", "secretSummary"),
+                ("user", "secretInjected"), ("user", "secretTask"), ("user", "secretAfter"),
+                ("user", "secretLatest")]
+        d = sample(*rows, src="workbuddy", compaction=2)
+        for i, origin in enumerate(("compact", "injected", "task"), 2):
+            d["ctx"][i]["origin"] = origin
+        doc = report(d, 100)
+        self.assertEqual(doc["data"]["goal"]["refs"], [6])
+        self.assertEqual(doc["meta"]["pre_compaction_user_idx"], 0)
+        self.assertEqual(doc["meta"]["post_compaction_user_idx"], 5)
+        self.assertNotIn("secret", text(doc) + str(doc))
+        self.assertIn("压缩前 #0 · 压缩后 #5", text(doc))
+        for at, before, after in ((None, None, None), (0, None, 0), (1, 0, 1), (2, 1, None)):
+            d = sample(("user", "one"), ("user", "two"), compaction=at)
+            meta = report(d)["meta"]
+            self.assertEqual((meta["pre_compaction_user_idx"], meta["post_compaction_user_idx"]),
+                             (before, after))
+        d["compacts"] = [{"at": 0}, {"at": 1}]
+        self.assertIn("压缩前 #0 · 压缩后 #1", text(report(d)))
+
     def test_test_outcomes(self):
         d = sample(shell("pytest a", "1 failed", 1), shell("pytest b", "2 passed", 0))
         self.assertEqual(report(d)["data"]["next"]["kind"], "failure")
@@ -217,6 +242,8 @@ class PublicAPI(unittest.TestCase):
         self.assertIsNotNone(copy)
         self.assertEqual(html.unescape(copy[1]), text(agent.query("/api/s/"+s+"/handoff")).rstrip("\n"))
         self.assertIn('/s/'+s+'/b/73"', page)
+        self.assertIn('/s/'+s+'/b/53"', page)
+        self.assertIn('/s/'+s+'/b/61"', page)
         self.assertIn('/api/s/'+s+'/handoff"', page)
         self.assertNotIn("gh run view", page)
         self.assertNotIn(agent.T.STORE.by_id(s)["ws"], page)

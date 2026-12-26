@@ -5,7 +5,7 @@ from pathlib import Path
 import gen_trace as trace
 from core.share import carry_svg
 from scripts import make_demo
-from server import analytics, history
+from server import analytics, handoff, history
 
 
 def sample():
@@ -27,7 +27,8 @@ def walkthrough(d):
         if a["operation"] == "write" or a["status"] != "unknown" or row["result_has_failure"]:
             steps.append(dict(a, result_has_failure=row["result_has_failure"]))
     peak = trace.peak_tool_result(d["ctx"], d["calls"])
-    return {"steps": steps, "last_compaction": brief["meta"]["last_compaction"],
+    at = brief["meta"]["last_compaction"]
+    return {"steps": steps, "last_compaction": at, **handoff.compaction_requests(d["ctx"], at),
             "peak": peak, "tool": d["ctx"][peak["idx"]]["tool"]}
 
 
@@ -47,6 +48,11 @@ def render(report, en):
         print(f'  #{a["idx"]} → #{a["result_idx"]}  {label}  {a["command"] or ", ".join(a["files"])}')
     print("Test status inferred from output. Check which commit CI tested before shipping." if en else
           "测试状态由输出推断。先核对 CI 测的是哪个提交，再判断能否上线。")
+    before, after = report["pre_compaction_user_idx"], report["post_compaction_user_idx"]
+    if before is not None and after is not None:
+        print(f'\nWhat did the user ask for before and after compaction at #{report["last_compaction"]}?'
+              if en else f'\n第 {report["last_compaction"]} 块压缩前后，用户分别要求了什么？')
+        print(f'  tt demo --block {before}\n  tt demo --block {after}')
     p = report["peak"]
     share = p["usage_carry_tokens"] / p["tool_usage_carry_tokens"]
     print("\nWhich result took up the most context?" if en else "\n哪条工具返回累计占用的上下文最多？")
@@ -62,7 +68,6 @@ def render(report, en):
 def run(args):
     d = sample()
     if args.handoff:
-        from server import handoff
         from core.cli import print_handoff
         doc = handoff.report(analytics, d, {})
         doc["meta"]["demo"] = True

@@ -42,6 +42,12 @@ def scope_notes(meta):
     return " · ".join(notes)
 
 
+def request_refs(meta):
+    return [(label, meta[key]) for label, key in (("压缩前", "pre_compaction_user_idx"),
+                                                  ("压缩后", "post_compaction_user_idx"))
+            if meta.get(key) is not None]
+
+
 def sheet(data, meta):
     lines = []
     end = "截至 #%d" % meta["last_idx"] if meta["last_idx"] >= 0 else "无消息块"
@@ -58,6 +64,9 @@ def sheet(data, meta):
     notes = scope_notes(meta)
     if notes:
         lines.append("范围  " + notes)
+    requests = request_refs(meta)
+    if requests:
+        lines.append("用户请求  " + " · ".join("%s #%d" % pair for pair in requests))
     if first["refs"]:
         if meta.get("demo"):
             lines.append("回查  tt demo --block %d" % first["refs"][-1])

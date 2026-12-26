@@ -40,8 +40,9 @@ _TEST_CLAIM = re.compile(r"(?<![未没不])(?:全部|测试|自检)\s*(?:已经?
                          r"(?<!not )\ball tests passed\b", re.I)
 
 
-def _goal(ctx):
-    for i in range(len(ctx)-1, -1, -1):
+def _request(ctx, indices):
+    """目标和压缩边界使用同一套用户消息筛选，忽略平台注入和摘要。"""
+    for i in indices:
         b = ctx[i]
         if b["k"] != "user" or b.get("origin") in ("compact", "injected", "task"):
             continue
@@ -51,9 +52,25 @@ def _goal(ctx):
         text = text[:2000]
         if not text or text.startswith(("<", "# AGENTS.md instructions")):
             continue
-        topic = next((label for regex, label in _GOALS if re.search(regex, text, re.I)), "查看最近用户请求")
-        return {"text": topic, "basis": "user", "refs": [i]}
-    return None
+        return i, text
+    return None, ""
+
+
+def _goal(ctx):
+    i, text = _request(ctx, range(len(ctx)-1, -1, -1))
+    if i is None:
+        return None
+    topic = next((label for regex, label in _GOALS if re.search(regex, text, re.I)), "查看最近用户请求")
+    return {"text": topic, "basis": "user", "refs": [i]}
+
+
+def compaction_requests(ctx, at):
+    """Codex 的标记不占用块，at 本身可能就是压缩后的首条请求。"""
+    before = after = None
+    if at is not None and 0 <= at <= len(ctx):
+        before, _ = _request(ctx, range(at-1, -1, -1))
+        after, _ = _request(ctx, range(at, len(ctx)))
+    return dict(pre_compaction_user_idx=before, post_compaction_user_idx=after)
 
 
 def _file(files):
@@ -361,9 +378,10 @@ def report(host, d, q):
             slots -= 1
     omitted = {key: count - len(data[key]) for key, count in totals.items()}
     markers = d.get("compacts") or []
+    at = markers[-1]["at"] if markers else None
     return host.env(data, budget_chars=budget, used_chars=used, omitted=omitted,
                     last_idx=len(ctx)-1, coverage=history.coverage(s),
-                    last_compaction=markers[-1]["at"] if markers else None,
+                    last_compaction=at, **compaction_requests(ctx, at),
                     parts=s.get("_parts", 1), skipped_lines=d.get("meta", {}).get("_skipped_lines", 0),
                     tool_results=any(b["k"] == "tool_result" for b in ctx))
 

@@ -75,7 +75,7 @@ def _summary(name, doc):
         for key in ("completed", "failed", "pending"):
             result[key] = [_finding(row) for row in data[key]]
         summary = _pick(meta, "demo budget_chars used_chars last_idx last_compaction coverage "
-                              "parts skipped_lines tool_results")
+                              "pre_compaction_user_idx post_compaction_user_idx parts skipped_lines tool_results")
         summary["omitted"] = _pick(meta["omitted"], "completed failed pending")
     else:
         result = []

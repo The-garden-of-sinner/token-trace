@@ -481,6 +481,10 @@ def _handoff_page(d):
     scope = handoff_text.scope_notes(meta)
     if scope:
         body += '<p class="fine">范围 · %s</p>' % esc(scope)
+    requests = handoff_text.request_refs(meta)
+    if requests:
+        body += '<p class="fine">用户请求 · %s</p>' % " · ".join(
+            label + " " + references({"refs": [idx]}) for label, idx in requests)
     body += ('</div><aside class="sheet-copy"><label for="sheet">复制给接手的 Agent</label>'
              '<p id="copy-help">在框内全选并复制。含会话 ID 和部分文件名，仅供本机使用。</p>'
              '<textarea readonly id="sheet" spellcheck="false" aria-describedby="copy-help" rows="13">%s</textarea>'

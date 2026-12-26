@@ -31,6 +31,8 @@ Block 55 shows why the original test failed.
 
 Block 73 contains a failure from CI run 18427. Check which commit that run tested before reporting that the fix passed CI. A failure inside a log also tells you nothing about the exit code of the command that read it.
 
+**What did the user ask for before compaction?** The handoff points to two requests around block 60. Use `tt demo --block 53` to see the request to coalesce concurrent cache misses and fix the race. Block 61 asks for unit tests and a full test run. Check the command at 62 and its local output at 63 before interpreting the CI log at 73.
+
 The same session contained a large log at block 3. It accounted for **75.2%** of the estimated volume of Bash results carried into subsequent calls with recorded input usage. This helps you choose which output to inspect first. Actual costs depend on caching and pricing.
 
 ![A 3,440-token log was carried into 16 calls for an estimated 55,040 token × calls](docs/demo-carry.en.svg)

@@ -181,6 +181,23 @@ python3 -B core/cli.py demo --lang en --svg example.svg
 
 `demo --handoff` 在内存中展示同一批虚构记录的中文交接单，支持 `--json`。用 `demo --block 73` 核对 CI 失败日志，再看 `demo --block 74` 的助手判断。不能与 `--block`、`--svg` 或 `--lang en` 同用。
 
+### 压缩后找回用户要求和验证命令
+
+在源码目录逐条运行下面的命令。已安装 v2.3.0 时可将 `python3 -B core/cli.py` 换成 `tt`。
+
+```bash
+python3 -B core/cli.py demo --handoff
+python3 -B core/cli.py demo --block 53
+python3 -B core/cli.py demo --block 61
+python3 -B core/cli.py demo --block 62
+python3 -B core/cli.py demo --block 63
+python3 -B core/cli.py demo --block 73
+```
+
+压缩前 #53 要求用 singleflight 合并并发 miss 并修复竞态。压缩后 #61 补充了单测和全量验证要求。#62 记录实际运行的 `go test ./... -race -count=1`，#63 列出五个包的本地通过输出。要确认 CI 状态，还需核实 #73 所属运行的提交版本。
+
+自己的会话用 `tt handoff SID` 找到最近压缩前后的用户请求，在网页点击编号，或用 `tt around SID 块号 --before 1 --after 2` 查看上下文。若编号缺失，可在会话内用 `tt search "关键词" --sid SID --kind user` 定位要求，用 `tt commands --sid SID --q "测试命令"` 查找请求与结果。压缩前后的任务可能已经切换，先核对最近一次更正。历史命令仅供查证。
+
 ### 在网页查看与复制交接单
 
 在会话概览顶部选择「工作交接」。先看下一步建议，再点已完成、曾失败或待验证旁的块号核实原文。复制框和 `tt handoff SID` 使用同一规则。点击框内后按 Ctrl+A、Ctrl+C，macOS 用 Command+A、Command+C，手机可长按全选。页面不会自动操作剪贴板。
