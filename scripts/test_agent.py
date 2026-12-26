@@ -66,6 +66,13 @@ class AgentTests(unittest.TestCase):
             self.assertIn("连接池", run("search", "连接池", "--src", "workbuddy"))
             self.assertTrue(json.loads(run("search", "singleflight", "--group", "--json"))["data"])
             self.assertIn("go test", run("commands", "--failed"))
+            self.assertIn("go test", run("commands", "--q", "go test"))
+            self.assertNotIn("--file", run("commands", "--help"))
+            bad = subprocess.run([*exe, "commands", "--file", "lru.go"], env=env, cwd=HOME,
+                                 capture_output=True, text=True, timeout=10)
+            self.assertEqual(bad.returncode, 2)
+            self.assertIn("--file", bad.stderr)
+            self.assertIn("lru.go", run("actions", "--file", "lru.go"))
             page = json.loads(run("actions", "--limit", "1", "--json"))
             self.assertNotIn("token=", page["meta"]["next"])
             self.assertIn("lru.go", run("actions", "--operation", "write"))
@@ -163,6 +170,49 @@ class AgentTests(unittest.TestCase):
         self.assertEqual((users["meta"]["uses"], users["meta"]["usage_uses"]), (33, 16))
         largest = get("/api/waste", sid=sid_wb)[0]
         self.assertEqual((largest["idx"], largest["uses"], largest["usage_uses"]), (3, 33, 16))
+
+    def test_action_file_paths(self):
+        # 会话来源决定路径规则，运行测试的操作系统不影响结果。
+        folder = HOME/"codex/sessions/2026/12/26"
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, ws, path in (("drive", r"C:\Repo", r"C:\Repo\src\ui\App.tsx"),
+                               ("share", r"\\Server\Share\Repo", r"src\ui\App.tsx"),
+                               ("posix", "/repo", "/repo/src/ui/App.tsx")):
+            rows = [{"type": "session_meta", "payload": {"session_id": name, "cwd": ws}},
+                    {"type": "response_item", "payload": {"type": "function_call", "name": "read_file",
+                     "arguments": json.dumps({"path": path})}},
+                    {"type": "token_usage_record", "payload": {"usage": {"input_tokens": 12}}}]
+            (folder/("rollout-" + name + ".jsonl")).write_text("".join(json.dumps(r)+"\n" for r in rows))
+            sid_path = "codex-" + name
+            self.assertEqual(len(get("/api/actions", sid=sid_path, fresh=1)), 1)
+            for file in ("App.tsx", "./src/ui/App.tsx", "ui/App.tsx", ws + "/src/ui/App.tsx"):
+                self.assertTrue(get("/api/actions", sid=sid_path, file=file), (name, file))
+            for file in ("app.tsx", "./APP.tsx", r"UI\App.tsx"):
+                self.assertEqual(bool(get("/api/actions", sid=sid_path, file=file)),
+                                 name != "posix", (name, file))
+            for file in ("pp.tsx", "/ui/App.tsx", "D:/Repo/src/ui/App.tsx"):
+                self.assertFalse(get("/api/actions", sid=sid_path, file=file), (name, file))
+
+    def test_command_outcomes(self):
+        from server.history import outcome
+
+        def check(cmd, text, expected, code=None):
+            result = {"t": text, "exit_code": code}
+            self.assertEqual(outcome({"tool": "exec_command"}, result, cmd), expected, cmd)
+
+        failed = "FAILED tests/test_demo.py\n1 failed"
+        header = "Chunk ID: abc\nWall time: 0.2 seconds\nProcess exited with code 1\nOutput:\n"
+        for cmd in ("pytest --log-cli-level=INFO", "pytest tests/logs/test_demo.py",
+                    "pytest -q > logs/result.txt", "pytest -q | tail -20"):
+            check(cmd, header + failed, ("failed", "exit_code", 1))
+            check(cmd, failed, ("failed", "heuristic", None))
+        check("pytest --log-file=test.log", "2 passed", ("ok", "heuristic", None))
+        check("pytest", header + failed, ("ok", "exit_code", 0), code=0)
+        for cmd in ("gh run view 123 --log-failed | tail -40", "cd repo && cat test.log",
+                    "git log --grep=test", "rg test logs/ci.log", "kubectl logs test"):
+            check(cmd, "Exit code: 1\n" + failed, ("unknown", "none", None))
+            check(cmd, "Wall time: 1s\nOutput:\nExit code: 1\n" + failed, ("unknown", "none", None))
+            check(cmd, header.replace("code 1", "code 0") + failed, ("ok", "exit_code", 0))
 
     def test_repeat(self):
         p = HOME/"projects/demo/repeat.jsonl"

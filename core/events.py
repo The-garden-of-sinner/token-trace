@@ -7,6 +7,10 @@ import shlex
 from urllib.parse import unquote
 
 
+def is_windows_path(path):
+    return path.startswith(("\\\\", "//")) or bool(re.match(r"^/?[A-Za-z]:[\\/]", path))
+
+
 def workspace_key(path, src=""):
     path = path or ""
     if path.startswith("file:///"):
@@ -16,8 +20,11 @@ def workspace_key(path, src=""):
         path = unquote(path)
     if not path:
         return ""
-    if re.match(r"^/?[A-Za-z]:[\\/]", path) or path.startswith("\\\\"):
-        return ntpath.normpath(path.lstrip("/")).replace("\\", "/").casefold()
+    if is_windows_path(path):
+        # file:///C:/... 解码后多一个 /，UNC 的 //server/share 则必须保留。
+        if path.startswith("/") and not path.startswith("//"):
+            path = path[1:]
+        return ntpath.normpath(path).replace("\\", "/").casefold()
     return posixpath.normpath(path)
 
 

@@ -29,7 +29,8 @@ import zlib
 from core.bloom import query_grams_u32
 from core.privacy import _write_json, settings_lock
 
-SCHEMA_VER = "3"
+# v4 重建本地和外部摘要，补齐工具携带量、按 usage 统计的块开销和 Shell 程序名。
+SCHEMA_VER = "4"
 _CACHE_APP = "token-trace"
 _MAX_DECOMPRESS_BYTES = 128 * 1024 * 1024
 _ALLOWED_ARRAY_CODES = frozenset(("I", "i", "q", "d"))

@@ -39,7 +39,7 @@
 
 ```bash
 python3 -B scripts/test_windows.py                # Windows 部署、迁移和运行实例复用
-python3 -B scripts/test_agent.py                  # 五源操作、刷新、隐私和 CLI 回归（17 项）
+python3 -B scripts/test_agent.py                  # 五源操作、文件筛选、命令状态、刷新、隐私和 CLI 回归
 python3 -B scripts/selftest.py                    # 全站检查
 TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 ```

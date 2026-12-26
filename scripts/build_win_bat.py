@@ -61,8 +61,6 @@ if not defined LOCALAPPDATA set "LOCALAPPDATA=%USERPROFILE%\AppData\Local"
 set "VER=@VERSION@"
 rem Pass the version down: the single-file build has no VERSION file to read.
 set "TRACE_VERSION=%VER%"
-set "PORT=%TRACE_PORT%"
-if not defined PORT set "PORT=8765"
 set "PYTHONUTF8=1"
 
 set "PYEXE="
@@ -84,7 +82,6 @@ exit /b 1
 :found
 if /i "%~1"=="version" goto version
 if /i "%~1"=="help" goto help
-if /i "%~1"=="status" goto status
 
 rem Keep the .bat single-file. The query path does not extract a launcher or install anything.
 rem -I keeps modules in the caller's working directory out of the bootstrap.
@@ -92,11 +89,6 @@ rem -I keeps modules in the caller's working directory out of the bootstrap.
 set "TT_RESULT=%ERRORLEVEL%"
 if not "%TT_RESULT%"=="0" if "%~1"=="" if not "%TRACE_NO_BROWSER%"=="1" pause
 exit /b %TT_RESULT%
-
-:status
-%PYEXE% %PYARGS% -c "import http.client,os,sys,urllib.parse;tk=os.environ.get('TRACE_TOKEN','');asc=all(ord(x)<128 for x in tk);pth='/api/health' if (not tk or asc) else '/api/health?token='+urllib.parse.quote(tk,safe='');h={'Authorization':'Bearer '+tk} if (tk and asc) else {};c=http.client.HTTPConnection('127.0.0.1',int(sys.argv[1]),timeout=2);c.request('GET',pth,headers=h);r=c.getresponse();b=r.read();ok=(r.getheader('Server') or '').lower().startswith('tokentrace/') and r.status==200;c.close();ok and print(b.decode('utf-8','replace'));sys.exit(0 if ok else 1)" %PORT% 2>nul
-if errorlevel 1 (echo Not running on port %PORT%.& exit /b 1)
-exit /b 0
 
 :version
 echo Token Trace %VER%
@@ -127,7 +119,7 @@ exit /b 0
 
 :probe
 rem Version gate: exit 0 only for Python >= 3.8. Avoids cmd metacharacters.
-%1 %~2 -c "import sys;sys.exit(max(0,min(1,38-sys.version_info[0]*10-sys.version_info[1])))" >nul 2>&1
+%1 %~2 -I -X utf8 -B -c "import sys;sys.exit(max(0,min(1,38-sys.version_info[0]*10-sys.version_info[1])))" >nul 2>&1
 if errorlevel 1 exit /b 1
 set "PYEXE=%1"
 set "PYARGS=%~2"
@@ -172,12 +164,32 @@ def _tt_auth_req(_pth, _tk):
         return _pth, {"Authorization": "Bearer " + _tk}
     import urllib.parse as _up
     return _pth + ("&" if "?" in _pth else "?") + "token=" + _up.quote(_tk, safe=""), {}
-if hasattr(sys, "_tt_bat") and len(sys.argv) == 2 and sys.argv[1].lower() == "stop":
-    sys.argv[1:] = ["--stop", os.environ.get("TRACE_PORT") or "8765"]
-if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] == "--stop":
+if hasattr(sys, "_tt_bat") and len(sys.argv) == 2 and sys.argv[1].lower() in ("stop", "status"):
+    sys.argv[1:] = ["--" + sys.argv[1].lower(), os.environ.get("TRACE_PORT") or "8765"]
+if __name__ == "__main__" and len(sys.argv) > 2 and sys.argv[1] in ("--stop", "--status"):
     import http.client, socket
-    _p = int(sys.argv[2])
+    try:
+        _p = int(sys.argv[2])
+    except ValueError:
+        _p = 0
+    if not 1 <= _p <= 65535:
+        raise SystemExit("TRACE_PORT must be an integer between 1 and 65535.")
     _tk = os.environ.get("TRACE_TOKEN", "")
+    if sys.argv[1] == "--status":
+        _hp, _h = _tt_auth_req("/api/health", _tk)
+        _c = http.client.HTTPConnection("127.0.0.1", _p, timeout=2)
+        try:
+            _c.request("GET", _hp, headers=_h)
+            _r = _c.getresponse()
+            if _r.status == 200 and (_r.getheader("Server") or "").lower().startswith("tokentrace/"):
+                print(_r.read().decode("utf-8", "replace"))
+                raise SystemExit(0)
+        except (OSError, http.client.HTTPException):
+            pass
+        finally:
+            _c.close()
+        print("Not running on port %d." % _p)
+        raise SystemExit(1)
     _hp, _h = _tt_auth_req("/health", _tk)
     _sp, _sh = _tt_auth_req("/shutdown", _tk)
     _s = socket.socket()

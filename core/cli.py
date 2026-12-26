@@ -94,7 +94,6 @@ def parser():
         if name in ("actions", "commands"):
             p.add_argument("--q", help="匹配工具名、参数或结果正文")
             p.add_argument("--tool")
-            p.add_argument("--file")
             g = p.add_mutually_exclusive_group()
             g.add_argument("--failed", action="store_true")
             g.add_argument("--status", choices=("ok", "failed", "unknown"))
@@ -123,6 +122,7 @@ def parser():
         if name == "waste":
             p.add_argument("--min-tokens", type=int)
         if name == "actions":
+            p.add_argument("--file", help="匹配文件操作的路径或文件名，搜索命令内容请用 commands --q")
             p.add_argument("--operation", choices=("read", "write", "shell", "other"))
     return root
 

@@ -8,9 +8,13 @@ _PATCH_FILE = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to):[ \t]*
 _TEST = re.compile(r"\b(?:test|pytest|unittest|ctest|selftest|build|make|check|lint|vet|ci|coverage|mvn|cargo|go test)\b", re.I)
 _FAILURE = re.compile(r"(?im)^[ \t]*(?:--- )?(?:FAIL(?:ED)?\b|ERROR\b|Traceback \(most recent call last\))"
                       r"|\b[1-9]\d* (?:failed|errors?)\b|^FAILED \(failures=")
-_EXIT = re.compile(r"(?im)^(?:Process exited with code|Exit code:)\s*(-?\d+)\s*$")
+_EXIT = re.compile(r"(?:Process exited with code|Exit code:)\s*(-?\d+)\s*", re.I)
 _PASS = re.compile(r"(?im)^(?:PASS\s*$|ok\s+\S+|.*?\b\d+ passed\b)")
-_LOG = re.compile(r"\b(?:gh run view|logs?|cat|tail|head|grep|rg|journalctl)\b", re.I)
+# 识别产生日志的命令。pytest --log-...、logs/ 路径和测试后的 | tail 都不改变来源。
+_LOG_READER = re.compile(
+    r"(?:^|[;\n]|&&|\|\|)\s*(?:\S*[/\\])?"
+    r"(?:gh\s+run\s+view|git\s+log|(?:docker|kubectl)\s+logs|logs?|cat|tail|head|grep|rg|journalctl)"
+    r"(?=\s|$)", re.I)
 
 
 def operation(b):
@@ -38,19 +42,31 @@ def paths(b):
     return list(dict.fromkeys(x.strip() for x in files if isinstance(x, str) and x.strip()))
 
 
+def _shell_exit(text, reading_log):
+    """只读终端包装器的连续头部，遇到输出正文即停。"""
+    lines = text[:256].splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith(("Chunk ID:", "Wall time:")):
+            continue
+        match = _EXIT.fullmatch(line)
+        # 查看日志时，首行裸露的 Exit code 也可能来自日志本身。
+        if match and (not reading_log or i or (len(lines) > 1 and lines[1].startswith("Wall time:"))):
+            return int(match.group(1))
+        break
+    return None
+
+
 def outcome(b, result, cmd):
     if result is None:
         return "unknown", "none", None
     code = result.get("exit_code")
     text = result["t"]
-    # 只把终端包装器的头部元数据当作退出码，不能用日志中任意一行作证。
-    if code is None and is_shell(b.get("tool")) and not _LOG.search(cmd):
-        match = _EXIT.search(text[:256])
-        if match and (match.start() == 0 or text.startswith(("Wall time:", "Chunk ID:"))):
-            code = int(match.group(1))
+    reading_log = code is None and _LOG_READER.search(cmd)
+    if code is None and is_shell(b.get("tool")):
+        code = _shell_exit(text, reading_log)
     if code is not None:
         return ("ok" if code == 0 else "failed"), "exit_code", code
-    if cmd and _TEST.search(cmd) and not _LOG.search(cmd):
+    if cmd and not reading_log and _TEST.search(cmd):
         if _FAILURE.search(text):
             return "failed", "heuristic", None
         if _PASS.search(text):

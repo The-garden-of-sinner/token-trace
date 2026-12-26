@@ -190,7 +190,8 @@ class PackagedServer(unittest.TestCase):
                                 cwd=self.home, env=dict(self.env, **env), timeout=25,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
-        return result.stdout
+        self.assertNotIn("Traceback", result.stderr)
+        return result.stderr if expected else result.stdout
 
     def stop(self):
         try:
@@ -248,8 +249,19 @@ class PackagedServer(unittest.TestCase):
         self.assertFalse((self.app/"tt.cmd").exists())
         pid, ver = self.live()
         self.assertEqual(ver, "2.3.0")
+        (self.home/"http.py").write_text("raise ImportError('local http.py')\n")
+        self.assertEqual(json.loads(self.bat(self.new, "status"))["data"]["pid"], pid)
+        self.bat(self.new, "status", TRACE_TOKEN="wrong", expected=1)
         self.bat(self.old, "q", "sessions", "--json")
         self.assertEqual(self.live(), (pid, ver))
+
+    def test_invalid_port(self):
+        for action in ("stop", "status"):
+            for port in ("abc", "0", "-1", "65536"):
+                error = self.bat(self.new, action, TRACE_PORT=port, expected=1)
+                self.assertIn("TRACE_PORT", error)
+                self.assertIn("65535", error)
+        self.assertFalse(self.app.exists())
 
 
 if __name__ == "__main__":

@@ -1,8 +1,8 @@
 """只读操作记录及重复携带分析。所有字数及次数均来自选中的可见会话。"""
 import bisect
 import hashlib
-import os
 from collections import Counter
+from core.events import is_windows_path, workspace_key
 from . import history
 from .retrieval import (BadQuery, choice, content, dates, event_in_range,
                         number, param, selected)
@@ -32,17 +32,24 @@ def _page(host, path, q, rows, **meta):
 
 
 def _target(s, path):
-    from core.events import workspace_key
-    root = workspace_key(s.get("ws"), s.get("src"))
-    if not os.path.isabs(path) and not (len(path) > 1 and path[1] == ":"):
+    if not path.startswith(("/", "file:///")) and not is_windows_path(path):
+        root = workspace_key(s.get("ws"), s.get("src"))
         path = root.rstrip("/") + "/" + path
     return workspace_key(path)
+
+
+def _matches_file(target, wanted, suffix):
+    if target == wanted:
+        return True
+    return bool(suffix) and target.endswith(suffix.casefold() if is_windows_path(target) else suffix)
 
 
 def query(host, q):
     targets, bounds, scope = _scope(host, q)
     name, term = param(q, "tool").casefold(), param(q, "q").casefold()
-    file = param(q, "file").replace("\\", "/")
+    file = workspace_key(param(q, "file").replace("\\", "/"))
+    # 只有相对路径允许按完整路径段匹配后缀。绝对路径必须完整命中。
+    suffix = "/" + file if file and not file.startswith("/") and not is_windows_path(file) else ""
     status = choice(q, "status", ("all", "ok", "failed", "unknown"))
     op = choice(q, "operation", ("all", "read", "write", "shell", "other"))
     size = number(q, "snippet_chars", 180, 0, 4000)
@@ -51,14 +58,14 @@ def query(host, q):
         rb = s.get("rows_b")
         if rb is not None and "tool_call" not in rb.k:
             continue
+        wanted = _target(s, file) if file else ""
         ctx = content(host, s)[0]
         for a in history.actions(s, ctx):
             if (not event_in_range(host, a["ts"], bounds) or (name and a["tool"].casefold() != name)
                     or (op != "all" and a["operation"] != op)
                     or (status != "all" and a["status"] != status)):
                 continue
-            if file and not any(_target(s, p) == _target(s, file)
-                                or _target(s, p).endswith("/" + file) for p in a["files"]):
+            if file and not any(_matches_file(_target(s, p), wanted, suffix) for p in a["files"]):
                 continue
             i, j = a["idx"], a["result_idx"]
             text = ctx[j]["t"] if j is not None else ""

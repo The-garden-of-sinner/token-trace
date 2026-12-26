@@ -106,7 +106,9 @@ HTTP 404。工作区默认规则覆盖该组的现有及后续会话。关闭会
 
 ### 操作、成本与重复记录
 
-- `/api/actions?sid=<sid>&operation=shell&status=failed` 支持 `tool`、`file`、`q`（工具名、参数及结果文本）、`operation=read|write|shell|other`、`status=ok|failed|unknown` 和 `snippet_chars`。`link_basis=id|order` 表示调用标识或唯一顺序候选。`status_basis=exit_code|heuristic|none` 分别表示退出码、文本推断、证据不足。读取 CI 日志时，日志里的失败信息单独核实。文件历史识别有结构化路径的工具及补丁，不从任意 Shell 命令推断全部文件改动。
+- `/api/actions?sid=<sid>&operation=shell&status=failed` 支持 `tool`、`file`、`q`（工具名、参数及结果文本）、`operation=read|write|shell|other`、`status=ok|failed|unknown` 和 `snippet_chars`。`link_basis=id|order` 表示调用标识或唯一顺序候选。
+- `file` 匹配工具参数和补丁中的文件路径。绝对路径需完整匹配，相对路径可按末尾的完整路径段匹配。Windows 盘符和 UNC 路径忽略大小写，POSIX 路径区分大小写。查 Shell 命令或结果里出现的文件名用 `operation=shell&q=App.tsx`。
+- `status_basis=exit_code` 优先取结构化退出码，其次取终端返回头的退出码。没有退出码时，可根据测试输出推断状态（`heuristic`），证据不足则为 `none`。查看 CI 日志时，正文中的失败信息不代表查看命令执行失败。
 - `/api/waste?min_tokens=2000` 提供大返回、相同读取、相同命令、连续失败和重复注入的位置。重复判定按会话比较请求及完整结果指纹，排除中间观察到文件写入的重读。`after_compaction=true` 单列。命中项可能重叠，不能相加当作节省费用。
 - 两者都按 `from/to` 筛选事件日期，默认对最近 12 个匹配会话解析正文。`meta.scope.partial` 表示范围受限。`max_sessions=0` 可显式查询全部匹配会话。结果支持 `offset/limit` 分页。
 - `/api/tools?view=carry` 按平台和工具统计结果块的 `est`、`max_est`、`uses`、`usage_uses`、`carry_tokens`、`usage_carry_tokens`。后两项分别是每块估算 token 乘全部携带次数、有输入 usage 的携带次数（`pin > 0`）后求和。`sid/idx` 定位最大的单块。缺少工具结果的平台可能没有对应行，参考 `meta.missing_results_by_src`。

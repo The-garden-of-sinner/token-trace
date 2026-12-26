@@ -144,6 +144,7 @@ Linux 和 Windows 都用 `tt` 查询。服务已经在跑就直接复用，没�
 | 只读新增消息 | `tt timeline SID --after-idx 59 --limit 10` |
 | 展开大块 | `tt block SID 59 --around-pos 12000 --limit 800` |
 | 查文件操作 | `tt actions --file internal/cache/lru.go --operation write --here` |
+| 查命令或结果中提到的文件名 | `tt commands --q lru.go --here` |
 | 查失败命令 | `tt commands --failed --days 7` |
 | 哪个工具的返回内容被带得最多 | `tt carry --here` |
 | 查重复操作 | `tt waste --sid SID --min-tokens 2000` |
@@ -255,7 +256,7 @@ Windows 单文件版 `.\TokenTrace.bat status` / `.\TokenTrace.bat start`。
 | `--no-update-check` | `TRACE_NO_UPDATE_CHECK=1` | 关 | 永久禁用更新检查；页眉开关只对本次进程生效 |
 | `--cache` | — | `0`（自适应） | LRU 保留几个已解析会话；0 = 按会话数与设备内存自适应（见下行） |
 | `--cache-mb` | `TRACE_CACHE_MB` | `0`（自动探测） | 会话全文缓存的内存预算上限（MB）。低内存机器调小它更安全，代价是全库检索（`/stats`、`/find`）变慢；调大它能把全部会话驻留，全库请求稳定在亚秒级 |
-| `--cache-db` | `TRACE_INDEX_CACHE` | 关 | 可选 SQLite 持久化索引缓存（`SCHEMA_VER=3`，受限标签 JSON + 裸字节无 `pickle`；含会话摘要、行前缀、n-gram 倒排表；隐私会话仅存脱敏 `_priv_stub` 数值汇总，剥离标题、工具/命令明细、行前缀与倒排表）；`--cache-db` 不带路径或 `TRACE_INDEX_CACHE=1` 时写系统缓存目录，也可给目录或文件路径；默认关闭、严格零写盘；写入位置受护栏限制，禁止项目源码目录与会话数据目录；目标已存在时须通过归属校验（SQLite 头、仅含本程序表且含 `meta.schema_ver`，带 `app` 标记则须为 `token-trace`），否则拒绝写入与删除并回 `/perf?err=foreign_db` |
+| `--cache-db` | `TRACE_INDEX_CACHE` | 关 | 可选 SQLite 持久化索引缓存（`SCHEMA_VER=4`）。升级时，可写旧库会重建，严格只读模式遇到旧库则回退到内存。缓存以受限标签 JSON 和裸字节保存会话摘要、行前缀和 n-gram 倒排表，隐私会话仅存脱敏 `_priv_stub` 数值汇总。`--cache-db` 不带路径或 `TRACE_INDEX_CACHE=1` 时写系统缓存目录，也可指定目录或文件。禁止写入项目源码目录与会话数据目录。已有文件须通过归属校验（SQLite 头、仅含本程序表且含 `meta.schema_ver`，带 `app` 标记则须为 `token-trace`），否则拒绝写入与删除并回 `/perf?err=foreign_db` |
 | `--warm` | — | 关 | 启动时预解析会话（换更快的首次搜索）。只预解析 WorkBuddy 主源、且在缓存预算内的那些（按 `mtime` 取最近的），不会把 LRU 洗一遍 |
 | 界面渲染优化开关 | `TRACE_NO_PERF_OPT=1` | — | 关掉静态 CSS 强缓存与离屏延迟渲染（退回单文件内联样式，适合保存离线单页）；与 `/perf` 设置页及页眉「性能优化」开关联动 |
 | 静态 CSS gzip 开关 | `TRACE_NO_GZIP=1` | — | 覆盖已保存的 `/perf` 偏好，关闭静态 `/static/*.css` 预压缩 gzip（传原始 CSS，内存省约 20 KB）；设 `TRACE_NO_GZIP=0` 可强制开启 |

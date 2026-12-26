@@ -784,11 +784,9 @@ def main():
     check(all("skills/token-trace" in open(os.path.join(ROOT, name), encoding="utf-8").read()
               for name in ("scripts/build_deb.sh", "scripts/build_deb.py")),
           "deb 两条构建路径（dpkg-deb / 纯 Python）都会打包 agent 技能")
-    bat_src = open(os.path.join(ROOT, "scripts", "build_win_bat.py"), encoding="utf-8").read()
     win_app = open(os.path.join(ROOT, "core", "windows_app.py"), encoding="utf-8").read()
-    check('if action == "start":' in win_app and "cli.ready(port, token)" in win_app
-          and "if errorlevel 1 (echo Not running on port %PORT%.& exit /b 1)" in bat_src,
-          "Windows 单文件 bat 支持无头 start 与 status 退出码")
+    check('if action == "start":' in win_app and "cli.ready(port, token)" in win_app,
+          "Windows 单文件 bat 支持无头 start")
     check('".shortcut-done"' in win_app and 'target = root / "TokenTrace.bat"' in win_app
           and 'root / "tt.cmd"' in win_app and 'register(root)' in win_app,
           "Windows 单文件首次双击自动创建桌面快捷方式（仅一次）")
@@ -4178,7 +4176,24 @@ def main():
                  patch.object(_ic_br, "_sig", return_value=None), \
                  patch.object(_ic_br, "files_of", return_value=[]), \
                  patch.object(T.G, "_external_summaries", return_value=[]):
+                # 源文件未变时，旧版摘要和倒排也不能跨版本命中。
+                _old_path = os.path.join(_ic_proj, "icache-s1.jsonl")
+                _old_stat = os.stat(_old_path)
+                _old_sig = (_old_stat.st_mtime_ns, _old_stat.st_size)
+                with patch.object(_IC, "SCHEMA_VER", "3"):
+                    _IC.configure(_ic_path)
+                    _old = {"id": "icache-s1", "digest": {"costly_blocks": [{"users": 1}]}}
+                    _IC.save_local_many([(_old_path, _old_sig, _old)])
+                    _IC.save_ext_bundle(("old",), False, [{"id": "codex-old"}])
+                    _IC.update_ngrams([("icache-s1", _old_sig, "blocks", [123])])
+                    check(_IC.status()["local_cached"] == _IC.status()["ngram_sessions"] == 1
+                          and _IC.load_ext_bundle(("old",), False), "构造 v3 旧摘要和倒排缓存")
+                    _IC.close()
+                check(not _IC.configure(_ic_path, mode="readonly") and not _IC.enabled(),
+                      "只读模式拒绝旧版索引缓存")
                 check(_IC.configure(_ic_path), "可选 --cache-db SQLite 索引缓存可初始化")
+                check(not _IC.has_warm_data() and not _IC.synced_ngram_fps(),
+                      "升级后清除旧版本地摘要、外部摘要和倒排指纹")
                 T.G._SCAN_FILES.clear()
                 T.G._SCAN_LAST.update(sig=None, out=None)
                 T.G._EXT_DEEP_CACHE.update(sig=None, no_rows=None, out=None)
@@ -4191,7 +4206,9 @@ def main():
                 with patch.object(T.G, "scan_file", side_effect=AssertionError("should hit sqlite cache")):
                     _idx2 = T.G.scan_all(force=False)
                 check(len(_idx2) == len(_idx1) == 3 and _st1["local_cached"] == 3 and _st1["ngram_sessions"] == 3
-                      and all(s.get("digest") is not None for s in _idx2),
+                      and all("tool_carry" in s["digest"] and
+                              {"usage_uses", "usage_carry_tokens"} <= s["digest"]["costly_blocks"][0].keys()
+                              for s in _idx2),
                       "启用 --cache-db 后冷重启直接命中 SQLite 缓存（跳过 scan_file，%d 会话 / %d 倒排）"
                       % (len(_idx2), _st1["ngram_sessions"]))
                 _fp_map = T._index_fingerprint(_idx2)
@@ -4207,7 +4224,7 @@ def main():
                 _cand_after = _IC.candidate_sids("AlphaNeedle_TokenTrace", _fp_map, require_all_scope=False)
                 check(_cand_after is None or _drop_sid not in _cand_after[1],
                       "隐私/移除会话调用 drop_sids 后立即从倒排表清除")
-                # 安全解码验证：无 pickle、拒绝恶意 pickle payload，且 schema_ver == "3"
+                # 安全解码验证：无 pickle、拒绝恶意 pickle payload
                 import pickle as _pk_chk, zlib as _zl_chk, sqlite3 as _sq_chk
                 _evil_flag = []
                 _evil_blob = _zl_chk.compress(_pk_chk.dumps({"__tt__": "p"}))
@@ -4225,12 +4242,12 @@ def main():
                 _arr_q = _IC.array("q", [0, 12, 34])
                 _arr_i = _IC.array("i", [0, 1, 2])
                 _lp_rt = _IC._unpack_line_prefix(_IC._pack_line_prefix(_arr_q, _arr_i))
-                check("import pickle" not in _src_ic and _IC.SCHEMA_VER == "3"
+                check("import pickle" not in _src_ic
                       and not _tampered
                       and _lp_rt == (_arr_q, _arr_i)
                       and _IC._unpack(_IC._pack({"__tt__": "raw", "b": b"\x01\x02", "t": (1, "x")}))
                           == {"__tt__": "raw", "b": b"\x01\x02", "t": (1, "x")},
-                      "index_cache 移除 pickle 改用受限 JSON + 裸字节（SCHEMA_VER=3），拒载篡改载荷")
+                      "index_cache 使用受限 JSON + 裸字节，拒载篡改载荷")
         finally:
             _IC.close()
             for _ek, _ev in _ic_saved_env.items():
@@ -4991,10 +5008,18 @@ def main():
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
                 _bundle_keys = json.loads(_lr.stdout.decode("utf-8")) if _lr.returncode == 0 else []
                 check("skills/token-trace/SKILL.md" in _bundle_keys and "dummy_mod.py" in _bundle_keys
-                      and "http.client.HTTPConnection" in _bat_mod.BAT_HEAD
+                      and "-I -X utf8 -B -c " in _bat_mod.BAT_HEAD
+                      and "http.client.HTTPConnection" in _bat_mod.LOADER_TAIL
                       and "urllib.request" not in _bat_mod.BAT_HEAD
                       and "urllib.request" not in _bat_mod.LOADER_TAIL,
                       "TokenTrace.bat 内嵌 sys._tt_bundle_files 保留 SKILL.md 且全路径改走 http.client 绕代理")
+                for _server_name, _expected in (("TokenTrace/test", 0), ("other", 1)):
+                    with _stub_http_server(200, _server_name, b'{"ok":true}') as _port:
+                        _status = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", _loader_py,
+                                                  "--status", str(_port)], capture_output=True, timeout=10)
+                    check(_status.returncode == _expected and
+                          (_status.stdout.strip() == b'{"ok":true}') == (_expected == 0),
+                          "Windows 单文件 status 校验 %s，退出码 %d" % (_server_name, _expected))
             finally:
                 import shutil as _shutil_b
                 _shutil_b.rmtree(_bat_check_dir, ignore_errors=True)
