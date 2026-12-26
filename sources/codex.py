@@ -19,6 +19,7 @@
 """
 import collections
 import glob
+import hashlib
 import io
 import json
 import os
@@ -69,6 +70,29 @@ _USED_TOP_TYPES = frozenset((
     b"session_meta", b"turn_context", b"token_usage_record",
     b"response_item", b"event_msg", b"compacted",
 ))
+_TURN_TYPES = {"task_started": "start", "turn_started": "start",
+               "task_complete": "completed", "turn_complete": "completed",
+               "turn_aborted": "aborted", "task_aborted": "aborted"}
+_TURN_BYTES = frozenset(t.encode("ascii") for t in _TURN_TYPES)
+
+
+def _turn_event(pl, timestamp, at):
+    """事件定位在两个块之间，不产生新块或把事件正文复制进元数据。"""
+    basis = pl["type"]
+    kind = _TURN_TYPES[basis]
+    tid = pl.get("turn_id")
+    event = dict(kind=kind, basis=basis, turn_id=tid if isinstance(tid, str) else "",
+                 at=at, ts=_ms(timestamp))
+    if kind != "start":
+        event["completed_at"] = _ms(pl.get("completed_at"))
+    if kind == "completed":
+        if pl.get("error") is not None:
+            event["kind"] = "failed"
+        text = pl.get("last_agent_message")
+        if isinstance(text, str) and text.strip():
+            # 仅用于匹配同轮公开的助手块。未出现在公开块中的内容不会外发。
+            event["reply_digest"] = hashlib.sha256(text.encode("utf8", "replace")).hexdigest()
+    return event
 
 
 def _day(ms):
@@ -214,6 +238,8 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
     pending = []
     response = []
     markers = []
+    want_turns = keep_ctx and not lean
+    events, messages = [], {}
     reset_pending = False
     bad = 0
 
@@ -230,8 +256,12 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
             # 以前整行 json.loads 后丢弃（实测占约 0.7 s 串行时间）。
             return True
         if top_t == b"event_msg":
-            # 本文件已有逐次 token_usage_record 时，event_msg 唯一消费的
-            # token_count 累积量会在 _normalize_calls 被整体丢弃，全量零解析跳过。
+            if want_turns:
+                # 新版 usage 出现后仍需消费终态。载荷可能先出现嵌套字段，不能据此跳过。
+                match = _FAST_TYPE_RX.search(hb, p)
+                if (not match or hb.count(b"{", p, match.start()) != 1
+                        or match.group(1) in _TURN_BYTES):
+                    return False
             if has_fresh[0]:
                 return True
             pm = _FAST_TYPE_RX.search(hb, p)
@@ -364,6 +394,10 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
         pl = d.get("payload") or {}
         pt = pl.get("type") if isinstance(pl, dict) else None
 
+        if want_turns and t == "event_msg" and isinstance(pt, str) and pt in _TURN_TYPES:
+            events.append(_turn_event(pl, d.get("timestamp"), len(ctx)))
+            continue
+
         if t == "session_meta":
             source = pl.get("source")
             sub = source.get("subagent") if isinstance(source, dict) else None
@@ -433,6 +467,12 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
                     txt = json.dumps(txt, ensure_ascii=False)
                 if k == "user" and _CODEX_TAG_RE.match(txt.lstrip()):
                     k = "injected"
+                if want_turns and k == "assistant" and pl.get("role") == "assistant":
+                    phase = pl.get("phase")
+                    tid = pl.get("turn_id")
+                    messages[len(ctx)] = (
+                        phase if phase in ("final_answer", "commentary", None) else "other",
+                        tid if isinstance(tid, str) else "")
                 if k in ("assistant", "tool_call"):
                     response.append(len(ctx))
                 elif k == "user":
@@ -473,6 +513,10 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
     calls = _normalize_calls(calls)
     if markers:
         meta["_compactions"] = markers
+    if events:
+        meta["_turn_events"] = events
+    if messages:
+        meta["_turn_messages"] = messages
     for c in calls:
         for idx in c.pop("_response", ()):
             b = ctx[idx]
@@ -757,6 +801,9 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
             c.setdefault("src", "codex")
         turns = sorted({c["turn"] for c in cs if c["turn"]})
         meta = {"aiTitle": r["title"], "_compactions": r["meta"].get("_compactions", []), "_skipped_lines": r["bad"]}
+        for key in ("_turn_events", "_turn_messages"):
+            if key in r["meta"]:
+                meta[key] = r["meta"][key]
         return r["ctx"], cs, meta, turns
     raise KeyError("codex session not found: " + sid)
 
