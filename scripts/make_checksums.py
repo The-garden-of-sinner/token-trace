@@ -7,7 +7,7 @@
 只列本次真正上传的附件：当前版本的 .deb、固定别名 token-trace_all.deb、
 TokenTrace.bat。dist/ 里会留着历史版本的 deb，全部列进去会让 `sha256sum -c`
 去找 Release 页上并不存在的文件。.bash / .bat 这类纯文本脚本无法做
-Windows Authenticode 签名，所以由本清单提供可核对的哈希；release.sh 会把它
+Windows Authenticode 签名，所以由本清单提供可核对的哈希。GitHub Actions 会把它
 作为第四个附件上传。
 校验：Linux `sha256sum -c --ignore-missing SHA256SUMS`（只下载单个附件时）；
 Windows `Get-FileHash <文件> -Algorithm SHA256`。

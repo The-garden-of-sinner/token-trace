@@ -55,7 +55,6 @@ python3 scripts/build_win_bat.py     # -> dist/TokenTrace.bat（自动内嵌图�
 python3 scripts/build_deb.py         # 无 dpkg-deb 时（如 Windows）的等价构建，纯标准库
 cp dist/token-trace_<VERSION>_all.deb dist/token-trace_all.deb  # 固定别名
 python3 scripts/make_checksums.py    # -> dist/SHA256SUMS
-./scripts/release.sh                 # tag 已推到远端后，建 Release 并上传四者
 ```
 
 版本号统一放在 `scripts/VERSION`；`dist/` 与 `.build/` 不入库。
@@ -64,6 +63,13 @@ ar + `control.tar.gz` + `data.tar.gz` 容器，因此与 `dpkg-deb` 产物同构
 它只用于「本机没有 `dpkg-deb`」的场景，Linux 发版仍以 `build_deb.sh` 为准。
 tar 成员与 gzip 容器头的 `mtime` 都固定为 0（`GzipFile(..., mtime=0)`），同输入两次
 构建字节一致，可用 `sha256sum` 复核。校验：`dpkg-deb -c dist/token-trace_<VERSION>_all.deb`。
+
+### 发布到 GitHub
+
+1. 同步 `scripts/VERSION`、README 和 API 文档，在下方新增本版更新说明。完成测试并确认提交后推送对应的 `v<版本>` 标签。
+2. 在 Actions 的 `Release packages` 中确认标签试构建成功。此时只校验安装包和清单。
+3. 维护者在配置了 `gh-release` 的环境运行 `./scripts/release.sh`，也可在 GitHub 上从该标签发布 Release。带 `-` 后缀的版本由脚本标记为预发布。
+4. 发布触发同一个工作流，从标签重新构建并上传四个附件。核对 Actions 结果和附件清单后再分发链接。工作流不会覆盖已存在的同名附件。
 
 
 ## 版本与更新

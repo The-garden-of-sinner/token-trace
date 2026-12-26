@@ -1,0 +1,45 @@
+name: Release packages
+
+on:
+  push:
+    tags: ['v*']
+  release:
+    types: [published]
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Build and verify the tagged version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(cat scripts/VERSION)
+          test "$GITHUB_REF" = "refs/tags/v$version"
+          grep -Fq "v$version" README.md
+          grep -Fq "v$version" docs/API.md
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          bash scripts/build_deb.sh "$version"
+          python3 -B scripts/build_win_bat.py "$version"
+          deb="dist/token-trace_${version}_all.deb"
+          test "$(dpkg-deb -f "$deb" Version)" = "$version"
+          cp "$deb" dist/token-trace_all.deb
+          python3 -B scripts/make_checksums.py "$version"
+          (cd dist && sha256sum -c SHA256SUMS)
+
+      - name: Upload packages and checksums
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cat scripts/VERSION)
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            "dist/token-trace_${version}_all.deb" dist/token-trace_all.deb \
+            dist/TokenTrace.bat dist/SHA256SUMS
