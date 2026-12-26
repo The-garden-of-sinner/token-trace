@@ -13,13 +13,10 @@
 6. **`start.sh stop` 仅通过本机 HTTP `POST /shutdown` 关停指定端口实例**（由 `core/desktop.py`
    直连 loopback，不依赖 `curl`，也不按进程名发送信号以避免误杀同机多实例）；若服务进程已卡死无法响应 HTTP，需在本机手动结束对应 PID。
 7. **积分来自本地记录**，云端补扣或赠送的部分不在里面。
-8. **Windows 版已在真机试用，但覆盖面仍有限**：2026-11-07 在 Windows 上确认
-   索引与会话概览可用，并据此修掉一处跨平台 bug —— 调用详情把毫秒时间戳直接
-   传给 `time.localtime()`，Linux 静默显示 58375 年、Windows CRT 抛
-   `OSError(Errno 22)` 导致 500；现统一走 `fmt_ts()` 做量纲归一与越界保护。
-   新版安装、旧版迁移和服务复用已在 Linux 下用打包后的 Python 入口验证。
-   Windows 上的快捷方式、PATH 生效和 `tt.cmd` 传参仍需真机验证，测试见
-   [维护说明](MAINTENANCE.md#路由声明与自检)。
+8. **Windows 验证范围**。2026-12-26 在 Windows 上复测了单文件 BAT、`tt.cmd`、
+   中文令牌、五源工作区路径和本机 API。快捷方式和用户 PATH 的自动化测试使用隔离环境。
+   安装后需要新开终端才能使用 `tt`。企业策略可能限制 PowerShell 或快捷方式注册。
+   测试方法见[维护说明](MAINTENANCE.md#路由声明与自检)。
 9. `~/.workbuddy/projects/*.jsonl` 会随新对话增长，但那是 WorkBuddy 写的，本工具只读。
 10. **块检索结果按关键词缓存 60 秒**（最多 8 个词），期间新写入的会话不出现在旧结果里；
     点「强制重检」或加 `refresh=1`。单块命中位置封顶 500 处，列表页每块最多列 8 个片链接，

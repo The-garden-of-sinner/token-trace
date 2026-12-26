@@ -4,7 +4,7 @@
 
 仅需 Python 3.8+ 标准库：为 Agent 与数据分析程序提供只读 JSON API，另有零 JavaScript 的前端可视化页面，低配机器也能流畅运行。支持 *WorkBuddy*、*Codex*、*ZCode*、*DeepSeek Harness*、*Antigravity* 五个数据源。
 
-当前发布版 **v2.2.0**。`tt` 命令、会话接续接口和 Windows 快捷方式自动迁移已在源码中提供，尚未随发行包发布。
+当前发布版 **[v2.2.1](https://github.com/The-garden-of-sinner/token-trace/releases/tag/v2.2.1)**。在项目目录运行 `tt sessions --here` 找到上次会话，用 `tt brief SID` 查看需求、修改和测试结果。Windows 和 Linux 安装包均提供 [`tt` 命令](#用-tt-查会话)。
 
 ![会话索引](docs/demo.png)
 
@@ -137,7 +137,7 @@
 deb 包（Debian / Ubuntu / 银河麒麟 / 统信 UOS / Deepin）：
 
 ```bash
-V=2.2.0
+V=2.2.1
 curl -fLO "https://github.com/The-garden-of-sinner/token-trace/releases/download/v$V/token-trace_${V}_all.deb"
 sudo dpkg -i "token-trace_${V}_all.deb"
 token-trace
@@ -168,7 +168,7 @@ Invoke-WebRequest "https://github.com/The-garden-of-sinner/token-trace/releases/
 .\TokenTrace.bat
 ```
 
-**试用新版**可在仓库根目录运行 `python scripts/build_win_bat.py`，再双击 `dist\TokenTrace.bat`。程序装到 `%LOCALAPPDATA%\TokenTrace`，自动创建桌面和开始菜单快捷方式，无需管理员权限。新开终端就能用 `tt`。
+首次双击会把程序装到 `%LOCALAPPDATA%\TokenTrace`，自动创建桌面和开始菜单快捷方式，无需管理员权限。新开终端就能用 `tt`。从源码打包可在仓库根目录运行 `python scripts/build_win_bat.py`，再双击 `dist\TokenTrace.bat`。
 
 **从旧版升级**，直接双击新版文件即可。即使下载时改了文件名或换了目录，原来的桌面图标也会指向新版。已有配置保留，安装成功后可以删掉下载的副本。
 

@@ -44,7 +44,7 @@ TRACE_PORT=9000 token-trace  # 换端口
   Linux 侧同一份设计装进 hicolor 主题；`windows/install-shortcut.ps1` 也优先用它；
 - **图标与签名**。BAT 内嵌的 `.ico` 供快捷方式使用。批处理文件没有独立的程序图标，也不支持 Authenticode 签名。用 Release 附带的 `SHA256SUMS` 核对文件完整性。`windows/sign-release.ps1` 是给维护者用自有证书签 `.ps1`
   的可选入口，仓库不附带任何证书；更多细节参阅 [LIMITS.md](LIMITS.md)。
-- **Windows 真机只在 2026-11-07 试过一轮，覆盖面仍有限**，更多细节参阅 [LIMITS.md](LIMITS.md) 第 8 条。
+- Windows 真机复测范围见 [LIMITS.md](LIMITS.md) 第 8 条。
 
 ### 从源码重建
 
@@ -68,7 +68,16 @@ tar 成员与 gzip 容器头的 `mtime` 都固定为 0（`GzipFile(..., mtime=0)
 
 ## 版本与更新
 
-当前版本 **v2.2.0**（版本号写在 `scripts/VERSION`，去掉 `-exp` 后 GitHub Release 会进入 `/releases/latest`）：
+当前正式版 **v2.2.1**。版本号保存在 `scripts/VERSION`。
+
+### v2.2.1（2026-12-26）跨会话接续与工具分析
+
+- Windows 和 Linux 安装包新增 `tt`。在项目目录运行 `tt sessions --here`，用 `tt brief SID` 读取最近的需求、改动和验证记录。`tt around` 可查看原文上下文，`tt timeline` 支持增量读取。
+- 用 `tt actions --file` 查文件操作，`tt commands --failed` 查失败命令，`tt tree` 看主会话与子代理的合计用量。`tt carry` 和 `tt waste` 帮助定位反复携带的内容和重复操作，数量为估算值。
+- Windows 双击新版 BAT 会更新用户目录下的程序和快捷方式。新开终端即可运行 `tt`。五个来源中的同一 Windows 目录统一展示和筛选，原始工作区的隐私规则分别生效。
+- 支持 Codex 归档会话与压缩标记。修复活跃会话刷新、旧摘要复用和工作区隐私缓存脱敏。SQLite 索引升级到 v4，旧库在可写模式下重建，只读模式下回退到内存。未启用磁盘缓存的用户无需操作。
+
+### 早期版本
 
 - **v2.2.0（2026-12-24）Agent 技能接入、启动器无 curl 化与性能/缓存优化**：
   - **Agent 接入与技能**：新增 `skills/token-trace/SKILL.md`（简称 `tt`，先探活再取数、无头拉起、场景到端点）与 `/skill` 离线导出、设置菜单入口；README 重组并统一「双模式」术语、五个平台名斜体与隐私模式说明。

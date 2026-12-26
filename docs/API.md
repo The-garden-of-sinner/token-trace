@@ -3,7 +3,7 @@
 面向数据分析脚本、Notebook 与 BI 取数。网页版 `/api` 页是给人看的接口清单，本文补充
 **字段字典、量纲、取数范式与扩展性说明**。
 
-> **适用范围**：`v2.1.1` 及以上（分析端点自该版本起进入 Release）。本仓库当前源码提供 20 个
+> **适用范围**：`v2.1.1` 及以上（分析端点自该版本起进入 Release）。`v2.2.1` 提供 20 个
 > HTML 页面 / 27 个 JSON 端点；`v2.1.1` 之前没有 `/api/analytics/calls`，端点也更少。
 > 任何版本都以服务自身的 `/api` 页为实时清单。
 
@@ -82,7 +82,7 @@ HTTP 404。工作区默认规则覆盖该组的现有及后续会话。关闭会
 
 ## Agent 查询
 
-以下能力属于当前源码。旧版服务可先核对 `GET /api/schema` 中的 `endpoints`。以下路径都用 GET，只返回公开会话。会话 ID 带平台前缀时保留前缀。`idx` 是从 0 起的上下文块号，`seq` 是从 1 起的会话内调用号，`ts` 按 Unix 毫秒给出，未知时为 0 或空。
+以下能力随 `v2.2.1` 发布。旧版服务可先核对 `GET /api/schema` 中的 `endpoints`。以下路径都用 GET，只返回公开会话。会话 ID 带平台前缀时保留前缀。`idx` 是从 0 起的上下文块号，`seq` 是从 1 起的会话内调用号，`ts` 按 Unix 毫秒给出，未知时为 0 或空。
 
 ### 检索与刷新
 
@@ -638,3 +638,4 @@ URL 与列表语义不变。
 | 2026-12-22 v2.1.19 | 正式发布：汇总本日第二批至第九批改动（`/api/stats` 会话级筛选、`CALC_LOCK` 收窄、`CallRows` 预计算 `cost`、`/api/analytics/aggregate`、宽表 `sort/order`、`/api/rank`、`/api/schema`、`format=csv\|jsonl` 导出），以及 v2.1.18 之后的界面、价目表与解析性能改动；`ROUTE_SPEC` 42 条（20 HTML + 22 JSON）；许可证改为 MITNC-1.0（source-available，非 OSI 开源）；自检 578 项全过 |
 | 2026-12-22（收口） | 首页 `/` 的金额口径统一为 `_scan_acc` 快速扫（KPI / 会话行 / 工作区分组标题的估算成本改走 `session_cost()`，与同排调用/token/积分同源；`/api/sessions[].cost`、`/api/stats` 仍为 `digest` 逐调用精确汇总，JSON 契约不变）；`scripts/make_demo.py` 停止给 assistant 最终回答写 `rawUsage`（与真实 WorkBuddy 格式一致），消除演示配图里首页与统计页数据打架；三张 `docs/demo*.png` 重拍 |
 | 2026-12-24 v2.2.0 | Agent 技能与启动器 / 性能升级：新增 `skills/token-trace/SKILL.md` 与 `/skill` 离线导出；`/static/*.css` 支持预压缩 gzip（`/perf` 持久化开关、`TRACE_NO_GZIP=1`）；JSON 响应改紧凑序列化、CSV/JSONL 真流式导出与排序优化；新增时间范围筛选；JSON 端点与返回结构不变，`ROUTE_SPEC` 42 条（20 HTML + 22 JSON）；真实目录自检 609 项全过 |
+| 2026-12-26 v2.2.1 | 新增 `/api/s/<sid>/brief`、`/timeline`、`/tree` 三个会话子路由和 `/api/actions`、`/api/waste`。`/api/tools?view=carry` 统计工具返回的累计携带量。支持工作区筛选、增量读取和子代理合并统计。共 20 个 HTML 页面、27 个 JSON 端点。 |
