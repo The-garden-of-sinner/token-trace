@@ -64,6 +64,12 @@ ar + `control.tar.gz` + `data.tar.gz` 容器，因此与 `dpkg-deb` 产物同构
 tar 成员与 gzip 容器头的 `mtime` 都固定为 0（`GzipFile(..., mtime=0)`），同输入两次
 构建字节一致，可用 `sha256sum` 复核。校验：`dpkg-deb -c dist/token-trace_<VERSION>_all.deb`。
 
+### 可选 Python 命令包
+
+本地命令包 `token-trace-local` 只注册 `tt`。在仓库根目录运行 `python3 -m pip wheel --no-deps --no-index --wheel-dir dist .` 可生成 wheel。它不在 GitHub Release 的四件固定附件内，也不会发布到 PyPI。
+
+构建使用[仓库内的 PEP 517 后端](https://peps.python.org/pep-0517/#in-tree-build-backends)，按 [wheel 规范](https://packaging.python.org/en/latest/specifications/binary-distribution-format/)写入清单与哈希。模块与 BAT 共用显式白名单，另带版本、技能和完整许可证。程序文件位于 `token_trace_local/` 内，不向安装环境暴露顶层 `core`、`server`、`sources` 和 `scripts` 包。
+
 ### 发布到 GitHub
 
 1. 同步 `scripts/VERSION`、README 和 API 文档，在下方新增本版更新说明。完成测试并确认提交后推送对应的 `v<版本>` 标签。
@@ -83,6 +89,7 @@ tar 成员与 gzip 容器头的 `mtime` 都固定为 0（`GzipFile(..., mtime=0)
 - 补充 Codex 后台轮询和 WorkBuddy 任务回执的关联。脚本输出、执行状态和历史 Git 回执分开判断，缺少证据时明确提示。
 - 用 `tt waste --here --priority` 核查重复操作与大型返回。再用 `tt compare --here --days 7` 检查相邻两期的输入、未命中和重试。累计携带量是估算值，不代表实际可省费用。
 - 新增双语 README 和离线 `tt demo --handoff`。演示使用虚构会话，不扫描本机历史，也不启动服务。升级后先从新启动器打开一次应用，再用新版查询命令。
+- 已有 uv 或 pipx 时，可在源码根目录用 `uv tool install --offline .` 或 `pipx install .` 安装本地 `tt`。
 
 ### v2.2.1（2026-12-26）跨会话接续与工具分析
 

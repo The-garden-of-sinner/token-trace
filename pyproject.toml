@@ -1,0 +1,19 @@
+[build-system]
+requires = []
+build-backend = "scripts.build_wheel"
+backend-path = ["."]
+
+[project]
+name = "token-trace-local"
+description = "Local coding session handoff and token usage analysis"
+dynamic = ["version"]
+requires-python = ">=3.8"
+license = "LicenseRef-MITNC-1.0"
+license-files = ["LICENSE"]
+dependencies = []
+
+[project.scripts]
+tt = "token_trace_local:main"
+
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "scripts/*.py" }, { file = "scripts/VERSION" }, { file = "*.py" }, { file = "core/*.py" }, { file = "server/*.py" }, { file = "sources/*.py" }, { file = "skills/token-trace/SKILL.md" }, { file = "LICENSE" }]

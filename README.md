@@ -47,6 +47,8 @@ python3 -B core/cli.py demo --block 55
 
 Windows 可用 `py -3 -B core/cli.py demo`。本仓库的 **v2.3.0** 构建支持 `tt demo --handoff`，可用 `tt demo --block 73` 查看失败日志。下载版本以 [GitHub Releases](https://github.com/The-garden-of-sinner/token-trace/releases) 为准。
 
+已有 uv 时，在仓库根目录运行 `uvx --offline --no-cache --from . tt demo --handoff` 即可试用。希望在其他项目中使用 `tt`，可运行 `uv tool install --offline .` 或 `pipx install .`，详见[本地安装命令行工具](docs/USAGE.md#本地安装命令行工具)。
+
 ### 交接自己的任务
 
 在项目目录运行 `tt handoff --here`。有多个会话时，先根据最后的操作和修改、验证记录选出 SID，再用 `tt handoff SID` 查看已完成、曾失败和待验证事项。每条附块号，便于核对原文。

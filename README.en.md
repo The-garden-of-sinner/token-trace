@@ -58,6 +58,8 @@ Open **工作交接** on a session page to preview the handoff, follow the origi
 
 Install Python 3.8 or later first.
 
+For a one-off preview from this checkout, run `uvx --offline --no-cache --from . tt demo --handoff`. To use the command from other projects, choose `uv tool install --offline .` or `pipx install .` in the repository root. Both install only the `tt` command. Use a single installation method to avoid conflicting launchers. The dot refers to your local checkout. No registry package is required.
+
 - **Windows** · Download [TokenTrace.bat](https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/TokenTrace.bat) and double-click it. This installs the app under `%LOCALAPPDATA%\TokenTrace` and updates your shortcuts and user PATH. Open a new terminal to use `tt`. To upgrade, double-click the new file.
 - **Debian / Ubuntu** · Download [token-trace_all.deb](https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/token-trace_all.deb), run `sudo dpkg -i ./token-trace_all.deb`, then run `token-trace`.
 - **From source** · Run `./start.sh` on Linux, `.\windows\start.cmd` on Windows, or `python3 -B trace_server.py` for a foreground server. Substitute `python3 -B core/cli.py` for `tt` when using the source tree.
