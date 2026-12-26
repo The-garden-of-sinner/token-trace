@@ -105,7 +105,7 @@ def session_file_sigs(home=None):
     out = []
     for p, sid, db_sig in dbs:
         tr_sig = _file_sig(_transcript_path(sid, home))
-        out.append((p, (db_sig, wals.get(sid), tr_sig, annots.get(sid))))
+        out.append((p, (db_sig, wals.get(sid), tr_sig, _file_sig(_transcript_compact_path(sid, home)), annots.get(sid))))
     return out
 
 

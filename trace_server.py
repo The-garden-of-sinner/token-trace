@@ -93,7 +93,7 @@ API_MAX_LIMIT = 500    # /api/ 单次返回条数上限
 # 都是进程内对象（BlockRows/CallRows），json_bytes 的 default=str 会把它们序列化成
 # "<gen_trace.BlockRows object at 0x...>"，既污染 JSON 契约又泄露内存地址。
 _PUBLIC_SESSION_SKIP = frozenset(("path", "digest", "rows_b", "rows_c", "uses",
-                                    "file", "bloom", "bloom_scope"))
+                                    "file", "_rev", "bloom", "bloom_scope"))
 # /api/sessions 的公开字段白名单：与上面跳过集合互斥，供 fields 投影做 400 校验。
 _PUBLIC_SESSION_FIELDS = ("id", "ws", "src", "title", "model", "models", "agent",
                           "is_sub", "root", "first_ts", "agent_calls", "agent_reqs",
@@ -1216,6 +1216,8 @@ class Store(object):
             s = self._by_id.get(sid)
             if s is None or self.privacy.enabled(s):
                 return False
+            if d["s"].get("_rev") != s.get("_rev"):
+                return False
             d["s"] = s
             self._cache[sid] = d
             while len(self._cache) > self.cap:
@@ -1233,7 +1235,7 @@ class Store(object):
             s = self._by_id.get(sid)
             if dig is None or s is None:
                 return None
-            if (dig["_mtime"] != s.get("mtime")
+            if (dig.get("_rev") != s.get("_rev") or dig["_mtime"] != s.get("mtime")
                     or dig["_calls"] != s.get("raw_calls", s.get("calls"))):
                 self._digests.pop(sid, None)
                 return None
@@ -1245,6 +1247,7 @@ class Store(object):
         与 put_derived 同一道门：索引里没有、或被隐私规则屏蔽就丢弃。
         """
         dig = self._digest(d)
+        dig["_rev"] = d["s"].get("_rev")
         dig["_mtime"] = d.get("_mtime")
         dig["_calls"] = d.get("_calls")
         with self.lock:
@@ -1258,7 +1261,7 @@ class Store(object):
         """直接写入已经算好的摘要（预热 worker 在子进程算完，主进程只剩这一步）。"""
         with self.lock:
             s = self._by_id.get(sid)
-            if s is None or self.privacy.enabled(s):
+            if s is None or self.privacy.enabled(s) or dig.get("_rev") != s.get("_rev"):
                 return False
             self._digests[sid] = dig
             return True
@@ -1275,7 +1278,7 @@ class Store(object):
         s = self.by_id(sid)
         with self.lock:
             index = self._index
-        ctx, calls, meta, turns = G.build(s["path"], full=True)
+        ctx, calls, meta, turns = G.build(s["path"], full=True, file_hint=s.get("file"))
         d = self._derive(s, ctx, calls, meta, turns)
         d["_mtime"] = s.get("mtime")
         d["_calls"] = s.get("raw_calls", s.get("calls"))
@@ -1368,7 +1371,27 @@ class Store(object):
             digested = sum(1 for s in sessions if s.get("digest") or s["id"] in self._digests)
             return sessions, bool(self._deep), cached, digested, self.cap, dict(self.plan)
 
-    def sessions(self, refresh=False, *, all_sessions=False, light_ok=False, stale_ok=False):
+    def fresh(self, sid=None):
+        """绕过 TTL 核对变动，不清空未变会话。多分片/共享库需枚举增量签名。"""
+        s = self.peek_by_id(sid) if sid else None
+        if s and s.get("_rev"):
+            src = s.get("src")
+            try:
+                if src in ("workbuddy", "dsh"):
+                    st = os.stat(s["path"] if src == "workbuddy" else s["file"])
+                    sig = (st.st_mtime_ns, st.st_size)
+                    if sig == (s["_rev"] if src == "workbuddy" else s["_rev"][2]):
+                        return
+                elif src == "antigravity":
+                    from sources.antigravity import session_signature
+                    if session_signature(s["file"]) == s["_rev"][2]:
+                        return
+            except OSError:
+                pass
+        self.sessions(recheck=True)
+
+    def sessions(self, refresh=False, *, all_sessions=False, light_ok=False, stale_ok=False,
+                 recheck=False):
         if not refresh and not light_ok and not self._deep:
             # 只有轻索引：等后台全量补完（/stats、/rank、/tools 需要明细）。
             # 立即唤醒 deep 线程（避免直接访问 /stats 时干等 5s FIRST_HOME 超时）。
@@ -1381,7 +1404,7 @@ class Store(object):
         need_bg_refresh = False
         with self.lock:
             expired = self._index is not None and time.time() - self._index_at > 60
-            if refresh or self._index is None:
+            if refresh or recheck or self._index is None:
                 need_scan = True
                 need_light = (self._index is None and not refresh and light_ok
                               and not LIGHT_OFF and not _IC.has_warm_data())
@@ -1397,7 +1420,7 @@ class Store(object):
             # 长时间占住 self.lock 导致 is_cached / digest / current_privacy 全线阻塞。
             with self._scan_lock:
                 with self.lock:
-                    still_need = refresh or self._index is None or time.time() - self._index_at > 60
+                    still_need = refresh or recheck or self._index is None or time.time() - self._index_at > 60
                     need_light = (self._index is None and not refresh and light_ok
                                   and not LIGHT_OFF and not _IC.has_warm_data())
                 if still_need:
@@ -1636,7 +1659,8 @@ class Store(object):
             index = self._index
             if sid in self._cache:
                 d = self._cache[sid]
-                if (d["s"]["path"] != s["path"] or d.get("_mtime") != s.get("mtime")
+                if (d["s"].get("_rev") != s.get("_rev") or d["s"]["path"] != s["path"]
+                        or d.get("_mtime") != s.get("mtime")
                         or d.get("_calls") != s.get("raw_calls", s.get("calls"))):
                     self._cache.pop(sid, None)
                 else:
@@ -1654,7 +1678,7 @@ class Store(object):
             return self.get(sid)      # 缓存已被淘汰或解析失败，重新走一遍
         try:
             t0 = time.time()
-            ctx, calls, meta, turns = G.build(s["path"], full=True)
+            ctx, calls, meta, turns = G.build(s["path"], full=True, file_hint=s.get("file"))
             d = self._derive(s, ctx, calls, meta, turns)
             d["_mtime"] = s.get("mtime")
             d["_calls"] = s.get("raw_calls", s.get("calls"))
@@ -2191,7 +2215,7 @@ def _ext_warm_worker(job):
     """
     path, s = job
     try:
-        ctx, calls, meta, turns = G.build(path, full=True)
+        ctx, calls, meta, turns = G.build(path, full=True, file_hint=s.get("file"))
         if os.environ.get("TRACE_WARM_FULL"):
             # 回退档：照旧把整个派生对象带回来，主进程塞进 LRU
             import trace_server as _T
@@ -2204,6 +2228,7 @@ def _ext_warm_worker(job):
         # 6 个 worker 就是 6 份，实测多了 3 s 开销。
         dig = G.session_summary(ctx, calls, meta, turns,
                                 s.get("id") or "", s.get("ws") or "")
+        dig["_rev"] = s.get("_rev")
         dig["_mtime"] = s.get("mtime")
         dig["_calls"] = s.get("raw_calls", s.get("calls"))
         return path, s.get("id"), dig
@@ -3212,22 +3237,10 @@ def _find_targets(base, sid, src):
 
 
 def _index_fingerprint(index):
-    """{sid: 指纹}，用于判断「哪些会话在这期间变了」。
-
-    WorkBuddy 会话用文件 (mtime_ns, size)——纳秒级签名能抓到同一秒内的追加；
-    外部源没有独立文件，退回摘要字段（mtime / 轮次 / 调用数 / token），
-    任一变化都说明这个会话被重扫过。
-    """
-    fs = getattr(index, "file_sig", None) or {}
-    out = {}
-    for s in index:
-        sid = s["id"]
-        fp = fs.get(sid)
-        if fp is None:
-            fp = ("ext", s.get("mtime") or 0, s.get("turns") or 0,
-                  s.get("calls") or 0, s.get("pin") or 0, s.get("pout") or 0)
-        out[sid] = fp
-    return out
+    """检索 / 聚合与解析时采用同一源版本。旧条目回退到摘要字段。"""
+    return {s["id"]: s.get("_rev") or (
+        "ext", s.get("mtime") or 0, s.get("turns") or 0, s.get("calls") or 0,
+        s.get("pin") or 0, s.get("pout") or 0) for s in index}
 
 
 def _fold_needle(term):
@@ -3359,7 +3372,7 @@ def _reuse_find(entry, base, term, targets):
     return res
 
 
-def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto=""):
+def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto="", checked=False):
     """按块聚合的精确检索：一个块一行，记下全部命中位置与分片分布。
 
     支持按会话 mtime 时间范围 [dfrom, dto] 过滤；若全范围结果已在缓存中且未过期，
@@ -3378,6 +3391,8 @@ def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto=""):
     key = full_key if (not dfrom and not dto) else (term, sid or "", src or "", dfrom, dto)
     now = time.time()
     with SEARCH_LOCK:
+        if refresh and not checked:
+            STORE.fresh(sid)
         base = STORE.sessions(light_ok=True)
         _idx_fp = [None]
 
@@ -6300,8 +6315,9 @@ def _sync_disk_cache_now():
         for s in sessions:
             if not is_ext_summary(s) or STORE.privacy.enabled(s):
                 continue
-            efp = ("ext", s.get("mtime") or 0, s.get("turns") or 0,
-                   s.get("calls") or 0, s.get("pin") or 0, s.get("pout") or 0)
+            efp = s.get("_rev")
+            if not efp:
+                continue
             if ng_fps.get(s["id"]) != (repr(efp), "all"):
                 need_ext.append((s, efp))
         if need_ext:

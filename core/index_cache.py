@@ -685,7 +685,7 @@ def _unpack_line_prefix(blob):
 
 
 def _sig_hash(sig_obj):
-    return hashlib.sha256(repr(sig_obj).encode("utf-8")).hexdigest()
+    return hashlib.sha256(b"source-revision-v1:" + repr(sig_obj).encode("utf-8")).hexdigest()
 
 
 def cached_local_sigs():

@@ -589,12 +589,13 @@ def merge_parsed(items, mtime_map=None):
         g = groups.get(r["sid"])
         if g is None:
             groups[r["sid"]] = {"r": r, "parts": [r["calls"]],
-                                "file": p, "mtime": mt, "files": 1}
+                                "file": p, "mtime": mt, "selected_mtime": mt, "files": 1}
         else:
             g["parts"].append(r["calls"])
             g["files"] += 1
             g["mtime"] = max(g["mtime"], mt)
-            if len(r["calls"]) > len(g["r"]["calls"]):
+            if (len(r["calls"]), mt) > (len(g["r"]["calls"]), g["selected_mtime"]):
+                g["selected_mtime"] = mt
                 g["r"] = r          # 块级上下文取最完整的那份
                 g["file"] = p
 

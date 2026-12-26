@@ -1539,6 +1539,9 @@ def api_route(path, q):
             "monitor": ("up" if _T.monitor_url() else "down") if _T.MONITOR_URL else "disabled",
             "monitor_url": _T.MONITOR_URL,
         }))
+    if path in ("/api/sessions", "/api/search", "/api/tools") and (
+            _T.qstr(q, "fresh") == "1" or _T.qstr(q, "refresh") == "1"):
+        _T.STORE.fresh(_T.qstr(q, "sid") or None)
     if path == "/api/sessions":
         sessions = _T.STORE.sessions(light_ok=True)
         src = _T.qstr(q, "src").strip()
@@ -1704,6 +1707,8 @@ def api_route(path, q):
 
     if path == "/api/find":
         sid = _T.qstr(q, "sid") or None
+        if _T.qstr(q, "fresh") == "1" or _T.qstr(q, "refresh") == "1":
+            _T.STORE.fresh(sid)
         if sid:
             try:
                 _T.STORE.by_id(sid)
@@ -1715,7 +1720,7 @@ def api_route(path, q):
         with _T.SEARCH_LOCK:
             rows, warn, nsessions, ms = _T.find_blocks(
                 _T.qstr(q, "q"), sid=sid, refresh=_T.qstr(q, "refresh") == "1",
-                src=src or None, dfrom=dfrom, dto=dto)
+                src=src or None, dfrom=dfrom, dto=dto, checked=True)
         off = _T.qint(q, "offset")
         lim = min(_T.API_MAX_LIMIT, _T.qint(q, "limit", _T.FIND_MAX_BLOCKS, 1))
         resp = paged(rows[off:off + lim], len(rows), off, lim, "/api/find", q)
@@ -1755,6 +1760,8 @@ def api_route(path, q):
     if not m:
         return json_bytes({"ok": False, "error": "unknown endpoint: " + path}, 404)
     sid, rest = m.group(1), m.group(2) or ""
+    if _T.qstr(q, "fresh") == "1" or _T.qstr(q, "refresh") == "1":
+        _T.STORE.fresh(sid)
     if rest == "/diagnose":
         # 放在 STORE.get() 之前：detail=0 纯内存诊断，不能先触发整份全文解析。
         return session_diagnose(sid, _T.qstr(q, "detail", "0").strip().lower()

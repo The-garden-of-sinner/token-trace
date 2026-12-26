@@ -1599,8 +1599,11 @@ class SessionIndex(list):
         self.meta_ok = meta_ok
         # sid -> (mtime_ns, size)。检索缓存靠它判断「哪些会话在这期间变了」，
         # 只重扫变化的那几个，不必因为别的会话追加一行就整库重扫。
-        # 外部源会话不在这里（没有独立文件），指纹退回摘要字段（见 trace_server）。
+        # 外部源的 _rev 来自各自的文件组或数据库版本。
         self.file_sig = file_sig or {}
+        for item in self:
+            if item["id"] in self.file_sig:
+                item["_rev"] = self.file_sig[item["id"]]
 
     def without(self, ids):
         # 隐私会话也不能参与公开索引的模型名投票。
@@ -2087,7 +2090,7 @@ def _ext_digest_key(s, sig_maps, no_rows, keep_g):
     src = s.get("src") or ""
     f = s.get("file") or ""
     if src == "codex":
-        return ("codex", f, sig_maps["codex"].get(f),
+        return ("codex", f, sig_maps["codex"].get(f), s.get("_ver"),
                 s.get("raw_calls"), s.get("calls"), s.get("pin"), s.get("pout"),
                 no_rows, keep_g)
     if src == "antigravity":
@@ -2214,6 +2217,11 @@ def _scan_sources(changed, force, light=False):
                     _SCAN_FILES[path] = sig, summary
 
     def remember_ext(ext_list):
+        # 同一来源版本贯穿摘要、LRU、全文检索和磁盘倒排。去掉与来源无关的建库开关。
+        for item in ext_list:
+            key = _ext_digest_key(item, sig_maps, no_rows, keep_g)
+            if key:
+                item["_rev"] = key[:-2]
         if bridge is not None and ext_sig is not None:
             bridge._CACHE["sig"] = ext_sig
             bridge._CACHE["out"] = ext_list
@@ -2240,9 +2248,8 @@ def _scan_sources(changed, force, light=False):
             for s in ext_list:
                 grams = s.pop("_grams", None)
                 if grams is not None and not s.get("_priv_stub") and not _IC.is_private(s):
-                    efp = ("ext", s.get("mtime") or 0, s.get("turns") or 0,
-                           s.get("calls") or 0, s.get("pin") or 0, s.get("pout") or 0)
-                    ng_entries.append((s["id"], efp, "all", grams))
+                    if s.get("_rev"):
+                        ng_entries.append((s["id"], s["_rev"], "all", grams))
         if loc_items:
             _IC.save_local_many(loc_items, explicit=force)
         if ng_entries:
@@ -2411,6 +2418,7 @@ def _scan_sources(changed, force, light=False):
                 raw_sid = summ["id"][6:] if summ["id"].startswith("codex-") else summ["id"]
                 slot = dirty_slots.get(raw_sid)
                 if slot is not None:
+                    summ["_ver"] = dirty_sigs[raw_sid]
                     _EXT_CODEX_MERGED[raw_sid] = (dirty_sigs[raw_sid], summ)
                     out_cx[slot] = dict(summ)
         return [s for s in out_cx if s is not None]
@@ -3421,6 +3429,7 @@ def summarize_sessions(stats, meta, meta_ok):
             "uses": s.get("uses"),
             # 外部源主文件路径与 4 KB Bloom 过滤器（API 输出由 _PUBLIC_SESSION_SKIP 剥离）
             "file": s.get("file"),
+            "_rev": s.get("_rev"),
             "bloom": s.get("bloom"),
             "bloom_scope": s.get("bloom_scope"),
         }
