@@ -66,6 +66,32 @@ def rendered(doc):
 
 
 class Targets(unittest.TestCase):
+    def test_timeout_cursor_modes(self):
+        a, b = "a"*32, "b"*32
+        current = Feed(snapshot(anchor=a)).wait(timeout=.3)
+        self.assertEqual(current["meta"]["wait_cursor"], "turn:"+a)
+        self.assertIn("--cursor turn:"+a, rendered(current))
+        later = Feed(snapshot("completed", turn="a", anchor=a))
+        self.assertEqual(later.wait(cursor="turn:"+a)["data"]["turn_id"], "a")
+        self.assertEqual(later.params, [{"turn": a}])
+        target = Feed(snapshot(anchor=a, cursor=a)).wait(next_turn=True, timeout=.3)
+        self.assertEqual(target["meta"]["wait_cursor"], "after:"+a)
+        fresh = Feed(snapshot(anchor=b, turn="b"))
+        selected = fresh.wait(cursor="after:"+a, timeout=.3)
+        self.assertEqual(fresh.params, [{"after": a}])
+        self.assertEqual(selected["meta"]["wait_cursor"], "turn:"+b)
+
+    def test_cursor_validation_and_conflicts(self):
+        for val in ("", "after:x", "turn:"+"f"*33, "x/"+"0"*32, "turn:../../a", 123):
+            with self.assertRaises(ValueError):
+                Feed().wait(cursor=val)
+        with self.assertRaises(ValueError):
+            Feed().wait(cursor="turn:"+"a"*32, next_turn=True)
+        bad = Feed(snapshot("completed", anchor="b"*32, final_reply="secret"))
+        result = bad.wait(cursor="turn:"+"a"*32, reply=True)
+        self.assertEqual(result["data"]["status"], "unknown")
+        self.assertNotIn("secret", str(result))
+
     def test_already_finished_and_default_privacy(self):
         for status, code in (("completed", 0), ("failed", 1), ("aborted", 3)):
             src = snapshot(status, final_reply="secret", candidate_reply="secret", raw="secret")

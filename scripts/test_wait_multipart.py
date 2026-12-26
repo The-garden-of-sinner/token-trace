@@ -192,6 +192,28 @@ class MultipartWait(unittest.TestCase):
         finally:
             PrivacyRules().save(self.proc.privacy)
 
+    def test_resume_between_cli_processes(self):
+        a = turn("A", 0, calls=3)
+        self.old.write_bytes(rollout(a))
+        code, baseline = self.proc.launch("--next", "--timeout", "1")
+        self.assertEqual(code, 4, baseline)
+        cursor = baseline["meta"]["wait_cursor"]
+        self.assertTrue(cursor.startswith("after:"))
+        self.new.write_bytes(rollout(turn("B", 10)[:2]))
+        code, active = self.proc.launch("--cursor", cursor, "--timeout", "1")
+        self.assertEqual(code, 4, active)
+        pinned = active["meta"]["wait_cursor"]
+        self.assertTrue(pinned.startswith("turn:"))
+        append(self.new, turn("B", 10)[2:]+turn("C", 20))
+        for token in (cursor, pinned):
+            code, result = self.proc.launch("--cursor", token, "--reply", "--timeout", "5")
+            self.assertEqual(code, 0, result)
+            self.completed(result, "B", None)
+            self.assertNotIn("answer-C", str(result))
+        code, result = self.proc.launch("--cursor", "turn:"+"0"*32, "--reply", "--timeout", "5")
+        self.assertEqual(code, 6)
+        self.assertNotIn("answer-", str(result))
+
     def test_conflicting_terminal_events(self):
         a = turn("A", 0, calls=1)
         self.old.write_bytes(rollout(a))

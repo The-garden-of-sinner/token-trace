@@ -101,7 +101,7 @@ def _wait(args):
             raise ValueError("TRACE_PORT 必须在 1..65535 内")
         token = os.environ.get("TRACE_TOKEN", "")
         doc = waiting.wait(args.sid, poll, timeout=args.timeout, allow_idle=args.allow_idle,
-                           reply=args.reply, next_turn=args.next_turn)
+                           reply=args.reply, next_turn=args.next_turn, cursor=args.cursor)
     except KeyboardInterrupt:
         print("已停止本地等待，未向目标会话发送中断。", file=sys.stderr)
         return 130
@@ -128,11 +128,14 @@ def _seconds(raw):
 
 
 def parser():
+    from core.waiting import check_cursor
     root = argparse.ArgumentParser(prog="tt", description="查询本机 Token 轨迹")
     subs = root.add_subparsers(dest="cmd", required=True)
     wait = subs.add_parser("wait", help="等待指定会话的当前轮或下一轮任务结束")
     wait.add_argument("sid", metavar="SID", help="公开会话的完整 ID")
-    wait.add_argument("--next", dest="next_turn", action="store_true", help="只等启动后新出现的第一轮")
+    target = wait.add_mutually_exclusive_group()
+    target.add_argument("--next", dest="next_turn", action="store_true", help="只等启动后新出现的第一轮")
+    target.add_argument("--cursor", type=check_cursor, help="用超时返回的 meta.wait_cursor 续等原来的目标")
     wait.add_argument("--reply", action="store_true", help="附上本轮公开答复，最多 4000 字符")
     wait.add_argument("--timeout", type=_seconds, default=1800, metavar="SEC", help="总等待上限，默认 1800 秒")
     wait.add_argument("--allow-idle", type=_seconds, metavar="SEC", help="允许连续静默后返回疑似结束，退出码 5")

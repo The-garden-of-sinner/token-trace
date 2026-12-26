@@ -8,6 +8,13 @@ import time
 
 _TERMINAL = ("completed", "failed", "aborted")
 _EXIT = {"completed": 0, "failed": 1, "aborted": 3, "timeout": 4, "idle": 5, "unknown": 6}
+CURSOR_PATTERN = r"(turn|after):([0-9a-f]{32})"
+
+
+def check_cursor(value):
+    if not isinstance(value, str) or not re.fullmatch(CURSOR_PATTERN, value):
+        raise ValueError("需要等待超时返回的 meta.wait_cursor")
+    return value
 
 
 def _snapshot(doc, sid):
@@ -34,7 +41,7 @@ def _snapshot(doc, sid):
 
 
 def wait(sid, fetch, *, timeout=1800, allow_idle=None, reply=False, next_turn=False,
-         clock=time.monotonic, sleep=time.sleep):
+         cursor=None, clock=time.monotonic, sleep=time.sleep):
     """fetch(path, params, remaining_seconds) 只做一次读取，须自行限制网络耗时。"""
     if not re.fullmatch(r"[0-9A-Za-z_-]+", sid):
         raise ValueError("会话 ID 格式不正确")
@@ -48,6 +55,14 @@ def wait(sid, fetch, *, timeout=1800, allow_idle=None, reply=False, next_turn=Fa
     deadline = started + timeout
     after = initial_anchor = initial_id = None
     anchor = turn_id = None
+    if cursor is not None:
+        if next_turn:
+            raise ValueError("--cursor 与 --next 不能同时使用")
+        kind, token = check_cursor(cursor).split(":")
+        if kind == "turn":
+            anchor = token
+        else:
+            after = initial_anchor = token
     previous = quiet_until = None
     delay = polls = errors = 0
     pending_status = pending_limit = None
@@ -69,6 +84,9 @@ def wait(sid, fetch, *, timeout=1800, allow_idle=None, reply=False, next_turn=Fa
             out[key] = data.get(key)
             out["truncated"] = bool(data.get("truncated"))
         details = dict(elapsed_seconds=round(clock() - started, 3), polls=polls)
+        # 游标仅定位起点。重新等待要重新鉴权、重新计时，不延续静默观察窗口。
+        if status == "timeout" and re.fullmatch("[0-9a-f]{32}", anchor or after or ""):
+            details["wait_cursor"] = "turn:" + anchor if anchor else "after:" + after
         if terminal and isinstance(data.get("reply_ref"), dict):
             ref = data["reply_ref"]
             if (type(ref.get("part")) is int and type(ref.get("idx")) is int
@@ -136,9 +154,11 @@ def wait(sid, fetch, *, timeout=1800, allow_idle=None, reply=False, next_turn=Fa
             continue
         current, ident = meta.get("anchor"), data.get("turn_id")
         if anchor:
-            if ((current and current != anchor) or (ident and ident != turn_id)
+            if ((current and current != anchor) or (turn_id and ident and ident != turn_id)
                     or status == "waiting"):
                 return finish("unknown", reason="turn_changed")
+            if current == anchor and ident:
+                turn_id = ident
         elif status == "waiting":
             if after is None:
                 raise RuntimeError("当前服务未返回可识别的轮次状态")
@@ -202,6 +222,8 @@ def render(doc):
     print("%s [%s] · %s · 等待 %g 秒" % (labels[status], status, data["sid"], meta["elapsed_seconds"]))
     if data["turn_id"]:
         print("轮次  %s%s" % (data["turn_id"], "（开始等待时已结束）" if data["already_finished"] else ""))
+    if "wait_cursor" in meta:
+        print("继续等待  tt wait %s --cursor %s" % (data["sid"], meta["wait_cursor"]))
     for label, key in (("结束时间", "ended_at"), ("观察时间", "observed_at"),
                        ("最近活动", "last_activity_at"), ("依据", "basis"), ("原因", "reason")):
         if data.get(key):
