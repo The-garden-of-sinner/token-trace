@@ -223,7 +223,7 @@ def _text(pl):
 _JDEC = json.JSONDecoder().decode
 
 
-def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
+def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_index=False):
     """解析单个 rollout，返回会话摘要 + ctx + calls，字段与 gen_trace 对齐。
 
     keep_ctx=False 供 scan() 用：只数块、只留少量 user 文本做标题，不构造
@@ -231,6 +231,10 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
     message / 带简单 name 的 function_call 跳过整行 json.loads（实测提速 10x+），
     任何非常规行自动回退到完整 json.loads 保证零漂移。
     """
+    # 守候跨分片时只需要事件边界和消息指纹。沿用同一读行器和计块规则，
+    # 不把多份重放历史、工具返回和正文放进详情缓存。
+    if turn_index:
+        keep_ctx = False
     meta, model = {}, ""
     ctx, calls, head = [], [], []
     nblocks = 0
@@ -238,7 +242,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
     pending = []
     response = []
     markers = []
-    want_turns = keep_ctx and not lean
+    want_turns = turn_index or (keep_ctx and not lean)
     events, messages = [], {}
     reset_pending = False
     bad = 0
@@ -286,6 +290,8 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
                 if pt not in _RESPONSE_BLOCK_TYPES:
                     return True
                 if keep_ctx:
+                    return False
+                if turn_index and pt == b"message":
                     return False
                 if pt in (b"function_call_output", b"custom_tool_call_output"):
                     nonlocal nblocks
@@ -395,7 +401,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
         pt = pl.get("type") if isinstance(pl, dict) else None
 
         if want_turns and t == "event_msg" and isinstance(pt, str) and pt in _TURN_TYPES:
-            events.append(_turn_event(pl, d.get("timestamp"), len(ctx)))
+            events.append(_turn_event(pl, d.get("timestamp"), nblocks))
             continue
 
         if t == "session_meta":
@@ -418,6 +424,9 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
             continue
         if t == "turn_context":
             model = pl.get("model") or model
+            continue
+
+        if turn_index and t != "response_item":
             continue
 
         if t == "token_usage_record":
@@ -450,6 +459,24 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
                 # role=user 的 message，块分类和标题都必须把它们排除掉
             if k:
                 nblocks += 1
+            if turn_index:
+                if pt == "message" and pl.get("role") in ("user", "assistant"):
+                    txt = _text(pl)
+                    if not txt.strip():
+                        continue
+                    item = dict(kind=k, at=nblocks-1, ts=_ms(d.get("timestamp")))
+                    if k == "user":
+                        if _CODEX_TAG_RE.match(txt.lstrip()) or txt.lstrip().startswith(("<", "# AGENTS.md instructions")):
+                            continue
+                    else:
+                        if pl.get("phase") not in (None, "final_answer"):
+                            continue
+                        tid = pl.get("turn_id")
+                        item.update(final=pl.get("phase") == "final_answer",
+                                    turn_id=tid if isinstance(tid, str) else "",
+                                    digest=hashlib.sha256(txt.encode("utf8", "replace")).hexdigest())
+                    events.append(item)
+                continue
             if pt in ("function_call", "custom_tool_call"):
                 pending.append(pl.get("name") or "?")
             if not keep_ctx:

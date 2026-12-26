@@ -31,6 +31,30 @@ def rollout(rows, sid="sample"):
 
 
 class CodexTurns(unittest.TestCase):
+    def test_partition_index_never_copies_text(self):
+        rows = [event("task_started"), message("secret-ask", role="user"),
+                message("secret-progress", phase="commentary"),
+                record("response_item", type="function_call", name="shell", arguments="secret-cmd"),
+                record("response_item", type="function_call_output", output="secret-body"*2000),
+                record("token_usage_record", turn_id="test-1", usage=dict(input_tokens=53)),
+                record("compacted"), message("secret-answer", phase="final_answer"),
+                event("task_complete", last_agent_message="secret-answer")]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"rollout.jsonl"
+            path.write_bytes(rollout(rows))
+            summary = codex.parse(str(path), turn_index=True)
+            full = codex.parse(str(path))
+        with patch.object(codex, "_raw_lines", return_value=rollout(rows).splitlines(True)):
+            streamed = codex.parse("part.jsonl.zst", turn_index=True)
+        self.assertEqual(streamed, summary)
+        self.assertNotIn("secret-", str(summary))
+        self.assertFalse(summary["ctx"] or summary["calls"])
+        ledger = summary["meta"]["_turn_events"]
+        self.assertEqual([(e["kind"], e["at"]) for e in ledger],
+                         [("start", 0), ("user", 0), ("assistant", 4), ("completed", 5)])
+        self.assertEqual(full["ctx"][ledger[2]["at"]]["t"], "secret-answer")
+        self.assertEqual(ledger[2]["digest"], ledger[-1]["reply_digest"])
+
     def test_events_preserve_indices_and_usage(self):
         rows = [event("task_started"), message("检查文档", role="user"),
                 message("在查", phase="commentary"),
