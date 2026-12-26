@@ -39,6 +39,8 @@ HTTP 对应 `/api/sessions`、`/api/search`、`/api/find`、`/api/s/<sid>/brief`
 
 ## 3. 分析用量
 
+- 需要前后对照时，使用 `tt compare --here --days 7 --json` 或 `tt compare --sid SID --from YYYY-MM-DD --to YYYY-MM-DD --json`。HTTP 对应 `/api/compare`，需指定范围和起止日期。先核对 `meta.scope` 与两期的 `usage_calls` 和任务量，按 `retry_evidence` 回查失败与重试。差值为观察期减前一期，缺基期不能宣称节省。
+
 - 支持时用 `tt waste --here --priority --json`，查看 `reasons`、`basis`、`suggestion` 和 `uses_url`。同一块不要重复计数。跨压缩重读、技能调用未观测和相同行日志都需要二次核实。不要仅凭携带量建议移除技能或删除诊断信息。
 
 - `tt tree SID` 查看公开子代理与合计。`/api/analytics/aggregate?sid=SID&include_children=1&by=src,model` 可分组。按调用日统计用该聚合接口。`/api/stats` 的日期筛选按会话修改日。

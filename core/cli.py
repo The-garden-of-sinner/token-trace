@@ -73,6 +73,7 @@ def parser():
     for name, help_text in (
             ("sessions", "最近的会话"), ("search", "查找历史消息"), ("brief", "读取接续摘录"),
             ("handoff", "按证据交接开发进度"),
+            ("compare", "对照相邻等长日期区间的输入、缓存未命中与失败后重试"),
             ("around", "查看命中块前后文"), ("timeline", "读取最近或新增消息"),
             ("block", "读取原文片段"), ("actions", "查询工具和文件操作"),
             ("commands", "查询 Shell 命令"), ("carry", "按来源统计工具结果累计携带量"),
@@ -98,13 +99,16 @@ def parser():
             g.add_argument("--here", action="store_true", help="当前目录最近的上级工作区")
             g.add_argument("--ws", help="指定工作区路径")
             p.add_argument("--exclude-sid", help="排除会话，多个用逗号隔开")
-        if name not in ("brief", "handoff", "around", "tree"):
+        if name not in ("brief", "handoff", "compare", "around", "tree"):
             p.add_argument("--limit", type=int, default=2000 if name == "block" else 10)
-        if name in ("sessions", "actions", "commands", "waste", "search"):
+        if name in ("sessions", "actions", "commands", "waste", "search", "compare"):
             p.add_argument("--days", type=int, help="含今天的最近 N 天")
+        if name == "compare":
+            p.add_argument("--from", metavar="YYYY-MM-DD", help="观察期首日，同 --to 一起指定，默认最近 7 天")
+            p.add_argument("--to", metavar="YYYY-MM-DD", help="观察期末日，含当天")
         if name in ("actions", "commands", "waste", "carry", "sessions"):
             p.add_argument("--offset", type=int)
-        if name in ("actions", "commands", "waste"):
+        if name in ("actions", "commands", "waste", "compare"):
             p.add_argument("--max-sessions", type=int, help="默认 12，0 表示全部匹配会话")
         if name in ("actions", "commands"):
             p.add_argument("--q", help="匹配工具名、参数或结果正文")
@@ -160,6 +164,14 @@ def build_request(args):
                 params["exclude_sid"] = ",".join(filter(None, (params.get("exclude_sid"), current)))
     elif cmd == "handoff" and any(k in params for k in ("src", "exclude_sid", "limit", "offset")):
         raise ValueError("候选筛选和分页参数只能与 --here 同用")
+    if cmd == "compare":
+        if "sid" not in params and "ws" not in params:
+            raise ValueError("compare 需要 --here、--ws 或 --sid 指定比较范围")
+        if "from" in params or "to" in params:
+            if "days" in params or not ("from" in params and "to" in params):
+                raise ValueError("--from 与 --to 必须成对出现，不能与 --days 同用")
+        else:
+            params.setdefault("days", 7)
     if params.pop("fresh", False) or cmd in ("brief", "handoff", "around", "timeline"):
         params["fresh"] = 1
     if params.pop("failed", False):
@@ -168,7 +180,10 @@ def build_request(args):
         days = params.pop("days")
         if not 1 <= days <= 36500:
             raise ValueError("--days 必须为 1 到 36500 之间的整数")
-        params["from"] = (date.today() - timedelta(days=days-1)).isoformat()
+        today = date.today()
+        params["from"] = (today - timedelta(days=days-1)).isoformat()
+        if cmd == "compare":
+            params["to"] = today.isoformat()
         if cmd == "search":
             params["time_by"] = "event"
     if cmd == "handoff" and "ws" in params:
@@ -201,6 +216,8 @@ def render(doc, cmd):
               (scope["selected_sessions"], scope["matched_sessions"]))
     if cmd == "waste" and meta.get("view") == "priority":
         return print_priority(data, meta)
+    if cmd == "compare":
+        return print_comparison(data, meta)
     if cmd == "block":
         print(data["text"])
         if not data["eof"]:
@@ -249,6 +266,21 @@ def render(doc, cmd):
         print("没有匹配记录")
     if meta.get("next") or meta.get("has_more") or meta.get("truncated") or meta.get("capped_sessions"):
         print("结果受限，可调整 --limit 或缩小查询范围。")
+
+
+def print_comparison(data, meta):
+    from core.cost_text import comparison_rows, comparison_notes
+    before, after = data["before"], data["after"]
+    print("前期 %s 至 %s  →  观察期 %s 至 %s" % (before["from"], before["to"], after["from"], after["to"]))
+    for title, left, right, diff in comparison_rows(data):
+        print("%s  %s → %s  （差值 %s）" % (title, left, right, diff))
+    for name, p in (("前期", before), ("观察期", after)):
+        for row in p["retry_evidence"][:3]:
+            print("  %s %s  #%d 失败 → #%d 重试 [%s]" %
+                  (name, row["sid"], row["failed_idx"], row["retry_idx"], row["retry_status"]))
+        if p["retries"] > 3:
+            print("  当前只展示 3 条重试，--json 可查更多。")
+    print(comparison_notes(data, meta))
 
 
 def print_priority(rows, meta):
@@ -344,6 +376,8 @@ def main(argv=None):
         # 旧服务可能忽略筛选参数并返回全库结果。拒绝把它当成本次查询。
         if (args.cmd == "search" and "time_by" not in doc["meta"]
                 or args.cmd == "waste" and args.view == "priority" and doc["meta"].get("view") != "priority"
+                or args.cmd == "compare" and (not isinstance(doc["data"], dict)
+                    or not {"before", "after", "delta"}.issubset(doc["data"]))
                 or args.cmd == "handoff" and (not isinstance(doc["data"], dict)
                     or doc["data"].get("mode") not in ("handoff", "candidates", "empty"))
                 or args.cmd == "sessions" and doc["meta"].get("sort") != "latest"

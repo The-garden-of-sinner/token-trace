@@ -91,6 +91,8 @@ Install [SKILL.md](skills/token-trace/SKILL.md) in the agent's skills directory,
 
 The [API guide](docs/API.md) covers `GET /api/sessions`, `GET /api/s/<sid>/brief` and `GET /api/actions`. The [source build](docs/API.md#按证据交接) adds `GET /api/handoff?ws=<directory>` and `GET /api/s/<sid>/handoff`. Check `data.endpoints` in `GET /api/schema` to see which routes the running server supports.
 
+With the source build, `tt waste --here --priority` groups overlapping findings by block and shows where to verify each one. Use `tt compare --here --days 7` to compare input, cache misses, and retries against the previous seven days. A lower total can also reflect a lighter workload.
+
 ## What the numbers mean
 
 | Source | Default location | Coverage |

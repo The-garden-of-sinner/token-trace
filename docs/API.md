@@ -7,7 +7,7 @@
 > HTML 页面 / 27 个 JSON 端点；`v2.1.1` 之前没有 `/api/analytics/calls`，端点也更少。
 > 任何版本都以服务自身的 `/api` 页为实时清单。
 
-当前源码有 29 个 JSON 端点，含两个只读交接入口。[交接协议](#按证据交接)需要配套的源码服务。
+当前源码有 30 个 JSON 端点，含两个只读交接入口和[用量前后对照](#用量前后对照)。[交接协议](#按证据交接)与新增查询需要配套的源码服务。
 
 ---
 
@@ -163,6 +163,15 @@ HTTP 404。工作区默认规则覆盖该组的现有及后续会话。关闭会
 - 大返回的 `line_sample` 最多读取前 131072 个字符，排除末尾残行。去除两端空白不足 12 个字符的行不参与匹配。按未修剪的整行精确比较，仅统计首次之后的重复部分，不保存行内容。重复至少 3 行且达到样本字符数的四分之一时建议先聚合核查。
 - `compaction_idx` 是两次记录之间的首个压缩边界。重复技能目录的 `invocation_count` 仅计算下一份目录或压缩前、时间范围内可见且与目录名称精确匹配的 Skill 请求。未找到可验证匹配时为 `null`，不能推出未使用。插件推荐和附件也不推断调用次数。
 - `meta.observations` 为命中总数，`unique_blocks`、`usage_carry_tokens` 在所选会话内按块去重。`missing_results`、`skipped_lines`、`multipart_sessions` 提示缺失。估算只计有正输入用量的调用，无法直接换算为可节省费用。
+
+### 用量前后对照
+
+`GET /api/compare?ws=<目录>&ws_mode=here&from=2026-12-20&to=2026-12-26` 取 12 月 20 至 26 日作为观察期，与 12 月 13 至 19 日对照。日期按本机自然日闭区间处理。两个日期均必填，还需传 `ws` 或 `sid`。支持 `src`、`exclude_sid`、`max_sessions`、`fresh=1`。查询未指定范围或日期有误返回 400，隐藏或不存在的 SID 返回 404。
+
+- `data.before`、`after` 为前期和观察期，`delta` 为观察期减前期。`calls` 是调用数，`usage_calls` 是有正输入记录的调用数，`missing_usage` 为两者之差。输入 `pin`、命中 `hit`、未命中 `miss` 由实际记录汇总。`pin_per_call`、`miss_per_call` 的分母是 `usage_calls`，`miss_rate` 是未命中占输入的比例。缺少可比用量时均值、比率或差值返回 `null`，终端用“—”表示，比例差换算成百分点。
+- 命令按发起日计入。只有同一会话内前一次完全相同的 Shell 命令已经返回失败，才将本次请求计为 `retries`。上次失败可以早于观察期，结果未返回的并发请求不计。失败依据为文本推断的重试另计入 `heuristic_retries`。只有未知状态时不据此判断优化前后差值。
+- 每期 `retry_evidence` 最多列出 20 组 SID 与前后请求、结果块号，含失败依据和重试状态。`retry_evidence_truncated` 表示证据列表被截断。不会返回完整命令或会话正文。
+- `meta.scope` 记录两期合并后的候选和实际处理数，默认最多分析最近 12 个候选。`max_sessions=0` 可放开限制。留意 `partial`、`unreadable_sessions`、`skipped_lines`、`undated_calls` 和 `undated_tool_calls`。任务量或模型有变化时，不能直接将用量差额归因于某次优化。
 
 ### 操作、成本与重复记录
 

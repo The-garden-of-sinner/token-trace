@@ -179,6 +179,7 @@ def test_session_privacy():
                           "/api/s/" + sid + "/handoff",
                           "/s/" + sid + "?view=handoff",
                           "/s/" + sid + "?view=cost",
+                          "/api/compare?sid=" + sid + "&from=2026-12-20&to=2026-12-26",
                           "/api/s/" + sid + "/tree", "/api/actions?sid=" + sid,
                           "/api/waste?sid=" + sid, "/api/tools?view=carry&sid=" + sid,
                           "/api/search?sort=latest&sid=" + sid + "&q=private",

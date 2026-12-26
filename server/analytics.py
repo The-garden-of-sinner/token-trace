@@ -1,5 +1,5 @@
 """只读 JSON API、分析宽表、分组聚合、排行导出与字段字典模块。"""
-from . import actions, handoff, history, retrieval
+from . import actions, comparison, handoff, history, retrieval
 
 import csv
 import datetime
@@ -1800,12 +1800,12 @@ def _route(path, q):
             resp["meta"]["to"] = dto
         return json_bytes(resp)
 
-    if path in ("/api/actions", "/api/waste", "/api/handoff") or (
+    if path in ("/api/actions", "/api/waste", "/api/handoff", "/api/compare") or (
             path == "/api/tools" and _T.qstr(q, "view") == "carry"):
         if path != "/api/tools" and _T.qstr(q, "fresh") == "1":
             _T.STORE.fresh(_T.qstr(q, "sid") or None)
         handler = {"/api/actions": actions.query, "/api/waste": actions.waste,
-                   "/api/handoff": handoff.select, "/api/tools": actions.carry}
+                   "/api/handoff": handoff.select, "/api/compare": comparison.query, "/api/tools": actions.carry}
         try:
             return json_bytes(handler[path](_T, q))
         except KeyError:

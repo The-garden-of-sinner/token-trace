@@ -1,0 +1,210 @@
+"""在明确指定的公开范围内比较两个等长自然日区间。只返回计数和块号。"""
+from datetime import date, timedelta
+import sqlite3
+
+from core.events import command
+from . import history, retrieval
+
+
+_EVIDENCE_LIMIT = 20
+
+
+def _period(start, end):
+    return {"from": start.isoformat(), "to": end.isoformat(), "sessions": set(),
+            "calls": 0, "usage_calls": 0, "pin": 0, "hit": 0,
+            "commands": 0, "failed_commands": 0, "unknown_status": 0,
+            "first_commands": 0, "unidentified_commands": 0, "unknown_previous": 0,
+            "retries": 0, "heuristic_retries": 0, "retry_evidence": []}
+
+
+def _periods(q):
+    start, end = retrieval.param(q, "from"), retrieval.param(q, "to")
+    try:
+        lo, hi = date.fromisoformat(start), date.fromisoformat(end)
+        if lo.isoformat() != start or hi.isoformat() != end:
+            raise ValueError
+    except ValueError:
+        raise retrieval.BadQuery("compare requires from and to (YYYY-MM-DD)")
+    if lo > hi:
+        raise retrieval.BadQuery("from must not be later than to")
+    try:
+        prior = lo - timedelta(days=(hi - lo).days + 1)
+    except OverflowError:
+        raise retrieval.BadQuery("comparison period is out of range")
+    return _period(prior, lo - timedelta(days=1)), _period(lo, hi)
+
+
+def _selected(host, q):
+    sid, ws = retrieval.param(q, "sid"), retrieval.param(q, "ws")
+    if not ws and not sid:
+        raise retrieval.BadQuery("compare requires ws or sid")
+    mode = retrieval.choice(q, "ws_mode", ("exact", "tree", "contains", "here"))
+    if mode == "here" and not ws:
+        raise retrieval.BadQuery("ws_mode=here requires ws")
+    src = retrieval.param(q, "src")
+    if src and src not in host.PLAT_NAME:
+        raise retrieval.BadQuery("invalid src")
+    base = host.STORE.sessions()
+    if mode != "here" or not (src or sid):
+        return retrieval.selected(host, q, base)
+    # 先锁定最近工作区，避免该来源匹配不到时悄悄改查上级目录。
+    if sid and not any(s["id"] == sid for s in base):
+        raise KeyError(sid)
+    here = {key: value for key, value in q.items() if key not in ("src", "sid")}
+    return [s for s in retrieval.selected(host, here, base)
+            if (not src or s["src"] == src) and (not sid or s["id"] == sid)]
+
+
+def _in_window(host, stamps, bounds, scope, undated):
+    found = False
+    for ts in stamps:
+        day = host.G.day_key(ts)
+        if not day:
+            scope[undated] += 1
+        elif bounds[0] <= day <= bounds[1]:
+            found = True
+    return found
+
+
+def _candidates(host, q, bounds):
+    # 工具请求和 usage 可以在不同日期。按两类事件的并集取候选，再限制会话数。
+    # 缺索引行时保留候选，只对入选的会话解析一次正文。
+    cap = retrieval.number(q, "max_sessions", 12, 0, 100000)
+    scope = dict(max_sessions=cap, selection="session mtime desc", time_by="event",
+                 matched_sessions=0, fallback_sessions=0, skipped_lines=0,
+                 unreadable_sessions=0, undated_calls=0, undated_tool_calls=0)
+    targets = []
+    for s in _selected(host, q):
+        rc, rb = s.get("rows_c"), s.get("rows_b")
+        has_calls = rc is None or _in_window(host, rc.ts, bounds, scope, "undated_calls")
+        need_tools = True
+        if rb is not None:
+            stamps = (ts for kind, ts in zip(rb.k, rb.ts) if kind == "tool_call")
+            need_tools = _in_window(host, stamps, bounds, scope, "undated_tool_calls")
+        if has_calls or need_tools:
+            scope["matched_sessions"] += 1
+            if not cap or len(targets) < cap:
+                targets.append((s, need_tools))
+    scope.update(selected_sessions=len(targets), partial=len(targets) < scope["matched_sessions"])
+    return targets, scope
+
+
+def _bucket(periods, day):
+    before, after = periods
+    if before["from"] <= day <= after["to"]:
+        return before if day < after["from"] else after
+
+
+def _result(a):
+    # 异步启动回执尚未给出执行结果，等最终退出块出现后才能认定失败。
+    return a["execution"]["final_idx"] if "execution" in a else a["result_idx"]
+
+
+def _commands(host, s, ctx, periods):
+    previous = {}
+    for a in history.actions(s, ctx):
+        if a["operation"] != "shell":
+            continue
+        # 部分来源的 c 只保留 120 字，长命令要取工具参数中的原值。
+        cmd = command(ctx[a["idx"]]["t"]) or a["command"].strip()
+        last = previous.get(cmd)
+        if cmd:
+            previous[cmd] = a
+        # 以重试发起日归期。此前同一会话中的失败可以落在另一个日期区间。
+        p = _bucket(periods, host.G.day_key(a["ts"]))
+        if p is None:
+            continue
+        p["sessions"].add(s["id"])
+        p["commands"] += 1
+        p["failed_commands"] += a["status"] == "failed"
+        p["unknown_status"] += a["status"] == "unknown"
+        result_idx = _result(last) if last else None
+        if not cmd:
+            p["unidentified_commands"] += 1
+        elif last is None:
+            p["first_commands"] += 1
+        elif last["status"] == "unknown" or result_idx is None or result_idx >= a["idx"]:
+            p["unknown_previous"] += 1
+        elif last["status"] == "failed":
+            p["retries"] += 1
+            p["heuristic_retries"] += last["status_basis"] == "heuristic"
+            if len(p["retry_evidence"]) < _EVIDENCE_LIMIT:
+                p["retry_evidence"].append(dict(
+                    sid=s["id"], failed_idx=last["idx"], failed_result_idx=result_idx,
+                    failed_basis=last["status_basis"], retry_idx=a["idx"],
+                    retry_result_idx=_result(a), retry_status=a["status"], retry_basis=a["status_basis"]))
+
+
+def _session(host, s, need_tools, periods, scope):
+    calls, rb = s.get("rows_c"), s.get("rows_b")
+    skipped = s.get("skipped") or 0
+    if calls is None or rb is None:
+        scope["fallback_sessions"] += 1
+    if need_tools or calls is None:
+        try:
+            ctx, rows, meta, _ = retrieval.content(host, s)
+        except (OSError, sqlite3.Error):
+            # 文件在建立索引后可能被移动。保留可用的索引计数，明确标出缺口。
+            scope["unreadable_sessions"] += 1
+        else:
+            skipped = max(skipped, meta.get("_skipped_lines", 0))
+            if calls is None:
+                calls = rows
+                scope["undated_calls"] += sum(not host.G.day_key(c["ts"]) for c in rows)
+            if rb is None:
+                scope["undated_tool_calls"] += sum(
+                    b["k"] == "tool_call" and not host.G.day_key(b["ts"]) for b in ctx)
+            if need_tools:
+                _commands(host, s, ctx, periods)
+    scope["skipped_lines"] += skipped
+    for c in calls or ():
+        p = _bucket(periods, host.G.day_key(c["ts"]))
+        if p is None:
+            continue
+        p["sessions"].add(s["id"])
+        p["calls"] += 1
+        if c["pin"] > 0:
+            p["usage_calls"] += 1
+            p["pin"] += c["pin"]
+            p["hit"] += c["hit"]
+
+
+def _finish(p):
+    n = p["usage_calls"]
+    miss = p["pin"] - p["hit"]
+    p.update(sessions=len(p["sessions"]), missing_usage=p["calls"] - n, miss=miss,
+             pin_per_call=p["pin"] / n if n else None, miss_per_call=miss / n if n else None,
+             miss_rate=miss / p["pin"] if p["pin"] else None,
+             retry_evidence_truncated=len(p["retry_evidence"]) < p["retries"])
+
+
+def _delta(before, after):
+    calls = bool(before["calls"] and after["calls"])
+    usage = bool(before["usage_calls"] and after["usage_calls"])
+
+    def has_status(p):
+        # 重复命令看前一次的结果。只有首发命令时，至少要观察到一次明确状态。
+        known_repeats = p["commands"] - p["first_commands"] - p["unidentified_commands"] - p["unknown_previous"]
+        return known_repeats > 0 or (p["first_commands"] > 0 and p["commands"] > p["unknown_status"])
+
+    commands = has_status(before) and has_status(after)
+    out = {}
+    for valid, names in ((calls, ("calls", "usage_calls")),
+                         (usage, ("pin", "hit", "miss", "miss_rate", "pin_per_call", "miss_per_call")),
+                         (commands, ("retries",))):
+        for name in names:
+            out[name] = after[name] - before[name] if valid else None
+    return out
+
+
+def query(host, q):
+    before, after = _periods(q)
+    targets, scope = _candidates(host, q, (before["from"], after["to"]))
+    for s, tools in targets:
+        _session(host, s, tools, (before, after), scope)
+    _finish(before)
+    _finish(after)
+    return host.env(dict(before=before, after=after, delta=_delta(before, after)),
+                    scope=scope, retry_evidence_limit=_EVIDENCE_LIMIT,
+                    note="差值为观察期减去前一期，每次调用的均值只计 pin > 0 的调用。"
+                         "任务量、模型和记录完整性均可能变化，不能据此认定优化节省了多少。")

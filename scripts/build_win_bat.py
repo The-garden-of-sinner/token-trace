@@ -51,7 +51,7 @@ SOURCES = ("trace_server.py", "gen_trace.py", "pricing.py",
            "scripts/__init__.py", "scripts/make_demo.py",
            "server/__init__.py", "server/retrieval.py", "server/history.py", "server/actions.py", "server/theme.py", "server/views.py",
            "server/analytics.py", "server/routing.py", "server/codex_runs.py", "server/workbuddy_runs.py",
-           "server/handoff.py",
+           "server/handoff.py", "server/comparison.py",
            "sources/__init__.py", "sources/bridge.py",
            "sources/codex.py", "sources/zcode.py", "sources/dsh.py",
            "sources/_zstd.py", "sources/antigravity.py")

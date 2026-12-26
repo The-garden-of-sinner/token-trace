@@ -21,3 +21,47 @@ def limits(meta):
         if meta[key]:
             gaps.append("%d %s" % (meta[key], unit))
     return ("，".join(gaps) + "。" if gaps else "") + meta["note"]
+
+
+def comparison_rows(data):
+    """终端和网页共用显示口径。没有正输入时不能将缺失量解释为节省。"""
+    def fmt(key, value, change=False):
+        if value is None:
+            return "—"
+        sign = "+" if change else ""
+        if key == "miss_rate":
+            return format(value * 100, sign + ".1f") + (" 个百分点" if change else "%")
+        if key.endswith("_per_call"):
+            return format(value, sign + ",.1f")
+        return format(value, sign + ",d")
+
+    for key, title in (("calls", "调用数"), ("usage_calls", "有输入用量的调用"), ("pin", "输入 token"),
+                       ("miss", "未命中 token"), ("miss_rate", "未命中率"),
+                       ("pin_per_call", "每次输入 token"), ("miss_per_call", "每次未命中 token"),
+                       ("retries", "同命令失败后重试")):
+        values = []
+        for period in (data["before"], data["after"]):
+            value = period[key]
+            if key in ("pin", "miss") and not period["usage_calls"]:
+                value = None
+            if key == "retries" and not period["commands"]:
+                value = None
+            values.append(fmt(key, value))
+        yield title, values[0], values[1], fmt(key, data["delta"][key], True)
+
+
+def comparison_notes(data, meta):
+    notes = []
+    for name, p in (("前期", data["before"]), ("观察期", data["after"])):
+        if not p["usage_calls"]:
+            notes.append(name + "没有正输入记录")
+        if p["unknown_status"]:
+            notes.append("%s %d 条命令状态未知" % (name, p["unknown_status"]))
+        if p["heuristic_retries"]:
+            notes.append("%s %d 次重试依据输出推断" % (name, p["heuristic_retries"]))
+    scope = meta["scope"]
+    for key, label in (("skipped_lines", "行记录跳过"), ("unreadable_sessions", "个会话无法读取"),
+                       ("undated_calls", "次调用无日期"), ("undated_tool_calls", "条操作无日期")):
+        if scope[key]:
+            notes.append("%d %s" % (scope[key], label))
+    return ("，".join(notes) + "。" if notes else "") + "— 表示缺少可比记录。" + meta["note"]
