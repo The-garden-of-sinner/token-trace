@@ -61,6 +61,16 @@ def render(report, en):
 
 def run(args):
     d = sample()
+    if args.handoff:
+        from server import handoff
+        from core.cli import print_handoff
+        doc = handoff.report(analytics, d, {})
+        doc["meta"]["demo"] = True
+        if args.json:
+            print(json.dumps(doc, ensure_ascii=False, separators=(",", ":")))
+        else:
+            print_handoff(doc["data"], doc["meta"])
+        return 0
     if args.block is not None:
         if not 0 <= args.block < len(d["ctx"]):
             raise ValueError("demo block index must be in 0..%d" % (len(d["ctx"]) - 1))

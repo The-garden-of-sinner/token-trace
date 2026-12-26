@@ -41,6 +41,7 @@
 
 ```bash
 python3 -B core/cli.py demo
+python3 -B core/cli.py demo --handoff
 python3 -B core/cli.py demo --block 55
 ```
 

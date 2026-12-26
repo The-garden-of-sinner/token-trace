@@ -36,6 +36,11 @@ class Deployment(unittest.TestCase):
                                   capture_output=True, encoding="utf-8")
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(json.loads(proc.stdout)["data"]["peak"]["usage_carry_tokens"], 55040)
+            sheet = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c", builder.BOOTSTRAP,
+                                    str(bat), "q", "demo", "--handoff", "--json"], cwd=folder, timeout=15,
+                                   env=dict(os.environ, TRACE_PORT="invalid", LOCALAPPDATA=folder),
+                                   capture_output=True, encoding="utf-8", check=True)
+            self.assertEqual(json.loads(sheet.stdout)["data"]["next"]["refs"], [72, 73])
             self.assertEqual(list(Path(folder).iterdir()), [bat])
 
     def test_cmd_encoding(self):

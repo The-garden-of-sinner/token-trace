@@ -102,6 +102,14 @@ class Evidence(unittest.TestCase):
         self.assertFalse(summary(fail+"\n"+ok, 0)["completed"])
         self.assertEqual(summary(fail, 1)["failed"][0]["kind"], "report")
 
+    def test_fixed_cases(self):
+        from scripts.benchmark_handoff import run
+        result = run(rounds=1)
+        self.assertEqual(result["unexpected_completed"], 0)
+        self.assertEqual(result["missed_failures"] + result["missed_pending"], 0)
+        self.assertEqual(result["correct_next"], result["tasks"])
+        self.assertEqual(result["modes"]["handoff"]["complete"], result["tasks"])
+
     def test_privacy_and_budget(self):
         sentinel = "hiddenSentinel"
         d = sample(("user", "修复 "+sentinel), ("assistant", "已上线 "+sentinel),

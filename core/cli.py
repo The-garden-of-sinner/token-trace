@@ -67,6 +67,7 @@ def parser():
     demo = subs.add_parser("demo", help="离线体验虚构会话，不读取本机历史")
     demo.add_argument("--lang", choices=("zh", "en"), default="zh", help="演示说明和分享图语言")
     demo.add_argument("--block", type=int, help="查看演示块原文")
+    demo.add_argument("--handoff", action="store_true", help="查看虚构会话的中文交接单")
     demo.add_argument("--json", action="store_true", help="输出演示数据")
     demo.add_argument("--svg", metavar="FILE", help="保存演示分享图，不覆盖已有文件")
     for name, help_text in (
@@ -276,7 +277,7 @@ def print_handoff(data, meta):
               "output": "输出统计", "conflict": "证据冲突", "git_status": "当时的 Git 状态",
               "assistant": "助手陈述"}
     end = "截至 #%d" % meta["last_idx"] if meta["last_idx"] >= 0 else "无消息块"
-    name = data["sid"]
+    name = "虚构会话" if meta.get("demo") else data["sid"]
     print("%s · %s · 历史记录%s" % (data["src"], name, end))
     goal, first = data["goal"], data["next"]
     print("历史目标  " + (goal["text"] + "  " + _refs(goal) if goal else "未定位用户请求"))
@@ -309,7 +310,10 @@ def print_handoff(data, meta):
     if notes:
         print("范围  " + " · ".join(notes))
     if first["refs"]:
-        print("回查  tt around %s %d" % (data["sid"], first["refs"][-1]))
+        if meta.get("demo"):
+            print("回查  tt demo --block %d" % first["refs"][-1])
+        else:
+            print("回查  tt around %s %d" % (data["sid"], first["refs"][-1]))
 
 
 def execution_label(item):
@@ -347,6 +351,8 @@ def main(argv=None):
     args = root.parse_args(argv)
     try:
         if args.cmd == "demo":
+            if args.handoff and (args.svg or args.block is not None or args.lang != "zh"):
+                root.error("--handoff 仅用于中文交接演示，可与 --json 组合")
             if args.svg and (args.json or args.block is not None):
                 root.error("--svg cannot be combined with --block or --json")
             from core import demo

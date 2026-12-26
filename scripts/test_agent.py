@@ -64,6 +64,12 @@ class AgentTests(unittest.TestCase):
 
             doc = json.loads(demo("--json"))
             self.assertTrue(doc["meta"]["demo"])
+            self.assertIn("tt demo --block 73", demo("--handoff"))
+            sheet = json.loads(demo("--handoff", "--json"))
+            self.assertTrue(sheet["meta"]["demo"])
+            self.assertEqual(sheet["data"]["next"]["refs"], [72, 73])
+            demo("--handoff", "--block", "73", expected=2)
+            demo("--handoff", "--svg", str(dest/"never.svg"), expected=2)
             self.assertEqual([(r["idx"], r["result_idx"], r["status"]) for r in doc["data"]["steps"]],
                              [(54, 55, "failed"), (57, 58, "unknown"), (62, 63, "ok"), (72, 73, "unknown")])
             self.assertTrue(doc["data"]["steps"][-1]["result_has_failure"])

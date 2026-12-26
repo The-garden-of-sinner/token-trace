@@ -133,12 +133,15 @@ Linux 和 Windows 都用 `tt` 查询。服务已经在跑就直接复用，没�
 
 ```bash
 python3 -B core/cli.py demo
+python3 -B core/cli.py demo --handoff
 python3 -B core/cli.py demo --block 55
 python3 -B core/cli.py demo --block 73
 python3 -B core/cli.py demo --lang en --svg example.svg
 ```
 
 演示调用与日常查询相同的解析器，显示一次虚构的 WorkBuddy 排障过程。可以核对第 55 块的失败输出与第 73 块的 CI 日志，或用 `--block 3` 查看压缩前的完整日志。演示不会拉起服务，也不会运行样本里的命令。`--json` 输出结构化结果。只有显式使用 `--svg 文件名` 才会写入样本图，遇到同名文件会停止。
+
+`demo --handoff` 在内存中展示同一批虚构记录的中文交接单，支持 `--json`。用 `demo --block 73` 核对 CI 失败日志，再看 `demo --block 74` 的助手判断。不能与 `--block`、`--svg` 或 `--lang en` 同用。
 
 ### 分享真实会话的携带量
 
