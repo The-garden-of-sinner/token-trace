@@ -1063,6 +1063,8 @@ class Store(object):
         self._public_rules = None
         self._public_by_id = {}
         self._cache = OrderedDict()
+        self._wait_parts = OrderedDict()   # 仅缓存按签名验证的事件编号与指纹
+        self._wait_catalog = None
         # sid -> 全库统计摘要（约 1 KB/会话）。与 _cache 分开存：/stats 只要摘要，
         # 不必为了聚合把每个会话的 ctx 全文塞进 LRU（那是 400 MB 的来源）。
         self._digests = {}
@@ -1116,6 +1118,7 @@ class Store(object):
 
     def _use_privacy(self, rules, stamp):
         self.privacy = rules
+        self._wait_parts.clear()
         self._privacy_stamp = stamp
         is_global = (self is globals().get("STORE"))
         if is_global:

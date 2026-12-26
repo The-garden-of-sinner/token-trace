@@ -5,7 +5,8 @@ import os
 import re
 import time
 
-from . import codex_runs, retrieval, workbuddy_runs
+from core.events import session_workspace_key
+from . import codex_parts, codex_runs, retrieval, workbuddy_runs
 
 
 TERMINAL = ("completed", "failed", "aborted")
@@ -37,14 +38,12 @@ def _turns(d, seed):
     """原生轮次内的追加要求不拆轮。通过起点链识别替换和乱序。"""
     ctx, events = d["ctx"], d["meta"].get("_turn_events", ())
     rows, ids = [], {}
-    previous = seed
+    joined = d.get("_joined")
 
     def begin(event):
-        nonlocal previous
         tid, at = event["turn_id"], event["at"]
         valid = bool(re.fullmatch(r"[a-zA-Z0-9_.:-]{1,160}", tid))
-        previous = _key(previous, at, tid, event["ts"], event["basis"])
-        row = dict(start=event, anchor=previous, tid=tid if valid else None,
+        row = dict(start=event, tid=tid if valid else None,
                    invalid=not valid, end=None, limit=len(ctx))
         if rows:
             rows[-1]["limit"] = at
@@ -63,13 +62,24 @@ def _turns(d, seed):
         elif rows:
             (row or rows[-1])["invalid"] = True
     # 旧版来源或刚写入的新请求。没有原生事件时只能标记为候选。
-    if d["s"]["src"] != "dsh" and (not events or (rows and rows[-1]["end"])):
+    if not joined and d["s"]["src"] != "dsh" and (not events or (rows and rows[-1]["end"])):
         at = rows[-1]["end"]["at"] if rows else 0
         for i in range(at, len(ctx)):
             b = ctx[i]
             if _request(b):
                 tid = "request-" + _key(i, b.get("ts"), b["t"])
                 begin(dict(kind="request", turn_id=tid, basis="user_request", at=i, ts=b.get("ts")))
+    if joined:
+        rows = joined["rows"]
+    previous = seed
+    for row in rows:
+        event = row["start"]
+        if d["s"]["src"] == "codex" and event["kind"] == "start":
+            # 跨文件重放会改变文件名、inode、块偏移，不能用这些作为原生轮次身份。
+            previous = _key(previous, row["tid"], event["ts"])
+        else:
+            previous = _key(previous, event["at"], row["tid"], event["ts"], event["basis"])
+        row["anchor"] = previous
     return rows
 
 
@@ -130,6 +140,9 @@ def _candidate(d, row):
 def status(d, q, lineage="", unstable=False):
     s, ctx = d["s"], d["ctx"]
     sid, src = s["id"], s["src"]
+    joined = d.get("_joined")
+    if src == "codex":
+        lineage = (session_workspace_key(s), s.get("root") or "")
     seed = _key(sid, src, lineage)
     # Store 的详情按版本整体替换或淘汰。仅在该快照上复用编号索引，不缓存答复或权限。
     cached = d.get("_wait_index") if lineage and not unstable else None
@@ -152,9 +165,11 @@ def status(d, q, lineage="", unstable=False):
         meta["retryable"] = True
         data["reason"] = "unstable_snapshot"
         return doc
-    if s.get("_parts", 1) > 1:
-        data["reason"] = "multiple_parts"
+    if s.get("_parts", 1) > 1 and not joined:
+        data["reason"] = d.get("_reason", "unverified_parts")
         return doc
+    if joined:
+        meta["parts"] = len(joined["group"])
     if turn or after:
         if (turn or after) not in positions or turn == seed:
             data["reason"] = "history_changed"
@@ -174,12 +189,16 @@ def status(d, q, lineage="", unstable=False):
     if row["invalid"]:
         data["reason"] = "ambiguous_turn"
         return doc
-    lo, hi = start["at"], row["limit"]
-    first = (start.get("user_idx") if src == "dsh" else
-             next((i for i in range(lo, hi) if _request(ctx[i])), None))
+    if joined:
+        first, ts = row["user_idx"], row["activity"]
+        hi = None
+    else:
+        lo, hi = start["at"], row["limit"]
+        first = (start.get("user_idx") if src == "dsh" else
+                 next((i for i in range(lo, hi) if _request(ctx[i])), None))
+        ts = ctx[hi-1].get("ts") if hi > lo else start["ts"]
     if first is not None:
         data["refs"].append(first)
-    ts = ctx[hi-1].get("ts") if hi > lo else start["ts"]
     data["last_activity_at"] = iso(max(ts or 0, (end or start)["ts"] or 0))
     data["basis"] = (end or start)["basis"]
     meta["activity"] = _key(s.get("_rev"), s.get("mtime"), hi, ts, end, len(d["calls"]))
@@ -194,9 +213,18 @@ def status(d, q, lineage="", unstable=False):
         native = iso(end.get("completed_at"))
         data["ended_at"] = native or iso(end["ts"])
         meta["time_basis"] = "completed_at" if native else ("event" if data["ended_at"] else None)
-        idx = _reply(d, row)
+        if joined:
+            reply = row["reply"]
+            if reply:
+                part, msg = reply
+                if part == joined["main"]:
+                    idx = msg["at"]
+                else:
+                    data["reply_ref"] = dict(part=part+1, idx=msg["at"], turn=row["anchor"])
+        else:
+            idx = _reply(d, row)
         meta["reply_pending"] = (src == "codex" and end["kind"] == "completed"
-                                 and idx is None and index == len(rows)-1)
+                                 and idx is None and "reply_ref" not in data and index == len(rows)-1)
         if retrieval.param(q, "reply") == "1":
             key = "final_reply"
     elif index != len(rows) - 1:
@@ -206,6 +234,9 @@ def status(d, q, lineage="", unstable=False):
             data["status"] = "running"
         else:
             data["reason"] = "no_terminal_signal"
+        if joined:
+            # 未决工具可能分散在不同文件，不能据单片静默推断整轮完成。
+            return doc
         if "candidate" not in row:
             row["candidate"] = _candidate(d, row)
         candidate = row["candidate"]
@@ -216,7 +247,10 @@ def status(d, q, lineage="", unstable=False):
         data["reply_idx"] = idx
         data["refs"].append(idx)
     if key:
-        text = ctx[idx]["t"] if idx is not None else None
+        if joined:
+            text = codex_parts.read_reply(s, joined, row["reply"]) if row["reply"] else None
+        else:
+            text = ctx[idx]["t"] if idx is not None else None
         data[key] = text[:REPLY_LIMIT] if text else None
         data["truncated"] = bool(text and len(text) > REPLY_LIMIT)
     return doc
@@ -232,6 +266,21 @@ def _stamp(s):
     return (path, stat.st_dev, stat.st_ino), (stat.st_mtime_ns, stat.st_size)
 
 
+def _multipart(store, s, q):
+    d = dict(s=s, ctx=(), calls=(), meta={})
+    try:
+        joined = codex_parts.collect(store, s)
+        doc = status(dict(d, _joined=joined), q)
+        if codex_parts.stamps(joined["group"]) != joined["stamps"]:
+            raise codex_parts.Incomplete("unstable_snapshot")
+        return doc
+    except codex_parts.Incomplete as exc:
+        reason = str(exc)
+    except (OSError, ValueError, UnicodeError, RuntimeError):
+        reason = "unstable_snapshot"
+    return status(dict(d, _reason=reason), q, unstable=reason == "unstable_snapshot")
+
+
 def query(store, sid, q):
     allowed = {"reply", "candidate", "turn", "after", "fresh", "refresh"}
     if set(q) - allowed or any(len(v) != 1 for v in q.values()) or ("turn" in q and "after" in q):
@@ -243,22 +292,34 @@ def query(store, sid, q):
         retrieval.choice(q, key, ("0", "1"))
     if retrieval.param(q, "candidate") == "1" and retrieval.param(q, "reply") != "1":
         raise retrieval.BadQuery("candidate requires reply=1")
-    # 初选及等下一轮要发现新分片。已固定的单分片 Codex 轮次只需核对该文件。
-    # 变化时仍交由 Store 更新索引。数据库来源保留原有 WAL 和共享库检查。
-    unchanged = False
-    if "turn" in q and not ({"fresh", "refresh"} & q.keys()):
-        current = store.peek_by_id(sid)
-        if (current and current["src"] == "codex" and current.get("_parts", 1) == 1
-                and current.get("_rev") and store.is_cached(sid)):
-            try:
-                unchanged = _stamp(current)[1] == current["_rev"][2]
-            except OSError:
-                pass
-    if not unchanged:
+    # 文件名可能完全不含 SID。固定轮次后也要发现新文件，不能只 stat 原详情文件。
+    catalog = None
+    if sid.startswith("codex-"):
+        catalog = _key(codex_parts.codex.session_file_sigs())
+    pinned = bool({"turn", "after"} & q.keys()) and not ({"fresh", "refresh"} & q.keys())
+    if not (catalog and pinned and store._wait_catalog == catalog and store.peek_by_id(sid)):
         store.fresh(sid)
+        if catalog:
+            store._wait_catalog = catalog
     s = store.by_id(sid)
     if store.current_privacy().enabled(s):
         raise KeyError(sid)
+    if s["src"] == "codex" and s.get("_parts", 1) > 1:
+        doc = _multipart(store, s, q)
+    else:
+        doc = _single(store, s, q)
+    # 请求入口的 PUBLIC_VIEW 可能早于解析过程中发生的权限变更。
+    current = store.peek_by_id(sid)
+    rules = store.current_privacy()
+    if not current or rules.enabled(s) or rules.enabled(current):
+        raise KeyError(sid)
+    if s.get("_rev") != current.get("_rev"):
+        return status(dict(s=s, ctx=(), calls=(), meta={}), q, unstable=True)
+    return doc
+
+
+def _single(store, s, q):
+    sid = s["id"]
     try:
         before = _stamp(s)
         d = store.get(sid)
@@ -269,8 +330,4 @@ def query(store, sid, q):
     mismatch = before != after or s.get("_rev") != rev
     if rev and after[1]:
         mismatch |= after[1] != (rev if s["src"] == "workbuddy" else rev[2])
-    doc = status(d, q, lineage=after[0], unstable=mismatch)
-    # 请求入口的 PUBLIC_VIEW 可能早于解析过程中发生的权限变更。
-    if store.current_privacy().enabled(d["s"]) or store.peek_by_id(sid) is None:
-        raise KeyError(sid)
-    return doc
+    return status(d, q, lineage=after[0], unstable=mismatch)

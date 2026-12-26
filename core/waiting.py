@@ -69,6 +69,13 @@ def wait(sid, fetch, *, timeout=1800, allow_idle=None, reply=False, next_turn=Fa
             out[key] = data.get(key)
             out["truncated"] = bool(data.get("truncated"))
         details = dict(elapsed_seconds=round(clock() - started, 3), polls=polls)
+        if terminal and isinstance(data.get("reply_ref"), dict):
+            ref = data["reply_ref"]
+            if (type(ref.get("part")) is int and type(ref.get("idx")) is int
+                    and ref.get("turn") == anchor and re.fullmatch("[0-9a-f]{32}", anchor or "")):
+                out["reply_ref"] = dict(part=ref["part"], idx=ref["idx"], turn=anchor)
+        if data and type(meta.get("parts")) is int:
+            details["parts"] = meta["parts"]
         if terminal and meta.get("time_basis") in ("completed_at", "event"):
             details["time_basis"] = meta["time_basis"]
         return dict(ok=True, data=out, meta=details)
@@ -117,7 +124,7 @@ def wait(sid, fetch, *, timeout=1800, allow_idle=None, reply=False, next_turn=Fa
 
         # --next 只取启动快照的游标。等待中即使游标推进，也不改变查询边界。
         if baseline:
-            if meta.get("retryable") or data.get("reason") in ("multiple_parts", "ambiguous_turn"):
+            if meta.get("retryable") or data.get("reason") in ("multiple_parts", "ambiguous_turn", "unverified_parts"):
                 return finish("unknown", data)
             after = meta.get("cursor")
             if not isinstance(after, str) or not after:
@@ -202,6 +209,9 @@ def render(doc):
         print("证据  " + json.dumps(data["refs"], ensure_ascii=False))
     if data["reply_idx"] is not None:
         print("答复块  #%s" % data["reply_idx"])
+    elif data.get("reply_ref"):
+        ref = data["reply_ref"]
+        print("答复位于当前快照的分片 %d · 片内 #%d，不能用详情页块号回查" % (ref["part"], ref["idx"]))
     for label, key in (("最终答复", "final_reply"), ("候选答复（未确认结束）", "candidate_reply")):
         if key in data:
             print(label + ("（已截断）" if data["truncated"] else ""))
