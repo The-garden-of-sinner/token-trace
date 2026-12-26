@@ -1,5 +1,5 @@
 """只读 JSON API、分析宽表、分组聚合、排行导出与字段字典模块。"""
-from . import actions, comparison, handoff, history, retrieval
+from . import actions, comparison, handoff, history, retrieval, turn_status
 
 import csv
 import datetime
@@ -1838,6 +1838,11 @@ def _route(path, q):
     if not m:
         return json_bytes({"ok": False, "error": "unknown endpoint: " + path}, 404)
     sid, rest = m.group(1), m.group(2) or ""
+    if rest == "/turn-status":
+        try:
+            return json_bytes(turn_status.query(_T.STORE, sid, q))
+        except KeyError:
+            return json_bytes({"ok": False, "error": "unknown session"}, 404)
     if _T.qstr(q, "fresh") == "1" or _T.qstr(q, "refresh") == "1":
         _T.STORE.fresh(sid)
     if rest == "/tree":

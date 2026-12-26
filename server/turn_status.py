@@ -1,0 +1,246 @@
+"""单次只读轮次状态。等待和退避均在客户端，不跨 HTTP 请求持锁。"""
+from datetime import datetime
+import hashlib
+import os
+import re
+import time
+
+from . import codex_runs, retrieval, workbuddy_runs
+
+
+TERMINAL = ("completed", "failed", "aborted")
+REPLY_LIMIT = 4000
+
+
+def iso(ms):
+    try:
+        if 0 < ms < 32503680000000:
+            return datetime.fromtimestamp(ms / 1000).astimezone().isoformat(timespec="milliseconds")
+    except (TypeError, OSError, ValueError, OverflowError):
+        pass
+    return None
+
+
+def _key(*parts):
+    return hashlib.sha256(repr(parts).encode("utf8", "replace")).hexdigest()[:32]
+
+
+def _request(b):
+    if b["k"] != "user" or b.get("origin") in ("compact", "task", "injected"):
+        return False
+    t = b["t"].strip()
+    return bool(t) and not t.startswith("# AGENTS.md instructions") and (
+        not t.startswith("<") or t.startswith("<user_query>"))
+
+
+def _turns(d, seed):
+    """原生轮次内的追加要求不拆轮。通过起点链识别替换和乱序。"""
+    ctx, events = d["ctx"], d["meta"].get("_turn_events", ())
+    rows, ids = [], {}
+    previous = seed
+
+    def begin(event):
+        nonlocal previous
+        tid, at = event["turn_id"], event["at"]
+        valid = bool(re.fullmatch(r"[a-zA-Z0-9_.:-]{1,160}", tid))
+        previous = _key(previous, at, tid, event["ts"], event["basis"])
+        row = dict(start=event, anchor=previous, tid=tid if valid else None,
+                   invalid=not valid, end=None, limit=len(ctx))
+        if rows:
+            rows[-1]["limit"] = at
+        if tid in ids:
+            ids[tid]["invalid"] = row["invalid"] = True
+        rows.append(row)
+        ids[tid] = row
+
+    for event in events:
+        if event["kind"] == "start":
+            begin(event)
+            continue
+        row = ids.get(event["turn_id"])
+        if row and row is rows[-1] and not row["end"]:
+            row["end"] = event
+        elif rows:
+            (row or rows[-1])["invalid"] = True
+    # 旧版来源或刚写入的新请求。没有原生事件时只能标记为候选。
+    if not events or (rows and rows[-1]["end"]):
+        at = rows[-1]["end"]["at"] if rows else 0
+        for i in range(at, len(ctx)):
+            b = ctx[i]
+            if _request(b):
+                tid = "request-" + _key(i, b.get("ts"), b["t"])
+                begin(dict(kind="request", turn_id=tid, basis="user_request", at=i, ts=b.get("ts")))
+    return rows
+
+
+def _reply(d, row):
+    """仅返回同轮公开的助手块。终态可能先于正文落盘。"""
+    end, ctx = row["end"], d["ctx"]
+    lo, hi = row["start"]["at"], row["limit"]
+    if d["s"]["src"] != "codex":
+        idx = end.get("reply_idx")
+        if type(idx) is int and lo <= idx < min(hi, end["at"]) and ctx[idx]["k"] == "assistant":
+            return idx
+        return None
+    messages = d["meta"].get("_turn_messages", {})
+    digest = end.get("reply_digest")
+    for i in range(hi - 1, lo - 1, -1):
+        b = ctx[i]
+        if _request(b):
+            break
+        if i not in messages or not b["t"].strip():
+            continue
+        phase, tid = messages[i]
+        if (tid and tid != row["tid"]) or phase not in ("final_answer", None):
+            continue
+        if digest:
+            if hashlib.sha256(b["t"].encode("utf8", "replace")).hexdigest() == digest:
+                return i
+        elif phase == "final_answer":
+            return i
+    return None
+
+
+def _candidate(d, row):
+    ctx, start, src = d["ctx"], row["start"], d["s"]["src"]
+    i = len(ctx) - 1
+    if start.get("idle_disabled") or i < start["at"] or ctx[i]["k"] != "assistant" or not ctx[i]["t"].strip():
+        return None
+    if src == "codex":
+        phase, tid = d["meta"].get("_turn_messages", {}).get(i, ("other", ""))
+        if phase not in (None, "final_answer") or (tid and tid != row["tid"]):
+            return None
+    for j in range(start["at"], i):
+        b = ctx[j]
+        if b["k"] == "tool_call" and b.get("result_idx") is None:
+            return None
+    adapter = {"codex": codex_runs, "workbuddy": workbuddy_runs}.get(src)
+    if adapter:
+        for j, (run, _) in adapter.executions(ctx).items():
+            if j >= start["at"] and run["state"] not in ("exited", "reported"):
+                return None
+    return i
+
+
+def status(d, q, lineage="", unstable=False):
+    s, ctx = d["s"], d["ctx"]
+    sid, src = s["id"], s["src"]
+    seed = _key(sid, src, lineage)
+    rows = _turns(d, seed)
+    cursor = rows[-1]["anchor"] if rows else seed
+    data = dict(sid=sid, src=src, turn_id=None, status="unknown", basis=None, reason=None,
+                ended_at=None, observed_at=iso(time.time() * 1000), last_activity_at=None,
+                refs=[], reply_idx=None, truncated=False)
+    meta = dict(anchor=None, cursor=cursor, activity=None, idle_eligible=False, reply_pending=False,
+                retryable=False)
+    doc = dict(ok=True, data=data, meta=meta)
+    turn, after = retrieval.param(q, "turn"), retrieval.param(q, "after")
+    if unstable or d["meta"].get("_skipped_lines"):
+        meta["retryable"] = True
+        data["reason"] = "unstable_snapshot"
+        return doc
+    if s.get("_parts", 1) > 1:
+        data["reason"] = "multiple_parts"
+        return doc
+    if turn or after:
+        anchors = [seed] + [r["anchor"] for r in rows]
+        if (turn or after) not in anchors or turn == seed:
+            data["reason"] = "history_changed"
+            return doc
+        index = anchors.index(turn or after) - (1 if turn else 0)
+    else:
+        index = len(rows) - 1
+    if index == len(rows):
+        data.update(status="waiting", reason="awaiting_start")
+        return doc
+    if index < 0:
+        data["reason"] = "no_turn"
+        return doc
+    row = rows[index]
+    start, end = row["start"], row["end"]
+    meta["anchor"], data["turn_id"] = row["anchor"], row["tid"]
+    if row["invalid"]:
+        data["reason"] = "ambiguous_turn"
+        return doc
+    lo, hi = start["at"], row["limit"]
+    first = next((i for i in range(lo, hi) if _request(ctx[i])), None)
+    if first is not None:
+        data["refs"].append(first)
+    ts = ctx[hi-1].get("ts") if hi > lo else start["ts"]
+    data["last_activity_at"] = iso(max(ts or 0, (end or start)["ts"] or 0))
+    data["basis"] = (end or start)["basis"]
+    meta["activity"] = _key(s.get("_rev"), s.get("mtime"), hi, ts, end, len(d["calls"]))
+    key, idx = None, None
+    if end is not None:
+        if end["kind"] not in TERMINAL:
+            data["reason"] = "unconfirmed_end"
+            return doc
+        data["status"] = end["kind"]
+        native = iso(end.get("completed_at"))
+        data["ended_at"] = native or iso(end["ts"])
+        meta["time_basis"] = "completed_at" if native else ("event" if data["ended_at"] else None)
+        idx = _reply(d, row)
+        meta["reply_pending"] = (src == "codex" and end["kind"] == "completed"
+                                 and idx is None and index == len(rows)-1)
+        if retrieval.param(q, "reply") == "1":
+            key = "final_reply"
+    elif index != len(rows) - 1:
+        data["reason"] = "superseded"
+    else:
+        if start["kind"] == "start":
+            data["status"] = "running"
+        else:
+            data["reason"] = "no_terminal_signal"
+        candidate = _candidate(d, row)
+        meta["idle_eligible"] = candidate is not None
+        if retrieval.param(q, "candidate") == "1":
+            key, idx = "candidate_reply", candidate
+    if idx is not None:
+        data["reply_idx"] = idx
+        data["refs"].append(idx)
+    if key:
+        text = ctx[idx]["t"] if idx is not None else None
+        data[key] = text[:REPLY_LIMIT] if text else None
+        data["truncated"] = bool(text and len(text) > REPLY_LIMIT)
+    return doc
+
+
+def _stamp(s):
+    """文件被替换或边读边追加时，不能把旧详情当作本轮终态。"""
+    src = s["src"]
+    if src not in ("workbuddy", "codex", "dsh"):
+        return (src, s["id"]), None
+    path = s["path"] if src == "workbuddy" else s["file"]
+    stat = os.stat(path)
+    return (path, stat.st_dev, stat.st_ino), (stat.st_mtime_ns, stat.st_size)
+
+
+def query(store, sid, q):
+    allowed = {"reply", "candidate", "turn", "after", "fresh", "refresh"}
+    if set(q) - allowed or any(len(v) != 1 for v in q.values()) or ("turn" in q and "after" in q):
+        raise retrieval.BadQuery("invalid turn-status parameters")
+    for key in ("turn", "after"):
+        if key in q and not re.fullmatch("[0-9a-f]{32}", retrieval.param(q, key)):
+            raise retrieval.BadQuery("invalid turn cursor")
+    for key in allowed - {"turn", "after"}:
+        retrieval.choice(q, key, ("0", "1"))
+    # fresh 只核对版本。多个等待者复用 Store 的解析合并及详情缓存。
+    store.fresh(sid)
+    s = store.by_id(sid)
+    if store.current_privacy().enabled(s):
+        raise KeyError(sid)
+    try:
+        before = _stamp(s)
+        d = store.get(sid)
+        after = _stamp(d["s"])
+    except OSError:
+        raise KeyError(sid) from None
+    rev = d["s"].get("_rev")
+    mismatch = before != after or s.get("_rev") != rev
+    if rev and after[1]:
+        mismatch |= after[1] != (rev if s["src"] == "workbuddy" else rev[2])
+    doc = status(d, q, lineage=after[0], unstable=mismatch)
+    # 请求入口的 PUBLIC_VIEW 可能早于解析过程中发生的权限变更。
+    if store.current_privacy().enabled(d["s"]) or store.peek_by_id(sid) is None:
+        raise KeyError(sid)
+    return doc
