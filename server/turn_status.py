@@ -131,7 +131,15 @@ def status(d, q, lineage="", unstable=False):
     s, ctx = d["s"], d["ctx"]
     sid, src = s["id"], s["src"]
     seed = _key(sid, src, lineage)
-    rows = _turns(d, seed)
+    # Store 的详情按版本整体替换或淘汰。仅在该快照上复用编号索引，不缓存答复或权限。
+    cached = d.get("_wait_index") if lineage and not unstable else None
+    if cached and cached[0] == seed:
+        _, rows, positions = cached
+    else:
+        rows = _turns(d, seed)
+        positions = {seed: 0, **{row["anchor"]: i+1 for i, row in enumerate(rows)}}
+        if lineage and not unstable:
+            d["_wait_index"] = seed, rows, positions
     cursor = rows[-1]["anchor"] if rows else seed
     data = dict(sid=sid, src=src, turn_id=None, status="unknown", basis=None, reason=None,
                 ended_at=None, observed_at=iso(time.time() * 1000), last_activity_at=None,
@@ -148,11 +156,10 @@ def status(d, q, lineage="", unstable=False):
         data["reason"] = "multiple_parts"
         return doc
     if turn or after:
-        anchors = [seed] + [r["anchor"] for r in rows]
-        if (turn or after) not in anchors or turn == seed:
+        if (turn or after) not in positions or turn == seed:
             data["reason"] = "history_changed"
             return doc
-        index = anchors.index(turn or after) - (1 if turn else 0)
+        index = positions[turn or after] - (1 if turn else 0)
     else:
         index = len(rows) - 1
     if index == len(rows):
@@ -199,7 +206,9 @@ def status(d, q, lineage="", unstable=False):
             data["status"] = "running"
         else:
             data["reason"] = "no_terminal_signal"
-        candidate = _candidate(d, row)
+        if "candidate" not in row:
+            row["candidate"] = _candidate(d, row)
+        candidate = row["candidate"]
         meta["idle_eligible"] = candidate is not None
         if retrieval.param(q, "candidate") == "1":
             key, idx = "candidate_reply", candidate
@@ -232,8 +241,21 @@ def query(store, sid, q):
             raise retrieval.BadQuery("invalid turn cursor")
     for key in allowed - {"turn", "after"}:
         retrieval.choice(q, key, ("0", "1"))
-    # fresh 只核对版本。多个等待者复用 Store 的解析合并及详情缓存。
-    store.fresh(sid)
+    if retrieval.param(q, "candidate") == "1" and retrieval.param(q, "reply") != "1":
+        raise retrieval.BadQuery("candidate requires reply=1")
+    # 初选及等下一轮要发现新分片。已固定的单分片 Codex 轮次只需核对该文件。
+    # 变化时仍交由 Store 更新索引。数据库来源保留原有 WAL 和共享库检查。
+    unchanged = False
+    if "turn" in q and not ({"fresh", "refresh"} & q.keys()):
+        current = store.peek_by_id(sid)
+        if (current and current["src"] == "codex" and current.get("_parts", 1) == 1
+                and current.get("_rev") and store.is_cached(sid)):
+            try:
+                unchanged = _stamp(current)[1] == current["_rev"][2]
+            except OSError:
+                pass
+    if not unchanged:
+        store.fresh(sid)
     s = store.by_id(sid)
     if store.current_privacy().enabled(s):
         raise KeyError(sid)

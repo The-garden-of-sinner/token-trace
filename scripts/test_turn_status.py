@@ -119,7 +119,13 @@ class Route(unittest.TestCase):
             source.write_bytes(rollout(rows[:-1]))
             sid = "codex-sample"
             path = "/api/s/"+sid+"/turn-status"
-            first = agent.query(path)
+            with patch.object(turn_status, "_turns", wraps=turn_status._turns) as build:
+                first = agent.query(path)
+                with patch.object(agent.T.STORE, "fresh", side_effect=AssertionError("global rescan")):
+                    for _ in range(3):
+                        again = agent.query(path, turn=first["meta"]["anchor"])
+                        self.assertEqual(again["meta"]["activity"], first["meta"]["activity"])
+                self.assertEqual(build.call_count, 1)
             self.assertEqual(first["data"]["status"], "running")
             with source.open("ab") as f:
                 f.write(json.dumps(rows[-1]).encode()+b"\n")
@@ -127,7 +133,7 @@ class Route(unittest.TestCase):
             self.assertEqual(doc["data"]["final_reply"], "answer-A")
             self.assertNotIn("answer-A", str(agent.query(path)))
             for params in (dict(turn="bad"), dict(turn="0"*32, after="1"*32),
-                           dict(candidate="yes"), dict(sid="different"), dict(reply=2)):
+                           dict(candidate="yes"), dict(candidate=1), dict(sid="different"), dict(reply=2)):
                 agent.query(path, expected=400, **params)
             token = agent.T.PUBLIC_VIEW.set({"rules": PrivacyRules(sessions={sid: True}), "display": {}})
             try:
