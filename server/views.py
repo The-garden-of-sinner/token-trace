@@ -7,8 +7,8 @@ import shlex
 from urllib.parse import urlencode
 from core.events import raw_workspace, workspace_matches
 from core.share import carry_svg
-from core import handoff_text
-from . import handoff
+from core import cost_text, handoff_text
+from . import actions, handoff
 
 _T = None
 
@@ -439,7 +439,7 @@ def _share_panel(d):
 
 def _session_nav(sid, selected=""):
     links = (("", "会话概览", "/s/" + sid), ("handoff", "工作交接", "/s/" + sid + "?view=handoff"),
-             ("tools", "工具开销", "/s/" + sid + "/tools"))
+             ("cost", "工具开销", "/s/" + sid + "?view=cost"))
     return '<nav class="task-nav" aria-label="会话任务">' + "".join(
         '<a%s href="%s">%s</a>' % (' aria-current="page"' if name == selected else "",
                                    _T.esc_attr(url), label) for name, label, url in links) + '</nav>'
@@ -490,11 +490,53 @@ def _handoff_page(d):
                    body, sub="%s · 基于当时可见的记录" % data["src"], need=("nav",))
 
 
+def _cost_page(d):
+    """只显示去重统计和原始引用，不在列表里展开参数或命令。"""
+    doc = actions.waste_session(_T, d, limit=8)
+    meta, rows = doc["meta"], doc["data"]
+    sid = d["s"]["id"]
+    base = "/s/" + _T.esc_attr(sid)
+    body = _session_nav(sid, "cost")
+    body += ('<main class="handoff"><section class="focus-step"><div>共 %d 次命中 · 合并为 %d 个块 · '
+             '%d 个跨压缩边界</div><strong>去重后累计携带约 %s token·次</strong>'
+             '<div>仅统计有正输入用量的调用。点块号查看原文与携带记录。</div></section>'
+             % (meta["observations"], meta["unique_blocks"], meta["after_compaction"],
+                _T.nfmt(meta["usage_carry_tokens"])))
+    body += ('<div class="segrow"><a class="btn" href="%s/tools">按工具和命令分析 ↗</a>'
+             '<a class="seglink" href="/api/waste?sid=%s&amp;view=priority">查看优先级 JSON ↗</a></div>'
+             % (base, _T.esc_attr(sid)))
+    if not rows:
+        body += '<p class="note">未检出符合当前规则的记录。缺少工具返回的会话也可能没有匹配结果。</p>'
+    for item in rows:
+        def link(key, label):
+            i = item.get(key)
+            if i is None:
+                return ""
+            return '<a href="%s/b/%d">%s #%d</a>' % (base, i, label, i)
+
+        refs = " ".join(filter(None, (link("request_idx", "请求"), link("idx", "本次"),
+                                      link("previous_idx", "上次"), link("invocation_idx", "技能请求"))))
+        if item["after_compaction"]:
+            refs += ' <a href="%s/compact">压缩边界</a>' % base
+        body += ('<section class="proof-list cost-check"><div class="cost-title">'
+                 '<strong>%s</strong><span>≈ %s token × %s 次</span></div>'
+                 '<div class="proof-refs">%s</div><p>%s</p><div class="cost-advice">%s</div></section>' %
+                 (_T.esc(cost_text.label(item)), _T.nfmt(item["est"]), _T.nfmt(item["usage_uses"]), refs,
+                  _T.esc(item["basis"]), _T.esc(item["suggestion"])))
+    if meta.get("next"):
+        body += '<p class="fine">仅展示前 %d 个块，更多记录见优先级 JSON 或 tt waste --priority。</p>' % len(rows)
+    body += '<p class="note">%s</p>' % _T.esc(cost_text.limits(meta))
+    body += _share_panel(d) + '</main>'
+    return _T.page("工具开销", [("索引", "/"), ("会话概览", "/s/" + sid), ("工具开销", "")],
+                   body, sub="按累计携带量排序 · 压缩后的重读与重复注入单列在后", need=("nav",))
+
+
 def v_session(q, sid):
     view = _T.qstr(q, "view", "turns")
-    if view == "handoff":
+    if view in ("handoff", "cost"):
         _T.STORE.fresh(sid)
-        return _handoff_page(_T.STORE.get(sid))
+        d = _T.STORE.get(sid)
+        return _handoff_page(d) if view == "handoff" else _cost_page(d)
     d = _T.STORE.get(sid)
     s, st = d["s"], d["stats"]
     p = _T.qint(q, "p")

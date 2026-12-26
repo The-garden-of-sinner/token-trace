@@ -1101,6 +1101,12 @@ CSS_NAV = """
 .task-nav a{padding:7px 14px;border:1px solid var(--line);border-radius:20px;font-size:12px;text-decoration:none;background:var(--panel)}
 .task-nav a[aria-current],.task-nav a:hover{color:var(--accent-fg);background:var(--accent-bg);border-color:var(--rule)}
 .handoff{font-size:13px;overflow-wrap:anywhere}
+.cost-check{margin:12px 0}
+.cost-title{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+.cost-title strong{font-size:15px}
+.cost-title span{font-size:13px;font-variant-numeric:tabular-nums;color:var(--accent-fg)}
+.cost-check p{line-height:1.6;margin:10px 0;color:var(--muted)}
+.cost-advice{padding:9px 12px;background:var(--accent-bg);color:var(--accent-fg);border-radius:8px;line-height:1.6}
 .focus-step,.sheet-copy,.proof-list{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px 20px;min-width:0}
 .focus-step{background:var(--accent-bg);border-color:var(--rule);color:var(--accent-fg)}
 .focus-step strong{font-size:17px;display:inline-block;margin-top:6px;margin-right:10px;line-height:1.55}

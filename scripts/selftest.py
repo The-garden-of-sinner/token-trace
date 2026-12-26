@@ -178,6 +178,7 @@ def test_session_privacy():
                           "/api/s/" + sid + "/brief", "/api/s/" + sid + "/timeline",
                           "/api/s/" + sid + "/handoff",
                           "/s/" + sid + "?view=handoff",
+                          "/s/" + sid + "?view=cost",
                           "/api/s/" + sid + "/tree", "/api/actions?sid=" + sid,
                           "/api/waste?sid=" + sid, "/api/tools?view=carry&sid=" + sid,
                           "/api/search?sort=latest&sid=" + sid + "&q=private",

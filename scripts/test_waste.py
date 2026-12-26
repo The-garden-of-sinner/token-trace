@@ -133,6 +133,23 @@ class Waste(unittest.TestCase):
         self.query(view="unsupported", expected=400)
         self.query(view="priority", limit=0, expected=400)
 
+    def test_web_cost(self):
+        s = agent.sid("workbuddy")
+        doc = agent.T.v_session({"view": ["cost"]}, s)
+        self.assertIn("?view=cost", agent.T.v_session({}, s))
+        self.assertIn("55,040", doc)
+        self.assertIn("/s/"+s+"/b/3", doc)
+        self.assertIn("view=priority", doc)
+        self.assertNotIn("kubectl", doc)
+        self.assertNotIn("<script", doc.lower())
+        self.assertLess(len(doc.encode()), 200*1024)
+        token = agent.T.PUBLIC_VIEW.set({"rules": PrivacyRules(sessions={s: True}), "display": {}})
+        try:
+            with self.assertRaises(KeyError):
+                agent.T.v_session({"view": ["cost"]}, s)
+        finally:
+            agent.T.PUBLIC_VIEW.reset(token)
+
     def test_snapshot_parity(self):
         d = agent.T.STORE.get("probe-a")
         original = deepcopy(d["ctx"])
