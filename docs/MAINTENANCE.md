@@ -7,8 +7,8 @@
 | 文件 | 作用 |
 | --- | --- |
 | `trace_server.py` | 完整模式入口：配置、数据层（`Store`）、搜索与排行计算、可视化原语及 `main()`；晚绑定并重导出 `server/` 符号，隐私开关写入独立设置文件 |
-| `server/` | `trace_server.py` 内部子包：`theme.py`（样式与 CSS 压缩）、`views.py`（HTML 视图）、`analytics.py`（JSON API / 宽表 / 聚合 / 排行导出 / 字段字典）、`routing.py`（`ROUTE_SPEC` / `Handler`） |
-| `core/` | 通用底层能力：`text.py`、`privacy.py`、`desktop.py`（Linux 启停探活与源码指纹）、`memory.py`、`bloom.py`、`index_cache.py` |
+| `server/` | `trace_server.py` 内部子包：`theme.py`（样式与 CSS 压缩）、`views.py`（HTML 视图）、`retrieval.py`（消息检索）、`history.py`（接续摘录与时间线）、`actions.py`（操作、携带量和子代理核算）、`analytics.py`（JSON API / 宽表 / 聚合 / 排行导出 / 字段字典）、`routing.py`（`ROUTE_SPEC` / `Handler`） |
+| `core/` | 通用底层能力：`cli.py`、`events.py`、`text.py`、`privacy.py`、`desktop.py`（Linux 启停探活与源码指纹）、`memory.py`、`bloom.py`、`index_cache.py` |
 | `sources/` | 五大只读数据源适配器（`codex` / `zcode` / `dsh` / `antigravity` / `_zstd`）与统一桥接层 `bridge.py` |
 | `gen_trace.py` | 解析原语 + 静态模式生成器；`build(path, full=True)` 供服务复用 |
 | `pricing.py` | 公开刊例价估算表，用于跨平台成本排序与横向对比 |
@@ -35,10 +35,11 @@
 `server/routing.py` 定义并由 `trace_server.py` 重导出的 `ROUTE_SPEC` 是 **47 条**（20 HTML + 27 JSON）路由 / 端点的单一事实源。
 每条声明带 `pattern`（HTML 正则）、`view`（处理函数）、`route`（文档路径）、
 `doc`（说明）与 `sample`（自检样例）；`HTML_ROUTES` 分发表和 `/api` 文档页的两张表
-都从它生成。新增端点只改这一处，分发与文档表同步生成。
+都从它生成。新增 JSON 端点需要同步 `server/analytics.py` 的分发和路由声明，新增模块还需纳入 Windows 打包清单。
 
 ```bash
-python3 -B scripts/selftest.py                    # 630 项检查（Linux）
+python3 -B scripts/test_agent.py                  # 隔离的五源操作、刷新、隐私和 CLI 回归
+python3 -B scripts/selftest.py                    # 全站检查
 TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 ```
 
@@ -53,7 +54,7 @@ TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 只读查询不写盘与 `write_files=false`。结束自动 `POST /shutdown` 退出，
 有失败返回 1。分页统一走 `clamp_p()`，与 `pager()` 同步夹取页码。
 
-实测 Linux 全量一次跑完 **630 项全绿**，20 条 HTML 路由全部 200、零脚本，单页均 ≤ 200 KB 硬闸。
+Linux 隔离演示库一次跑完 **642 项全绿**，20 条 HTML 路由全部 200、零脚本，单页均 ≤ 200 KB 硬闸。
 Windows 上实跑 **595 项**（跳过 18 项 POSIX/Linux 专属用例：`start.sh` 启停探活、
 Linux 桌面启动器与 `--listen-fd` 接管），本机剩 3 项平台环境相关失败
 （`start.sh status` 的 `python3` 解析、Linux `malloc_trim`）。

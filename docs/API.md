@@ -3,7 +3,7 @@
 面向数据分析脚本、Notebook 与 BI 取数。网页版 `/api` 页是给人看的接口清单，本文补充
 **字段字典、量纲、取数范式与扩展性说明**。
 
-> **适用范围**：`v2.1.1` 及以上（分析端点自该版本起进入 Release）。当前 v2.2.0，20 个
+> **适用范围**：`v2.1.1` 及以上（分析端点自该版本起进入 Release）。本仓库当前源码提供 20 个
 > HTML 页面 / 27 个 JSON 端点；`v2.1.1` 之前没有 `/api/analytics/calls`，端点也更少。
 > 任何版本都以服务自身的 `/api` 页为实时清单。
 
@@ -79,6 +79,40 @@ curl --noproxy '*' -sS "http://127.0.0.1:8765/api/analytics/calls?limit=3" | pyt
 HTTP 404。工作区默认规则覆盖该组的现有及后续会话。关闭会话或工作区隐私时，本机管理表单逐次校验隐私密码。 [隐私模式使用说明](USAGE.md#隐私模式)
 
 ---
+
+## Agent 查询
+
+以下能力属于当前源码。旧版服务可先核对 `GET /api/schema` 中的 `endpoints`。以下路径都用 GET，只返回公开会话。会话 ID 带平台前缀时保留前缀。`idx` 是从 0 起的上下文块号，`seq` 是从 1 起的会话内调用号，`ts` 按 Unix 毫秒给出，未知时为 0 或空。
+
+### 检索与刷新
+
+- `/api/sessions`、`/api/search`、`/api/find`、`/api/actions`、`/api/waste` 和 `/api/tools?view=carry` 支持 `ws`、`ws_mode`、`exclude_sid`。`exact` 为默认值，`tree` 包含下级目录，`contains` 忽略大小写匹配子串，`here` 把 `ws` 当作当前目录，选最近的上级工作区。排除多个 ID 用逗号分隔。Windows 盘符路径忽略大小写，POSIX 路径保留大小写，AGY 的 URI 编码在匹配时解码。隐私规则仍使用原始工作区名。
+- `/api/search?q=singleflight&kind=user,assistant&sort=latest&group=session&per=2` 按会话分组，`limit` 限制组数，`per` 限制组内命中数。会话按 `mtime` 倒序，`latest` 优先取各会话中的后期记录。触及单会话配额时计入 `meta.capped_sessions`。需要逐块查全可用 `/api/find`。`/api/sessions?sort=latest` 可全局按最近修改时间排序。
+- 两个检索接口支持 `sort=latest`、`kind=user,assistant,tool_call,tool_result,injected` 的任意子集、`snippet_chars` 和 `time_by=event`。日期用 `from` / `to`，默认按会话最近修改日筛，`event` 按消息本地日期筛，缺时间的消息不参与日期区间。`kind` 只筛块。`scope=turns` 查原提问，`idx` 是轮号，`block_idx` 才是块号。`scope=all` 中同一块兼作输出时去重。
+- `fresh=1` 用于上述列表、单会话端点和工具查询，跳过索引 TTL 核对来源变动。单文件未变时可复用详情，多分片或共享库按增量签名检查。`/api/find?refresh=1` 还跳过结果缓存。宽表、排行和分组统计的 `refresh=1` 保留强制重扫行为。
+- `/api/find` 拒绝非法日期。`/api/search?strict=1` 和 `/calls/<seq>/context?strict=1` 分别严格校验日期和 `state`，保留旧调用方默认行为。越界轮号和显式指定的越界输出段返回 404。没有输出段且未传 `seg` 时仍返回空列表。
+
+### 接续与增量读取
+
+| 请求 | 结果 |
+| --- | --- |
+| `/api/s/<sid>/brief?last=5&budget_chars=4000` | `dialogue` 取最近用户消息与助手回复，`actions` 摘录修改、测试和近期操作，`background` 提供早期请求和最近的压缩摘要。三组初始配额为 50%、35%、15%，未用预算会重新分配。预算按各项 `text` 的字符数计，元数据单列。 |
+| `/api/s/<sid>/timeline?around=59&before=5&after=8` | 按原始块号顺序读附近的消息。可按 `kind` 过滤。默认正文预算 6000 字。 |
+| `/api/s/<sid>/timeline?after_idx=59&limit=20&fresh=1` | 取 #59 之后的新增块。继续用 `meta.next_after_idx`，看 `meta.has_more`。`around` 和 `after_idx` 互斥，两者都省略时取末尾。 |
+| `/api/s/<sid>/blocks/<idx>?around_pos=12000&limit=600` | 围绕字符位置取一段原文，不能同时用 `offset` 或 `full=1`。 |
+| `/api/s/<sid>/calls?after_seq=33&fresh=1` | 只返回序号大于 33 的调用。`/turns/<n>` 还给出可确定的 `first_idx/last_idx`、`first_seq/last_seq`、`first_ts/last_ts`。 |
+
+摘录按规则选取，`url` 指向来源块，`result_idx` 指向工具结果。`truncated` 表示只展示部分内容。工具执行和助手说法分开核对，最终状态由调用方根据后续记录判断。部分来源只保留了助手块，无法准确关联的回答可以通过时间线查看。
+
+### 操作、成本与重复记录
+
+- `/api/actions?sid=<sid>&operation=shell&status=failed` 支持 `tool`、`file`、`q`（工具名、参数及结果文本）、`operation=read|write|shell|other`、`status=ok|failed|unknown` 和 `snippet_chars`。`link_basis=id|order` 表示调用标识或唯一顺序候选。`status_basis=exit_code|heuristic|none` 分别表示退出码、文本推断、证据不足。读取 CI 日志时，日志里的失败信息单独核实。文件历史识别有结构化路径的工具及补丁，不从任意 Shell 命令推断全部文件改动。
+- `/api/waste?min_tokens=2000` 提供大返回、相同读取、相同命令、连续失败和重复注入的位置。重复判定按会话比较请求及完整结果指纹，排除中间观察到文件写入的重读。`after_compaction=true` 单列。命中项可能重叠，不能相加当作节省费用。
+- 两者都按 `from/to` 筛选事件日期，默认对最近 12 个匹配会话解析正文。`meta.scope.partial` 表示范围受限。`max_sessions=0` 可显式查询全部匹配会话。结果支持 `offset/limit` 分页。
+- `/api/tools?view=carry` 按平台和工具统计结果块的 `est`、`max_est`、`uses`、`usage_uses`、`carry_tokens`、`usage_carry_tokens`。后两项分别是每块估算 token 乘全部携带次数、有输入 usage 的携带次数（`pin > 0`）后求和。`sid/idx` 定位最大的单块。缺少工具结果的平台可能没有对应行，参考 `meta.missing_results_by_src`。
+- `/api/s/<sid>/tree` 给出本会话及其公开后代、直接父会话、深度、关联依据和 `meta.totals`。`basis=time_window` 是推断关系。`/api/analytics/aggregate?sid=<sid>&include_children=1&by=src,model` 在同一范围内分组，每个会话只算一次，其他筛选条件仍生效。未观测到父子关系时只返回自身。
+
+压缩信息的 `coverage` 按来源区分。WorkBuddy 的 `visible_range` 依据显式替换标记重建可见区间。Codex 的 `markers` 只记录 `compacted` 事件及其后首个有 usage 的调用，`/compact` 用 `marker_only=true`、`after_idx` 标记事件位置。其余来源返回 `unknown`。无法还原替换区间时，旧块的携带次数可能偏高。
 
 ## 3 统一约定
 
@@ -223,6 +257,7 @@ CSV 为 UTF-8 带 BOM、首行表头（顺序与 `fields` 一致）、`null` 写
 | `ws` / `tool` | 不限 | 小写子串匹配工作区路径 / 工具名 |
 | `src` | 不限 | 平台精确匹配 |
 | `sid` | 不限 | 精确匹配单个会话；命中隐私会话返回 **404** |
+| `include_children` | `0` | 传入 `sid` 时可选 `1`，合并公开的子代理调用 |
 | `is_sub` | 不限 | `1/0/true/false` 筛选子代理会话；`any` 或留空=不筛 |
 | `billed_only` | `0` | `1` 时只统计 `credit > 0` 或 `cost > 0` 的计费调用；其它值返回 **400** |
 | `offset` / `limit` | `0` / `200` | 对排序后的分组分页；`limit` 上限 **1000** |
@@ -375,9 +410,7 @@ by_model = df.groupby("model").agg(
 `users` 是携带过该块的调用数，`cost = est * users`，`carry_tokens` 是同一数值的
 自解释别名（`cost` 在这里是 token·次，**不是**元，别和顶层的 `cost` 混淆）。
 它排的是「重复携带的累计量」，不是账单；
-更多细节参阅 [LIMITS.md](LIMITS.md) 第 23 条。块级 `ts` / `e` 目前只供 HTML 展示，
-`.../calls/<seq>/context` 与 `.../blocks/<idx>` 的返回结构并未改变，
-分析程序不必为此改解析代码。`/rank` 页面另提供对应的 JSON 导出 `/api/rank`（见第 4 节）。
+块原文接口附带 `ts`。`/rank` 页面另提供对应的 JSON 导出 `/api/rank`（见第 4 节）。
 
 `/api/stats` 另给出成本三段拆分：`cost_fresh`（未命中输入）/ `cost_cache`（缓存命中读取）/
 `cost_out`（输出），三者之和等于 `cost`。命中率 96% 时缓存读仍可能是主要开销。
@@ -473,9 +506,7 @@ token×携带次数的估算，**不是元**）。
    `/api/sessions` 的 `hit` / `miss` / `rate` 与它的 `pin` / `pout` / `calls` 同口径
    （只数有 `prompt_tokens` 的 `function_call`）；宽表还包含「最终回答」和无独立
    usage 的调用。要对齐，宽表需过滤 `tool != "最终回答"` 且 `pin > 0` 后再聚合。
-9. **源 jsonl 是 append-only**：会话全文在首次访问时解析并缓存，此后写入的新调用
-   不会自动进入宽表 / 调用明细。取数前加 `refresh=1`（会同时清掉全文缓存），
-   或重启服务；常驻的旧实例必须重启才会加载新代码。
+9. **活跃会话可能持续写入**。读取最新正文时使用 `fresh=1`。来源签名发生变化后，详情和检索缓存随版本更新。
 
 ---
 

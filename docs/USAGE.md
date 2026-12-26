@@ -62,8 +62,13 @@
 | `GET /api/rank?what=&sort=&order=&k=&from=&to=&cx=&src=&offset=&limit=&refresh=` | 逐块 / 逐调用排行的 JSON 分页：`what=block\|call`，`share` 为该行 metric / 最大 metric |
 | `GET /api/schema` | 机器可读字段字典：宽表列 / 聚合维度与指标 / 排行行字段的类型、单位、可空与端点清单 |
 | `GET /api/analytics/calls?from=&to=&model=&ws=&tool=&src=&sid=&fields=&sort=&order=&format=&refresh=&offset=&limit=` | 跨会话扁平调用宽表（18 列，含 `is_sub` / `root`；`sid` 精筛、`refresh=1` 强制重扫并给出数据新鲜度；支持 `sort`/`order` 排序与 `format=csv\|jsonl` 流式导出；字段与量纲见 [API.md](API.md)） |
+| `GET /api/s/<sid>/brief` | 按字符预算摘录需求、回答和操作证据 |
+| `GET /api/s/<sid>/timeline` | 读取消息窗口或新增块 |
+| `GET /api/s/<sid>/tree` | 主会话与公开子代理的关系和合计 |
+| `GET /api/actions` | 工具操作、命令及结果关联 |
+| `GET /api/waste` | 重复操作、大返回和压缩后的重读 |
 | `GET /api/s/<sid>` | 会话统计 + 每轮摘要 + 冷启动调用号 |
-| `GET /api/s/<sid>/calls?offset=&limit=&turn=` | 调用列表（不含正文） |
+| `GET /api/s/<sid>/calls?offset=&limit=&turn=&after_seq=` | 调用列表（不含正文） |
 | `GET /api/s/<sid>/calls/<seq>` | 单次调用：usage、缓存边界、块总数、输出段索引 |
 | `GET /api/s/<sid>/calls/<seq>/context?offset=&limit=&state=` | 块清单（不含正文，可按状态筛选） |
 | `GET /api/s/<sid>/blocks/<idx>?offset=&limit=&full=1` | 块全文，Range 语义（`limit` 按字符）；`full=1` 一次取完 |
@@ -73,7 +78,7 @@
 | `GET /api/search?q=&sid=&scope=&limit=` | 全文搜索，返回命中位置、片段与跳转链接（块结果带 `part`） |
 | `GET /api/find?q=&sid=&offset=&limit=` | 按块聚合检索：命中块、块内命中数、命中分片与直跳链接 |
 | `GET /api/s/<sid>/blocks/<idx>/find?q=&offset=&limit=` | 单块内全部命中位置与所在分片（分页） |
-| `GET /api/tools?sid=&src=&view=&tool=&offset=&limit=&refresh=` | 工具 usage 聚合 / Shell 程序频次；带 `tool` 时下钻到该工具的全部调用 |
+| `GET /api/tools?sid=&src=&view=&tool=&offset=&limit=&refresh=` | 工具 usage 聚合、Shell 程序频次、`view=carry` 累计携带量。带 `tool` 时下钻到该工具的全部调用 |
 | `GET /api/s/<sid>/trend?g=&offset=&limit=` | 逐调用上下文演化：按类型组成、字数、命中率、积分与相邻 delta；每行带 `compact` |
 | `GET /api/s/<sid>/compact` | 压缩事件：真实 `pin`/`hit`/`credit` 与修正前后可见字数对照、`consistent` 计数 |
 | `POST /shutdown` | 停止服务，供 `start.sh stop` 调用；校验 Host / Origin / Sec-Fetch-Site（其余状态变更操作 `/perf-toggle`、`/update-toggle`、`/check`、`/download` 同样只接受 `POST`） |
@@ -115,6 +120,30 @@ curl --noproxy '*' -sS "http://127.0.0.1:8765/api/s/<sid>/compact"
 
 `/health`（纯文本 `ok`）、`HEAD`、404 / 500 都按 HTTP 语义处理；响应带
 `Cache-Control: no-store`，源文件改了刷新即可看到新数据，不会拿到陈旧页。
+
+## Agent CLI
+
+从本仓库构建的 deb 安装 `tt`，等价于 `token-trace q`。Linux 源码用 `./start.sh q`，Windows 用 `.\windows\start.ps1 q` 或 `.\TokenTrace.bat q`。也能在源码目录执行 `python3 -B core/cli.py`。`tt --help` 列出命令，每个子命令均支持 `--help`、`--json` 和 `--fresh`。
+
+| 任务 | 命令示例 |
+| --- | --- |
+| 选会话 | `tt sessions --here --limit 5` |
+| 跨平台找结论 | `tt search "连接池" --group --kind user,assistant --exclude-sid SID` |
+| 接手开发 | `tt brief SID --last 5 --budget 4000` |
+| 核对命中前后文 | `tt around SID 59 --before 5 --after 15` |
+| 读后续消息 | `tt timeline SID --after-idx 59 --limit 10` |
+| 展开大块 | `tt block SID 59 --around-pos 12000 --limit 800` |
+| 查文件操作 | `tt actions --file internal/cache/lru.go --operation write --here` |
+| 查失败命令 | `tt commands --failed --days 7` |
+| 估算工具返回的影响 | `tt carry --here` |
+| 查重复操作 | `tt waste --sid SID --min-tokens 2000` |
+| 核算含子代理的任务 | `tt tree SID` |
+
+`SID` 指服务返回的完整会话 ID，块号从 0 起。`--here` 与 `--ws` 二选一。`--here` 从有公开会话的工作区中选最近的上级目录，没匹配时返回空。`--days` 含今天，会话列表按最近修改日，检索和操作按消息发生日。`brief`、`around`、`timeline` 默认核对新记录。
+
+CLI 遇到端口拒绝连接时无头启动，运行中只发 GET。若已运行的旧服务不支持新接口，请用相应的启动器更新本机实例。查询失败退出码为 1，命令行参数解析错误为 2。
+
+`actions`、`commands` 和 `waste` 默认扫描最近 12 个匹配会话。需要查看全部时用 `--max-sessions 0`，可能耗时较长。时间窗推断的子代理关系、命令状态的文本推断和工具返回携带量都有局限，口径见 [API 说明](API.md#agent-查询)。
 
 ## Agent 接入（skill）
 

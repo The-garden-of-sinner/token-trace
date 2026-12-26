@@ -4,7 +4,7 @@
 
 仅需 Python 3.8+ 标准库：为 Agent 与数据分析程序提供只读 JSON API，另有零 JavaScript 的前端可视化页面，低配机器也能流畅运行。支持 *WorkBuddy*、*Codex*、*ZCode*、*DeepSeek Harness*、*Antigravity* 五个数据源。
 
-当前版本 **v2.2.0**。
+当前发布版 **v2.2.0**。下文的 `tt` 命令和接续接口已在本仓库实现，使用旧发行包时请先核对 `/api/schema`。
 
 ![会话索引](docs/demo.png)
 
@@ -28,7 +28,7 @@
 面向一个核心问题：**每次调用到底花了多少、带了什么、为什么这么花**。
 
 - **逐调用取证**：每次调用的 token、积分、缓存命中与携带的上下文块都可逐条展开；块可看全文，也可反查被哪些调用带过
-- **工具与插件分析**：按工具、Shell 程序聚合调用次数与 token / 积分消耗，可定位闲置却常驻上下文的插件，也可分析某个自建工具的使用与开销
+- **工具与插件分析**：按工具、Shell 程序聚合调用次数与 token / 积分消耗，可检查记录里可见的重复注入和大返回，也可分析某个自建工具的使用与开销
 - **上下文构成**：区分用户消息、后台任务、压缩摘要与子代理，压缩前原文可按关键字找回
 - **检索与取数**：全库全文与块检索、时间范围筛选、逐块与逐调用排行；27 个 JSON 端点提供跨会话宽表、分组聚合、CSV / JSONL 导出与字段字典
 - **隐私模式**：可在界面选择会话或工作区开启隐私模式，隐私内容在详情与 JSON API 中均屏蔽，关闭需输入本机密码。[设置密码与使用说明](docs/USAGE.md#隐私模式)
@@ -36,6 +36,23 @@
 更多细节见 [docs/FEATURES.md](docs/FEATURES.md)。
 
 ## Agent 接入
+
+在本仓库可以直接试用查询命令。指定工作区时，`--here` 会查找当前目录所属的最近一级工作区。检索另一个项目时用 `--ws 项目路径`。
+
+```bash
+./start.sh q sessions --here
+./start.sh q search "singleflight" --group --kind user,assistant
+./start.sh q brief SID                 # 用搜索结果中的会话 ID 替换 SID
+./start.sh q around SID 59             # 查看块 #59 前后文
+./start.sh q commands --sid SID --failed
+./start.sh q actions --sid SID --file internal/cache/lru.go
+./start.sh q tree SID                  # 含公开子代理的合计
+./start.sh q carry --here              # 工具返回对后续请求的影响
+./start.sh q waste --here --days 7
+```
+
+从本仓库构建的 deb 也可把 `./start.sh q` 换成 `tt` 或 `token-trace q`。Windows 用 `.\TokenTrace.bat q`。查询默认输出简短文本，加 `--json` 获取源记录引用和筛选范围。[完整用法](docs/USAGE.md#agent-cli)
+
 
 `token-trace` 简称 **`tt`**。Agent 通过本机只读 JSON API 读取其他平台的会话记录（如果不希望隐私会话或工作区被 API 读取，可使用[隐私模式](docs/USAGE.md#隐私模式)进行屏蔽），**作为跨会话、跨平台的共享上下文**，直接说需求即可：
 
@@ -107,7 +124,7 @@
 | 平台 | 默认读取位置 | 粒度 | 备注 |
 | --- | --- | --- | --- |
 | ***WorkBuddy*** | `~/.workbuddy/projects/**/*.jsonl` + `workbuddy.db` | 调用 / 上下文块 / 积分 / 压缩事件 | 主源，唯一有真实积分口径 |
-| ***Codex*** | `~/.codex/sessions/**/rollout-*.jsonl[.zst]` | 调用 / 工具 / token | 多次 resume 按 `session_id` 合并去重 |
+| ***Codex*** | `~/.codex/sessions/**/rollout-*.jsonl[.zst]` 及 `archived_sessions/` | 调用 / 工具 / token | 多次 resume 按 `session_id` 合并去重 |
 | ***ZCode*** | `~/.zcode/cli/db/db.sqlite`（+ `model-io-*.jsonl`） | 调用 / 工具 / token | 逐调用认 `model_usage`，`turn_usage` 交叉校验 |
 | ***DSH*** | `~/.dsh/sessions/**/session.v4.jsonl.zstd` | 调用 / 消息块 / usage | 多帧 zstd，事件流到消息粒度 |
 | ***Antigravity*** | `~/.gemini/antigravity/conversations/*.db`（+ `brain/<sid>/transcript_full.jsonl`） | 调用 / token / 工具 | protobuf 遥测；新会话读 transcript，旧会话回退 `gen_metadata` |

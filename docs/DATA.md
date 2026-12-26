@@ -53,7 +53,7 @@ WorkBuddy 侧：
 而客户端会把后台任务通知（`<task-notification>`）、上下文压缩摘要（`<cb_summary>` /
 `isCompacted`）与系统提醒也写成 user 消息。`user_kind()` 依据 `providerData` 的
 `isCompacted` / `isSummary` / `isMeta` / `startsNewUserRequest` 与正文里的 XML 标签
-依次判定五类；`t["q"]` 始终保留原文供 `scope=turns` 全文检索，新增的 `t["disp"]`
+依次判定五类；`t["q"]` 保留前 120 字展示文本，`scope=turns` 用 `idx` 回查提问原文，新增的 `t["disp"]`
 只负责列表展示（非真人输入给一句可读摘要，不铺整段 XML）。本机一个 351 次调用的
 会话实测 15 轮 = 7 条真人输入 + 6 条后台任务通知 + 1 条压缩摘要 + 1 条纯系统注入。
 
@@ -62,8 +62,8 @@ WorkBuddy 侧：
 `scan_all()` 给每个会话记 `is_sub` / `agent` / `root` / `first_ts` / `agent_reqs`，
 主会话另记 `Agent` 工具调用的时间戳。**记录里没有父会话 id**，但子会话的
 `rootRequestId` 等于派发它的那次 `Agent` 调用的 `conversationRequestId`，所以首页的
-「主会话 → 子代理」优先用这个键精确匹配；字段缺失（老记录、跨项目根）时才退回
-时间戳就近匹配（5 秒窗口）。子会话也可作为父级，嵌套派生挂到最近的一层。
+「主会话 → 子代理」优先用这个键精确匹配；子会话没有关联键时才退回
+时间戳就近匹配（5 秒窗口）。子会话也可作为父级。DSH、ZCode 和 Codex 使用日志中可验证的父 ID。Antigravity 暂无可靠关系。
 匹配上的父子在首页会话列表里收编成缩进子树，父行标数量、子行标「派生自」；
 跨页或匹配不上的子代理不收编，改在行内注明父级 / 未能定位，避免重复或丢失。
 本机实测：1 个主会话的 2 次 `Agent` 调用对应 2 个 `Explore` 子会话（相差 16–33 ms），
