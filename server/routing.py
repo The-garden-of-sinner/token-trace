@@ -64,7 +64,7 @@ def _build_routes():
         H(r"^/s/([0-9A-Za-z_-]+)/o/(\d+)$", lambda q, m: _T.v_output(q, m.group(1), int(m.group(2))),
           "GET /s/<sid>/o/<seq>?seg=&part=", "该次调用的输出全文分片", "/s/{sid}/o/1"),
         H(r"^/s/([0-9A-Za-z_-]+)$", lambda q, m: _T.v_session(q, m.group(1)),
-          "GET /s/<sid>?view=turns|calls|handoff|cost&p=", "会话概览、按轮或调用分页、工作交接、工具开销", "/s/{sid}"),
+          "GET /s/<sid>?view=turns|calls|handoff|cost|compare&p=&from=&to=", "会话概览、工作交接、工具开销和用量对照", "/s/{sid}"),
 
         A("/api/health", "状态、pid、rss_mb、版本与自动检查开关、更新结果、会话数、缓存数、write_files、monitor", "/api/health"),
         A("/api/sessions?src=&from=&to=&ws=&ws_mode=&sort=&exclude_sid=&model=&compact=&fields=&offset=&limit=&fresh=",
@@ -559,7 +559,7 @@ class Handler(BaseHTTPRequestHandler):
                     head_only = getattr(self, "_head_only", False)
                     is_raw = _T.qstr(q, "raw") == "1"
                     # 工作交接使用固定标题，避免流式页眉提前输出原会话标题和路径。
-                    is_sheet = path.startswith("/s/") and _T.qstr(q, "view") in ("handoff", "cost")
+                    is_sheet = path.startswith("/s/") and _T.qstr(q, "view") in ("handoff", "cost", "compare")
                     no_stream = head_only or standalone or is_raw or is_sheet
                     want_refresh = _T.qstr(q, "refresh") == "1"
                     if path == "/":

@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 from core.events import raw_workspace, workspace_matches
 from core.share import carry_svg
 from core import cost_text, handoff_text
-from . import actions, handoff
+from . import actions, comparison, handoff, retrieval
 
 _T = None
 
@@ -439,7 +439,8 @@ def _share_panel(d):
 
 def _session_nav(sid, selected=""):
     links = (("", "会话概览", "/s/" + sid), ("handoff", "工作交接", "/s/" + sid + "?view=handoff"),
-             ("cost", "工具开销", "/s/" + sid + "?view=cost"))
+             ("cost", "工具开销", "/s/" + sid + "?view=cost"),
+             ("compare", "用量对照", "/s/" + sid + "?view=compare"))
     return '<nav class="task-nav" aria-label="会话任务">' + "".join(
         '<a%s href="%s">%s</a>' % (' aria-current="page"' if name == selected else "",
                                    _T.esc_attr(url), label) for name, label, url in links) + '</nav>'
@@ -498,7 +499,7 @@ def _cost_page(d):
     base = "/s/" + _T.esc_attr(sid)
     body = _session_nav(sid, "cost")
     body += ('<main class="handoff"><section class="focus-step"><div>共 %d 次命中 · 合并为 %d 个块 · '
-             '%d 个跨压缩边界</div><strong>去重后累计携带约 %s token·次</strong>'
+             '%d 个跨压缩边界</div><strong>累计携带约 <span class="cost-value">%s token·次</span></strong>'
              '<div>仅统计有正输入用量的调用。点块号查看原文与携带记录。</div></section>'
              % (meta["observations"], meta["unique_blocks"], meta["after_compaction"],
                 _T.nfmt(meta["usage_carry_tokens"])))
@@ -531,11 +532,68 @@ def _cost_page(d):
                    body, sub="按累计携带量排序 · 压缩后的重读与重复注入单列在后", need=("nav",))
 
 
+def _comparison_page(d, q):
+    sid = d["s"]["id"]
+    base = "/s/" + _T.esc_attr(sid)
+    lo, hi = _T.qstr(q, "from"), _T.qstr(q, "to")
+    if not lo and not hi:
+        # 历史会话可能早已结束，默认以最后可见调用或工具请求日为终点。
+        stamp = max(max((c.get("ts") or 0 for c in d["calls"]), default=0),
+                    max((b.get("ts") or 0 for b in d["ctx"] if b["k"] == "tool_call"), default=0))
+        day = _T.G.day_key(stamp)
+        end = datetime.date.fromisoformat(day) if day else datetime.date.today()
+        lo, hi = (end-datetime.timedelta(days=6)).isoformat(), end.isoformat()
+    try:
+        doc = comparison.query(_T, {"sid": [sid], "from": [lo], "to": [hi]})
+    except retrieval.BadQuery:
+        message = '<p class="warn">日期无效。请指定完整区间，开始日不能晚于结束日。</p>'
+        message += '<a class="btn" href="%s?view=compare">恢复默认日期</a>' % base
+        page = _T.page("用量对照", [("索引", "/"), ("会话概览", "/s/"+sid), ("用量对照", "")], message)
+        return 400, "text/html; charset=utf-8", page.encode("utf-8")
+    data, meta = doc["data"], doc["meta"]
+    before = data["before"]
+    api = "/api/compare?" + urlencode({"sid": sid, "from": lo, "to": hi})
+    body = _session_nav(sid, "compare")
+    body += ('<main class="handoff"><form method="get" action="%s" class="period-form">'
+             '<input type="hidden" name="view" value="compare">'
+             '<label>开始日期<input type="date" name="from" required value="%s"></label>'
+             '<label>结束日期<input type="date" name="to" required value="%s"></label>'
+             '<button class="btn" type="submit">对照前一期</button>'
+             '<a class="seglink" href="%s">查看对照 JSON ↗</a></form>' %
+             (base, _T.esc_attr(lo), _T.esc_attr(hi), _T.esc_attr(api)))
+    body += ('<div class="period-dates"><div>前期 <b>%s 至 %s</b></div>'
+             '<div>观察期 <b>%s 至 %s</b></div></div>' %
+             (before["from"], before["to"], _T.esc(lo), _T.esc(hi)))
+    body += ('<table class="period-table"><thead><tr><th scope="col">统计项</th><th scope="col">前期</th>'
+             '<th scope="col">观察期</th><th scope="col">差值</th></tr></thead><tbody>')
+    for title, left, right, change in cost_text.comparison_rows(data):
+        diff = _T.esc(change).replace("个百分点", '<span class="cost-value">个百分点</span>')
+        body += ('<tr><th scope="row">%s</th><td>%s</td><td>%s</td><td>%s</td></tr>'
+                 % (_T.esc(title), _T.esc(left), _T.esc(right), diff))
+    body += '</tbody></table><p class="note">%s</p>' % _T.esc(cost_text.comparison_notes(data, meta))
+    for title, period in (("观察期", data["after"]), ("前期", before)):
+        if not period["retries"]:
+            continue
+        body += '<h2>%s的失败后重试 <small>共 %d 次，最多显示 20 次</small></h2>' % (title, period["retries"])
+        for row in period["retry_evidence"]:
+            basis = "输出推断" if row["failed_basis"] == "heuristic" else "退出码"
+            links = [('失败请求', row["failed_idx"]), ('失败结果', row["failed_result_idx"]),
+                     ('重试', row["retry_idx"]), ('重试结果', row["retry_result_idx"])]
+            body += '<div class="proof-row"><span>失败依据 · %s</span><span class="proof-refs">%s</span></div>' % (
+                basis, ' → '.join('<a href="%s/b/%d">%s #%d</a>' % (base, i, label, i)
+                                  for label, i in links if i is not None))
+    body += '</main>'
+    return _T.page("用量对照", [("索引", "/"), ("会话概览", "/s/"+sid), ("用量对照", "")],
+                   body, sub="仅当前会话 · 按本机自然日对照 · 默认截至最近记录日", need=("nav",))
+
+
 def v_session(q, sid):
     view = _T.qstr(q, "view", "turns")
-    if view in ("handoff", "cost"):
+    if view in ("handoff", "cost", "compare"):
         _T.STORE.fresh(sid)
         d = _T.STORE.get(sid)
+        if view == "compare":
+            return _comparison_page(d, q)
         return _handoff_page(d) if view == "handoff" else _cost_page(d)
     d = _T.STORE.get(sid)
     s, st = d["s"], d["stats"]

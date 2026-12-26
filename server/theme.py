@@ -1102,6 +1102,21 @@ CSS_NAV = """
 .task-nav a[aria-current],.task-nav a:hover{color:var(--accent-fg);background:var(--accent-bg);border-color:var(--rule)}
 .handoff{font-size:13px;overflow-wrap:anywhere}
 .cost-check{margin:12px 0}
+.cost-value{white-space:nowrap}
+.period-form,.period-dates{display:flex;flex-wrap:wrap;align-items:end;gap:10px;margin:12px 0}
+.period-form label{display:grid;gap:4px;flex:1;min-width:135px;max-width:220px;font-size:12px;color:var(--muted)}
+.period-form input{font:inherit;background:var(--panel);color:var(--fg);border:1px solid var(--border);border-radius:7px;padding:7px;width:100%;min-width:0}
+.period-form button{background:var(--accent);color:var(--bg);padding:8px 14px}
+.period-form a{align-self:flex-end;padding:8px 0}
+.period-dates>div{flex:1;min-width:min(230px,100%);padding:12px 16px;border-radius:10px;background:var(--track)}
+.period-dates>div+div{background:var(--accent-bg);color:var(--accent-fg)}
+.period-dates b{display:block;margin-top:3px;font-size:14px}
+.period-table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:13px;font-variant-numeric:tabular-nums;background:var(--panel)}
+.period-table th,.period-table td{text-align:right;padding:10px 14px;border-bottom:1px solid var(--line2);overflow-wrap:anywhere}
+.period-table th:first-child{width:31%;text-align:left;font-weight:500}
+.period-table td:nth-child(3){color:var(--accent-fg);font-weight:600}
+@media(max-width:620px){.period-table{font-size:11px}.period-table th,.period-table td{padding:9px 4px}.period-table th:first-child{width:28%}}
+@media(max-width:390px){.task-nav{display:grid;grid-template-columns:1fr 1fr;text-align:center}}
 .cost-title{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:6px;margin-bottom:8px}
 .cost-title strong{font-size:15px}
 .cost-title span{font-size:13px;font-variant-numeric:tabular-nums;color:var(--accent-fg)}
