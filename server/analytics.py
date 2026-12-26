@@ -1,5 +1,5 @@
 """只读 JSON API、分析宽表、分组聚合、排行导出与字段字典模块。"""
-from . import retrieval
+from . import history, retrieval
 
 import csv
 import datetime
@@ -1786,6 +1786,13 @@ def _route(path, q):
     except KeyError:
         return json_bytes({"ok": False, "error": "unknown session: " + sid}, 404)
 
+    if rest == "/brief":
+        return json_bytes(history.brief(_T, d, q))
+    if rest == "/timeline":
+        try:
+            return json_bytes(history.timeline(_T, d, q))
+        except KeyError:
+            return json_bytes({"ok": False, "error": "block out of range"}, 404)
     if rest == "/trend":
         g = _T.qstr(q, "g", "call")
         if g not in ("call", "turn"):
@@ -1822,7 +1829,9 @@ def _route(path, q):
         off = _T.qint(q, "offset")
         lim = min(_T.API_MAX_LIMIT, _T.qint(q, "limit", 50, 1))
         turn = _T.qstr(q, "turn")
-        cs = [(i, c) for i, c in enumerate(d["calls"]) if not turn or str(c["turn"]) == turn]
+        after_seq = retrieval.number(q, "after_seq", 0, 0, 100000000)
+        cs = [(i, c) for i, c in enumerate(d["calls"]) if c["seq"] > after_seq
+              and (not turn or str(c["turn"]) == turn)]
         return json_bytes(paged([_T.call_brief(c) for _, c in cs[off:off + lim]],
                                 len(cs), off, lim, "/api/s/%s/calls" % sid, q))
     mm = re.match(r"^/calls/(\d+)(/context)?$", rest)
@@ -1907,8 +1916,13 @@ def _route(path, q):
         off = _T.qint(q, "offset", 0, 0, _T.MAX_CHARS)
         lim = (max(0, len(text) - off) if full
                else _T.qint(q, "limit", _T.PART_CHARS, 1, _T.MAX_CHARS))
+        if "around_pos" in q:
+            if full or "offset" in q:
+                raise retrieval.BadQuery("around_pos cannot be combined with full or offset")
+            pos = retrieval.number(q, "around_pos", 0, 0, len(text))
+            off = max(0, min(len(text) - lim, pos - lim // 2))
         return json_bytes(env({
-            "idx": idx, "kind": b["k"], "label": b["l"], "cmd": b["c"],
+            "idx": idx, "kind": b["k"], "label": b["l"], "cmd": b["c"], "ts": b.get("ts"),
             "total_chars": len(text), "offset": off, "limit": lim,
             "text": text[off:off + lim], "eof": off + lim >= len(text),
             "html_url": "/s/%s/b/%d" % (sid, idx),

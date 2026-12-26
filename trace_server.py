@@ -1707,6 +1707,23 @@ class Store(object):
         for i, c in enumerate(calls):
             by_turn.setdefault(c.get("turn", 0), []).append(i)
 
+        # 不用 ctxN 反推消息归属。外部源可能有多次 usage 共用同一提问。
+        turn_blocks = {}
+        for idx, b in enumerate(ctx):
+            seq = b.get("seq")
+            turn = b.get("turn")
+            if not turn and seq and seq <= len(calls):
+                turn = calls[seq-1].get("turn")
+            if turn:
+                turn_blocks.setdefault(turn, []).append(idx)
+        for t in turns:
+            ids = turn_blocks.get(t["i"], [])
+            if t.get("idx") is not None:
+                ids = [t["idx"]] + ids
+            if ids:
+                t["first_idx"], t["last_idx"] = min(ids), max(ids)
+                t["last_ts"] = ctx[t["last_idx"]].get("ts")
+
         # 缓存冷启动：上一次 >80% 命中、这一次 <50%。
         # 压缩点的命中率骤降是「历史被替换」，不是缓存失效，单独归到 compactions。
         cold = []
@@ -1980,6 +1997,10 @@ def turn_brief(d, t):
     hit = sum(c["hit"] for c in cs)
     first = next((c for c in cs if c["pin"]), None)
     return {"i": t["i"], "q": t["q"],
+            "first_idx": t.get("first_idx"), "last_idx": t.get("last_idx"),
+            "first_seq": cs[0]["seq"] if cs else None, "last_seq": cs[-1]["seq"] if cs else None,
+            "first_ts": t.get("ts") or (cs[0]["ts"] if cs else None),
+            "last_ts": max(t.get("last_ts") or 0, cs[-1]["ts"] if cs else 0) or None,
             "disp": t.get("disp") or t["q"], "kind": t.get("kind") or "other",
             "calls": len(cs), "pin": pin, "hit": hit,
              "rate": (hit / pin) if pin else 0,

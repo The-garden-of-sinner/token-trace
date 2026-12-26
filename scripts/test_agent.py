@@ -72,6 +72,43 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(get(p + "/calls")[1]["vf"], 0)
         self.assertIn("仅展示日志", T.v_compact({}, s))
 
+    def test_brief(self):
+        p = "/api/s/" + sid("workbuddy")
+        for n in (100, 600, 4000):
+            doc = query(p + "/brief", budget_chars=n)
+            data = doc["data"]
+            text = "".join(r["text"] for k in ("actions", "background", "dialogue") for r in data[k])
+            self.assertLessEqual(len(text), n)
+            self.assertEqual(len(text), doc["meta"]["used_chars"])
+        self.assertIn("FAIL: TestBatchGetConcurrent", text)
+        self.assertIn("go test ./...", text)
+        self.assertEqual(next(r for r in data["actions"] if r["idx"] == 72)["status"], "unknown")
+        self.assertEqual(next(r for r in data["actions"] if r["idx"] == 62)["status"], "ok")
+        self.assertEqual(doc["meta"]["last_compaction"], 60)
+        self.assertEqual(get(p + "/turns/1")["turn"]["first_idx"], 0)
+        for s in get("/api/sessions"):
+            doc = query("/api/s/"+s["id"]+"/brief")
+            for row in doc["data"]["dialogue"]:
+                self.assertEqual(get(row["url"])["kind"], row["kind"])
+        ag = query("/api/s/"+sid("antigravity")+"/brief")
+        self.assertFalse(ag["meta"]["tool_results"])
+        self.assertIn("DROP INDEX", str(ag["data"]["dialogue"]))
+
+    def test_timeline(self):
+        p = "/api/s/" + sid("workbuddy")
+        doc = query(p + "/timeline", around=59, before=2, after=6, budget_chars=350)
+        self.assertEqual([r["idx"] for r in doc["data"]], list(range(57, 66)))
+        self.assertLessEqual(sum(len(r["text"]) for r in doc["data"]), 350)
+        self.assertEqual(doc["meta"]["compaction_boundaries"], [60])
+        nxt = query(p + "/timeline", after_idx=doc["meta"]["next_after_idx"], limit=2)
+        self.assertEqual([r["idx"] for r in nxt["data"]], [66, 67])
+        self.assertTrue(nxt["meta"]["has_more"])
+        self.assertEqual(get(p + "/calls", after_seq=33)[0]["seq"], 34)
+        self.assertEqual(get(p + "/blocks/3", around_pos=1000, limit=100)["offset"], 950)
+        query(p + "/timeline", around=99999, status=404)
+        query(p + "/timeline", around=5, after_idx=2, status=400)
+        query(p + "/brief", budget_chars=-2, status=400)
+
     def test_filtered_search(self):
         s = sid("workbuddy")
         ws = T.STORE.by_id(s)["ws"]

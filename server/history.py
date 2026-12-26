@@ -1,0 +1,215 @@
+"""只摘录可定位的历史消息与操作，保留执行结果与助手说法的区别。"""
+import re
+from core.events import arguments, is_shell, snippet
+from .retrieval import BadQuery, number, param
+
+
+_PATCH_FILE = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to):[ \t]*(.+)$", re.M)
+_TEST = re.compile(r"\b(?:test|pytest|unittest|ctest|selftest|build|make|check|lint|vet|ci|coverage|mvn|cargo|go test)\b", re.I)
+_FAILURE = re.compile(r"(?im)^[ \t]*(?:--- )?(?:FAIL(?:ED)?\b|ERROR\b|Traceback \(most recent call last\))")
+_EXIT = re.compile(r"(?im)^(?:Process exited with code|Exit code:)\s*(-?\d+)\s*$")
+_PASS = re.compile(r"(?im)^(?:PASS\s*$|ok\s+\S+|.*?\b\d+ passed\b)")
+_LOG = re.compile(r"\b(?:gh run view|logs?|cat|tail|head|grep|rg|journalctl)\b", re.I)
+
+
+def operation(b):
+    tool = b.get("tool", "")
+    if is_shell(tool):
+        return "shell"
+    if tool.casefold() in ("read", "read_file", "view_file", "open_file"):
+        return "read"
+    if tool.casefold() in ("write", "write_file", "edit", "edit_file", "multiedit", "apply_patch",
+                           "replace_file_content", "multi_replace_file_content", "write_to_file"):
+        return "write"
+    return "other"
+
+
+def paths(b):
+    args = arguments(b["t"])
+    files = [args.get(k) for k in ("file_path", "path", "filePath", "notebook_path", "TargetFile",
+                                   "AbsolutePath", "target_file")]
+    if b.get("tool") == "apply_patch":
+        patch = args.get("patch") or args.get("input") or b["t"]
+        if isinstance(patch, str):
+            files.extend(_PATCH_FILE.findall(patch))
+    if b.get("src") == "antigravity" and not args and operation(b) in ("read", "write"):
+        files.append(b["t"])
+    return list(dict.fromkeys(x.strip() for x in files if isinstance(x, str) and x.strip()))
+
+
+def outcome(b, result, cmd):
+    if result is None:
+        return "unknown", "none", None
+    code = result.get("exit_code")
+    text = result["t"]
+    # 只把终端包装器的头部元数据当作退出码，不能用日志中任意一行作证。
+    if code is None and is_shell(b.get("tool")):
+        match = _EXIT.search(text[:256])
+        if match and (match.start() == 0 or text.startswith("Wall time:")):
+            code = int(match.group(1))
+    if code is not None:
+        return ("ok" if code == 0 else "failed"), "exit_code", code
+    if cmd and _TEST.search(cmd) and not _LOG.search(cmd):
+        if _FAILURE.search(text):
+            return "failed", "heuristic", None
+        if _PASS.search(text):
+            return "ok", "heuristic", None
+    return "unknown", "none", None
+
+
+def actions(s, ctx):
+    """一个工具参数块对应一项操作。结果缺失也保留请求，不能推断执行成功。"""
+    sid = s["id"]
+    for i, b in enumerate(ctx):
+        if b["k"] != "tool_call":
+            continue
+        j = b.get("result_idx")
+        result = ctx[j] if j is not None else None
+        op = operation(b)
+        cmd = b["c"] if op == "shell" else ""
+        files = paths(b) if op != "shell" else []
+        status, basis, code = outcome(b, result, cmd)
+        yield {"sid": sid, "src": s["src"], "idx": i, "seq": b.get("seq"), "ts": b.get("ts"),
+               "tool": b.get("tool", ""), "operation": op, "command": cmd, "files": files,
+               "result_idx": j, "link_basis": result.get("link_basis") if result else None,
+               "status": status, "status_basis": basis, "exit_code": code,
+               "result_chars": result["n"] if result else None}
+
+
+def excerpt(text, n):
+    if len(text) <= n:
+        return text
+    if n < 6:
+        return text[:n]
+    head = (n - 3) * 2 // 3
+    return text[:head] + " … " + text[-(n-3-head):]
+
+
+def evidence(text, n):
+    match = _FAILURE.search(text)
+    if not match or len(text) <= n:
+        return excerpt(text, n)
+    return snippet(text, match.start(), len(match[0]), n)
+
+
+def _allocate(lengths, budget):
+    """平均分配，短条目先结清，余额继续分给被截断的条目。"""
+    allocation = [0] * len(lengths)
+    order = sorted(range(len(lengths)), key=lengths.__getitem__)
+    for index, i in enumerate(order):
+        take = min(lengths[i], budget // (len(order) - index))
+        allocation[i] = take
+        budget -= take
+    return allocation
+
+
+def _row(sid, idx, b, text):
+    row = {"idx": idx, "ts": b.get("ts"), "kind": b["k"], "text": text,
+           "url": "/api/s/%s/blocks/%d" % (sid, idx)}
+    for key in ("origin", "seq", "turn", "tool", "result_idx", "request_idx"):
+        if b.get(key) is not None:
+            row[key] = b[key]
+    return row
+
+
+def coverage(s):
+    return {"workbuddy": "visible_range", "codex": "markers"}.get(s["src"], "unknown")
+
+
+def timeline(host, d, q):
+    ctx, sid = d["ctx"], d["s"]["id"]
+    budget = number(q, "budget_chars", 6000, 100, 100000)
+    limit = number(q, "limit", 20, 1, 100)
+    kinds = {x.strip() for x in param(q, "kind").split(",") if x.strip()}
+    if not kinds.issubset(host.TYPES):
+        raise BadQuery("unknown block kind")
+    if "around" in q and "after_idx" in q:
+        raise BadQuery("around and after_idx cannot be combined")
+    if "around" in q:
+        center = number(q, "around", 0, 0, 100000000)
+        if center >= len(ctx):
+            raise KeyError(center)
+        lo = max(0, center - number(q, "before", 5, 0, 49))
+        hi = min(len(ctx), center + number(q, "after", 8, 0, 49) + 1)
+    elif "after_idx" in q:
+        lo = number(q, "after_idx", -1, -1, 100000000) + 1
+        hi = len(ctx)
+        if lo > hi:
+            raise BadQuery("after_idx is beyond this snapshot")
+    else:
+        lo, hi = 0, len(ctx)
+    ids = [i for i in range(lo, hi) if not kinds or ctx[i]["k"] in kinds]
+    has_more = False
+    if "around" not in q:
+        if "after_idx" in q:
+            has_more = len(ids) > limit
+            ids = ids[:limit]
+            if has_more:
+                hi = ids[-1] + 1
+        else:
+            ids = ids[-limit:]
+            if ids:
+                lo = ids[0]
+    rows = []
+    for i, size in zip(ids, _allocate([ctx[i]["n"] for i in ids], budget)):
+        b = ctx[i]
+        row = _row(sid, i, b, excerpt(b["t"], size))
+        row.update(chars=b["n"], truncated=size < b["n"])
+        rows.append(row)
+    markers = [cp["at"] for cp in d["compacts"] if lo <= cp["at"] < hi]
+    return host.env(rows, sid=sid, total_blocks=len(ctx), next_after_idx=hi - 1,
+                    has_more=has_more, compaction_boundaries=markers,
+                    coverage=coverage(d["s"]), budget_chars=budget, ts_unit="unix_ms")
+
+
+def brief(host, d, q):
+    last = number(q, "last", 5, 1, 20)
+    budget = number(q, "budget_chars", 4000, 100, 100000)
+    ctx, s = d["ctx"], d["s"]
+    sid = s["id"]
+    users = [i for i, b in enumerate(ctx) if b["k"] == "user"
+             and b.get("origin") not in ("compact", "injected", "task")]
+    replies = [i for i, b in enumerate(ctx) if b["k"] == "assistant" and b["t"]]
+    selected = set(users[-last:] + replies[-last:])
+    dialogue = [_row(sid, i, ctx[i], ctx[i]["t"]) for i in sorted(selected)]
+    earlier = set(users[:1])
+    earlier.update([i for i, b in enumerate(ctx) if b.get("origin") == "compact"][-1:])
+    background = [_row(sid, i, ctx[i], ctx[i]["t"]) for i in sorted(earlier - selected)]
+    # 预留最近的文件操作及验证记录。即使末尾只有 git status/log，也能看到此前的 CI 失败。
+    changes, checks, recent = [], [], []
+    for a in actions(s, ctx):
+        cmd = a["command"]
+        if a["operation"] == "write":
+            changes.append(a)
+        elif cmd and (_TEST.search(cmd) or "gh run" in cmd or a["status"] == "failed"):
+            checks.append(a)
+        else:
+            recent.append(a)
+    chosen = changes[-last:] + checks[-last:] + recent[-2:]
+    records = []
+    for a in sorted(chosen, key=lambda x: x["idx"]):
+        i, j = a["idx"], a["result_idx"]
+        msg = a["command"] or ", ".join(a["files"]) or a["tool"]
+        if j is not None:
+            msg = excerpt(msg, 360) + "\n" + evidence(ctx[j]["t"], 400)
+        row = _row(sid, i, ctx[i], msg)
+        row.update(operation=a["operation"], status=a["status"], status_basis=a["status_basis"],
+                   truncated=(j is not None and (ctx[j]["n"] > 400 or len(a["command"]) > 360)))
+        records.append(row)
+    groups = (dialogue, records, background)
+    lengths = [sum(len(item["text"]) for item in group) for group in groups]
+    allocations = [min(size, budget * weight // 100) for size, weight in zip(lengths, (50, 35, 15))]
+    free = budget - sum(allocations)
+    for i, group in enumerate(groups):
+        extra = min(free, lengths[i] - allocations[i])
+        free -= extra
+        sizes = _allocate([len(item["text"]) for item in group], allocations[i] + extra)
+        for item, n in zip(group, sizes):
+            item["truncated"] = item.get("truncated", False) or n < len(item["text"])
+            item["text"] = excerpt(item["text"], n)
+    return host.env({"sid": sid, "src": s["src"], "title": s["title"], "ws": s["ws"],
+                     "dialogue": dialogue, "actions": records, "background": background},
+                    budget_chars=budget, used_chars=budget-free, ts_unit="unix_ms",
+                    last_idx=len(ctx)-1, last_seq=len(d["calls"]), coverage=coverage(s),
+                    last_compaction=d["compacts"][-1]["at"] if d["compacts"] else None,
+                    tool_results=any(b["k"] == "tool_result" for b in ctx))
