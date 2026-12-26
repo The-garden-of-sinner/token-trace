@@ -95,6 +95,8 @@ def _build_routes():
         A("/api/s/<sid>/tree?fresh=", "公开子代理树、归属依据和去重合计", "/api/s/{sid}/tree"),
         A("/api/s/<sid>/brief?last=&budget_chars=&fresh=", "接续摘录，按预算返回需求、回答和操作证据", "/api/s/{sid}/brief"),
         A("/api/s/<sid>/handoff?budget_chars=&fresh=", "按原始证据区分已完成、曾失败和待验证事项", "/api/s/{sid}/handoff"),
+        A("/api/handoff?ws=&ws_mode=here&src=&exclude_sid=&limit=&offset=&budget_chars=&fresh=",
+          "当前工作区的交接候选，只有一个匹配时直接展示", "/api/handoff?ws=/__tt_example__"),
         A("/api/s/<sid>/timeline?around=&before=&after=&after_idx=&limit=&kind=&budget_chars=&fresh=",
           "按块号取前后文或增量消息，默认取末尾", "/api/s/{sid}/timeline?around=0"),
         A("/api/s/<sid>/diagnose?detail=0",

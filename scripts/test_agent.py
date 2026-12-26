@@ -128,6 +128,7 @@ class AgentTests(unittest.TestCase):
             self.assertGreaterEqual(len(records), 6)
             self.assertFalse(json.loads(run("sessions", "--here", "--json"))["data"])
             s = sid("workbuddy")
+            self.assertEqual(json.loads(run("handoff", "--here", "--json"))["data"]["mode"], "empty")
             self.assertIn("CI 运行 18427", run("handoff", s))
             self.assertIn("singleflight", run("brief", s))
             self.assertIn("go test", run("around", s, "62"))
@@ -491,6 +492,8 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(get(prefix + "/blocks/%d" % r["idx"])["text"], "ResumedHit897")
         self.assertEqual(len(get(prefix + "/calls")), 2)
         self.assertNotIn("_rev", get(prefix)["session"])
+        self.assertNotIn("_parts", get(prefix)["session"])
+        self.assertEqual(query(prefix + "/handoff")["meta"]["parts"], 2)
 
     def test_zcode_change(self):
         db_path = HOME/"zcode/cli/db/db.sqlite"

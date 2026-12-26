@@ -94,7 +94,7 @@ API_MAX_LIMIT = 500    # /api/ 单次返回条数上限
 # 都是进程内对象（BlockRows/CallRows），json_bytes 的 default=str 会把它们序列化成
 # "<gen_trace.BlockRows object at 0x...>"，既污染 JSON 契约又泄露内存地址。
 _PUBLIC_SESSION_SKIP = frozenset(("path", "_raw_ws", "digest", "rows_b", "rows_c", "uses",
-                                    "file", "_rev", "bloom", "bloom_scope"))
+                                    "file", "_rev", "_parts", "bloom", "bloom_scope"))
 # /api/sessions 的公开字段白名单：与上面跳过集合互斥，供 fields 投影做 400 校验。
 _PUBLIC_SESSION_FIELDS = ("id", "ws", "src", "title", "model", "models", "agent",
                           "is_sub", "root", "first_ts", "agent_calls", "agent_reqs",

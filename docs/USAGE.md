@@ -148,8 +148,11 @@ python3 -B core/cli.py demo --lang en --svg example.svg
 
 ### 查询自己的会话
 
-源码版用 `tt handoff SID` 查看交接内容。交接只报告当时可观察的记录。按提示用 `tt around SID 块号` 读原文，再核对当前工作区。输出可能含 SID 和普通源码文件名，不适合直接公开。v2.2.1 安装包使用 `tt sessions --here` 和 `tt brief SID`。
+**从当前目录接续开发。** 使用本次源码和对应服务时，先运行 `tt handoff --here`。只有一个明确匹配时直接显示交接内容。多个候选按最近修改时间列出，默认展示 3 个。结合来源、时间和操作线索选择，再运行 `tt handoff SID`。没有候选时不会自动查其他工作区。
 
+`--here` 可加 `--src workbuddy`、`--exclude-sid SID1,SID2`、`--limit 3` 或 `--offset 3`。CLI 从有效的 `CODEX_THREAD_ID` 排除当前 Codex 会话，无法确定当前 ID 时保留第一条。指定 SID 时不自动排除。两种方式都支持 `--json` 和 `--budget 900`。
+
+交接只报告当时可观察的记录。按提示用 `tt around SID 块号` 读原文，再核对当前工作区。输出可能含 SID 和普通源码文件名，不适合直接公开。v2.2.1 安装包使用 `tt sessions --here` 和 `tt brief SID`。
 
 | 运行方式 | 查看帮助 |
 | --- | --- |

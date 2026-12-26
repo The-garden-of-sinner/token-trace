@@ -280,3 +280,63 @@ def report(host, d, q):
                     last_compaction=markers[-1]["at"] if markers else None,
                     parts=s.get("_parts", 1), skipped_lines=d.get("meta", {}).get("_skipped_lines", 0),
                     tool_results=any(b["k"] == "tool_result" for b in ctx))
+
+
+def _candidate(s, ctx):
+    """候选只提供来源、时间和操作类型，不预展开交接正文。"""
+    last = None
+    labels = set()
+    for a, final in history.action_evidence(s, ctx):
+        if a["operation"] == "write" or (a["tool"] == "exec" and _PATCH.match(ctx[a["idx"]]["t"])):
+            label = "修改请求"
+        elif a["operation"] == "read":
+            label = "读取"
+        elif _CI.search(a["command"]):
+            label = "CI 查询"
+        elif (_CHECK.match(a["command"]) or _BUILD.match(a["command"])
+              or (final and history._SUMMARY.search(final))):
+            label = "验证记录"
+        elif a["operation"] == "shell":
+            label = "命令"
+        elif a.get("execution"):
+            label = "异步操作"
+        else:
+            label = "其他工具"
+        labels.add(label)
+        last = {"idx": a["idx"], "label": label}
+    if "修改请求" in labels and "验证记录" in labels:
+        reason = "有修改和验证记录"
+    elif "修改请求" in labels:
+        reason = "有修改请求"
+    elif "验证记录" in labels:
+        reason = "有验证记录"
+    elif "CI 查询" in labels:
+        reason = "有 CI 查询"
+    else:
+        reason = "未识别到修改或验证记录"
+    return dict(sid=s["id"], src=s["src"], mtime=s.get("mtime"), last=last, reason=reason)
+
+
+def select(host, q):
+    """限定工作区之后才排除本会话或过滤来源。分页不能把多个候选变成唯一候选。"""
+    if "sid" in q or not retrieval.param(q, "ws") or retrieval.param(q, "ws_mode", "here") != "here":
+        raise retrieval.BadQuery("use ws for handoff selection or /api/s/<sid>/handoff")
+    limit = retrieval.number(q, "limit", 3, 1, 10)
+    offset = retrieval.number(q, "offset", 0, 0, 100000000)
+    retrieval.number(q, "budget_chars", 900, 100, 100000)
+    src = retrieval.param(q, "src")
+    scope = {"ws_mode": ["here"], "ws": [retrieval.param(q, "ws")],
+             "exclude_sid": [retrieval.param(q, "exclude_sid")]}
+    matches = retrieval.selected(host, scope, host.STORE.sessions())
+    if src:
+        matches = [s for s in matches if s["src"] == src]
+    total = len(matches)
+    if total == 1 and not offset:
+        doc = report(host, host.STORE.get(matches[0]["id"]), q)
+        doc["meta"]["matched_sessions"] = total
+        return doc
+    candidates = [_candidate(s, retrieval.content(host, s)[0]) for s in matches[offset:offset+limit]]
+    end = offset + len(candidates)
+    return host.env({"mode": "candidates" if total else "empty", "candidates": candidates},
+                    matched_sessions=total, offset=offset, limit=limit, ts_unit="unix_s",
+                    next_offset=end if end < total else None)

@@ -25,8 +25,9 @@ Linux 和 Windows 都先试 `tt --help`。服务已在运行时直接复用，�
 
 ## 2. 先看进展，再查原文
 
-- 已知 SID 且服务支持时，先用 `tt handoff SID --json` 核对完成、失败和待验证的证据。HTTP 对应 `/api/s/<sid>/handoff`。
-- 知道会话 ID，直接 `tt brief SID`。否则先 `tt sessions --here` 或 `tt search "关键词" --here --group --kind user,assistant`。可加 `--src workbuddy` 或 `--exclude-sid 当前SID`。跨项目查询时按用户指定的范围换成 `--ws 路径` 或去掉 `--here`。
+- 支持交接时，有明确 ID 用 `tt handoff SID --json`，否则先用 `tt handoff --here --json`。HTTP 对应 `/api/s/<sid>/handoff`、`/api/handoff?ws=当前目录&ws_mode=here`，目录使用 URL 编码。CLI 会按有效的 `CODEX_THREAD_ID` 排除自身。直接用 HTTP 时，已知当前 SID 可加 `exclude_sid`。
+- `data.mode=candidates` 时，按当前任务和操作线索选择，再传完整 SID。可用 `--src workbuddy`、`--exclude-sid 当前SID` 或按 `meta.next_offset` 翻页。`empty` 时不扩大范围。`handoff` 时结合 `completed`、`failed` 和 `pending` 的依据与 `refs` 核实原文。检查 `meta.omitted` 和分片提示。`goal` 是历史主题，`next` 是核查建议，用户当前请求优先。
+- `/skill` 可能比运行中服务更新。若交接接口返回 404，先停止使用该结果，检查 `/api/schema` 的 `data.endpoints[].route`。若接口已存在，按不可访问处理，不改选其他会话。仅当 CLI 或服务缺少交接能力时，说明版本差异，已知 SID 直接用 `tt brief SID`，否则用 `tt sessions --here` 或 `tt search "关键词" --here --group --kind user,assistant` 选定后读 `brief`。
 - `tt brief SID --last 5 --budget 4000` 取近期对话、工具记录和较早目标。优先检查用户最近的更正。助手回答是当时的陈述，另查验证记录。
 - `tt around SID 59 --before 5 --after 15` 取块 #59 前后文。`tt block SID 59 --around-pos 1200 --limit 600` 读命中处。增量跟进用 `tt timeline SID --after-idx 59`。块号从 0 起，调用号从 1 起。
 - 核对文件历史用 `tt actions --here --file src/main.py`。找测试命令用 `tt commands --here --q "pytest"`。检查 `status_basis`，区分退出码、文本推断和未知。查询到失败日志不代表查询命令失败。

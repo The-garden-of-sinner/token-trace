@@ -1,6 +1,6 @@
 """无第三方依赖的只读客户端。仅在端口拒绝连接时才启动本机服务。"""
 import argparse
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import http.client
 import json
 import os
@@ -79,7 +79,15 @@ def parser():
         p = subs.add_parser(name, help=help_text)
         p.add_argument("--json", action="store_true", help="输出 API 原始 JSON")
         p.add_argument("--fresh", action="store_true", help="立即核对源记录是否有更新")
-        if name in ("brief", "handoff", "around", "timeline", "tree", "block"):
+        if name == "handoff":
+            g = p.add_mutually_exclusive_group(required=True)
+            g.add_argument("sid", nargs="?", metavar="SID", help="已选定的会话 ID")
+            g.add_argument("--here", action="store_true", help="查当前工作区，有多个候选时先列出")
+            p.add_argument("--src", choices=("workbuddy", "codex", "antigravity", "dsh", "zcode"))
+            p.add_argument("--exclude-sid", help="另排除指定会话，多个用逗号隔开")
+            p.add_argument("--limit", type=int, help="候选条数，默认 3，最多 10")
+            p.add_argument("--offset", type=int, help="跳过前 N 个候选")
+        elif name in ("brief", "around", "timeline", "tree", "block"):
             p.add_argument("sid")
         else:
             if name != "sessions":
@@ -142,6 +150,13 @@ def build_request(args):
         raise ValueError("--ws 需要工作区路径")
     if params.pop("here", False):
         params.update(ws=os.getcwd(), ws_mode="here")
+        if cmd == "handoff":
+            thread = os.environ.get("CODEX_THREAD_ID", "")
+            if re.fullmatch(r"[0-9A-Za-z_-]+", thread):
+                current = thread if thread.startswith("codex-") else "codex-" + thread
+                params["exclude_sid"] = ",".join(filter(None, (params.get("exclude_sid"), current)))
+    elif cmd == "handoff" and any(k in params for k in ("src", "exclude_sid", "limit", "offset")):
+        raise ValueError("候选筛选和分页参数只能与 --here 同用")
     if params.pop("fresh", False) or cmd in ("brief", "handoff", "around", "timeline"):
         params["fresh"] = 1
     if params.pop("failed", False):
@@ -153,6 +168,8 @@ def build_request(args):
         params["from"] = (date.today() - timedelta(days=days-1)).isoformat()
         if cmd == "search":
             params["time_by"] = "event"
+    if cmd == "handoff" and "ws" in params:
+        return "/api/handoff", params
     if cmd in ("brief", "handoff", "timeline", "around", "tree", "block"):
         suffix = "timeline" if cmd == "around" else cmd
         if cmd == "block":
@@ -237,6 +254,23 @@ def _refs(row):
 
 
 def print_handoff(data, meta):
+    if data["mode"] == "empty":
+        print("当前工作区没有匹配的公开会话。")
+        return
+    if data["mode"] == "candidates":
+        print("工作区有 %d 个候选，本页列出 %d 个。选定后用 tt handoff SID 查看。" %
+              (meta["matched_sessions"], len(data["candidates"])))
+        for row in data["candidates"]:
+            try:
+                stamp = datetime.fromtimestamp(row["mtime"]).strftime("%Y-%m-%d %H:%M")
+            except (TypeError, ValueError, OverflowError, OSError):
+                stamp = "时间未知"
+            last = row["last"]
+            detail = "最近 %s #%d" % (last["label"], last["idx"]) if last else "无工具记录"
+            print("%s · %s · %s · %s\n  %s" % (stamp, row["src"], detail, row["reason"], row["sid"]))
+        if meta["next_offset"] is not None:
+            print("下一页在原命令中使用 --offset %d" % meta["next_offset"])
+        return
     labels = {"exit_code": "退出码", "heuristic": "输出推断", "diff": "差异回执",
               "receipt": "写入回执", "log": "日志", "scope": "范围待核对", "missing": "证据不足",
               "output": "输出统计", "conflict": "证据冲突", "git_status": "当时的 Git 状态",
@@ -325,7 +359,7 @@ def main(argv=None):
         # 旧服务可能忽略筛选参数并返回全库结果。拒绝把它当成本次查询。
         if (args.cmd == "search" and "time_by" not in doc["meta"]
                 or args.cmd == "handoff" and (not isinstance(doc["data"], dict)
-                    or doc["data"].get("mode") != "handoff")
+                    or doc["data"].get("mode") not in ("handoff", "candidates", "empty"))
                 or args.cmd == "sessions" and doc["meta"].get("sort") != "latest"
                 or args.cmd == "carry" and not doc["meta"].get("estimated")):
             raise RuntimeError("当前服务不支持这些筛选条件，请从新版启动器重新启动服务")

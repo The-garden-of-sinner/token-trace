@@ -3528,6 +3528,8 @@ def summarize_sessions(stats, meta, meta_ok):
         }
         if ws != raw_ws:
             entry["_raw_ws"] = raw_ws
+        if s.get("src") == "codex" and s.get("parts", 1) > 1:
+            entry["_parts"] = s["parts"]
         # 与 /api/stats、/api/analytics/calls 同口径：逐调用按刊例价汇总。
         # 只有索引尚未拿到摘要（浅索引 / 外部源预热前）才退回按模型占比估算。
         entry["cost"] = dig["cost"] if dig is not None else session_cost(entry)

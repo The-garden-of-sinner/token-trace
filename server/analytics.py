@@ -1800,11 +1800,12 @@ def _route(path, q):
             resp["meta"]["to"] = dto
         return json_bytes(resp)
 
-    if path in ("/api/actions", "/api/waste") or (
+    if path in ("/api/actions", "/api/waste", "/api/handoff") or (
             path == "/api/tools" and _T.qstr(q, "view") == "carry"):
         if path != "/api/tools" and _T.qstr(q, "fresh") == "1":
             _T.STORE.fresh(_T.qstr(q, "sid") or None)
-        handler = {"/api/actions": actions.query, "/api/waste": actions.waste, "/api/tools": actions.carry}
+        handler = {"/api/actions": actions.query, "/api/waste": actions.waste,
+                   "/api/handoff": handoff.select, "/api/tools": actions.carry}
         try:
             return json_bytes(handler[path](_T, q))
         except KeyError:

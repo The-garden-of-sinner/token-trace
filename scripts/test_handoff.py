@@ -1,5 +1,5 @@
 """交接入口回归，临时目录只含合成的五源记录。"""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 import io
 import json
@@ -165,6 +165,69 @@ class PublicAPI(unittest.TestCase):
             agent.query("/api/s/no-such-sid/handoff", expected=404)
         finally:
             agent.T.PUBLIC_VIEW.reset(token)
+
+    def test_candidates_not_selected_by_page_size(self):
+        ws = agent.T.STORE.by_id(agent.sid("workbuddy"))["ws"]
+        first = agent.query("/api/handoff", ws=ws+"/internal")
+        self.assertEqual(first["data"]["mode"], "candidates")
+        self.assertEqual(len(first["data"]["candidates"]), 3)
+        self.assertNotIn(ws, str(first))
+        self.assertIn("--offset 3", text(first))
+        with patch.object(handoff, "report", side_effect=AssertionError("candidate preview leaked")), \
+                patch.object(handoff.retrieval, "content", wraps=handoff.retrieval.content) as content:
+            one = agent.query("/api/handoff", ws=ws, limit=1)
+            self.assertEqual(content.call_count, 1)
+        self.assertEqual(one["data"]["mode"], "candidates")
+        self.assertNotIn("completed", str(one))
+        self.assertNotIn("title", str(one))
+        self.assertEqual(one["data"]["candidates"], first["data"]["candidates"][:1])
+        second = agent.get("/api/handoff", ws=ws, offset=1, limit=1)
+        self.assertEqual(second["candidates"], first["data"]["candidates"][1:2])
+        for args in ({}, {"ws": ws, "sid": "x"}, {"ws": ws, "limit": 11},
+                     {"ws": ws, "ws_mode": "tree"}, {"ws": ws, "budget_chars": 0}):
+            agent.query("/api/handoff", expected=400, **args)
+
+    def test_unique_and_privacy_change(self):
+        s = agent.sid("codex")
+        ws = agent.T.STORE.by_id(s)["ws"]
+        self.assertEqual(agent.get("/api/handoff", ws=ws, src="codex")["sid"], s)
+        self.assertEqual(agent.get("/api/handoff", ws=ws, src="codex", exclude_sid=s)["mode"], "empty")
+        visible = agent.query("/api/handoff", ws=ws, limit=10)
+        self.assertIn(s, str(visible))
+        from core.privacy import PrivacyRules
+        token = agent.T.PUBLIC_VIEW.set({"rules": PrivacyRules(sessions={s: True}), "display": {}})
+        try:
+            hidden = agent.query("/api/handoff", ws=ws, limit=10)
+            self.assertNotIn(s, str(hidden))
+            self.assertEqual(hidden["meta"]["matched_sessions"], visible["meta"]["matched_sessions"]-1)
+            agent.query("/api/s/"+s+"/handoff", expected=404)
+        finally:
+            agent.T.PUBLIC_VIEW.reset(token)
+
+    def test_no_parent_fallback(self):
+        base = [dict(id="child", src="codex", ws="/work/demo"), dict(id="parent", src="dsh", ws="/work")]
+        with patch.object(agent.T.STORE, "sessions", return_value=base):
+            for params in ({"exclude_sid": "child"}, {"src": "dsh"}):
+                doc = agent.query("/api/handoff", ws="/work/demo/src", **params)
+                self.assertEqual(doc["data"], {"mode": "empty", "candidates": []})
+                self.assertNotIn("parent", str(doc))
+
+    def test_cli_selection(self):
+        parser = cli.parser()
+        for args in (["handoff"], ["handoff", "x", "--here"]):
+            with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+                parser.parse_args(args)
+        with self.assertRaises(ValueError):
+            cli.build_request(parser.parse_args(["handoff", "x", "--limit", "1"]))
+        args = parser.parse_args(["handoff", "--here", "--exclude-sid", "old"])
+        with patch.dict(os.environ, CODEX_THREAD_ID="new"):
+            path, q = cli.build_request(args)
+            self.assertEqual((path, q["ws_mode"], q["ws"]), ("/api/handoff", "here", os.getcwd()))
+            self.assertEqual(q["exclude_sid"], "old,codex-new")
+            self.assertEqual(q["fresh"], 1)
+        with patch.dict(os.environ, CODEX_THREAD_ID="bad,other"):
+            self.assertEqual(cli.build_request(args)[1]["exclude_sid"], "old")
+
 
 if __name__ == "__main__":
     unittest.main()
