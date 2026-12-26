@@ -219,10 +219,13 @@ def render(doc, cmd):
 def print_messages(items):
     for item in items:
         status = " [%s/%s]" % (item["status"], item["status_basis"]) if "status" in item else ""
+        if item.get("result_has_failure"):
+            status += " [结果含失败信息]"
         if item.get("result_idx") is not None:
             status += " → #%d" % item["result_idx"]
-        print("#%d %s%s  %s" % (item["idx"], item.get("tool") or item.get("origin") or item["kind"],
-                                  status, item["text"]))
+        origin = item.get("origin")
+        label = item.get("tool") or (origin if origin and origin != "other" else item["kind"])
+        print("#%d %s%s  %s" % (item["idx"], label, status, item["text"]))
 
 
 def main(argv=None):

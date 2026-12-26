@@ -31,13 +31,13 @@ def choice(q, name, options):
 
 def selected(host, q, base):
     sid, src = param(q, "sid"), param(q, "src")
-    exclude = set(param(q, "exclude_sid").split(","))
+    exclude = {item.strip() for item in param(q, "exclude_sid").split(",")}
     ws = param(q, "ws")
     mode = choice(q, "ws_mode", ("exact", "tree", "contains", "here"))
     if sid and not any(s["id"] == sid for s in base):
         raise KeyError(sid)
     sessions = [s for s in base if (not sid or s["id"] == sid)
-                and (not src or src == s["src"]) and s["id"] not in exclude]
+                and (not src or src == s["src"])]
     if mode == "here":
         if not ws:
             raise BadQuery("ws_mode=here requires ws")
@@ -47,7 +47,8 @@ def selected(host, q, base):
         sessions = [s for k, s in keys if k == parent]
     elif ws:
         sessions = [s for s in sessions if workspace_matches(s, ws, mode)]
-    return sorted(sessions, key=lambda s: -(s.get("mtime") or 0))
+    return sorted((s for s in sessions if s["id"] not in exclude),
+                  key=lambda s: -(s.get("mtime") or 0))
 
 
 def dates(host, q):
@@ -135,7 +136,7 @@ def _messages(host, s, ctx, calls, turns, scope, term, bounds, reverse, size, ca
 FILTERS = ("ws", "ws_mode", "exclude_sid", "sort", "group", "time_by", "snippet_chars", "kind")
 
 
-def search(host, q, find=False):
+def search(host, q, base, find=False):
     term = param(q, "q")
     if not 2 <= len(term) <= 200:
         raise BadQuery("q must contain 2..200 characters")
@@ -158,7 +159,6 @@ def search(host, q, find=False):
     size = number(q, "snippet_chars", max(160, len(term)), 1, 4000)
     start, end = dates(host, q)
     bounds = (start, end) if mode == "event" else ("", "")
-    base = host.STORE.sessions(light_ok=True)
     targets = selected(host, q, base)
     if mode == "mtime":
         targets = host._filter_sessions_mtime(targets, start, end, sorted_desc=True)
@@ -183,8 +183,10 @@ def search(host, q, find=False):
                 if not host.bloom_mod.may_contain(s["bloom"], checks):
                     continue
             if spec and s["src"] == "workbuddy":
-                if not host._file_may_contain(s["path"], *spec):
-                    continue
+                # 有有效行前缀时直接从尾部扫，避免先从头读完整份文件。
+                if scope != "blocks" or (reverse and s["path"] not in host.LINE_CACHE):
+                    if not host._file_may_contain(s["path"], *spec):
+                        continue
                 if scope == "blocks":
                     status, matches = host._line_search_blocks_early(
                         s, term, *spec, max_rows=cap, hit_cap=host.FIND_MAX_HITS if find else 1,

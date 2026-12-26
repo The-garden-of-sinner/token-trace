@@ -66,6 +66,8 @@ class AgentTests(unittest.TestCase):
             self.assertIn("连接池", run("search", "连接池", "--src", "workbuddy"))
             self.assertTrue(json.loads(run("search", "singleflight", "--group", "--json"))["data"])
             self.assertIn("go test", run("commands", "--failed"))
+            page = json.loads(run("actions", "--limit", "1", "--json"))
+            self.assertNotIn("token=", page["meta"]["next"])
             self.assertIn("lru.go", run("actions", "--operation", "write"))
             self.assertIn("large_result", run("waste", "--sid", s))
             self.assertIn("Bash", run("carry"))
@@ -120,6 +122,10 @@ class AgentTests(unittest.TestCase):
             doc = query(p + "/brief", budget_chars=n)
             data = doc["data"]
             text = "".join(r["text"] for k in ("actions", "background", "dialogue") for r in data[k])
+            if n >= 600:
+                log = next(r for r in data["actions"] if r["idx"] == 72)
+                self.assertTrue(log["result_has_failure"])
+                self.assertIn("FAIL", log["text"])
             self.assertLessEqual(len(text), n)
             self.assertEqual(len(text), doc["meta"]["used_chars"])
         self.assertIn("FAIL: TestBatchGetConcurrent", text)
@@ -151,6 +157,10 @@ class AgentTests(unittest.TestCase):
             carry = get("/api/tools", sid=sid_wb, view="carry")
         self.assertGreater(carry[0]["uses"], carry[0]["usage_uses"])
         self.assertEqual(carry[0]["idx"], 3)
+        stats = get("/api/s/"+sid_wb+"/diagnose")["costly_blocks"][0]
+        self.assertEqual(stats["usage_uses"], 16)
+        users = query("/api/s/"+sid_wb+"/blocks/3/users", limit=1)
+        self.assertEqual((users["meta"]["uses"], users["meta"]["usage_uses"]), (33, 16))
         largest = get("/api/waste", sid=sid_wb)[0]
         self.assertEqual((largest["idx"], largest["uses"], largest["usage_uses"]), (3, 33, 16))
 
@@ -228,7 +238,9 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(first["idx"], 81)
         self.assertLessEqual(len(first["snippet"]), 40)
         T.STORE.get(s)
-        self.assertEqual(get("/api/search", **args), result)
+        with patch.object(T.STORE, "get", side_effect=AssertionError("unexpected warm parse")):
+            self.assertEqual(get("/api/search", **args), result)
+        self.assertEqual(get("/api/search", refresh=1, **args), result)
         grouped = get("/api/search", group="session", exclude_sid=s, **args)
         self.assertTrue(grouped and all(r["sid"] != s and r["matches"] for r in grouped))
         self.assertFalse(get("/api/search", q="checkout", ws=ws+"-other"))
@@ -264,6 +276,26 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(len(get("/api/search", q="EndMarker123")), 1)
         self.assertEqual(len(get("/api/search", q="先看索引命中", src="codex", per=0)), 4)
 
+    def test_workspace_exclusion(self):
+        from server.retrieval import selected
+        base = [{"id": "a", "src": "codex", "ws": "/root/demo"},
+                {"id": "b", "src": "workbuddy", "ws": "/root"}]
+        q = {"ws_mode": ["here"], "ws": ["/root/demo/sub"]}
+        self.assertEqual(selected(T, q, base), [base[0]])
+        q["exclude_sid"] = ["a"]
+        self.assertEqual(selected(T, q, base), [])
+
+    def test_cached_privacy(self):
+        from core.privacy import PrivacyRules
+        s = sid("workbuddy")
+        args = dict(q="singleflight", sort="latest", scope="blocks")
+        self.assertTrue(any(row["sid"] == s for row in get("/api/search", **args)))
+        token = T.PUBLIC_VIEW.set({"rules": PrivacyRules(sessions={s: True}), "display": {}})
+        try:
+            self.assertFalse(any(row["sid"] == s for row in get("/api/search", **args)))
+        finally:
+            T.PUBLIC_VIEW.reset(token)
+
     def test_workspaces(self):
         from core.events import workspace_key, workspace_matches
         s = {"ws": "/tmp/%E4%B8%AD%E6%96%87%20test", "src": "antigravity"}
@@ -292,6 +324,9 @@ class AgentTests(unittest.TestCase):
         self.assertNotIn("_rev", get(prefix)["session"])
 
     def test_zcode_change(self):
+        path = str(HOME/"zcode/cli/db/db.sqlite")
+        with sqlite3.connect(path) as db:
+            db.execute("alter table part add column time_updated integer default 0")
         p = "/api/s/" + sid("zcode")
         term = "UpdatedTailExampleXYZ"
         self.assertEqual(get(p)["stats"]["blocks"], 10)
@@ -299,11 +334,19 @@ class AgentTests(unittest.TestCase):
             self.assertFalse(get(path, q=term))
         with sqlite3.connect(str(HOME/"zcode/cli/db/db.sqlite")) as db:
             rawsid, ts = db.execute("select id,time_created from session").fetchone()
-            db.execute("insert into part values(?,?,?,?,?,?)",
+            db.execute("insert into part(id,message_id,session_id,time_created,sequence,data) values(?,?,?,?,?,?)",
                        ("p-f3", "m-f2", rawsid, ts + 20000, 0, json.dumps({"type": "text", "text": term})))
         self.assertEqual(get(p + "/blocks/10", fresh=1)["text"], term)
         for path in ("/api/search", "/api/find"):
             self.assertTrue(get(path, q=term))
+        updated = "ZcodeChangedInPlace"
+        self.assertTrue(get("/api/search", q=term, sort="latest"))
+        with sqlite3.connect(str(HOME/"zcode/cli/db/db.sqlite")) as db:
+            db.execute("update part set data=?, time_updated=1234 where id='p-f3'",
+                       (json.dumps({"type": "text", "text": updated}),))
+        self.assertEqual(get(p + "/blocks/10", fresh=1)["text"], updated)
+        self.assertFalse(get("/api/search", q=term, sort="latest"))
+        self.assertTrue(get("/api/find", q=updated, sort="latest"))
 
     def test_live(self):
         s = sid("workbuddy")

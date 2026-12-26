@@ -102,7 +102,7 @@ HTTP 404。工作区默认规则覆盖该组的现有及后续会话。关闭会
 | `/api/s/<sid>/blocks/<idx>?around_pos=12000&limit=600` | 围绕字符位置取一段原文，不能同时用 `offset` 或 `full=1`。 |
 | `/api/s/<sid>/calls?after_seq=33&fresh=1` | 只返回序号大于 33 的调用。`/turns/<n>` 还给出可确定的 `first_idx/last_idx`、`first_seq/last_seq`、`first_ts/last_ts`。 |
 
-摘录按规则选取，`url` 指向来源块，`result_idx` 指向工具结果。`truncated` 表示只展示部分内容。工具执行和助手说法分开核对，最终状态由调用方根据后续记录判断。部分来源只保留了助手块，无法准确关联的回答可以通过时间线查看。
+摘录按规则选取，`url` 指向来源块，`result_idx` 指向工具结果。`truncated` 表示只展示部分内容。`result_has_failure` 表示结果文本里有失败信息，与命令退出状态分开判断。工具执行和助手说法分开核对，最终状态由调用方根据后续记录判断。部分来源只保留了助手块，无法准确关联的回答可以通过时间线查看。
 
 ### 操作、成本与重复记录
 
@@ -407,10 +407,10 @@ by_model = df.groupby("model").agg(
 
 另外 `/api/stats` 多一个 `costly_blocks` 数组（最多 20 条，元素含 `sid` / `idx` /
 `kind` / `label` / `est` / `users` / `cost` / `carry_tokens`）：`est` 是**估算** token，
-`users` 是携带过该块的调用数，`cost = est * users`，`carry_tokens` 是同一数值的
+`users` 是携带过该块的调用数，`usage_uses` 和 `usage_carry_tokens` 只计 `pin > 0` 的记录。`cost = est * users`，`carry_tokens` 是同一数值的
 自解释别名（`cost` 在这里是 token·次，**不是**元，别和顶层的 `cost` 混淆）。
 它排的是「重复携带的累计量」，不是账单；
-块原文接口附带 `ts`。`/rank` 页面另提供对应的 JSON 导出 `/api/rank`（见第 4 节）。
+块原文接口附带 `ts`，反查 `/users` 的 `meta.uses` 和 `meta.usage_uses` 统计完整范围。`/rank` 页面另提供对应的 JSON 导出 `/api/rank`（见第 4 节）。
 
 `/api/stats` 另给出成本三段拆分：`cost_fresh`（未命中输入）/ `cost_cache`（缓存命中读取）/
 `cost_out`（输出），三者之和等于 `cost`。命中率 96% 时缓存读仍可能是主要开销。

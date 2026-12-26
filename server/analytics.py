@@ -8,6 +8,7 @@ import json
 import re
 import threading
 import time
+import weakref
 from collections import Counter, OrderedDict
 from urllib.parse import urlencode
 
@@ -28,7 +29,7 @@ def paged(data, total, offset, limit, base, q):
     m = {"total": total, "offset": offset, "limit": limit}
     if offset + limit < total:
         # 翻页链接自动剥离一次性 refresh 参数，防止脚本顺着 meta.next 每页重扫全库。
-        rest = {k: v[0] for k, v in q.items() if k not in ("offset", "limit", "refresh", "fresh") and v}
+        rest = {k: v[0] for k, v in q.items() if k not in ("offset", "limit", "refresh", "fresh", "token") and v}
         rest.update({"offset": offset + limit, "limit": limit})
         m["next"] = base + "?" + urlencode(rest)
     return env(data, **m)
@@ -1281,6 +1282,8 @@ STATS_UNITS = {
     "top_blocks[].chars": "chars",
     "costly_blocks[].est": "tokens (estimated per call)",
     "costly_blocks[].users": "count (calls carrying the block)",
+    "costly_blocks[].usage_uses": "count (calls with pin > 0)",
+    "costly_blocks[].usage_carry_tokens": "tokens*count estimate (calls with pin > 0)",
     "costly_blocks[].cost": "tokens*count estimate (NOT CNY)",
     "costly_blocks[].carry_tokens": "same as costly_blocks[].cost",
 }
@@ -1512,7 +1515,34 @@ def _parse_date_filter(q):
     return dfrom, dto, ""
 
 
+_FILTERED_CACHE = OrderedDict()
+
+
+def _filtered_search(path, q):
+    # 仅缓存已序列化的小页，不钉住旧索引。过滤后的公开快照身份也覆盖隐私切换。
+    base = _T.STORE.sessions(light_ok=True)
+    key = (path, tuple(sorted((k, tuple(v)) for k, v in q.items()
+                              if k not in ("token", "fresh", "refresh"))))
+    if _T.qstr(q, "refresh") != "1":
+        with _API_CACHE_LOCK:
+            entry = _FILTERED_CACHE.get(key)
+            if entry and entry[0]() is base and time.monotonic() - entry[1] < _T.FIND_CACHE_TTL:
+                _FILTERED_CACHE.move_to_end(key)
+                return entry[2]
+    response = json_bytes(retrieval.search(_T, q, base, find=path == "/api/find"))
+    if len(response[2]) <= 512 * 1024 and isinstance(base, _T.G.SessionIndex):
+        with _API_CACHE_LOCK:
+            _FILTERED_CACHE[key] = weakref.ref(base), time.monotonic(), response
+            _FILTERED_CACHE.move_to_end(key)
+            while len(_FILTERED_CACHE) > 8:
+                _FILTERED_CACHE.popitem(last=False)
+    return response
+
+
 def api_route(path, q):
+    # 鉴权已在 Handler 完成，翻页链接、缓存和客户端输出都不应回显凭据。
+    if "token" in q:
+        q = {key: value for key, value in q.items() if key != "token"}
     try:
         return _route(path, q)
     except retrieval.BadQuery as e:
@@ -1598,6 +1628,8 @@ def _route(path, q):
                                    "error": "invalid limit (expected non-negative integer)"},
                                   400)
             lim = min(_T.API_MAX_LIMIT, lim_val)
+        if _T.qstr(q, "sid"):
+            raise retrieval.BadQuery("use /api/s/<sid> for a single session")
         order = retrieval.choice(q, "sort", ("default", "latest"))
         mode = retrieval.choice(q, "ws_mode", ("exact", "tree", "contains", "here"))
         excluded = retrieval.param(q, "exclude_sid")
@@ -1717,7 +1749,7 @@ def _route(path, q):
             if path == "/api/find" and (_T.qstr(q, "fresh") == "1" or _T.qstr(q, "refresh") == "1"):
                 _T.STORE.fresh(_T.qstr(q, "sid") or None)
             try:
-                return json_bytes(retrieval.search(_T, q, find=path == "/api/find"))
+                return _filtered_search(path, q)
             except KeyError:
                 return json_bytes({"ok": False, "error": "unknown session"}, 404)
     if path == "/api/search":
@@ -1943,9 +1975,10 @@ def _route(path, q):
             off = _T.qint(q, "offset")
             lim = min(_T.API_MAX_LIMIT, _T.qint(q, "limit", 50, 1))
             users = _T.block_users(d, idx)
-            return json_bytes(paged([_T.call_brief(d["calls"][k]) for k in list(users)[off:off + lim]],
-                                    len(users), off, lim,
-                                    "/api/s/%s/blocks/%d/users" % (sid, idx), q))
+            resp = paged([_T.call_brief(d["calls"][k]) for k in users[off:off + lim]],
+                         len(users), off, lim, "/api/s/%s/blocks/%d/users" % (sid, idx), q)
+            resp["meta"].update(uses=len(users), usage_uses=sum(d["calls"][k]["pin"] > 0 for k in users))
+            return json_bytes(resp)
         text = b["t"]
         full = _T.qstr(q, "full") == "1"
         off = _T.qint(q, "offset", 0, 0, _T.MAX_CHARS)

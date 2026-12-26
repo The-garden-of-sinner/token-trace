@@ -872,9 +872,10 @@ def _tool_bucket(name):
     return t[:i] if i > 0 else t
 
 
-def tool_carry(ctx, calls, uses):
+def tool_carry(ctx, calls, uses, counted=None):
     """按返回内容的来源统计携带量，与调用发出时的 usage 独立。"""
-    counted = _block_uses((c for c in calls if c["pin"]), len(ctx))
+    if counted is None:
+        counted = _block_uses((c for c in calls if c["pin"]), len(ctx))
     by_tool = {}
     for i, b in enumerate(ctx):
         if b["k"] != "tool_result":
@@ -984,7 +985,8 @@ def session_summary(ctx, calls, meta, turns, sid="", ws="", uses=None):
                                   "kind": b["k"], "label": b["l"]})
     if uses is None:
         uses = _block_uses(calls, n)
-    dig["tool_carry"] = tool_carry(ctx, calls, uses)
+    counted = _block_uses(billed, n)
+    dig["tool_carry"] = tool_carry(ctx, calls, uses, counted)
     costs = []
     for i, b in enumerate(ctx):
         est = b.get("e") or (b["n"] // 3)
@@ -992,6 +994,8 @@ def session_summary(ctx, calls, meta, turns, sid="", ws="", uses=None):
     for cost, i, est, u, b in heapq.nlargest(3, costs, key=lambda x: (x[0], x[1])):
         dig["costly_blocks"].append({"sid": sid, "idx": i, "kind": b["k"],
                                      "label": b["l"], "est": est, "users": u,
+                                     "usage_uses": counted[i],
+                                     "usage_carry_tokens": est * counted[i],
                                      "cost": cost, "carry_tokens": cost})
     return dig
 

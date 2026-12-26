@@ -38,7 +38,7 @@
 都从它生成。新增 JSON 端点需要同步 `server/analytics.py` 的分发和路由声明，新增模块还需纳入 Windows 打包清单。
 
 ```bash
-python3 -B scripts/test_agent.py                  # 隔离的五源操作、刷新、隐私和 CLI 回归
+python3 -B scripts/test_agent.py                  # 五源操作、刷新、隐私和 CLI 回归（17 项）
 python3 -B scripts/selftest.py                    # 全站检查
 TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 ```

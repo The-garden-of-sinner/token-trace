@@ -1,12 +1,13 @@
 """只摘录可定位的历史消息与操作，保留执行结果与助手说法的区别。"""
 import re
-from core.events import arguments, is_shell, snippet
+from core.events import arguments, is_shell
 from .retrieval import BadQuery, number, param
 
 
 _PATCH_FILE = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to):[ \t]*(.+)$", re.M)
 _TEST = re.compile(r"\b(?:test|pytest|unittest|ctest|selftest|build|make|check|lint|vet|ci|coverage|mvn|cargo|go test)\b", re.I)
-_FAILURE = re.compile(r"(?im)^[ \t]*(?:--- )?(?:FAIL(?:ED)?\b|ERROR\b|Traceback \(most recent call last\))")
+_FAILURE = re.compile(r"(?im)^[ \t]*(?:--- )?(?:FAIL(?:ED)?\b|ERROR\b|Traceback \(most recent call last\))"
+                      r"|\b[1-9]\d* (?:failed|errors?)\b|^FAILED \(failures=")
 _EXIT = re.compile(r"(?im)^(?:Process exited with code|Exit code:)\s*(-?\d+)\s*$")
 _PASS = re.compile(r"(?im)^(?:PASS\s*$|ok\s+\S+|.*?\b\d+ passed\b)")
 _LOG = re.compile(r"\b(?:gh run view|logs?|cat|tail|head|grep|rg|journalctl)\b", re.I)
@@ -43,9 +44,9 @@ def outcome(b, result, cmd):
     code = result.get("exit_code")
     text = result["t"]
     # 只把终端包装器的头部元数据当作退出码，不能用日志中任意一行作证。
-    if code is None and is_shell(b.get("tool")):
+    if code is None and is_shell(b.get("tool")) and not _LOG.search(cmd):
         match = _EXIT.search(text[:256])
-        if match and (match.start() == 0 or text.startswith("Wall time:")):
+        if match and (match.start() == 0 or text.startswith(("Wall time:", "Chunk ID:"))):
             code = int(match.group(1))
     if code is not None:
         return ("ok" if code == 0 else "failed"), "exit_code", code
@@ -86,10 +87,22 @@ def excerpt(text, n):
 
 
 def evidence(text, n):
+    if len(text) <= n:
+        return text
     match = _FAILURE.search(text)
-    if not match or len(text) <= n:
+    if not match:
         return excerpt(text, n)
-    return snippet(text, match.start(), len(match[0]), n)
+    # 短窗口从失败行开始，长窗口可保留前置上下文。
+    start = max(0, min(match.start() - max(0, n - 100) // 3, len(text) - n))
+    return text[start:start+n]
+
+
+def _operation_text(label, result, n):
+    if not result or n < 4:
+        return excerpt(label, n)
+    # 防止原先的二次首尾截取把日志中段的唯一失败行再次裁掉。
+    left = min(len(label), max(n // 2, n - 1 - len(result)))
+    return excerpt(label, left) + "\n" + evidence(result, n - left - 1)
 
 
 def _allocate(lengths, budget):
@@ -186,15 +199,17 @@ def brief(host, d, q):
         else:
             recent.append(a)
     chosen = changes[-last:] + checks[-last:] + recent[-2:]
-    records = []
+    records, texts = [], {}
     for a in sorted(chosen, key=lambda x: x["idx"]):
         i, j = a["idx"], a["result_idx"]
         msg = a["command"] or ", ".join(a["files"]) or a["tool"]
-        if j is not None:
-            msg = excerpt(msg, 360) + "\n" + evidence(ctx[j]["t"], 400)
-        row = _row(sid, i, ctx[i], msg)
+        result = ctx[j]["t"] if j is not None else ""
+        texts[i] = msg, result
+        text = _operation_text(msg, result, 760)
+        row = _row(sid, i, ctx[i], text)
         row.update(operation=a["operation"], status=a["status"], status_basis=a["status_basis"],
-                   truncated=(j is not None and (ctx[j]["n"] > 400 or len(a["command"]) > 360)))
+                   link_basis=a["link_basis"], result_has_failure=bool(_FAILURE.search(result)),
+                   truncated=len(text) < len(msg) + len(result) + bool(result))
         records.append(row)
     groups = (dialogue, records, background)
     lengths = [sum(len(item["text"]) for item in group) for group in groups]
@@ -206,7 +221,10 @@ def brief(host, d, q):
         sizes = _allocate([len(item["text"]) for item in group], allocations[i] + extra)
         for item, n in zip(group, sizes):
             item["truncated"] = item.get("truncated", False) or n < len(item["text"])
-            item["text"] = excerpt(item["text"], n)
+            if group is records:
+                item["text"] = _operation_text(*texts[item["idx"]], n)
+            else:
+                item["text"] = excerpt(item["text"], n)
     return host.env({"sid": sid, "src": s["src"], "title": s["title"], "ws": s["ws"],
                      "dialogue": dialogue, "actions": records, "background": background},
                     budget_chars=budget, used_chars=budget-free, ts_unit="unix_ms",
