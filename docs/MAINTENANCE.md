@@ -13,7 +13,7 @@
 | `gen_trace.py` | 解析原语 + 静态模式生成器；`build(path, full=True)` 供服务复用 |
 | `pricing.py` | 公开刊例价估算表，用于跨平台成本排序与横向对比 |
 | `start.sh` / `install-desktop.sh` / `token-trace.desktop` | Linux 一键启动（纯 Python 探活与关停，不依赖 `curl`，支持 `TRACE_PYTHON`）、启动器安装与模板 |
-| `windows/` | Windows 版 `start.cmd` / `start.ps1` / `install-shortcut.ps1`，可选签名入口 `sign-release.ps1` |
+| `windows/` | 源码启动器 `start.cmd` / `start.ps1`、查询入口 `bin/tt.cmd`、快捷方式和 PATH 注册脚本 `install-shortcut.ps1`、可选签名入口 `sign-release.ps1` |
 | `scripts/` | 发行构建（`build_win_bat.py`、`build_deb.sh`、`build_deb.py`、`release.sh`、`VERSION`）、回归自检（`selftest.py`）、独立压缩校验（`verify_compact.py`）、演示数据生成（`make_demo.py`，虚构排查会话）、图标生成（`make_icon.py`）、校验清单（`make_checksums.py`） |
 | `assets/` | `TokenTrace.ico`（内嵌进单 bat、供快捷方式用）与 `token-trace.png`（Linux hicolor 图标） |
 | `skills/` | `skills/token-trace/SKILL.md`：Agent 接入技能（探活、无头拉起、27 个只读端点与故障处置） |
@@ -44,7 +44,9 @@ python3 -B scripts/selftest.py                    # 全站检查
 TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 ```
 
-自检脚本起临时服务（默认 8899）后依次核对：声明无重复且与分发逐条一致、
+`test_windows.py` 在临时目录验证安装和升级。Linux 下用打包后的 Python 入口检查旧版迁移、文件是否重写和查询前后的进程 ID。Windows 下另测桌面与开始菜单快捷方式、PATH 去重和 `tt --help`，测试用临时目录代替实际桌面和用户 PATH。
+
+`selftest.py` 起临时服务（默认 8899）后依次核对以下项目。声明无重复且与分发逐条一致、
 全部 view 可调用、20 个 HTML 路由的状态码 / 单页 ≤ 200 KB / 严格零脚本
 （`<script>`、内联事件、`javascript:`、外链资源与 `<link>` 全为 0）/ 页脚体积与
 实际响应一致、27 个 API 的 `{ok:true}` 信封、`/api` 文档覆盖全部声明、

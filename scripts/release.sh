@@ -78,12 +78,18 @@ sudo dpkg -i token-trace_all.deb
 
 **Windows（单文件）**
 
-下载 `TokenTrace.bat` 双击即可 —— 自包含，**不需要 clone 仓库，也不需要其他文件**。
-脚本自动寻找 Python 3.8+，把内置服务释放到 `%LOCALAPPDATA%\\TokenTrace\\`，
-首次双击自动创建桌面 / 开始菜单快捷方式，等待就绪后打开 http://127.0.0.1:8765。重复双击只开浏览器，不会多起进程。
+双击 `TokenTrace.bat` 即可安装，无需管理员权限。程序装到 `%LOCALAPPDATA%\\TokenTrace`，
+自动更新桌面和开始菜单快捷方式，启动后打开 http://127.0.0.1:8765。
+从旧版升级时直接双击新文件。启动器会切换旧服务，原来的桌面图标和设置都能继续用。
 
-命令行支持 `start`（无头启动）/ `stop` / `status` / `privacy-password` / `shortcut` / `help` / `version`，
-`TRACE_PORT=9000` 换端口，`TRACE_TOKEN` 设置访问令牌，`TRACE_PYTHON` 指定 Python 路径。
+`TokenTrace.bat start` 后台启动，`status` 查看状态，`stop` 停止，`shortcut` 修复快捷方式和 `tt`。
+`privacy-password` 管理隐私密码，`version` 查看版本，`help` 查看用法。
+`TRACE_PORT=9000` 换端口，`TRACE_TOKEN` 设置访问令牌，`TRACE_PYTHON` 指定 Python 3.8+ 解释器。
+
+**用 tt 查会话**
+
+Linux 和 Windows 都可以在项目目录运行 `tt sessions --here` 查看最近的会话。
+Windows 安装后需新开终端。服务已在运行时，`tt` 直接复用，不会重启。
 
 ## 完整性校验
 

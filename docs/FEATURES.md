@@ -2,7 +2,11 @@
 
 ## Agent 查询
 
-可通过 [CLI](USAGE.md#agent-cli) 或 [只读 JSON API](API.md#agent-查询) 检索最近讨论、接续历史任务、按块读前后文、追溯文件和命令操作、核算含公开子代理的开销。工具结果累计携带量按来源分组，重复操作会附原文引用和压缩标记。
+- **接着上次做**。用 `tt search` 找到会话，`tt brief` 看最近的需求、回答和操作记录。要核对某句话，再用 `tt around` 看前后文。
+- **查命令和文件**。`tt commands` 查当时跑过什么命令、结果如何，`tt actions` 按文件查读写记录。
+- **查用量**。`tt tree` 合计主会话和公开子代理的用量，`tt carry` 估算后续调用累计带了多少工具返回内容，`tt waste` 找重复读取、重试和过长的工具输出。
+
+见 [命令示例](USAGE.md#agent-cli) 和 [JSON API](API.md#agent-查询)。
 
 ## 总览
 

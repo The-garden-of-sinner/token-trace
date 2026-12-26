@@ -8,7 +8,7 @@ Release 提供两个安装包（Linux deb 另有固定别名）和一份校验�
 | --- | --- | --- |
 | `token-trace_<版本>_all.deb` | Debian / Ubuntu / 麒麟等 | `sudo dpkg -i ...`，应用菜单或终端 `token-trace` |
 | `token-trace_all.deb` | 同上 | 不带版本号的固定别名，与当前版本 deb 字节相同，供 `releases/latest/download` 直链 |
-| `TokenTrace.bat` | Windows | 双击，单文件自包含；`shortcut` 建带图标的快捷方式 |
+| `TokenTrace.bat` | Windows | 双击安装或升级，新开终端用 `tt` 查询 |
 | `SHA256SUMS` | 全平台 | `sha256sum -c --ignore-missing SHA256SUMS` 核对已下载附件的完整性 |
 
 ### Linux：deb 包
@@ -28,18 +28,21 @@ TRACE_PORT=9000 token-trace  # 换端口
 
 ### Windows：单文件 bat
 
-`TokenTrace.bat` 内嵌 28 个运行期模块（3 个顶层 `.py`、`core/` 10 个、`server/` 8 个、`sources/` 7 个）、版本、图标、快捷方式脚本与 Agent 技能。构建产物使用 ASCII、CRLF、无 BOM，用户路径通过参数和环境变量传递。
+`TokenTrace.bat` 是自包含的单文件，内嵌 28 个 Python 模块、版本号、图标、快捷方式脚本和 Agent 技能。BAT 使用 ASCII 和 CRLF，不带 BOM。运行时自动寻找 Python 3.8+，支持用 `TRACE_PYTHON` 指定解释器。
 
-- 双击后将 BAT、`launcher.py`、`TokenTrace.ico`、`tt.cmd` 和 `VERSION` 部署在 `%LOCALAPPDATA%\TokenTrace`。同内容文件不重写。桌面与开始菜单的 `Token Trace.lnk` 均指向固定副本。迁移时会替换旧版空标记，只有注册成功才记录当前位置和构建指纹。
-- `windows/install-shortcut.ps1` 复用同一套用户 PATH 注册逻辑。保留路径中的环境变量、原有类型及其他目录，通知 Explorer 环境变化。已有终端可能需要重开。
-- 双击启动时通过 `/health` 的服务标识、版本和 `X-Token-Trace-Source` 比对运行实例。旧版无指纹时，在身份和版本核验通过后切换。不会将较高版本降级。
-- `tt`、`q` 和 `start` 均不关闭现有服务。查询直接在内存加载客户端。用未安装的 BAT 在空闲端口无头启动时，按需写入 `portable\launcher.py`，保留已安装的副本。
-- `shortcut` 用于修复安装和快捷方式，`status` / `stop` / `version` / `help` 等旧命令保持可用。版本管理和兼容说明见[使用指南](USAGE.md#windows-安装与迁移)。
+| 操作 | 启动器的处理 |
+| --- | --- |
+| 安装 | 将 `TokenTrace.bat`、`launcher.py`、`TokenTrace.ico`、`tt.cmd` 和 `VERSION` 放入 `%LOCALAPPDATA%\TokenTrace`，内容未变的文件不重写 |
+| 迁移旧版 | 更新桌面和开始菜单的 `Token Trace.lnk`，使其指向安装目录里的 `TokenTrace.bat`。忽略旧版留下的空文件 `.shortcut-done`，注册成功后才写入目标路径和构建指纹 |
+| 注册 `tt` | `windows/install-shortcut.ps1` 只更新当前用户的 PATH，保留原有目录、变量和注册表值类型，并通知 Explorer |
+| 双击启动 | 通过 `/health` 核对服务标识、版本和 `X-Token-Trace-Source`。相同构建直接复用。旧版没有指纹时，核对服务身份和版本后再切换，不覆盖更高版本 |
+| 查询与后台启动 | `tt`、`q` 和 `start` 都复用已有服务。未安装的 BAT 需要启动服务时，按需写入 `portable\launcher.py`，不改已安装的程序 |
+
+安装、升级和修复命令见 [Windows 安装与迁移](USAGE.md#windows-安装与迁移)。
+
 - 图标源是 `scripts/make_icon.py`（Pillow 生成 16–256 七档 ico），
   Linux 侧同一份设计装进 hicolor 主题；`windows/install-shortcut.ps1` 也优先用它；
-- **bat 不能内嵌图标或做 Authenticode 签名**：批处理是纯文本，不是 PE 文件
-  （Windows 的图标与签名都针对 PE）。图标通过快捷方式实现，完整性由 Release 的
-  `SHA256SUMS` 保证；`windows/sign-release.ps1` 是给维护者用自有证书签 `.ps1`
+- **图标与签名**。BAT 内嵌的 `.ico` 供快捷方式使用。批处理文件没有独立的程序图标，也不支持 Authenticode 签名。用 Release 附带的 `SHA256SUMS` 核对文件完整性。`windows/sign-release.ps1` 是给维护者用自有证书签 `.ps1`
   的可选入口，仓库不附带任何证书；更多细节参阅 [LIMITS.md](LIMITS.md)。
 - **Windows 真机只在 2026-11-07 试过一轮，覆盖面仍有限**，更多细节参阅 [LIMITS.md](LIMITS.md) 第 8 条。
 

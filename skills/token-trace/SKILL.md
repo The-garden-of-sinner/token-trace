@@ -9,13 +9,21 @@ description: 用本机 token-trace（简称 tt）跨 WorkBuddy、Codex、ZCode�
 
 ## 1. 先选入口
 
-Linux 和 Windows 都优先用 `tt --help`。Windows 已安装但当前终端尚未刷新 PATH 时，用 `& "$env:LOCALAPPDATA\TokenTrace\tt.cmd" --help`。兼容入口有 `token-trace q`、`./start.sh q`、`.\TokenTrace.bat q` 和 `.\windows\start.ps1 q`。只读任务不要双击安装包或调用 `shortcut`。以下示例用 `tt` 代指可用的查询入口，支持 `--json`。CLI 自动探活，连接被拒才无头启动，复用现有实例。
+Linux 和 Windows 都先试 `tt --help`。服务已在运行时直接复用，连接被拒时才在后台启动。只读查询不要运行安装程序、双击 BAT 或调用 `shortcut`。
+
+如果终端里找不到 `tt`，按安装方式换用以下入口。各入口都支持 `--json`。
+
+| 环境 | 查询示例 |
+| --- | --- |
+| Windows 已安装，终端尚未刷新 PATH | `& "$env:LOCALAPPDATA\TokenTrace\tt.cmd" sessions --here` |
+| Windows 单文件 / 源码 | `.\TokenTrace.bat q sessions --here` / `.\windows\start.ps1 q sessions --here` |
+| Linux deb / 源码 | `token-trace q sessions --here` / `./start.sh q sessions --here` |
 
 仅有 HTTP 时，取 `TRACE_PORT`（默认 8765），以 `127.0.0.1` 直连，curl 加 `--noproxy '*'`。先 `GET /api/health`，确认 200 且响应头有 `Server: TokenTrace/`。若设置了 `TRACE_TOKEN`，每次用 Bearer 鉴权，非 ASCII 值改用 URL 编码的 `token` 参数。不得将令牌贴到输出中。
 
 连接被拒时可执行一次 `TRACE_NO_BROWSER=1 ./start.sh`、`TRACE_NO_BROWSER=1 token-trace` 或 `.\TokenTrace.bat start`。遇到别的服务占用、鉴权失败、版本不匹配时报告用户，不换端口、不停止或重启现有实例。只用 GET。404 当作记录不可访问，不绕过隐私规则读取源文件。非 2xx 或 `ok:false` 时停止使用该结果。
 
-## 2. 优先读最少的证据
+## 2. 先看进展，再查原文
 
 - 知道会话 ID，直接 `tt brief SID`。否则先 `tt sessions --here` 或 `tt search "关键词" --here --group --kind user,assistant`。可加 `--src workbuddy` 或 `--exclude-sid 当前SID`。跨项目查询时按用户指定的范围换成 `--ws 路径` 或去掉 `--here`。
 - `tt brief SID --last 5 --budget 4000` 取近期对话、工具记录和较早目标。优先检查用户最近的更正。助手回答是当时的陈述，另查验证记录。
@@ -28,6 +36,6 @@ HTTP 对应 `/api/sessions`、`/api/search`、`/api/find`、`/api/s/<sid>/brief`
 ## 3. 分析用量
 
 - `tt tree SID` 查看公开子代理与合计。`/api/analytics/aggregate?sid=SID&include_children=1&by=src,model` 可分组。按调用日统计用该聚合接口。`/api/stats` 的日期筛选按会话修改日。
-- `tt carry --here` 查看工具结果的估算累计携带量。`tt waste --here --days 7` 查重复读取、重试和大输出。`/api/tools?view=carry` 与 `/api/waste` 返回同一口径。区分全部携带次数和有输入 usage 的次数。压缩后重读单列，不直接推算可节省金额。
+- `tt carry --here` 查看工具结果的估算累计携带量。`tt waste --here --days 7` 查重复读取、重试和过长的工具输出。`/api/tools?view=carry` 与 `/api/waste` 返回同一口径。区分全部携带次数和有输入 usage 的次数。压缩后重读单列，不直接推算可节省金额。
 - 操作和重复查询默认最多扫描最近 12 个匹配会话。留意 `meta.scope.partial`、`meta.next` 和 `has_more`。需要完整扫描才加 `--max-sessions 0`。
 - `credit` 为 WorkBuddy 真实积分，`cost` 为按刊例价估算的元。缺少 schema、压缩边界、工具返回或父子关系时，说明可观测范围，不把缺失当作零。其他取数接口看 `/api/schema`。

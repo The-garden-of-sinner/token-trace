@@ -123,43 +123,61 @@ curl --noproxy '*' -sS "http://127.0.0.1:8765/api/s/<sid>/compact"
 
 ## Agent CLI
 
-Linux deb 与 Windows 安装版均可直接使用 `tt`。Linux 的 `token-trace q`、源码的 `./start.sh q`，以及 Windows 的 `.\windows\start.ps1 q`、`.\TokenTrace.bat q` 都保留。也能在源码目录执行 `python3 -B core/cli.py`。`tt --help` 列出命令，每个子命令均支持 `--help`、`--json` 和 `--fresh`。
+Linux 和 Windows 都用 `tt` 查询。服务已经在跑就直接复用，没启动时自动在后台启动。**查询不会重启服务，也不会打开浏览器。**
+
+`tt --help` 列出全部命令。每个子命令都支持 `--help`、`--json` 和 `--fresh`，分别用于查看参数、获取原始 JSON 和检查最新记录。
+
+| 运行方式 | 查看帮助 |
+| --- | --- |
+| Linux deb | `tt --help` 或 `token-trace q --help` |
+| Windows 单文件版 | `tt --help` 或 `.\TokenTrace.bat q --help` |
+| Linux 源码 | `./start.sh q --help` |
+| Windows 源码 | `.\windows\start.ps1 q --help`，运行 `.\windows\install-shortcut.ps1` 后也可用 `tt --help` |
+| 直接运行 Python | `python3 -B core/cli.py --help` |
 
 | 任务 | 命令示例 |
 | --- | --- |
 | 选会话 | `tt sessions --here --limit 5` |
 | 跨平台找结论 | `tt search "连接池" --group --kind user,assistant --exclude-sid SID` |
-| 接手开发 | `tt brief SID --last 5 --budget 4000` |
+| 看上次做到哪一步 | `tt brief SID --last 5 --budget 4000` |
 | 核对命中前后文 | `tt around SID 59 --before 5 --after 15` |
-| 读后续消息 | `tt timeline SID --after-idx 59 --limit 10` |
+| 只读新增消息 | `tt timeline SID --after-idx 59 --limit 10` |
 | 展开大块 | `tt block SID 59 --around-pos 12000 --limit 800` |
 | 查文件操作 | `tt actions --file internal/cache/lru.go --operation write --here` |
 | 查失败命令 | `tt commands --failed --days 7` |
-| 估算工具返回的影响 | `tt carry --here` |
+| 哪个工具的返回内容被带得最多 | `tt carry --here` |
 | 查重复操作 | `tt waste --sid SID --min-tokens 2000` |
-| 核算含子代理的任务 | `tt tree SID` |
+| 合计主会话和子代理的用量 | `tt tree SID` |
 
 `SID` 指服务返回的完整会话 ID，块号从 0 起。`--here` 与 `--ws` 二选一。`--here` 从有公开会话的工作区中选最近的上级目录，没匹配时返回空。`--days` 含今天，会话列表按最近修改日，检索和操作按消息发生日。`brief`、`around`、`timeline` 默认核对新记录。
 
-CLI 遇到端口拒绝连接时无头启动，运行中只发 GET。若已运行的旧服务不支持新接口，请用相应的启动器更新本机实例。查询失败退出码为 1，命令行参数解析错误为 2。
+查询失败时退出码为 1，命令行参数有误时为 2。旧服务缺少新接口时，请先升级服务再查。
 
 `actions`、`commands` 和 `waste` 默认扫描最近 12 个匹配会话。需要查看全部时用 `--max-sessions 0`，可能耗时较长。时间窗推断的子代理关系、命令状态的文本推断和工具返回携带量都有局限，口径见 [API 说明](API.md#agent-查询)。
 
 ### Windows 安装与迁移
 
-双击新版 BAT，程序会部署到 `%LOCALAPPDATA%\TokenTrace`，并重建旧版的 `Token Trace.lnk`。之前的 `.shortcut-done` 即使存在也不会阻止迁移。用户目录中的隐私规则、密码校验和缓存配置保持不变。后续升级只需双击新文件，无需手动覆盖旧下载文件。网页下载完成后仍需用户主动执行这一步。
+**第一次用**，双击 `TokenTrace.bat`。程序装到 `%LOCALAPPDATA%\TokenTrace`，自动创建桌面和开始菜单快捷方式，并把安装目录加入当前用户的 PATH。新开一个终端，在项目目录执行 `tt sessions --here` 即可。
 
-| 入口 | 行为 |
+**从旧版升级**，双击刚下载的新版文件。原有快捷方式会改指向安装目录，无需找到旧 BAT 或把新文件改回原名。隐私规则、密码和缓存设置照旧。网页上的「下载到本地」只下载并校验文件，双击后才安装。
+
+| 操作 | 已有服务时 |
 | --- | --- |
-| 双击新版 BAT 或桌面图标 | 检查固定副本、图标、命令与版本。核验服务身份和令牌，通过后才切换旧版本或同版本不同构建。相同构建直接复用。 |
-| `tt …` 或 `TokenTrace.bat q …` | 只读查询。已有服务直接复用，连接被拒时才无头拉起。不会切换已安装版本或改 PATH。 |
-| `TokenTrace.bat start` | 无头启动，已有服务直接复用。可携带单个 BAT 临时运行。 |
-| `TokenTrace.bat shortcut` | 修复固定副本、桌面、开始菜单和用户 PATH，不重启服务。 |
-| `TokenTrace.bat status` / `stop` | 检查服务或显式停止当前端口的服务。 |
+| 双击 `TokenTrace.bat` | 同一版本、同一构建直接打开浏览器。发现旧服务时，核对服务身份和令牌后再切换到新版 |
+| `tt` 或 `.\TokenTrace.bat q` 查询 | 复用当前服务，不改安装目录或 PATH |
+| `.\TokenTrace.bat start` | 复用当前服务，不打开浏览器 |
+| `.\TokenTrace.bat shortcut` | 修复安装文件、快捷方式和用户 PATH，不重启服务 |
+| `.\TokenTrace.bat status` / `stop` | 查看状态 / 停止当前端口上的服务 |
 
-在新终端用 `where.exe tt` 确认命令位置。终端、IDE 或 Agent 没有继承新 PATH 时重开应用，也可以先运行 `& "$env:LOCALAPPDATA\TokenTrace\tt.cmd" sessions --here`。若已有其他同名命令，使用此绝对路径。旧版服务若因中文令牌无法回应探活，先手动退出旧实例，再打开桌面图标。
+**找不到 `tt` 时**，先重开终端或 Agent 客户端，再用 `where.exe tt` 查看命令位置。若已有同名命令，PowerShell 可以按完整路径调用。
 
-Windows 源码版运行 `.\windows\install-shortcut.ps1` 后会把仓库的 `windows\bin` 加入用户 PATH。`.\windows\install-shortcut.ps1 -Remove` 仅清理该源码入口和对应快捷方式。
+```powershell
+& "$env:LOCALAPPDATA\TokenTrace\tt.cmd" sessions --here
+```
+
+若旧版因 `TRACE_TOKEN` 含中文而无法响应探活，启动器会保留原进程。手动退出旧服务后，再双击桌面图标。
+
+**源码版**运行 `.\windows\install-shortcut.ps1` 后，`tt` 指向仓库的 `windows\bin\tt.cmd`。移除源码版快捷方式和对应的 PATH 项用 `.\windows\install-shortcut.ps1 -Remove`。
 
 ## Agent 接入（skill）
 

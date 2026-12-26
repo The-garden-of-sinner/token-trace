@@ -17,9 +17,9 @@
    索引与会话概览可用，并据此修掉一处跨平台 bug —— 调用详情把毫秒时间戳直接
    传给 `time.localtime()`，Linux 静默显示 58375 年、Windows CRT 抛
    `OSError(Errno 22)` 导致 500；现统一走 `fmt_ts()` 做量纲归一与越界保护。
-   `windows/` 三件套与自包含 `TokenTrace.bat` 仍只做了静态检查 + Linux Python
-   模拟；真机仍需确认四点：`projects\` 的实际层级深度、中文或空格用户名下
-   WAL 模式 `workbuddy.db` 的只读打开、控制台隐藏效果、含中文路径时的传参。
+   新版安装、旧版迁移和服务复用已在 Linux 下用打包后的 Python 入口验证。
+   Windows 上的快捷方式、PATH 生效和 `tt.cmd` 传参仍需真机验证，测试见
+   [维护说明](MAINTENANCE.md#路由声明与自检)。
 9. `~/.workbuddy/projects/*.jsonl` 会随新对话增长，但那是 WorkBuddy 写的，本工具只读。
 10. **块检索结果按关键词缓存 60 秒**（最多 8 个词），期间新写入的会话不出现在旧结果里；
     点「强制重检」或加 `refresh=1`。单块命中位置封顶 500 处，列表页每块最多列 8 个片链接，
@@ -47,9 +47,9 @@
     全模型合计，不提供按模型筛选会话或按模型拆分计费（更多细节参阅 [DATA.md](DATA.md)）。
 17. **积分单价分 1× / 2× / 4× 三档**，且时段与策略会变；跨日比较单位成本前须先
     归一到同一档，`/stats` 的粗算单价不能当真实单价用（更多细节参阅 [DATA.md](DATA.md)）。
-18. **`.bat` 无法内嵌图标或做 Authenticode 签名**：批处理是纯文本，Windows 的图标
-    与签名机制都针对 PE 文件。图标由 `TokenTrace.bat shortcut` 释放内嵌 ico 后
-    写进快捷方式实现；发布完整性用 `SHA256SUMS` 核对。要原生图标与签名需另出
+18. **Windows 图标与签名**。BAT 内嵌的 `.ico` 用于桌面和开始菜单快捷方式。
+    批处理文件本身没有独立的程序图标，也不支持 Authenticode 签名。可用
+    `SHA256SUMS` 核对下载文件。要原生图标与签名需另出
     `.exe` / `.msix` 载体并购买 OV / EV 代码签名证书；`windows/sign-release.ps1`
     只是给维护者用自有证书签 `.ps1` 的可选入口，仓库不附带证书。
 19. **视觉参照 dsh-context，但数据面比它窄**。这里借鉴的是 DeepSeek Harness 插件

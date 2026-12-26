@@ -4,7 +4,7 @@
 
 仅需 Python 3.8+ 标准库：为 Agent 与数据分析程序提供只读 JSON API，另有零 JavaScript 的前端可视化页面，低配机器也能流畅运行。支持 *WorkBuddy*、*Codex*、*ZCode*、*DeepSeek Harness*、*Antigravity* 五个数据源。
 
-当前发布版 **v2.2.0**。下文的 `tt` 命令和接续接口已在本仓库实现，使用旧发行包时请先核对 `/api/schema`。
+当前发布版 **v2.2.0**。`tt` 命令、会话接续接口和 Windows 快捷方式自动迁移已在源码中提供，尚未随发行包发布。
 
 ![会话索引](docs/demo.png)
 
@@ -28,7 +28,7 @@
 面向一个核心问题：**每次调用到底花了多少、带了什么、为什么这么花**。
 
 - **逐调用取证**：每次调用的 token、积分、缓存命中与携带的上下文块都可逐条展开；块可看全文，也可反查被哪些调用带过
-- **工具与插件分析**：按工具、Shell 程序聚合调用次数与 token / 积分消耗，可检查记录里可见的重复注入和大返回，也可分析某个自建工具的使用与开销
+- **工具与插件分析**：按工具统计调用次数与 token / 积分消耗，按 Shell 程序统计执行次数，还能查重复注入的内容和长期占用上下文的工具输出
 - **上下文构成**：区分用户消息、后台任务、压缩摘要与子代理，压缩前原文可按关键字找回
 - **检索与取数**：全库全文与块检索、时间范围筛选、逐块与逐调用排行；27 个 JSON 端点提供跨会话宽表、分组聚合、CSV / JSONL 导出与字段字典
 - **隐私模式**：可在界面选择会话或工作区开启隐私模式，隐私内容在详情与 JSON API 中均屏蔽，关闭需输入本机密码。[设置密码与使用说明](docs/USAGE.md#隐私模式)
@@ -37,24 +37,9 @@
 
 ## Agent 接入
 
-在本仓库可以直接试用查询命令。指定工作区时，`--here` 会查找当前目录所属的最近一级工作区。检索另一个项目时用 `--ws 项目路径`。
+`token-trace` 简称 **`tt`**。Agent 通过本机只读接口读取其他会话的记录，作为**跨会话、跨平台的共享上下文**。开启[隐私模式](docs/USAGE.md#隐私模式)的会话不会出现在查询结果里。
 
-```bash
-./start.sh q sessions --here
-./start.sh q search "singleflight" --group --kind user,assistant
-./start.sh q brief SID                 # 用搜索结果中的会话 ID 替换 SID
-./start.sh q around SID 59             # 查看块 #59 前后文
-./start.sh q commands --sid SID --failed
-./start.sh q actions --sid SID --file internal/cache/lru.go
-./start.sh q tree SID                  # 含公开子代理的合计
-./start.sh q carry --here              # 工具返回对后续请求的影响
-./start.sh q waste --here --days 7
-```
-
-本仓库构建的 deb 和 Windows 单文件版都提供 `tt`。Windows 首次双击后新开终端即可用 `tt` 替换上面的 `./start.sh q`，原有 `.\TokenTrace.bat q` 也可用。查询默认输出简短文本，加 `--json` 获取源记录引用和筛选范围。[完整用法](docs/USAGE.md#agent-cli)
-
-
-`token-trace` 简称 **`tt`**。Agent 通过本机只读 JSON API 读取其他平台的会话记录（如果不希望隐私会话或工作区被 API 读取，可使用[隐私模式](docs/USAGE.md#隐私模式)进行屏蔽），**作为跨会话、跨平台的共享上下文**，直接说需求即可：
+装好 [Agent 技能](#安装技能)后，直接说需求即可。
 
 - **实例 1**：读取同一个平台的历史会话
 
@@ -80,11 +65,11 @@
 
   > 用 `tt` 分析一下 XXX 工具的调用情况和积分消耗，看看值不值得优化。
 
-服务默认运行在 `http://127.0.0.1:8765`。支持 `SKILL.md` 的 Agent 加载 [skills/token-trace/SKILL.md](skills/token-trace/SKILL.md) 后，会先探活服务，未运行时后台拉起，再按需调用只读接口。服务默认在 10 小时无访问后自动停止。
+也可以在终端[用 `tt` 查会话](#用-tt-查会话)。服务已在运行时直接复用，没运行时在后台启动，不弹浏览器。默认 10 小时无访问后自动停止。
 
 ### 安装技能
 
-`SKILL.md` 可通过以下任一方式获取，路径均以 *WorkBuddy* 的 `~/.workbuddy/skills/token-trace/` 为例。
+支持 `SKILL.md` 的 Agent 可加载 [token-trace 技能](skills/token-trace/SKILL.md)。以下任选一种安装方式，路径以 *WorkBuddy* 的 `~/.workbuddy/skills/token-trace/` 为例。
 
 - **从运行中的服务导出**：点击页眉右上角「设置 → 导出 Agent 技能」下载 `SKILL.md`，或执行：
 
@@ -158,7 +143,7 @@ sudo dpkg -i "token-trace_${V}_all.deb"
 token-trace
 ```
 
-`token-trace` 启动服务并打开浏览器；`token-trace status` 探活，`token-trace stop` 停止，`token-trace privacy-password` 管理隐私密码，`token-trace help` 查看用法，`TRACE_PORT=9000 token-trace` 换端口（未知参数会打印用法并以退出码 2 拒绝）。deb 附带 Agent 技能文件 `/usr/share/token-trace/skills/token-trace/SKILL.md`。
+`token-trace` 启动服务并打开浏览器。`token-trace status` 探活，`token-trace stop` 停止，`token-trace privacy-password` 管理隐私密码，`token-trace help` 查看用法，`TRACE_PORT=9000 token-trace` 换端口（未知参数会打印用法并以退出码 2 拒绝）。deb 附带 Agent 技能文件 `/usr/share/token-trace/skills/token-trace/SKILL.md`。
 
 源码运行：
 
@@ -176,20 +161,25 @@ TRACE_NO_BROWSER=1 ./start.sh  # 后台启动，不开浏览器
 
 ### Windows
 
-双击本仓库构建的 `TokenTrace.bat`，会把程序安装到 `%LOCALAPPDATA%\TokenTrace`，更新桌面和开始菜单的快捷方式，并把 `tt.cmd` 所在目录加入当前用户的 PATH。无需管理员权限。
-
-**旧版升级**时直接双击下载的新 BAT 即可，即使文件被重命名或放在其他目录，原有快捷方式也会指向固定位置。已验证的旧服务会切换到新版本，已有配置保留。安装成功后可以删除下载的副本。
+下载[当前发行版](https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/TokenTrace.bat)后双击即可运行。也可以用 PowerShell 下载。
 
 ```powershell
 Invoke-WebRequest "https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/TokenTrace.bat" -OutFile TokenTrace.bat
 .\TokenTrace.bat
-.\TokenTrace.bat start          # 后台启动，不开浏览器
-.\TokenTrace.bat status         # 探活：0 运行中，1 未运行
-.\TokenTrace.bat stop           # 停止
-.\TokenTrace.bat shortcut       # 修复快捷方式和 tt，不重启服务
 ```
 
-安装后新开终端或重开 Agent 客户端，即可在项目目录运行 `tt sessions --here`。`tt` 和 `.\TokenTrace.bat q` 只查询，已有服务会继续运行。旧终端还没收到 PATH 变更时，可直接执行 `& "$env:LOCALAPPDATA\TokenTrace\tt.cmd" --help`。
+**试用新版**可在仓库根目录运行 `python scripts/build_win_bat.py`，再双击 `dist\TokenTrace.bat`。程序装到 `%LOCALAPPDATA%\TokenTrace`，自动创建桌面和开始菜单快捷方式，无需管理员权限。新开终端就能用 `tt`。
+
+**从旧版升级**，直接双击新版文件即可。即使下载时改了文件名或换了目录，原来的桌面图标也会指向新版。已有配置保留，安装成功后可以删掉下载的副本。
+
+双击新版时会检查并切换旧服务。**用 `tt` 查询不会重启服务**。找不到命令或快捷方式失效时，见 [Windows 安装与迁移](docs/USAGE.md#windows-安装与迁移)。
+
+```powershell
+.\TokenTrace.bat start         # 后台启动，不开浏览器
+.\TokenTrace.bat status        # 查看运行状态
+.\TokenTrace.bat stop          # 停止
+.\TokenTrace.bat shortcut      # 修复快捷方式和 tt，不重启服务
+```
 
 源码运行需要 PowerShell 5.1+：
 
@@ -217,6 +207,23 @@ Get-FileHash .\TokenTrace.bat -Algorithm SHA256
 > GitHub 不可达或本地代理失效时，页面「检查更新」与「下载到本地」会自动绕过失效代理并回退到公共镜像（`ghfast.top` / `gh-proxy.com`）。自定义镜像用 `TRACE_MIRROR=https://ghfast.top token-trace` 启动，手动下载可在 URL 前加镜像前缀。镜像由第三方提供，仅改变下载来源，`SHA256SUMS` 校验不变。
 
 ## 命令行
+
+### 用 tt 查会话
+
+Linux 和 Windows 都用 `tt`。从 Linux 源码目录运行时，把 `tt` 换成 `./start.sh q`。下面的 `SID` 换成搜索结果里的会话 ID，块号以 `59` 为例。
+
+```bash
+tt sessions --here                       # 当前工作区最近的会话
+tt search "连接池" --here --group        # 按会话列出命中片段
+tt brief SID                             # 最近的需求、回答和操作记录
+tt around SID 59                         # 块 #59 前后说了什么
+tt commands --sid SID --failed           # 哪些命令执行失败
+tt waste --here --days 7                 # 近 7 天有哪些重复操作
+```
+
+查其他项目用 `--ws 工作区路径`，取 JSON 加 `--json`。各平台的命令入口和完整示例见 [Agent CLI](docs/USAGE.md#agent-cli)。
+
+### 直接运行 Python
 
 ```bash
 python3 trace_server.py                       # 启动服务，默认 http://127.0.0.1:8765/
@@ -247,7 +254,7 @@ python3 gen_trace.py --all                    # 取消 150 次调用上限，正
 
 | 文档 | 内容 |
 | --- | --- |
-| [docs/USAGE.md](docs/USAGE.md) | 页面导航、启动探活与 Agent 技能安装、配置参数、JSON API 速查 |
+| [docs/USAGE.md](docs/USAGE.md) | 页面导航、`tt` 命令速查、Windows 升级、Agent 技能安装与配置参数 |
 | [docs/FEATURES.md](docs/FEATURES.md) | 全部功能与交互细节 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 四层职责与实现要点 |
 | [docs/DATA.md](docs/DATA.md) | 数据源字段映射、token 与积分口径、压缩感知算法 |
