@@ -122,7 +122,7 @@ def _parse_json_bytes(line):
     return obj if isinstance(obj, dict) else {"_bad": 1}
 
 
-def rows(path):
+def rows(path, *, track_turns=False):
     import io
     raw = _read_raw(path)
     want = _WANT_B
@@ -131,6 +131,10 @@ def rows(path):
     for raw_line in io.BytesIO(raw):
         line = raw_line.strip()
         if not line:
+            continue
+        # 详情还需要看到不产块的边界、审批、重试和坏行。索引及 lean 仍用原来的预筛。
+        if track_turns:
+            yield _parse_json_bytes(line)
             continue
         # 优先在头 256 字节判顶层 type，免去对大行做多轮全行子串扫描。
         hb = line[:256] if len(line) > 256 else line
@@ -201,12 +205,184 @@ def _title(cands, cwd):
     return os.path.basename((cwd or "").rstrip("/\\")) or "(无标题)"
 
 
+_TURN_REASONS = {"completed": "completed", "error": "failed",
+                 "aborted": "aborted", "interrupted": "aborted"}
+
+
+class _TurnEvents:
+    """DSH v4 的原生边界与最后一步。只保存索引，不把消息或错误正文放进 meta。
+
+    参见 deepseek-ai/deepseek-harness 的 packages/core/session/src/types.ts
+    和 packages/core/agent-loop/src/agent.ts。工具也可结束一轮，此时没有公开答复。
+    """
+
+    def __init__(self):
+        self.events = []
+        self.start = None
+        self.last_turn = 0
+        self.seeded = self.child = False
+        self.seq = None
+
+    def _can_reply(self):
+        return (self.start is not None and self.reply_idx is not None and self.human and not self.child
+                and not self.invalid and not self.pending and self.step is None)
+
+    def finish(self):
+        if self._can_reply():
+            self.start.pop("idle_disabled", None)
+        return self.events
+
+    def _boundary(self, kind, data, tid, at, ts):
+        event = dict(kind="unknown", turn_id=tid, basis=kind, at=at, ts=ts)
+        if self.seq is not None:
+            event["seq"] = self.seq
+        self.events.append(event)
+        if kind == "turn/start":
+            self.start = event
+            event.update(kind="start", idle_disabled=True)
+            self.invalid = not tid or data["turn"] <= self.last_turn
+            if tid:
+                self.last_turn = max(self.last_turn, data["turn"])
+            self.last_step = 0
+            self.step_markers = False
+            self.step = self.reply_idx = None
+            self.human = False
+            self.pending = set()
+            return
+        reason = data.get("reason")
+        code = reason.get("kind") if isinstance(reason, dict) else None
+        if self.start and tid == self.start["turn_id"] and not self.invalid and isinstance(code, str):
+            event["kind"] = _TURN_REASONS.get(code, "unknown")
+            if event["kind"] == "completed" and self._can_reply():
+                event["reply_idx"] = self.reply_idx
+        self.start = None
+
+    def _assistant(self, data, step, at):
+        msg = data.get("message") or {}
+        blocks = msg.get("content")
+        if not isinstance(blocks, list):
+            return
+        # ctx 的 _text() 只拼 type=text，推理和工具参数均不进入该块。
+        visible = False
+        safe = (not data.get("interrupted") and msg.get("role") == "assistant"
+                and (msg.get("source") or {}).get("kind") == "model")
+        for block in blocks:
+            typ = block.get("type") if isinstance(block, dict) else None
+            if typ == "tool-call":
+                cid = block.get("id")
+                if isinstance(cid, str) and cid:
+                    self.pending.add((step, cid))
+                else:
+                    self.invalid = True
+                safe = False
+            elif typ == "text":
+                text = block.get("text")
+                if isinstance(text, str) and text.strip():
+                    visible = True
+            elif typ not in ("thinking", "reasoning"):
+                safe = False
+        if visible and safe:
+            self.reply_idx = at
+
+    def observe(self, row, at, ts):
+        kind = row.get("type")
+        data = row.get("data") if isinstance(row.get("data"), dict) else {}
+        if kind == "session":
+            self.seeded = bool(row.get("isSeeded"))
+            self.child = row.get("origin") == "subagent" or bool(row.get("delegationDepth"))
+            return
+        if kind == "session/end-seed" and data.get("inherited") is True:
+            # fork 可能嵌套，最后一个继承标记之前的轮次均属于祖先会话。
+            self.events.clear()
+            self.start = None
+            self.seeded = False
+        if self.seeded:
+            return
+
+        seq = row.get("seq")
+        if type(seq) is not int or seq < 0:
+            seq = None
+        if self.start and (row.get("_bad") or (self.seq is not None and seq != self.seq + 1)):
+            self.invalid = True
+        self.seq = seq
+        turn = data.get("turn")
+        tid = str(turn) if type(turn) is int and turn > 0 else ""
+        if kind in ("turn/start", "turn/end"):
+            self._boundary(kind, data, tid, at, ts)
+            return
+
+        if not self.start:
+            return
+        # 压缩替换可能引用更早的轮次，不能认领为本轮的新输入、工具回执或答复。
+        if isinstance(row.get("surfaceOp"), dict):
+            self.reply_idx = None
+            return
+        if kind == "step/end":
+            if self.step is None or tid != self.start["turn_id"] or data.get("step") != self.step:
+                self.invalid = True
+            self.step = None
+            return
+        if kind not in ("step/start", "assistant/message", "assistant/attempt", "user/message",
+                        "tool/call", "tool/result", "approval/asked", "approval/decided",
+                        "llm/retry", "llm/retry-started", "agent/inbox/spliced", "compaction/start",
+                        "tool/ptc-dispatch-start", "command/run"):
+            return
+        # 每次新活动都淘汰旧候选。最后一步只有推理、被打断或以工具收尾时不能回退。
+        self.reply_idx = None
+        if kind == "user/message":
+            source = data.get("source")
+            if (row.get("surfaceOp") == "append" and isinstance(source, dict)
+                    and ("turn" not in data or tid == self.start["turn_id"])
+                    and source.get("kind") == "user" and data.get("role", "user") == "user"):
+                self.human = True
+                self.start.setdefault("user_idx", at)
+            return
+        if kind in ("approval/asked", "approval/decided"):
+            aid = data.get("id")
+            if not isinstance(aid, str) or not aid:
+                self.invalid = True
+            elif kind == "approval/asked":
+                self.pending.add(("approval", aid))
+            else:
+                self.pending.discard(("approval", aid))
+            return
+        if kind not in ("step/start", "assistant/message", "tool/call", "tool/result"):
+            return
+        step = data.get("step")
+        if (tid != self.start["turn_id"] or type(step) is not int or step < 1 or step < self.last_step
+                or (kind == "step/start" and step == self.last_step)
+                or (self.step_markers and kind != "step/start" and step != self.step)):
+            self.invalid = True
+            return
+        self.last_step = step
+        if kind == "step/start":
+            if self.step is not None:
+                self.invalid = True
+            self.step_markers = True
+            self.step = step
+            return
+        if kind == "assistant/message":
+            if row.get("surfaceOp") == "append":
+                self._assistant(data, step, at)
+            return
+        msg = data.get("message") if isinstance(data.get("message"), dict) else {}
+        cid = data.get("callId") if kind == "tool/call" else msg.get("toolCallId")
+        if not isinstance(cid, str) or not cid:
+            self.invalid = True
+        elif kind == "tool/call":
+            self.pending.add((step, cid))
+        elif (row.get("surfaceOp") == "append" and msg.get("role", "tool") == "tool"
+              and (msg.get("source") or {}).get("callId", cid) == cid):
+            self.pending.discard((step, cid))
+
+
 def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
     """解析单个会话，返回 {ctx, calls, meta, title, sid, cwd, bad, depth}。
 
     keep_ctx=False 供 scan() / scan_one() 用：直接在字节层跳过 tool/result、
     多余 user/message 与常规 tool/call 的 json.loads，非常规行自动回退完整解析。"""
     meta = {"sid": "", "cwd": "", "depth": 0, "created": 0, "parent": ""}
+    tracker = _TurnEvents() if keep_ctx and not lean else None
     title, first_user = "", ""
     ctx, calls, head = [], [], []
     nblocks = 0
@@ -225,7 +401,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
     def _iter_events():
         nonlocal nblocks, last_tool
         if keep_ctx:
-            for item in rows(path):
+            for item in rows(path, track_turns=tracker is not None):
                 yield item
             return
         import io
@@ -272,11 +448,13 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
             yield _parse_json_bytes(line)
 
     for d in _iter_events():
+        ts = _ms(d.get("time") or d.get("createdAt"))
+        if tracker is not None:
+            tracker.observe(d, nblocks, ts)
         if d.get("_bad"):
             bad += 1
             continue
         t = d.get("type") or ""
-        ts = _ms(d.get("time") or d.get("createdAt"))
         data = d.get("data") or {}
 
         if t == "session":
@@ -419,6 +597,8 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
             c["tool"] = ", ".join(keep[:3])
 
     sid = meta["sid"] or os.path.basename(os.path.dirname(path)).replace("session-", "")
+    if tracker is not None:
+        meta["_turn_events"] = tracker.finish()
     cwd = meta["cwd"]
     cands = ([first_user] if first_user else []) + (
         head if not keep_ctx else [b["t"] for b in ctx if b["k"] == "user"])
@@ -552,6 +732,8 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
             c.setdefault("src", "dsh")
         turns = sorted({c["turn"] for c in cs if c["turn"]})
         meta = {"aiTitle": r["title"], "_compactions": [], "_skipped_lines": r["bad"]}
+        if not lean:
+            meta["_turn_events"] = r["meta"]["_turn_events"]
         return r["ctx"], cs, meta, turns
     if file_hint:
         return build(path, file_hint=None, tokens=tokens, lean=lean, bloom=bloom)

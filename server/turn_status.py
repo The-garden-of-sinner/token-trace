@@ -63,7 +63,7 @@ def _turns(d, seed):
         elif rows:
             (row or rows[-1])["invalid"] = True
     # 旧版来源或刚写入的新请求。没有原生事件时只能标记为候选。
-    if not events or (rows and rows[-1]["end"]):
+    if d["s"]["src"] != "dsh" and (not events or (rows and rows[-1]["end"])):
         at = rows[-1]["end"]["at"] if rows else 0
         for i in range(at, len(ctx)):
             b = ctx[i]
@@ -163,7 +163,8 @@ def status(d, q, lineage="", unstable=False):
         data["reason"] = "ambiguous_turn"
         return doc
     lo, hi = start["at"], row["limit"]
-    first = next((i for i in range(lo, hi) if _request(ctx[i])), None)
+    first = (start.get("user_idx") if src == "dsh" else
+             next((i for i in range(lo, hi) if _request(ctx[i])), None))
     if first is not None:
         data["refs"].append(first)
     ts = ctx[hi-1].get("ts") if hi > lo else start["ts"]
@@ -176,6 +177,8 @@ def status(d, q, lineage="", unstable=False):
             data["reason"] = "unconfirmed_end"
             return doc
         data["status"] = end["kind"]
+        if "seq" in end:
+            meta["event_seq"] = end["seq"]
         native = iso(end.get("completed_at"))
         data["ended_at"] = native or iso(end["ts"])
         meta["time_basis"] = "completed_at" if native else ("event" if data["ended_at"] else None)
