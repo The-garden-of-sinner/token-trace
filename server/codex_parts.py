@@ -1,6 +1,5 @@
 """Codex 同一公开 SID 的分片证据。只合并原生轮次，不拼接各文件的块列表。"""
 from collections import defaultdict
-import hashlib
 import os
 import re
 
@@ -97,9 +96,10 @@ def merge(parts, main):
     starts, ends, invalid = {}, {}, set()
     users, answers, activity = {}, defaultdict(list), defaultdict(int)
     prompts, unbound = {}, defaultdict(list)
-    sequences, orphan = [], []
+    sequences, orphan, suffixes = [], [], []
     for part, ledger in enumerate(parts):
         active, detached, seq = None, None, []
+        prefix = []
         seen_users = set()
         sequences.append(seq)
         for e in ledger:
@@ -107,7 +107,7 @@ def merge(parts, main):
             if kind == "user":
                 detached = None
                 if not active:
-                    orphan.append(ts)
+                    prefix.append(e)
                 else:
                     if active not in seen_users:
                         seen_users.add(active)
@@ -133,6 +133,8 @@ def merge(parts, main):
                 orphan.append(ts)
                 continue
             if kind == "start":
+                orphan.extend(u["ts"] for u in prefix)
+                prefix.clear()
                 active, detached = tid, None
                 seq.append(tid)
                 if tid in starts and starts[tid]["ts"] != ts:
@@ -142,6 +144,9 @@ def merge(parts, main):
                 continue
             if active and active != tid:
                 invalid.update((active, tid))
+            if prefix:
+                suffixes.append((part, tid, prefix))
+                prefix = []
             if detached and detached["digest"] == e.get("reply_digest"):
                 answers[tid].append((part, detached))
             active, detached = None, None
@@ -149,10 +154,24 @@ def merge(parts, main):
             if (prior["kind"] != kind or prior.get("reply_digest") != e.get("reply_digest")
                     or (prior.get("completed_at") or prior["ts"]) != (e.get("completed_at") or ts)):
                 invalid.add(tid)
+        suffixes.append((part, None, prefix))
 
     if not starts:
         raise Incomplete("no_turn")
     order = _order(starts, sequences)
+    # 新文件可能从追加要求开始。只在同片后续终态能核验原生起点时绑定；
+    # 没有终态时允许继续等已开始的轮次，不拿片内文字推断完成。
+    latest = order[-1]
+    for part, tid, pending in suffixes:
+        for user in pending:
+            ts = user["ts"]
+            if tid in starts and starts[tid]["ts"] <= ts <= ends[tid]["ts"]:
+                if part == main:
+                    users.setdefault(tid, user["at"])
+            elif tid is None and latest not in ends and ts >= starts[latest]["ts"]:
+                activity[latest] = max(activity[latest], ts)
+            else:
+                orphan.append(ts)
     orphan.extend(e["ts"] for tid, e in ends.items() if tid not in starts)
     if any(not ts or ts >= starts[order[-1]]["ts"] for ts in orphan):
         raise Incomplete("unverified_parts")
@@ -194,14 +213,10 @@ def read_reply(s, joined, reply):
     """仅在 --reply 时取一次对应分片的同一块，复核角色、内容与来源。"""
     part, msg = reply
     path = joined["group"][part][0]
-    r = codex.parse(path, tokens=False)
+    r = codex.parse(path, turn_index=True, reply_key=(msg["at"], msg["digest"]))
     _verify(s, r)
     if r["bad"]:
         raise Incomplete("unstable_snapshot")
-    idx = msg["at"]
-    if idx < len(r["ctx"]):
-        block = r["ctx"][idx]
-        if (block["k"] == "assistant"
-                and hashlib.sha256(block["t"].encode("utf8", "replace")).hexdigest() == msg["digest"]):
-            return block["t"]
-    raise Incomplete("unstable_snapshot")
+    if r["reply"] is None:
+        raise Incomplete("unstable_snapshot")
+    return r["reply"]

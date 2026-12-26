@@ -44,6 +44,11 @@ class CodexTurns(unittest.TestCase):
             path.write_bytes(rollout(rows))
             summary = codex.parse(str(path), turn_index=True)
             full = codex.parse(str(path))
+            key = (4, summary["meta"]["_turn_events"][-1]["reply_digest"])
+            single = codex.parse(str(path), turn_index=True, reply_key=key)
+            self.assertEqual(single.pop("reply"), "secret-answer")
+            self.assertEqual(single, summary)
+            self.assertIsNone(codex.parse(str(path), turn_index=True, reply_key=(4, "wrong"))["reply"])
         with patch.object(codex, "_raw_lines", return_value=rollout(rows).splitlines(True)):
             streamed = codex.parse("part.jsonl.zst", turn_index=True)
         self.assertEqual(streamed, summary)

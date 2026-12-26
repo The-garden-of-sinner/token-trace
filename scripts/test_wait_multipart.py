@@ -222,6 +222,18 @@ class MultipartWait(unittest.TestCase):
         self.assertEqual((code, doc["data"]["status"]), (6, "unknown"))
         self.assertNotIn("answer-A", str(doc))
 
+    def test_user_and_reply_arrive_in_separate_continuation(self):
+        b = turn("B", 10)
+        self.old.write_bytes(rollout(turn("A", 0, calls=3)+b[:1]))
+        self.new.write_bytes(rollout(b[1:2]))
+        active = self.status()
+        self.assertEqual(active["data"]["status"], "running")
+        self.assertFalse(active["meta"]["idle_eligible"])
+        append(self.new, b[2:])
+        self.completed(self.status(turn=active["meta"]["anchor"], reply=1), "B", None)
+        append(self.new, at(30, message("a new task", role="user")))
+        self.assertEqual(self.status()["data"]["status"], "unknown")
+
     def test_mcp_reconnect_catches_first_turn_without_reply_text(self):
         from scripts.test_mcp import exchange, handshake, message as rpc
         a = turn("A", 0, calls=3)

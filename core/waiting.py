@@ -142,8 +142,10 @@ def wait(sid, fetch, *, timeout=1800, allow_idle=None, reply=False, next_turn=Fa
 
         # --next 只取启动快照的游标。等待中即使游标推进，也不改变查询边界。
         if baseline:
-            if (meta.get("retryable") or data.get("reason") in (
-                    "multiple_parts", "ambiguous_turn", "unverified_parts")):
+            pinned = bool(data.get("turn_id") and meta.get("anchor") == meta.get("cursor")
+                          and meta.get("anchor"))
+            if (meta.get("retryable") and not pinned) or data.get("reason") in (
+                    "multiple_parts", "ambiguous_turn", "unverified_parts"):
                 return finish("unknown", data)
             after = meta.get("cursor")
             if not isinstance(after, str) or not after:

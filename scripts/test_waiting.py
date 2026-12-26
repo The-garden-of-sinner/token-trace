@@ -336,6 +336,13 @@ class Command(unittest.TestCase):
         doc = Feed(snapshot("unknown", retryable=True)).wait(next_turn=True)
         self.assertEqual(doc["data"]["status"], "unknown")
 
+    def test_incomplete_baseline_with_trusted_start(self):
+        a, b = "a"*32, "b"*32
+        f = Feed(snapshot("unknown", anchor=a, cursor=a, retryable=True),
+                 snapshot("completed", anchor=b, cursor=b, turn="new"))
+        self.assertEqual(f.wait(next_turn=True)["data"]["turn_id"], "new")
+        self.assertEqual(f.params, [{}, {"after": a}])
+
 
 if __name__ == "__main__":
     unittest.main()

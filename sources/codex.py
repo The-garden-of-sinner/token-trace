@@ -223,7 +223,7 @@ def _text(pl):
 _JDEC = json.JSONDecoder().decode
 
 
-def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_index=False):
+def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_index=False, reply_key=None):
     """解析单个 rollout，返回会话摘要 + ctx + calls，字段与 gen_trace 对齐。
 
     keep_ctx=False 供 scan() 用：只数块、只留少量 user 文本做标题，不构造
@@ -235,7 +235,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
     # 不把多份重放历史、工具返回和正文放进详情缓存。
     if turn_index:
         keep_ctx = False
-    meta, model = {}, ""
+    meta, model, matched_reply = {}, "", None
     ctx, calls, head = [], [], []
     nblocks = 0
     has_fresh = [False]   # 已出现逐次 token_usage_record → token_count 累积量会被整体丢弃
@@ -476,6 +476,8 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
                         item.update(final=pl.get("phase") == "final_answer",
                                     turn_id=tid if isinstance(tid, str) else "",
                                     digest=hashlib.sha256(txt.encode("utf8", "replace")).hexdigest())
+                        if reply_key == (item["at"], item["digest"]):
+                            matched_reply = txt
                     events.append(item)
                 continue
             if pt in ("function_call", "custom_tool_call"):
@@ -556,8 +558,11 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
     sid = meta.get("sid") or os.path.basename(path).replace("rollout-", "").split(".")[0]
     cwd = meta.get("cwd") or ""
     title = _title(head if (not keep_ctx or lean) else ctx, cwd)
-    return {"meta": meta, "model": model, "ctx": ctx, "calls": calls,
-            "sid": sid, "cwd": cwd, "title": title, "bad": bad}
+    result = {"meta": meta, "model": model, "ctx": ctx, "calls": calls,
+              "sid": sid, "cwd": cwd, "title": title, "bad": bad}
+    if turn_index and reply_key is not None:
+        result["reply"] = matched_reply
+    return result
 
 
 def _tool_label(names):
