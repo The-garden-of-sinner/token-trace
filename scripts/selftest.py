@@ -3745,9 +3745,15 @@ def main():
               < rd.index("## 架构") < rd.index("## 数据源")
               < rd.index("## 安装与启动") and "见[安装与启动](#安装与启动)" in rd
               and rd.index("## 命令行") < rd.index("## 双模式") < rd.index("## 文档")
-              and "[快速开始](#快速开始) || [功能](#功能)" in rd
+              and all(link in rd.split("## ", 1)[0] for link in
+                      ("[快速开始](#快速开始)", "[功能](#功能)", "[English](README.en.md)"))
               and "Claude Code" not in rd,
               "README 快速开始、功能、Agent 接入与架构前置，模式后移，顶部带章节跳转且不含 Claude Code")
+        en = (Path(ROOT) / "README.en.md").read_text(encoding="utf-8")
+        check("[简体中文](README.md)" in en and
+              all("core/cli.py demo" in text and image in text and (Path(ROOT) / image).is_file()
+                  for text, image in ((rd, "docs/demo-carry.svg"), (en, "docs/demo-carry.en.svg"))),
+              "双语 README 可互相跳转，包含离线演示命令和对应分享图")
 
         print("== 同源校验：远程部署（--host 0.0.0.0 + 令牌） ==")
         class _Srv(object):

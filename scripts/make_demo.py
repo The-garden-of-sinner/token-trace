@@ -21,7 +21,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-OUT = Path(sys.argv[1] if len(sys.argv) > 1 else ".demo-data").resolve()
+OUT = Path(".demo-data")
 # 截图要看起来像「刚刚发生」：锚点取当前时间往回 6 天。内容仍由固定种子生成，
 # 因此每次跑出来的文案、数字一致，只有日期跟着当天走。
 BASE = (datetime.now(timezone.utc) - timedelta(days=6)).replace(
@@ -705,10 +705,8 @@ def prov(n, final=False, alt=False):
              "rawUsage": u}, nxt)
 
 
-def write_session(s, idx, counter):
-    d = OUT / "projects" / PROJ_DIR
-    d.mkdir(parents=True, exist_ok=True)
-    path = d / (s["sid"] + ".jsonl")
+def session_rows(s, idx, counter):
+    """生成虚构的 WorkBuddy 记录，供离线演示和五源样本共同使用。"""
     ts = T0 + s.get("day_off", idx) * 86400_000 + idx * 3600_000
     rows = [{"type": "session-meta", "sessionId": s["sid"], "timestamp": ts,
              "cwd": CWD, "aiTitle": s["title"]}]
@@ -759,6 +757,14 @@ def write_session(s, idx, counter):
                          "content": [{"type": "text", "text": c["say"]}],
                          "providerData": aprov})
             ts += 1400
+    return rows, n
+
+
+def write_session(s, idx, counter):
+    rows, n = session_rows(s, idx, counter)
+    d = OUT / "projects" / PROJ_DIR
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / (s["sid"] + ".jsonl")
     with open(path, "w", encoding="utf-8") as f:
         for r in rows:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
@@ -1154,4 +1160,5 @@ def main():
 
 
 if __name__ == "__main__":
+    OUT = Path(sys.argv[1] if len(sys.argv) > 1 else OUT).resolve()
     main()

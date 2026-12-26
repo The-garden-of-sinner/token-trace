@@ -27,6 +27,17 @@ def package(path, version):
 
 
 class Deployment(unittest.TestCase):
+    def test_bundled_demo(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bat = package(Path(folder)/"TokenTrace.bat", "2.3.0")
+            proc = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c", builder.BOOTSTRAP,
+                                   str(bat), "q", "demo", "--json"], cwd=folder, timeout=15,
+                                  env=dict(os.environ, TRACE_PORT="invalid", LOCALAPPDATA=folder),
+                                  capture_output=True, encoding="utf-8")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(json.loads(proc.stdout)["data"]["peak"]["usage_carry_tokens"], 55040)
+            self.assertEqual(list(Path(folder).iterdir()), [bat])
+
     def test_cmd_encoding(self):
         for script in ("windows/start.cmd", "windows/bin/tt.cmd"):
             self.assertTrue((ROOT/script).read_bytes().isascii(), script)

@@ -35,7 +35,7 @@ mkdir -p "$STAGE/DEBIAN" \
 
 # ---- 程序文件（只放运行必需的，不含 trace/ 页面与开发期产物）
 install -m 644 "$ROOT/trace_server.py" "$ROOT/gen_trace.py" "$ROOT/pricing.py" "$STAGE/usr/share/$PKG/"
-install -m 644 "$ROOT/README.md" "$ROOT/token-trace-accelerate.md" "$ROOT/LICENSE" "$STAGE/usr/share/$PKG/"
+install -m 644 "$ROOT/README.md" "$ROOT/README.en.md" "$ROOT/token-trace-accelerate.md" "$ROOT/LICENSE" "$STAGE/usr/share/$PKG/"
 # 版本号：trace_server 优先读程序目录的 VERSION，源码运行读 scripts/VERSION。
 # 显式传参构建时写入目标版本号，与 DEBIAN/control 保持同一事实源。
 printf '%s\n' "$VERSION" > "$STAGE/usr/share/$PKG/VERSION"
@@ -51,6 +51,8 @@ install -m 644 "$ROOT/core/"*.py "$STAGE/usr/share/$PKG/core/"
 # server/ 是 trace_server 的内部子包（样式 / HTML 视图 / JSON 分析 / 路由），必须整目录打包。
 mkdir -p "$STAGE/usr/share/$PKG/server"
 install -m 644 "$ROOT/server/"*.py "$STAGE/usr/share/$PKG/server/"
+mkdir -p "$STAGE/usr/share/$PKG/scripts"
+install -m 644 "$ROOT/scripts/__init__.py" "$ROOT/scripts/make_demo.py" "$STAGE/usr/share/$PKG/scripts/"
 # 应用菜单图标：desktop 里写图标名 token-trace，由 hicolor 主题解析
 install -m 644 "$ROOT/assets/token-trace.png" \
          "$STAGE/usr/share/icons/hicolor/256x256/apps/token-trace.png"

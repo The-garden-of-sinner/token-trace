@@ -872,6 +872,29 @@ def _tool_bucket(name):
     return t[:i] if i > 0 else t
 
 
+def _result_tool(b):
+    return b.get("tool") or b["l"].partition(" · ")[2].strip() or "(unknown)"
+
+
+def peak_tool_result(ctx, calls):
+    """找累计携带量最大的单个工具结果。分母与 /api/tools?view=carry 的同一工具一致。"""
+    counted = _block_uses((c for c in calls if c["pin"]), len(ctx))
+    totals = Counter()
+    peak, idx = 0, None
+    for i, b in enumerate(ctx):
+        if b["k"] != "tool_result":
+            continue
+        weight = (b.get("e") or 0) * counted[i]
+        totals[_result_tool(b)] += weight
+        if weight > peak:
+            peak, idx = weight, i
+    if idx is None:
+        return None
+    b = ctx[idx]
+    return {"idx": idx, "est": b["e"], "usage_uses": counted[idx],
+            "usage_carry_tokens": peak, "tool_usage_carry_tokens": totals[_result_tool(b)]}
+
+
 def tool_carry(ctx, calls, uses, counted=None):
     """按返回内容的来源统计携带量，与调用发出时的 usage 独立。"""
     if counted is None:
@@ -880,7 +903,7 @@ def tool_carry(ctx, calls, uses, counted=None):
     for i, b in enumerate(ctx):
         if b["k"] != "tool_result":
             continue
-        tool = b.get("tool") or b["l"].partition(" · ")[2].strip() or "(unknown)"
+        tool = _result_tool(b)
         item = by_tool.get(tool)
         if item is None:
             item = by_tool[tool] = dict(results=0, est=0, max_est=-1, uses=0, usage_uses=0,

@@ -1,10 +1,12 @@
 """HTML 页面视图渲染模块（通过 bind() 晚绑定宿主 trace_server）。"""
+import base64
 import datetime
 import os
 import re
 import shlex
 from urllib.parse import urlencode
 from core.events import raw_workspace, workspace_matches
+from core.share import carry_svg
 
 _T = None
 
@@ -420,6 +422,19 @@ def v_private_summary(summary):
                 sub="%s · %s" % (summary["ws"], summary["id"][:8]))
 
 
+def _share_panel(d):
+    peak = _T.G.peak_tool_result(d["ctx"], d["calls"])
+    if peak is None:
+        return ""
+    svg = carry_svg(peak["est"], peak["usage_uses"], peak["tool_usage_carry_tokens"])
+    encoded = base64.b64encode(svg.encode("utf-8")).decode("ascii")
+    sid, idx = _T.esc_attr(d["s"]["id"]), peak["idx"]
+    return (f'<details class="share-panel"><summary>预览脱敏分享图 · 工具返回携带量</summary>'
+            f'<div>{svg}<p>图片仅包含统计数字和固定说明。分享前请确认用量可以公开。</p>'
+            f'<a class="btn" download="token-trace.svg" href="data:image/svg+xml;base64,{encoded}">'
+            f'下载 SVG</a>　<a href="/s/{sid}/b/{idx}">核对第 {idx} 块原文 ↗</a></div></details>')
+
+
 def v_session(q, sid):
     d = _T.STORE.get(sid)
     s, st = d["s"], d["stats"]
@@ -494,6 +509,7 @@ def v_session(q, sid):
              '<a class="navcard" style="--nc:var(--accent)" href="/s/%s/compact"><i>↗</i><b>压缩事件校验</b>'
              '<span>真实账单与修正前后口径</span></a></div>'
              % (_T.esc(sid), _T.esc(sid), _T.esc(sid), tool_sub, _T.esc(sid)))
+    body += _share_panel(d)
     body += ('<div class="segrow"><span class="fine">浏览方式</span>'
              '<span class="seg"><a class="%s" href="/s/%s?view=turns">按轮浏览</a>'
              '<a class="%s" href="/s/%s?view=calls">按调用浏览</a></span>'

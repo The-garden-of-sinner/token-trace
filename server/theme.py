@@ -1099,6 +1099,10 @@ details.grp{animation:none}
 CSS_NAV = """
 /* 入口卡片：无边框、柔和渐变底，只靠左侧分类色细条区分，hover 时色条展开。 */
 .navgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:14px 0 10px}
+.share-panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;font-size:13px}
+.share-panel>summary{padding:10px 14px;cursor:pointer;color:var(--accent-fg);font-weight:600}
+.share-panel>div{padding:2px 14px 16px;max-width:828px;margin:auto;color:var(--muted)}
+.share-panel svg{display:block;width:100%;height:auto}
 .navcard{position:relative;display:flex;flex-direction:column;gap:4px;padding:14px 16px 13px;
  border:1px solid var(--line2);border-radius:12px;background:linear-gradient(150deg,var(--panel2),var(--panel));box-shadow:var(--shadow);
  text-decoration:none;color:var(--fg);overflow:hidden;

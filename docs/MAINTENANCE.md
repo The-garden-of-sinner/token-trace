@@ -8,7 +8,7 @@
 | --- | --- |
 | `trace_server.py` | 完整模式入口：配置、数据层（`Store`）、搜索与排行计算、可视化原语及 `main()`；晚绑定并重导出 `server/` 符号，隐私开关写入独立设置文件 |
 | `server/` | `trace_server.py` 内部子包：`theme.py`（样式与 CSS 压缩）、`views.py`（HTML 视图）、`retrieval.py`（消息检索）、`history.py`（接续摘录与时间线）、`actions.py`（操作、携带量和子代理核算）、`analytics.py`（JSON API / 宽表 / 聚合 / 排行导出 / 字段字典）、`routing.py`（`ROUTE_SPEC` / `Handler`） |
-| `core/` | 通用底层能力：`cli.py`、`windows_app.py`（单文件部署与版本切换）、`events.py`、`text.py`、`privacy.py`、`desktop.py`（Linux 启停探活与源码指纹）、`memory.py`、`bloom.py`、`index_cache.py` |
+| `core/` | `cli.py`、`demo.py`（内存回放虚构会话）、`share.py`（仅数字的 SVG 分享图）、`windows_app.py`（单文件部署与版本切换）、`events.py`、`text.py`、`privacy.py`、`desktop.py`（Linux 启停探活与源码指纹）、`memory.py`、`bloom.py`、`index_cache.py` |
 | `sources/` | 五大只读数据源适配器（`codex` / `zcode` / `dsh` / `antigravity` / `_zstd`）与统一桥接层 `bridge.py` |
 | `gen_trace.py` | 解析原语 + 静态模式生成器；`build(path, full=True)` 供服务复用 |
 | `pricing.py` | 公开刊例价估算表，用于跨平台成本排序与横向对比 |

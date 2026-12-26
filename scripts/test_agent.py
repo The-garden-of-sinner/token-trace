@@ -1,9 +1,11 @@
 """Agent 路径回归。只在临时目录内生成五源样本，不访问用户数据。"""
+import base64
 from contextlib import closing
 from copy import deepcopy
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import sqlite3
 import subprocess
@@ -12,6 +14,7 @@ import tempfile
 import unittest
 from urllib.parse import parse_qs, urlencode
 from unittest.mock import patch
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -46,6 +49,68 @@ def setup(home):
 
 
 class AgentTests(unittest.TestCase):
+    def test_offline_demo(self):
+        with tempfile.TemporaryDirectory() as folder:
+            dest = Path(folder)
+            env = dict(os.environ, TRACE_PORT="not-a-port", TRACE_INDEX_CACHE=str(dest/"never.sqlite"),
+                       TRACE_PRIVACY_FILE=str(dest/"invalid.json"), PYTHONUTF8="1")
+            (dest/"invalid.json").write_text("not json", encoding="ascii")
+
+            def demo(*args, expected=0):
+                result = subprocess.run([sys.executable, "-B", str(ROOT/"core/cli.py"), "demo", *args],
+                                        env=env, cwd=folder, capture_output=True, encoding="utf-8", timeout=10)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                return result.stdout
+
+            doc = json.loads(demo("--json"))
+            self.assertTrue(doc["meta"]["demo"])
+            self.assertEqual([(r["idx"], r["result_idx"], r["status"]) for r in doc["data"]["steps"]],
+                             [(54, 55, "failed"), (57, 58, "unknown"), (62, 63, "ok"), (72, 73, "unknown")])
+            self.assertTrue(doc["data"]["steps"][-1]["result_has_failure"])
+            self.assertEqual(doc["data"]["last_compaction"], 60)
+            self.assertIn("55,040", demo("--lang", "en"))
+            self.assertIn("TestBatchGetConcurrent", demo("--block", "55"))
+            self.assertIn("kubectl", json.loads(demo("--block", "3", "--json"))["data"]["text"])
+            demo("--block", "-1", expected=1)
+            demo("--svg", "unused.svg", "--json", expected=2)
+            self.assertEqual(list(dest.iterdir()), [dest/"invalid.json"])
+            for lang, name in (("zh", "demo-carry.svg"), ("en", "demo-carry.en.svg")):
+                demo("--lang", lang, "--svg", name)
+                self.assertEqual((dest/name).read_text(encoding="utf-8"),
+                                 (ROOT/"docs"/name).read_text(encoding="utf-8"))
+            demo("--svg", "invalid.json", expected=1)
+            self.assertEqual((dest/"invalid.json").read_text(), "not json")
+
+    def test_share_card(self):
+        from core.share import carry_svg
+        from server.views import _share_panel
+        page = T.v_session({}, sid("workbuddy"))
+        encoded = re.search('download="token-trace.svg" href="data:image/svg\\+xml;base64,([^"]+)"', page)
+        self.assertIsNotNone(encoded)
+        svg = base64.b64decode(encoded[1], validate=True).decode("utf-8")
+        self.assertIn(svg, page)
+        self.assertIn("75.2%", svg)
+        self.assertNotIn("虚构样本", svg)
+        self.assertIn("55,040", svg)
+        self.assertNotIn(sid("workbuddy"), svg)
+        self.assertNotIn("Bash", svg)
+        for el in ET.fromstring(svg).iter():
+            self.assertIn(el.tag.split("}")[-1], ("svg", "title", "g", "rect", "path", "text"))
+            self.assertFalse(any(k.startswith("on") or "href" in k for k in el.attrib))
+        # 多个工具同名与异名的结果中，找累计携带量最大的单块。分母只含同一工具。
+        secret = "private-tool<&>"
+        ctx = [{"k": "tool_result", "tool": t, "e": e, "t": secret}
+               for t, e in [(secret, 10), (secret, 16), ("other", 19)]]
+        calls = [{"pin": pin, "ctxN": n} for pin, n in [(1, 1), (0, 2), (1, 3)]]
+        peak = T.G.peak_tool_result(ctx, calls)
+        self.assertEqual((peak["idx"], peak["usage_carry_tokens"], peak["tool_usage_carry_tokens"]),
+                         (0, 20, 36))
+        self.assertNotIn(secret, _share_panel({"s": {"id": "public"}, "ctx": ctx, "calls": calls}))
+        self.assertFalse(_share_panel({"ctx": ctx, "calls": [{"pin": 0, "ctxN": 3}]}))
+        self.assertFalse(_share_panel({"ctx": [], "calls": []}))
+        with self.assertRaises(ValueError):
+            carry_svg("<script>", 1, 2)
+
     @unittest.skipUnless(os.name == "posix", "Linux 启动器")
     def test_cli(self):
         # 独立临时目录和空闲端口。只停止测试自己拉起的服务。
@@ -84,7 +149,6 @@ class AgentTests(unittest.TestCase):
             self.assertIn("go test", run("block", s, "62"))
             self.assertIn("下一次", run("timeline", s, "--after-idx", "65"))
             from scripts import build_win_bat as bat
-            import base64
             import zlib
             modules = {path: (ROOT/path).read_text(encoding="utf-8") for path in bat.SOURCES}
             blob = base64.b64encode(zlib.compress(json.dumps(modules).encode())).decode()

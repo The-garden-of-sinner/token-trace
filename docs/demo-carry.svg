@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="552" viewBox="0 0 1120 552" role="img">
+  <title>一段工具输出，累计带入多少 token？ 3,440 × 16 = 55,040 · 75.2%</title>
+  <rect width="1120" height="552" rx="24" fill="#f8f7f2"/>
+  <rect x="1" y="1" width="1118" height="550" rx="23" fill="none" stroke="#d8dfd9" stroke-width="2"/>
+  <g font-family="Inter, Segoe UI, Arial, PingFang SC, Microsoft YaHei, sans-serif" fill="#163b38">
+    <path d="M54 67V45m11 22V33m11 34V52" stroke="#147669" stroke-width="7" stroke-linecap="round"/>
+    <text x="95" y="62" font-size="29" font-weight="700">Token Trace</text>
+    <text x="1066" y="60" font-size="19" font-weight="600" letter-spacing="2" fill="#50736d" text-anchor="end">虚构样本</text>
+    <path d="M54 93H1066M54 449H1066" stroke="#d3ded8" stroke-width="2"/>
+    <text x="52" y="166" font-size="45" font-weight="700">一段工具输出，累计带入多少 token？</text>
+    <g font-family="Consolas, DejaVu Sans Mono, monospace">
+      <text x="50" y="266" font-size="78" font-weight="700" fill="#163b38">3,440</text>
+      <text x="395" y="266" font-size="78" font-weight="700" fill="#163b38">16</text>
+      <text x="664" y="266" font-size="78" font-weight="700" fill="#087566">55,040</text>
+    </g>
+    <g fill="#84968d" font-size="52"><text x="320" y="255">×</text><text x="582" y="255">=</text></g>
+    <g font-size="22" fill="#526861">
+      <text x="54" y="308">输出长度 · 估算 token</text><text x="398" y="308">后续携带次数</text><text x="668" y="308">累计携带量 · 估算 token·次</text>
+    </g>
+    <text x="54" y="378" font-size="25" font-weight="600">这段输出占该工具累计携带量的比例</text>
+    <text x="1066" y="378" font-size="38" font-weight="700" text-anchor="end" fill="#087566">75.2%</text>
+    <rect x="54" y="397" width="1012" height="20" rx="10" fill="#d7e4dd"/>
+    <rect x="54" y="397" width="761.50" height="20" rx="10" fill="#118574"/>
+    <g font-size="20" fill="#526861"><text x="54" y="487">取本会话累计携带量最大的单条工具结果，只统计有输入用量的调用。</text><text x="54" y="519">压缩后保留范围不明时可能高估。实际费用与可节省金额还受缓存命中等因素影响。</text></g>
+  </g>
+</svg>

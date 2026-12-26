@@ -1,0 +1,108 @@
+# Token Trace
+
+[简体中文](README.md) · [Download v2.2.1](https://github.com/The-garden-of-sinner/token-trace/releases/tag/v2.2.1) · [Try the demo](#try-the-demo) · [Install](#install) · [CLI](#query-your-sessions) · [API](docs/API.md)
+
+**Pick up a coding task in another agent.** Find the last edit, check the test output, and see which tool results kept taking up context. Follow each finding back to the original message on your machine.
+
+Token Trace reads local history from **WorkBuddy, Codex, ZCode, DeepSeek Harness, and Antigravity**. It runs on Python 3.8+ with no pip packages. The web UI works without JavaScript. The optional disk index is off by default.
+
+## Try the demo
+
+**WorkBuddy fixed a race condition. Can Codex tell you it's safe to ship?**
+
+Here is a synthetic checkout service incident. A 900-character `brief` picked out these actions. The block numbers let you inspect each request and its result.
+
+| Request → result | Action | Evidence |
+| --- | --- | --- |
+| #54 → #55 | Run the concurrency test | `TestBatchGetConcurrent` failed |
+| #57 → #58 | Edit `internal/cache/lru.go` | A diff was recorded |
+| #62 → #63 | Run `go test ./... -race -count=1` | Local output indicates a pass |
+| #72 → #73 | Read the CI log | The log still contains a failure |
+
+<details>
+<summary><strong>Inspect the evidence and decide what to verify next</strong></summary>
+
+Block 55 shows why the original test failed.
+
+```text
+--- FAIL: TestBatchGetConcurrent (0.12s)
+    lru_test.go:118: expected single loader call, got 37
+```
+
+Block 73 contains a failure from CI run 18427. Check which commit that run tested before reporting that the fix passed CI. A failure inside a log also tells you nothing about the exit code of the command that read it.
+
+The same session contained a large log at block 3. It accounted for **75.2%** of the estimated volume of Bash results carried into subsequent calls with recorded input usage. This helps you choose which output to inspect first. Actual costs depend on caching and pricing.
+
+![A 3,440-token log was carried into 16 calls for an estimated 55,040 token × calls](docs/demo-carry.en.svg)
+
+</details>
+
+Run this from a source checkout. The demo generates its sample in memory, opens no network connection and never scans your sessions. The commentary is in English, and the original sample messages retain their language.
+
+```bash
+python3 -B core/cli.py demo --lang en
+python3 -B core/cli.py demo --block 55
+```
+
+On Windows use `py -3 -B core/cli.py demo --lang en`. The offline demo and share cards are available in the source tree. The v2.2.1 release includes the session queries below.
+
+## Install
+
+Install Python 3.8 or later first.
+
+- **Windows** · Download [TokenTrace.bat](https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/TokenTrace.bat) and double-click it. This installs the app under `%LOCALAPPDATA%\TokenTrace` and updates your shortcuts and user PATH. Open a new terminal to use `tt`. To upgrade, double-click the new file.
+- **Debian / Ubuntu** · Download [token-trace_all.deb](https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/token-trace_all.deb), run `sudo dpkg -i ./token-trace_all.deb`, then run `token-trace`.
+- **From source** · Run `./start.sh` on Linux, `.\windows\start.cmd` on Windows, or `python3 -B trace_server.py` for a foreground server. Substitute `python3 -B core/cli.py` for `tt` when using the source tree.
+
+The default address is `http://127.0.0.1:8765/`. Queries reuse a running service or start one in the background without opening a browser. After upgrading, start the app once using the new launcher to switch services. By default, it stops after ten hours of inactivity.
+
+## Query your sessions
+
+Run `tt sessions --here` from a project directory. If nothing matches, try `tt sessions`. Replace `SID` with the complete session ID, including any platform prefix.
+
+```bash
+tt sessions --here
+tt brief SID --budget 1200
+tt commands --sid SID --failed
+tt actions --here --file lru.go
+tt search "singleflight" --here --group
+tt around SID 54
+tt timeline SID --after-idx 54
+tt carry --sid SID
+tt waste --sid SID
+tt tree SID
+```
+
+Use `--json` for structured output. `actions`, `commands` and `waste` inspect the 12 most recent matching sessions by default. Use `--max-sessions 0` to scan every match. The current web interface and most CLI labels are in Chinese.
+
+### Give your agent access
+
+Install [SKILL.md](skills/token-trace/SKILL.md) in the agent's skills directory, for example `~/.codex/skills/token-trace/SKILL.md` for Codex. You can also download the skill from the running service at `/skill`. Here's a sample request.
+
+> Use tt to find the WorkBuddy session that changed the cache in this project. Check the last edit, local tests and CI logs. Cite the block numbers and list anything still unverified. Don't edit files yet.
+
+The [API guide](docs/API.md) describes the read-only JSON endpoints, including `GET /api/sessions`, `GET /api/s/<sid>/brief` and `GET /api/actions`. See `/api/schema` for machine-readable fields.
+
+## What the numbers mean
+
+| Source | Default location | Coverage |
+| --- | --- | --- |
+| WorkBuddy | `~/.workbuddy/projects/` and `workbuddy.db` | Calls, recorded credits, context blocks and compaction boundaries |
+| Codex | `~/.codex/sessions/` and `archived_sessions/` | Usage, tools, resumed sessions and compaction markers |
+| ZCode | `~/.zcode/cli/db/db.sqlite` | Per-call model usage and tool results |
+| DeepSeek Harness | `~/.dsh/sessions/` | Compressed event streams and messages |
+| Antigravity | `~/.gemini/antigravity/conversations/` and `brain/` | Model telemetry and available transcript events |
+
+Compressed logs need a supported zstd decoder. Some sources omit results or the exact context retained after compaction. Token counts for individual blocks, estimated costs and possible repeated work should be checked against the source records. Only WorkBuddy provides recorded credits.
+
+![Local session index with five sources and a workspace filter](docs/demo.png)
+
+## Privacy
+
+The service reads local logs without modifying them. By default it listens on loopback with no token. Set `TRACE_TOKEN` to require authentication. Sessions marked private are excluded from agent queries and the public API. Disabling privacy requires the local privacy password.
+
+Giving an agent access to a transcript can send excerpts to its model provider. Review what you share. In source builds, the session page offers a preview and SVG download containing only numeric usage and fixed labels. A standalone HTML export can include original messages.
+
+## License
+
+[MITNC-1.0](LICENSE) is a source-available license with an exclusion for Anthropic and related parties. See the license for the full terms.

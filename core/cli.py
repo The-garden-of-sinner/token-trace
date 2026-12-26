@@ -64,6 +64,11 @@ def fetch(path, params, port, token):
 def parser():
     root = argparse.ArgumentParser(prog="tt", description="查询本机 Token 轨迹")
     subs = root.add_subparsers(dest="cmd", required=True)
+    demo = subs.add_parser("demo", help="离线体验虚构会话，不读取本机历史")
+    demo.add_argument("--lang", choices=("zh", "en"), default="zh", help="演示说明和分享图语言")
+    demo.add_argument("--block", type=int, help="查看演示块原文")
+    demo.add_argument("--json", action="store_true", help="输出演示数据")
+    demo.add_argument("--svg", metavar="FILE", help="保存演示分享图，不覆盖已有文件")
     for name, help_text in (
             ("sessions", "最近的会话"), ("search", "查找历史消息"), ("brief", "读取接续摘录"),
             ("around", "查看命中块前后文"), ("timeline", "读取最近或新增消息"),
@@ -233,8 +238,14 @@ def print_messages(items):
 
 
 def main(argv=None):
-    args = parser().parse_args(argv)
+    root = parser()
+    args = root.parse_args(argv)
     try:
+        if args.cmd == "demo":
+            if args.svg and (args.json or args.block is not None):
+                root.error("--svg cannot be combined with --block or --json")
+            from core import demo
+            return demo.run(args)
         path, params = build_request(args)
         port = int(os.environ.get("TRACE_PORT") or 8765)
         if not 1 <= port <= 65535:

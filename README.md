@@ -1,31 +1,72 @@
-# Token 轨迹
+# Token 轨迹 · Token Trace
 
-逐调用回溯本机 AI 编程会话的 token、积分、缓存命中与上下文原文。
+[English](README.en.md) · [下载 v2.2.1](https://github.com/The-garden-of-sinner/token-trace/releases/tag/v2.2.1) · [快速开始](#快速开始) · [功能](#功能) · [Agent 接入](#agent-接入) · [命令行](#命令行) · [API](docs/API.md)
 
-仅需 Python 3.8+ 标准库：为 Agent 与数据分析程序提供只读 JSON API，另有零 JavaScript 的前端可视化页面，低配机器也能流畅运行。支持 *WorkBuddy*、*Codex*、*ZCode*、*DeepSeek Harness*、*Antigravity* 五个数据源。
+**换个 AI 编程助手，接着上次的工作做。** 查清改了哪些文件、跑过哪些测试、哪段工具输出反复占用上下文。每条记录都能回到会话原文。
 
-当前发布版 **[v2.2.1](https://github.com/The-garden-of-sinner/token-trace/releases/tag/v2.2.1)**。在项目目录运行 `tt sessions --here` 找到上次会话，用 `tt brief SID` 查看需求、修改和测试结果。Windows 和 Linux 安装包均提供 [`tt` 命令](#用-tt-查会话)。
+在本机只读查询 **WorkBuddy、Codex、ZCode、DeepSeek Harness、Antigravity** 的历史记录。Python 3.8+ 标准库即可运行，网页无需 JavaScript，磁盘索引默认关闭。
 
-![会话索引](docs/demo.png)
+## 一分钟体验
 
-*会话索引：五个平台的数据、按平台输入 token 占比、近三个月热力图、工作区递归与会话列表。演示数据由 `scripts/make_demo.py` 虚构生成，不含真实用户数据。*
+**WorkBuddy 修了一个并发问题。Codex 接手时，能直接告诉你测试全过了吗？**
 
-![Python](https://img.shields.io/badge/python-3.8%2B-blue) ![Harness](https://img.shields.io/badge/harness-5%20platforms-6f42c1) ![Frontend](https://img.shields.io/badge/frontend-0%20script-brightgreen) ![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen) ![License](https://img.shields.io/badge/license-MITNC--1.0-green)
+下表来自仓库的虚构订单服务会话。用 `tt brief` 的 900 字符预算选出关键操作，再按块号核对请求和结果。
 
-[快速开始](#快速开始) || [功能](#功能) || [Agent 接入](#agent-接入) || [架构](#架构) || [数据源](#数据源) || [设计约束](#设计约束) || [安装与启动](#安装与启动) || [命令行](#命令行) || [双模式](#双模式) || [文档](#文档)
+| 请求 → 结果 | 当时做了什么 | 能确认什么 |
+| --- | --- | --- |
+| #54 → #55 | 跑并发测试 | `TestBatchGetConcurrent` 失败 |
+| #57 → #58 | 修改 `internal/cache/lru.go` | 有对应的代码差异 |
+| #62 → #63 | 执行 `go test ./... -race -count=1` | 本地输出显示通过 |
+| #72 → #73 | 读取 CI 日志 | 日志仍有失败信息，需核对是哪次提交 |
+
+<details>
+<summary><strong>展开原始证据，看看下一步该查什么</strong></summary>
+
+第 55 块给出了失败原因。
+
+```text
+--- FAIL: TestBatchGetConcurrent (0.12s)
+    lru_test.go:118: expected single loader call, got 37
+```
+
+第 73 块是 `gh run view 18427 --log-failed` 读到的历史日志。其中一行是 `--- FAIL: TestBatchGetConcurrent (0.12s)`。先核对运行 18427 对应的提交，再判断修复是否通过 CI。日志里的失败也不能用来判断查看命令本身的退出状态。
+
+同一会话里，第 3 块的日志在第 60 块压缩前被多次带入上下文，占 Bash 返回累计携带量的 **75.2%**。这可以帮你决定先检查哪条命令。实际费用还取决于缓存命中和模型价格。
+
+![一条日志约 3440 token，在 16 次有输入用量的调用中累计约 55040 token·次](docs/demo-carry.svg)
+
+</details>
+
+**本地复现** · 在源码目录运行下面的命令。无需账号或历史记录，演示只在内存生成虚构数据，不会启动服务。
+
+```bash
+python3 -B core/cli.py demo
+python3 -B core/cli.py demo --block 55
+```
+
+Windows 可用 `py -3 -B core/cli.py demo`。`demo` 和会话页脱敏分享图已在源码中提供，v2.2.1 安装包可用下面的命令查询自己的会话。
 
 ## 快速开始
 
-下载单文件，双击即用，首次运行自动创建桌面快捷方式：
+先安装 Python 3.8+，然后按系统选择安装包。
 
 - **Windows**：下载 [TokenTrace.bat](https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/TokenTrace.bat)，双击运行。
 - **Linux**：下载 [deb 包](https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/token-trace_all.deb) 并安装，运行 `token-trace`；也可从应用菜单启动。
 
-服务启动后访问 `http://127.0.0.1:8765/`。更多安装与启动方式见[安装与启动](#安装与启动)。
+在做过开发的项目目录里新开终端，用第一条命令返回的会话 ID 替换 `SID`。
+
+```bash
+tt sessions --here
+tt brief SID
+tt commands --sid SID --failed
+tt waste --sid SID
+```
+
+服务启动后访问 `http://127.0.0.1:8765/`。若当前目录没有历史会话，试试 `tt sessions`。更多方式见[安装与启动](#安装与启动)。
 
 ## 功能
 
-面向一个核心问题：**每次调用到底花了多少、带了什么、为什么这么花**。
+接续上次工作，核实修改和测试结果，再沿原始调用追查 Token 开销。
 
 - **逐调用取证**：每次调用的 token、积分、缓存命中与携带的上下文块都可逐条展开；块可看全文，也可反查被哪些调用带过
 - **工具与插件分析**：按工具统计调用次数与 token / 积分消耗，按 Shell 程序统计执行次数，还能查重复注入的内容和长期占用上下文的工具输出
@@ -34,6 +75,10 @@
 - **隐私模式**：可在界面选择会话或工作区开启隐私模式，隐私内容在详情与 JSON API 中均屏蔽，关闭需输入本机密码。[设置密码与使用说明](docs/USAGE.md#隐私模式)
 
 更多细节见 [docs/FEATURES.md](docs/FEATURES.md)。
+
+![五个平台的本地会话索引、用量统计和工作区列表](docs/demo.png)
+
+*会话索引截图来自 [虚构演示数据](scripts/make_demo.py)。[数据源](#数据源) · [架构](#架构) · [设计约束](#设计约束) · [双模式](#双模式) · [文档](#文档)*
 
 ## Agent 接入
 
@@ -47,7 +92,7 @@
 
 - **实例 2**：读取不同平台的任意会话，以使用 *Codex* 读取 *WorkBuddy* 会话为例
 
-  > 用 `tt` 读一下 *WorkBuddy* 做的 XXX，先审计有没有错漏，然后接着往下改。
+  > 用 `tt` 找出 WorkBuddy 在当前项目里修改缓存的会话。核对最后一次修改、本地测试和 CI 日志，列出还没验证的事项，附上块号。先不要改代码。
 
 - **实例 3**：读取被压缩前的原始信息，找回模型“遗忘”的内容
 

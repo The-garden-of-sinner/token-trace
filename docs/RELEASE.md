@@ -21,14 +21,14 @@ token-trace status           # 查看状态
 TRACE_PORT=9000 token-trace  # 换端口
 ```
 
-装到 `/usr/share/token-trace/`（3 个顶层 `.py` + `core/`、`server/`、`sources/` 三个包 + `docs/` + `skills/` + README + LICENSE）、`/usr/bin/token-trace`、`/usr/bin/tt`
+装到 `/usr/share/token-trace/`（3 个顶层 `.py`、`core/`、`server/`、`sources/`、`scripts/` 下的演示生成器、`docs/`、`skills/`、双语 README 和 LICENSE）、`/usr/bin/token-trace`、`/usr/bin/tt`
 和 `/usr/share/applications/token-trace.desktop`。依赖只有 `python3 (>= 3.8)` ——
 探活与关停都走 Python 标准库，不依赖 `curl`；没有 `xdg-open` 时只打印 URL，不会失败。
 只读 `~/.workbuddy`，不写系统数据目录。
 
 ### Windows：单文件 bat
 
-`TokenTrace.bat` 是自包含的单文件，内嵌 28 个 Python 模块、版本号、图标、快捷方式脚本和 Agent 技能。BAT 使用 ASCII 和 CRLF，不带 BOM。运行时自动寻找 Python 3.8+，支持用 `TRACE_PYTHON` 指定解释器。
+`TokenTrace.bat` 是自包含的单文件，内嵌 Python 运行模块、演示生成器、版本号、图标、快捷方式脚本和 Agent 技能。BAT 使用 ASCII 和 CRLF，不带 BOM。运行时自动寻找 Python 3.8+，支持用 `TRACE_PYTHON` 指定解释器。
 
 | 操作 | 启动器的处理 |
 | --- | --- |
