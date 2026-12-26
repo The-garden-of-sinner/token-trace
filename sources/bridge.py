@@ -173,12 +173,21 @@ def _turn_objects(ctx, calls, meta):
             before = bisect.bisect_left(user_blocks, c.get("ctxN") or 0)
             if before:
                 q = " ".join(ctx[user_blocks[before - 1]]["t"].split())[:120]
-            t = {"i": len(out) + 1, "q": q, "n": 0, "inj": 0,
+            pos = user_blocks[before - 1] if before else None
+            t = {"i": len(out) + 1, "q": q, "n": 0, "inj": 0, "idx": pos,
+                 "ts": ctx[pos].get("ts") if pos is not None else c.get("ts"),
                  "kind": "user", "disp": q}
             tmap[tid] = t
             out.append(t)
         c["turn"] = t["i"]
         t["n"] += 1
+    # 对话原文可能比最后一条 usage 更新。未归属的消息也保留用于检索和接续。
+    seen = {t["idx"] for t in out}
+    for idx in user_blocks:
+        if idx not in seen:
+            q = " ".join(ctx[idx]["t"].split())[:120]
+            out.append({"i": len(out) + 1, "idx": idx, "ts": ctx[idx].get("ts"),
+                        "q": q, "n": 0, "inj": 0, "kind": "user", "disp": q})
     return ctx, calls, meta, out
 
 

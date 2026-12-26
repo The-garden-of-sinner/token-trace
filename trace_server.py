@@ -1716,7 +1716,7 @@ class Store(object):
             if not c["pin"]:
                 continue
             r = c["hit"] / c["pin"]
-            is_compact = prev_vf is not None and c["vf"] != prev_vf
+            is_compact = c.get("reset_before") or (prev_vf is not None and c["vf"] != prev_vf)
             if prev is not None and prev > 0.8 and r < 0.5 and not is_compact:
                 cold.append(i)
             prev = r
@@ -2173,6 +2173,8 @@ def _search_session(ctx, calls, turns, sid, ws, q, rx, scope, limit, hits, cap=0
     if scope in ("all", "outputs"):
         for seq, c in enumerate(calls):
             for k, o in enumerate(c["out"]):
+                if scope == "all" and o.get("idx") is not None:
+                    continue
                 pos, _cap = _hit_positions(o["text"], q, 1)
                 if not pos:
                     continue
@@ -2189,14 +2191,9 @@ def _search_session(ctx, calls, turns, sid, ws, q, rx, scope, limit, hits, cap=0
                     return True
                 if cap and len(hits) - start >= cap:
                     return False
-    if scope in ("all", "turns"):
-        for t in turns:
-            if not _hit_positions(t["q"], q, 1)[0]:
-                continue
-            hits.append({"kind": "turn", "sid": sid, "ws": ws,
-                         "idx": t["i"], "label": "轮 %d" % t["i"],
-                         "chars": len(t["q"]), "pos": 0, "snippet": t["q"],
-                         "href": "/s/%s/t/%d" % (sid, t["i"])})
+    if scope == "turns":
+        for hit in G.turn_hits(ctx, turns, q, sid, ws):
+            hits.append(hit)
             if len(hits) >= limit:
                 return True
             if cap and len(hits) - start >= cap:
@@ -3530,7 +3527,6 @@ def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto="", check
         return res
 
 
-SHELL_TOOLS = ("Bash", "Shell", "execute_command")
 SHELL_SKIP = {"sudo", "env", "time", "nohup", "command", "exec", "eval", "builtin"}
 SHELL_CTRL = {"cd", "export", "set", "source", ".", "for", "if", "while",
               "case", "do", "done", "then", "else", "fi", "esac", "[", "{"}
@@ -3563,7 +3559,7 @@ def trend_rows(d, granularity="call"):
     cold = set(d["cold"])
     compact_seqs = set()
     for i, c in enumerate(calls):
-        if i and c.get("vf", 0) != calls[i - 1].get("vf", 0):
+        if c.get("reset_before") or (i and c.get("vf", 0) != calls[i - 1].get("vf", 0)):
             compact_seqs.add(c["seq"])
     sid = d["s"]["id"]
     rows = []
@@ -3609,6 +3605,10 @@ def compact_rows(d):
     out = []
     for k, cp in enumerate(d.get("compacts", []), 1):
         at = cp["at"]
+        if cp.get("marker_only"):
+            out.append({"n": k, "kind": cp["kind"], "ts": cp["ts"],
+                        "marker_only": True, "after_idx": at - 1, "consistent": None})
+            continue
         # 压缩后第一条调用：第一个 vf >= at 的位置；真实 usage 取之后首个 pin>0 的
         first_i = next((i for i, c in enumerate(calls) if c.get("vf", 0) >= at), None)
         before_i = cp["before_seq"] - 1
@@ -3649,7 +3649,7 @@ def compact_rows(d):
     # 连续两次压缩、中间没有调用时，前一次的摘要立刻被后一次覆盖。
     # 数据忠实保留，但页面要标出来，避免看起来像算重了。
     for i, r in enumerate(out):
-        r["superseded"] = (i + 1 < len(out) and
+        r["superseded"] = (not r.get("marker_only") and i + 1 < len(out) and
                            out[i + 1]["before_seq"] == r["before_seq"])
     return out
 
@@ -3775,7 +3775,7 @@ def tool_stats(sid=None, src=None, base=None):
         for b in d["ctx"]:
             if b["k"] != "tool_result" or not b["c"]:
                 continue
-            if not any(x in b["l"] for x in SHELL_TOOLS):
+            if not G.events.is_shell(b["l"]):
                 continue
             p = prog_of(b["c"])
             if not p:

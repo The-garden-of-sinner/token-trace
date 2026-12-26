@@ -43,6 +43,53 @@ def setup(home):
 
 
 class AgentTests(unittest.TestCase):
+    def test_commands(self):
+        for src, prog in (("codex", "kubectl"), ("dsh", "psql"), ("zcode", "psql")):
+            if not get("/api/sessions", src=src) and src == "dsh":
+                continue
+            self.assertIn(prog, {x["prog"] for x in get("/api/tools", view="progs", src=src)})
+        s = next(s["id"] for s in get("/api/sessions", src="codex") if s["title"].startswith("复核"))
+        p = "/api/s/" + s
+        self.assertEqual(get(p + "/outputs/1")["kind"], "assistant")
+        self.assertEqual(len(get(p + "/calls/1/context")), 1)
+        self.assertNotIn(1, [c["seq"] for c in get(p + "/blocks/3/users")])
+
+    def test_codex_marker(self):
+        folder = HOME/"codex/sessions/2026/12/25"
+        folder.mkdir(parents=True, exist_ok=True)
+        s = "codex-marker"
+        rows = [("session_meta", {"session_id": "marker"}),
+                ("response_item", {"type": "message", "role": "user", "content": "first"}),
+                ("token_usage_record", {"usage": {"input_tokens": 100, "cached_input_tokens": 99}}),
+                ("compacted", {"message": "summary"}),
+                ("token_usage_record", {"usage": {"input_tokens": 100, "cached_input_tokens": 5}})]
+        (folder/"rollout-marker.jsonl").write_text("".join(
+            json.dumps(dict(timestamp=1797800000000 + i*1000, type=t, payload=p)) + "\n"
+            for i, (t, p) in enumerate(rows)), encoding="utf-8")
+        p = "/api/s/" + s
+        self.assertTrue(get(p + "/compact", fresh=1)["events"][0]["marker_only"])
+        self.assertEqual(get(p + "/diagnose")["cold_total"], 0)
+        self.assertEqual(get(p + "/calls")[1]["vf"], 0)
+        self.assertIn("仅展示日志", T.v_compact({}, s))
+
+    def test_long_question(self):
+        p = HOME/"projects/demo/long-question.jsonl"
+        p.parent.mkdir(exist_ok=True)
+        p.write_text(json.dumps({"type": "message", "role": "user",
+                                 "content": [{"text": "需求" * 90 + "EndMarker123"}]}) + "\n")
+        hit = get("/api/search", scope="turns", q="EndMarker123", fresh=1)[0]
+        self.assertEqual((hit["block_idx"], hit["pos"]), (0, 180))
+        self.assertEqual(len(get("/api/search", q="EndMarker123")), 1)
+        self.assertEqual(len(get("/api/search", q="先看索引命中", src="codex", per=0)), 4)
+
+    def test_workspaces(self):
+        from core.events import workspace_key, workspace_matches
+        s = {"ws": "/tmp/%E4%B8%AD%E6%96%87%20test", "src": "antigravity"}
+        self.assertTrue(workspace_matches(s, "/tmp/中文 test"))
+        self.assertEqual(workspace_key("/C:/Foo/"), workspace_key("c:\\foo"))
+        self.assertFalse(workspace_matches({"ws": "/tmp/foobar"}, "/tmp/foo", "tree"))
+        self.assertFalse(workspace_matches({"ws": "/tmp/Foo"}, "/tmp/foo"))
+
     def test_resume(self):
         folder = HOME/"codex/sessions/2026/12/25"
         folder.mkdir(parents=True, exist_ok=True)

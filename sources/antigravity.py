@@ -587,7 +587,11 @@ def _step_context(con, ts_map, tokens=True):
             txt = args or name
             kind, label = "tool_call", "工具参数 · %s" % (name or "工具")
         if txt:
-            ctx.append(_block(kind, label, txt, name[:120], ts, tokens=tokens))
+            ctx.append(_block(kind, label, txt, "", ts, tokens=tokens))
+            if name:
+                ctx[-1]["tool"] = name
+                if name == "run_command" and args and not args.lstrip().startswith("{"):
+                    ctx[-1]["c"] = args
             block_idxs.append(idx)
     return ctx, block_idxs, user_idxs, s15_tools
 
@@ -667,7 +671,7 @@ def parse(path, keep_ctx=True, home=None, tokens=True):
                 tool = s15_tools[si] if has_si else s15_tools.get(idx, "")
                 ts_sec = ts_map.get(si, 0) if (si is not None and si in ts_map) else ts_map.get(idx, 0)
                 rows.append({
-                    "idx": si if has_si else idx,
+                    "idx": si if has_si else idx, "step_idx": si if has_si else None,
                     "pin": r["pin"], "hit": r["hit"], "pout": r["pout"],
                     "ts": int(ts_sec * 1000),
                     "model": r["model"], "tool": tool,
@@ -684,6 +688,13 @@ def parse(path, keep_ctx=True, home=None, tokens=True):
                 "tool": r.get("tool") or "", "seq": len(calls) + 1,
                 "vf": 0, "credit": 0, "out": [], "src": "antigravity",
             })
+            if keep_ctx and (use_tr or r.get("step_idx") is not None):
+                j = bisect.bisect_left(block_idxs, idx)
+                if j < len(ctx) and block_idxs[j] == idx and ctx[j]["k"] in ("assistant", "tool_call"):
+                    ctx[j]["seq"] = len(calls)
+                    if ctx[j]["k"] == "assistant":
+                        calls[-1]["out"] = [{"kind": "assistant", "label": "回答",
+                                             "idx": j, "text": ctx[j]["t"]}]
         return {"sid": sid, "title": _title(sid, home), "cwd": cwd, "ctx": ctx,
                 "calls": calls, "bad": bad, "block_idxs": block_idxs,
                 "user_idxs": user_idxs}

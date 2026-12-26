@@ -18,6 +18,7 @@ from pathlib import Path
 
 from collections import Counter
 
+from core import events
 import pricing      # 刊例价估算：会话级成本按各模型输入占比分摊 hit/pout
 
 try:
@@ -626,6 +627,7 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
         from sources import bridge
         ctx, calls, meta, turns = bridge.build(
             path, file_hint=file_hint, tokens=tokens, lean=lean, bloom=bloom)
+        events.link_tools(ctx)
         if bloom is not None:
             for b in ctx:
                 if b["t"]:
@@ -649,7 +651,7 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
                 # 截断前先按完整命令算好 shell 程序名 p，避免管道尾部程序丢失。
                 if b.get("c"):
                     if (not b.get("p") and b["k"] == "tool_result"
-                            and any(x in b["l"] for x in SHELL_TOOLS)):
+                            and events.is_shell(b["l"])):
                         b["p"] = prog_of(b["c"])
                     b["c"] = b["c"][:120]
         return ctx, calls, meta, turns
@@ -676,7 +678,7 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
         # 统计复用；调用处全在下面的逐行循环内，d 必定已绑定。
         # lean 时正文留空：统计派生只用 n/k/e，背正文纯属浪费。命令摘要留前
         # 120 字——/rank 的块行要回显 `$ 命令`，全删就只剩空列。
-        is_shell = lean and cmd and any(x in label for x in SHELL_TOOLS)
+        is_shell = lean and cmd and events.is_shell(label)
         if bloom is not None and text:
             bloom.add(text)
         ctx.append({"k": kind, "l": label, "n": len(text),
@@ -685,6 +687,15 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
                     "p": prog_of(cmd) if is_shell else "",
                     "ts": _ms(d.get("timestamp")), "ln": cur_ln,
                     "e": est_tokens(text) if tokens else 0})
+
+        if not lean:
+            ctx[-1]["turn"] = cur["i"] if cur else 0
+            if kind in ("tool_call", "tool_result"):
+                ctx[-1].update(tool=d.get("name") or "", cid=d.get("callId"))
+                if kind == "tool_result":
+                    ctx[-1]["exit_code"] = events.exit_code(d)
+            if kind == "user" and cur:
+                ctx[-1]["origin"] = cur["kind"]
 
     def usage_of(d):
         prov = d.get("providerData") or {}
@@ -745,7 +756,10 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
                     except Exception:
                         parsed = None
                     if cid:
-                        call_cmd[cid] = (brief(parsed) if parsed is not None
+                        if events.is_shell(d.get("name")) and isinstance(parsed, dict):
+                            call_cmd[cid] = events.command(parsed)
+                        else:
+                            call_cmd[cid] = (brief(parsed) if parsed is not None
                                          else args.strip().replace("\n", " "))
                     if has_uesc and parsed is not None:
                         try:
@@ -753,6 +767,8 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
                         except Exception:
                             pass
                 push("tool_call", f"调用 {d.get('name','')} 的参数", args)
+                if not lean:
+                    ctx[-1]["seq"] = rec["seq"]
         elif t == "reasoning":
             if not lean:
                 out_buf.append({"kind": "reasoning", "label": "思考", "text": keep(text_of(d))})
@@ -779,6 +795,7 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
             kind = user_kind(raw, prov, plain, inj)
             cur = {"i": len(turns) + 1,
                    "q": re.sub(r"</?user_query>", "", plain or "（只有系统注入）").replace("\n", " ").strip()[:120],
+                   "idx": len(ctx) if plain else None, "ts": _ms(d.get("timestamp")),
                    "n": 0, "inj": sum(len(x) for x in inj),
                    "kind": kind, "disp": user_disp(kind, raw, plain)}
             turns.append(cur)
@@ -810,7 +827,12 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
                 cur["n"] += 1
             out_buf = []
             push("assistant", "助手的回答", txt)
+            if not lean:
+                ctx[-1]["seq"] = len(calls)
+                calls[-1]["out"][-1]["idx"] = len(ctx) - 1
 
+    if not lean:
+        events.link_tools(ctx)
     if skipped["skipped"]:
         meta["_skipped_lines"] = skipped["skipped"]
     if compactions:
@@ -868,7 +890,7 @@ def session_summary(ctx, calls, meta, turns, sid="", ws="", uses=None):
         if not c["pin"]:
             continue
         r = c["hit"] / c["pin"]
-        is_compact = prev_vf is not None and c["vf"] != prev_vf
+        is_compact = c.get("reset_before") or (prev_vf is not None and c["vf"] != prev_vf)
         if prev is not None and prev > 0.8 and r < 0.5 and not is_compact:
             cold.append(i)
         prev, prev_vf = r, c["vf"]
@@ -1188,7 +1210,6 @@ def line_prefix(path, upto=0):
     return starts, cum
 
 
-SHELL_TOOLS = ("Bash", "Shell", "execute_command")
 SHELL_SKIP = {"sudo", "env", "time", "nohup", "command", "exec", "eval", "builtin"}
 SHELL_CTRL = {"cd", "export", "set", "source", ".", "for", "if", "while",
               "case", "do", "done", "then", "else", "fi", "esac", "[", "{"}
@@ -1825,7 +1846,7 @@ def session_rows(ctx, calls, uses=None):
         l = b["l"]
         c = b.get("c") or ""
         p = b.get("p") or (prog_of(c) if (
-            k == "tool_result" and c and any(x in l for x in SHELL_TOOLS)) else "")
+            k == "tool_result" and c and events.is_shell(l)) else "")
         bk.append(intern(k))
         bl.append(intern(l))
         bc.append(c)
@@ -3076,6 +3097,26 @@ def _find_worker(job):
     return out
 
 
+def turn_hits(ctx, turns, term, sid, ws):
+    """轮次 q 仅供列表展示。按原消息查全文，同一条提问只返回一次。"""
+    seen = set()
+    for t in turns:
+        idx = t.get("idx")
+        if idx is not None and idx in seen:
+            continue
+        if idx is not None:
+            seen.add(idx)
+        text = ctx[idx]["t"] if idx is not None else t["q"]
+        positions, _ = _hit_positions_fast(text, term, 1)
+        if not positions:
+            continue
+        pos = positions[0]
+        yield {"kind": "turn", "sid": sid, "ws": ws, "idx": t["i"], "block_idx": idx,
+               "label": "轮 %d" % t["i"], "chars": len(text), "pos": pos,
+               "snippet": text[max(0, pos-60):pos+len(term)+90],
+               "href": "/s/%s/t/%d" % (sid, t["i"])}
+
+
 def _search_worker_lite(job):
     """轻量子进程 worker：并行执行 /search 全文检索（不 import trace_server）。"""
     from urllib.parse import urlencode
@@ -3135,6 +3176,8 @@ def _search_worker_lite(job):
         if scope in ("all", "outputs"):
             for seq, c in enumerate(calls):
                 for k, o in enumerate(c["out"]):
+                    if scope == "all" and o.get("idx") is not None:
+                        continue
                     pos, _cap = _hit_positions_fast(o["text"], q, 1)
                     if not pos:
                         continue
@@ -3154,14 +3197,9 @@ def _search_worker_lite(job):
                     break          # outputs 是双层循环，只 break 内层会让同一会话继续累加
         if cap and len(hits) - start >= cap:
             continue
-        if scope in ("all", "turns"):
-            for t in turns:
-                if not _hit_positions_fast(t["q"], q, 1)[0]:
-                    continue
-                hits.append({"kind": "turn", "sid": sid, "ws": ws,
-                             "idx": t["i"], "label": "轮 %d" % t["i"],
-                             "chars": len(t["q"]), "pos": 0, "snippet": t["q"],
-                             "href": "/s/%s/t/%d" % (sid, t["i"])})
+        if scope == "turns":
+            for hit in turn_hits(ctx, turns, q, sid, ws):
+                hits.append(hit)
                 if len(hits) >= limit:
                     return hits
                 if cap and len(hits) - start >= cap:

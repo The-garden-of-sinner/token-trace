@@ -341,7 +341,11 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
                 # 无 usage 的流式分片没有独立调用：并到上一条，别丢输出全文。
                 calls[-1].setdefault("out", []).extend(out)
             if keep_ctx and txt:
-                ctx.append({"k": "assistant", "l": "助手回复", "n": len(txt), "t": txt,
+                if not lean and calls:
+                    for segment in out:
+                        if segment["kind"] == "assistant":
+                            segment["idx"] = len(ctx)
+                ctx.append({"k": "assistant", "seq": len(calls) or None, "l": "助手回复", "n": len(txt), "t": txt,
                             "c": model[:120], "ts": ts, "e": _est(txt) if tokens else 0, "src": "dsh"})
             if txt:
                 nblocks += 1
@@ -364,7 +368,8 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
                     arg = data.get("input")
                 txt = arg if isinstance(arg, str) else json.dumps(arg or {}, ensure_ascii=False)
                 ctx.append({"k": "tool_call", "l": "工具参数 · %s" % name, "n": len(txt),
-                            "t": txt, "c": name[:120], "ts": ts,
+                            "tool": name, "cid": tid if name else "", "seq": len(calls) or None,
+                            "t": txt, "c": "", "ts": ts,
                             "e": _est(txt) if tokens else 0, "src": "dsh"})
             nblocks += 1
             continue
@@ -392,10 +397,12 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
                       or src.get("callId") or src.get("toolCallId") or "")
             tname = tool_names.get(tid) or last_tool
             if keep_ctx:
-                ctx.append({"k": "tool_result",
+                from core.events import exit_code
+                ctx.append({"k": "tool_result", "tool": tname, "cid": tid,
+                            "exit_code": exit_code(data),
                             "l": ("工具返回 · %s" % tname) if tname else "工具返回",
                             "n": len(txt), "t": txt,
-                            "c": tname[:120], "ts": ts,
+                            "c": "", "ts": ts,
                             "e": _est(txt) if tokens else 0, "src": "dsh"})
             nblocks += 1
             continue

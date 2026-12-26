@@ -1,0 +1,114 @@
+"""会话事件的公共字段。保持原始工作区、块号与来源计费记录不变。"""
+import json
+import ntpath
+import posixpath
+import re
+import shlex
+from urllib.parse import unquote
+
+
+def workspace_key(path, src=""):
+    path = path or ""
+    if path.startswith("file:///"):
+        path = unquote(path[7:])
+    elif src == "antigravity":
+        # 老版索引已经去掉 file://，保留了百分号编码。只解码一次。
+        path = unquote(path)
+    if not path:
+        return ""
+    if re.match(r"^/?[A-Za-z]:[\\/]", path) or path.startswith("\\\\"):
+        return ntpath.normpath(path.lstrip("/")).replace("\\", "/").casefold()
+    return posixpath.normpath(path)
+
+
+def in_dir(path, parent):
+    return path == parent or path.startswith(parent.rstrip("/") + "/")
+
+
+def workspace_matches(s, ws, mode="exact"):
+    if not ws:
+        return True
+    path = workspace_key(s.get("ws"), s.get("src"))
+    key = workspace_key(ws)
+    if mode == "contains":
+        return key.casefold() in path.casefold()
+    if mode == "tree":
+        return in_dir(path, key)
+    return path == key or s.get("ws") == ws
+
+
+SHELL_TOOLS = frozenset(("bash", "shell", "execute_command", "exec_command",
+                         "run_command", "shell_command", "powershell", "run_terminal_cmd"))
+
+
+def is_shell(name):
+    return (name or "").rsplit(" · ", 1)[-1].casefold() in SHELL_TOOLS
+
+
+def arguments(text):
+    if isinstance(text, dict):
+        return text
+    if isinstance(text, str) and text.lstrip().startswith("{"):
+        try:
+            obj = json.loads(text)
+            if isinstance(obj, dict):
+                return obj
+        except (ValueError, RecursionError):
+            pass
+    return {}
+
+
+def command(text):
+    args = arguments(text)
+    cmd = args.get("command") or args.get("cmd") or args.get("CommandLine")
+    if isinstance(cmd, list):
+        return shlex.join([str(arg) for arg in cmd])
+    return cmd.strip() if isinstance(cmd, str) else ""
+
+
+def exit_code(data):
+    for obj in (data, data.get("output"), data.get("metadata"), data.get("message")):
+        if isinstance(obj, dict):
+            for key in ("exit_code", "exitCode", "returncode"):
+                if type(obj.get(key)) is int:
+                    return obj[key]
+    return None
+
+
+def link_tools(ctx):
+    """保留并行调用的身份。无 ID 时只在有唯一兼容候选时按顺序关联。"""
+    pending, ids = {}, {}
+    for i, b in enumerate(ctx):
+        kind = b["k"]
+        if kind == "user":
+            pending.clear()
+            continue
+        if kind not in ("tool_call", "tool_result"):
+            continue
+        cid, tool = b.pop("cid", None), b.get("tool", "")
+        if kind == "tool_call":
+            pending[i] = tool
+            if cid:
+                ids[cid] = i
+            if is_shell(tool) and not b.get("c"):
+                b["c"] = command(b["t"])
+            continue
+        start = ids.pop(cid, None) if cid else None
+        basis = "id"
+        if start is None and not cid:
+            possible = [k for k, name in pending.items() if not tool or tool == name]
+            if len(possible) == 1:
+                start = possible[0]
+                basis = "order"
+        if start is None:
+            continue
+        pending.pop(start, None)
+        request = ctx[start]
+        request["result_idx"] = i
+        b["request_idx"] = start
+        b["link_basis"] = basis
+        b["tool"] = request.get("tool") or tool
+        if not tool and b["tool"]:
+            b["l"] = "工具返回 · " + b["tool"]
+        if request.get("c"):
+            b["c"] = request["c"]

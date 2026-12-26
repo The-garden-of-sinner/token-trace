@@ -97,7 +97,7 @@ def calls(con, sid=None):
             "turn": r["turn_id"] or 0,
             # 以下为 ZCode 独有、供前端按需展示，不参与内核计算
             "src": "zcode",
-            "status": r["status"],
+            "message_id": r["assistant_message_id"], "status": r["status"],
             "trace": r["trace_id"] or "",
             "ttft": r["time_to_first_token_ms"] or 0,
             "dur": r["duration_ms"] or 0,
@@ -140,7 +140,7 @@ def blocks(con, sid, tokens=True):
         if t == "text":
             txt = p.get("text") or ""
             if txt:
-                ctx.append({"k": "user" if role == "user" else "assistant",
+                ctx.append({"k": "user" if role == "user" else "assistant", "mid": r["message_id"],
                             "l": "用户输入" if role == "user" else "助手回复",
                             "n": len(txt), "t": txt, "c": "", "ts": ts,
                             "e": _est(txt) if tokens else 0, "src": "zcode"})
@@ -155,7 +155,7 @@ def blocks(con, sid, tokens=True):
             args = json.dumps(inp, ensure_ascii=False, indent=1)
             cmd = inp.get("command") or inp.get("file_path") or ""
             cmd_s = cmd if isinstance(cmd, str) else str(cmd)
-            ctx.append({"k": "tool_call", "l": "工具参数 · %s" % name, "n": len(args),
+            ctx.append({"k": "tool_call", "tool": name, "cid": r["id"], "mid": r["message_id"], "l": "工具参数 · %s" % name, "n": len(args),
                         "t": args, "c": cmd_s[:120], "ts": ts,
                         "e": _est(args) if tokens else 0,
                         "src": "zcode"})
@@ -163,7 +163,9 @@ def blocks(con, sid, tokens=True):
             if out:
                 if not isinstance(out, str):
                     out = json.dumps(out, ensure_ascii=False)
-                ctx.append({"k": "tool_result", "l": "工具返回 · %s" % name,
+                from core.events import exit_code
+                ctx.append({"k": "tool_result", "tool": name, "cid": r["id"], "exit_code": exit_code(st),
+                            "l": "工具返回 · %s" % name,
                             "n": len(out), "t": out, "c": cmd_s, "ts": ts,
                             "e": _est(out) if tokens else 0, "src": "zcode"})
         elif t == "file":
@@ -230,6 +232,18 @@ def build(con, sid, tokens=True):
                 break
             j += 1
         c["ctxN"] = j
+    # 仅当消息能唯一对应到一条 usage 时才关联，保留无 usage 的助手正文。
+    by_message = {}
+    for c in cs:
+        mid = c.pop("message_id", None)
+        if mid:
+            by_message[mid] = c if mid not in by_message else None
+    for idx, b in enumerate(ctx):
+        c = by_message.get(b.pop("mid", None))
+        if c:
+            b["seq"] = c["seq"]
+            if b["k"] == "assistant":
+                c["out"].append({"kind": "assistant", "label": "回答", "text": b["t"], "idx": idx})
     row = con.execute("select title from session where id = ?", (sid,)).fetchone()
     title = (row["title"] if row else "") or sid[:8]
     meta = {"aiTitle": title, "_compactions": [], "_skipped_lines": 0}

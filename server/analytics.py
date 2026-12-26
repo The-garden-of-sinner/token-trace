@@ -182,7 +182,7 @@ def _analytics_calls_env(q, max_limit=ANALYTICS_MAX_LIMIT, default_limit=200,
             if not _session_may_hit(s, lo, hi):
                 continue
             ws = s.get("ws") or ""
-            if wf and wf not in ws.lower():
+            if wf and not _T.G.events.workspace_matches(s, wf, "contains"):
                 continue
             picked.append(s)
         return picked
@@ -874,7 +874,7 @@ def analytics_aggregate(q):
         if is_sub_f is not None and s_sub != is_sub_f:
             continue
         s_ws = s.get("ws") or ""
-        if wf and wf not in s_ws.lower():
+        if wf and not _T.G.events.workspace_matches(s, wf, "contains"):
             continue
         if not _session_may_hit(s, lo, hi):
             continue
@@ -1594,7 +1594,7 @@ def api_route(path, q):
             # 与 /search、/find 一致：from/to 按会话 mtime 的本地日期闭区间。
             shown = _T._filter_sessions_mtime(shown, dfrom, dto)
         if ws_f:
-            shown = [s for s in shown if (s.get("ws") or "") == ws_f]
+            shown = [s for s in shown if _T.G.events.workspace_matches(s, ws_f)]
         if model_q:
             mc = _T.G.canon_model(model_q)
             shown = [s for s in shown if _T.G.canon_model(s.get("model") or "") == mc]
@@ -1633,7 +1633,7 @@ def api_route(path, q):
         if src:
             ss = [s for s in ss if (s.get("src") or "workbuddy") == src]
         if ws_f:
-            ss = [s for s in ss if (s.get("ws") or "") == ws_f]
+            ss = [s for s in ss if _T.G.events.workspace_matches(s, ws_f)]
         if dfrom or dto:
             ss = _T._filter_sessions_mtime(ss, dfrom, dto)
         st = _T.global_stats(ss, tag=tag, base=ss_all)
@@ -1786,12 +1786,13 @@ def api_route(path, q):
 
     if rest == "/compact":
         rows = _T.compact_rows(d)
+        coverage = {"workbuddy": "visible_range", "codex": "markers"}.get(d["s"].get("src"), "unknown")
         return json_bytes(env(
             {"events": rows, "stats": {k: d["stats"][k] for k in
              ("chars", "visible_peak", "visible_last", "retired_chars",
               "compactions", "pin", "hit", "credit")},
              "consistent": sum(1 for r in rows if r.get("consistent"))},
-            total=len(rows),
+            total=len(rows), coverage=coverage,
             note="可见字数是字符数、pin 是 token，只比方向不比幅度；旧块未删除，仅不计入后续调用"))
 
     if rest == "":

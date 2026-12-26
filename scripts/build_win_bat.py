@@ -48,7 +48,7 @@ SKILL_FILE = os.path.join(BASE, "skills", "token-trace", "SKILL.md")
 # fullname.replace(".", "/") 查 "xxx.py" / "xxx/__init__.py"。
 SOURCES = ("trace_server.py", "gen_trace.py", "pricing.py",
            "core/__init__.py", "core/text.py", "core/privacy.py", "core/desktop.py",
-           "core/memory.py", "core/bloom.py", "core/index_cache.py",
+           "core/memory.py", "core/events.py", "core/bloom.py", "core/index_cache.py",
            "server/__init__.py", "server/theme.py", "server/views.py",
            "server/analytics.py", "server/routing.py",
            "sources/__init__.py", "sources/bridge.py",

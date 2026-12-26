@@ -442,7 +442,9 @@ def v_session(q, sid):
         body += ('<div class="warn">本会话切换过 <b>%d 个模型</b>（%s），'
                  '换模型会重建提示缓存，命中率 <b>%.1f%%</b>。</div>' %
                  (len(mnames), shown, st["rate"] * 100))
-    if st["compactions"]:
+    if st["compactions"] and d["s"].get("src") == "codex":
+        body += '<div class="warn">检测到 %d 次压缩。无法还原压缩后保留的块，累计携带量可能偏高。</div>' % st["compactions"]
+    elif st["compactions"]:
         body += ('<div class="warn">本会话发生过 <b>%d 次上下文压缩</b>：'
                  '历史被摘要替换，%s 字旧块已退役（仍可查全文，但不再计入后续调用）。'
                  '<b>归档原文</b>是全部块总字数，<b>可见峰值</b>才是单次请求真正带上的最大值。'
@@ -1439,6 +1441,11 @@ def v_compact(q, sid):
                 ("已退役历史", _T.nfmt(st["retired_chars"]) + " 字"),
                 ("真实累计输入", _T.nfmt(st["pin"]) + " token")] +
                ([("真实累计积分", "%.2f" % st["credit"])] if st["credit"] > 0 else []))
+    if d["s"].get("src", "workbuddy") != "workbuddy":
+        body += '<p class="note">仅展示日志中的压缩标记。此来源无法还原压缩后保留的块。</p>'
+        body += "".join("<p>%s · 压缩前最后一个块 #%d</p>" % (_T.fmt_ts(r["ts"]), r["after_idx"])
+                        for r in rows if r.get("marker_only"))
+        return _T.page("压缩事件", crumbs, body, sub=d["title"][:30])
     body += ('<div class="note"><b>指标说明</b>：上下文压缩将历史内容替换为摘要块，'
              '使得后续调用的实际输入 token 回落。'
              '此处展示压缩前后可见字数与实际账单的变化对照；'

@@ -14,10 +14,8 @@
   不引入第三方包；库和命令行都不可用时只跳过 .zst 文件，不影响 .jsonl；
 - 逐条 token_usage_record 的 usage 直接当单次增量（实测 5 个会话
   sum(usage) == max(total)，差分只会重复计数）；
-- ctxN 按**行序**取「该条 usage 记录出现前已出现的块数」，不用时间戳，
-  避免同一毫秒内 assistant 回答被算进本次请求；
-- tool 归属按行序取「本次 usage 之后、下次 usage 之前」的 function_call，
-  对应这次回答调用的工具；没有则视为最终回答。
+- 逐次 usage 写在响应之后。详情和深索引以本次首条回复/工具调用之前的块作为输入，
+  对齐本批工具与输出。压缩事件只作标记，不伪造替换后的上下文。
 """
 import collections
 import glob
@@ -66,10 +64,10 @@ _RESPONSE_BLOCK_TYPES = frozenset((
     b"message", b"function_call", b"custom_tool_call",
     b"function_call_output", b"custom_tool_call_output",
 ))
-# parse() 只消费这五类顶层事件；world_state / compacted 等其它类型直接零解析跳过
+# 保留 compacted 作为时间标记，不加入 ctx，避免原文块号漂移。
 _USED_TOP_TYPES = frozenset((
     b"session_meta", b"turn_context", b"token_usage_record",
-    b"response_item", b"event_msg",
+    b"response_item", b"event_msg", b"compacted",
 ))
 
 
@@ -213,7 +211,10 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
     ctx, calls, head = [], [], []
     nblocks = 0
     has_fresh = [False]   # 已出现逐次 token_usage_record → token_count 累积量会被整体丢弃
-    pending = []          # 当前这次调用之后出现的工具名，等下次 usage 落账
+    pending = []
+    response = []
+    markers = []
+    reset_pending = False
     bad = 0
 
     def _try_skip_head(hb, has_token_count=None):
@@ -225,7 +226,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
             return False
         top_t = tm.group(1)
         if top_t not in _USED_TOP_TYPES:
-            # world_state / compacted 等 parse() 不消费的顶层类型：直接跳过，
+            # world_state 等 parse() 不消费的顶层类型：直接跳过，
             # 以前整行 json.loads 后丢弃（实测占约 0.7 s 串行时间）。
             return True
         if top_t == b"event_msg":
@@ -369,6 +370,13 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
                     "provider": pl.get("model_provider") or "",
                     "ts": _ms(d.get("timestamp"))}
             continue
+        if t == "compacted":
+            markers.append({"at": nblocks, "ts": _ms(d.get("timestamp")),
+                            "kind": "compacted", "marker_only": True})
+            pending.clear()
+            response.clear()
+            reset_pending = True
+            continue
         if t == "turn_context":
             model = pl.get("model") or model
             continue
@@ -384,6 +392,13 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
                           "ts": _ms(d.get("timestamp")), "model": model, "ctxN": nblocks,
                           "turn": pl.get("turn_id") or pl.get("root_turn_id") or "",
                           "tool": _tool_label(pending)})
+            if response:
+                calls[-1]["ctxN"] = response[0]
+                calls[-1]["_response"] = response
+                response = []
+            if reset_pending and calls[-1]["pin"]:
+                calls[-1]["reset_before"] = True
+                reset_pending = False
             pending = []
             continue
 
@@ -413,6 +428,11 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
                     txt = json.dumps(txt, ensure_ascii=False)
                 if k == "user" and _CODEX_TAG_RE.match(txt.lstrip()):
                     k = "injected"
+                if k in ("assistant", "tool_call"):
+                    response.append(len(ctx))
+                elif k == "user":
+                    response.clear()
+                    pending.clear()
                 kind_label = {"user": ("用户输入", "user"),
                               "assistant": ("助手回复", "assistant"),
                               "tool_call": ("工具参数 · %s" % (pl.get("name") or ""), ""),
@@ -423,8 +443,14 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
                 if bloom is not None:
                     bloom.add(txt)
                 ctx.append({"k": k, "l": kind_label[0], "n": len(txt), "t": "" if lean else txt,
-                            "c": str(pl.get("name") or "")[:120], "ts": _ms(d.get("timestamp")),
+                            "c": "", "ts": _ms(d.get("timestamp")),
                             "e": _est(txt) if tokens else 0, "src": "codex"})
+                if k in ("tool_call", "tool_result"):
+                    from core.events import is_shell, command, exit_code
+                    tool = pl.get("name") or ""
+                    ctx[-1].update(tool=tool, cid=pl.get("call_id"), exit_code=exit_code(pl))
+                    if k == "tool_call" and is_shell(tool):
+                        ctx[-1]["c"] = command(txt)
             continue
 
         if t == "event_msg" and pt == "token_count":
@@ -440,6 +466,15 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
     # 不能回填给上一条，否则工具名会错位一次。
 
     calls = _normalize_calls(calls)
+    if markers:
+        meta["_compactions"] = markers
+    for c in calls:
+        for idx in c.pop("_response", ()):
+            b = ctx[idx]
+            b["seq"] = c["seq"]
+            if b["k"] == "assistant" and not lean:
+                c.setdefault("out", []).append({"kind": "assistant", "label": "助手回复",
+                                                "text": b["t"], "idx": idx})
 
     sid = meta.get("sid") or os.path.basename(path).replace("rollout-", "").split(".")[0]
     cwd = meta.get("cwd") or ""
@@ -716,7 +751,7 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
             c.setdefault("credit", 0)
             c.setdefault("src", "codex")
         turns = sorted({c["turn"] for c in cs if c["turn"]})
-        meta = {"aiTitle": r["title"], "_compactions": [], "_skipped_lines": r["bad"]}
+        meta = {"aiTitle": r["title"], "_compactions": r["meta"].get("_compactions", []), "_skipped_lines": r["bad"]}
         return r["ctx"], cs, meta, turns
     raise KeyError("codex session not found: " + sid)
 
@@ -725,7 +760,7 @@ def search_blocks_early(file_path, term, needles, fold, max_rows, hit_fn):
     """Codex 非压缩 JSONL 的单趟 mmap 早停块检索。
 
     未命中行只用头 512 字节计数块号（跳过 json.loads）；命中行精确解码并校验，
-    收满 max_rows 即刻返回，且 Codex 无 outputs（out=[]），无 user 命中时直接 complete。
+    回复与工具消息按同一块号检索，收满 max_rows 即刻返回。
     """
     if (not file_path or file_path.endswith((".zst", ".zstd"))
             or not needles or not term or not os.path.isfile(file_path)):
