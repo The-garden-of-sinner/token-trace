@@ -785,12 +785,12 @@ def main():
               for name in ("scripts/build_deb.sh", "scripts/build_deb.py")),
           "deb 两条构建路径（dpkg-deb / 纯 Python）都会打包 agent 技能")
     bat_src = open(os.path.join(ROOT, "scripts", "build_win_bat.py"), encoding="utf-8").read()
-    check('if /i "%~1"=="start" goto start_headless' in bat_src
-          and ":start_service" in bat_src
+    win_app = open(os.path.join(ROOT, "core", "windows_app.py"), encoding="utf-8").read()
+    check('if action == "start":' in win_app and "cli.ready(port, token)" in win_app
           and "if errorlevel 1 (echo Not running on port %PORT%.& exit /b 1)" in bat_src,
           "Windows 单文件 bat 支持无头 start 与 status 退出码")
-    check("call :ensure_shortcut" in bat_src and ":ensure_shortcut" in bat_src
-          and '.shortcut-done' in bat_src,
+    check('".shortcut-done"' in win_app and 'target = root / "TokenTrace.bat"' in win_app
+          and 'root / "tt.cmd"' in win_app and 'register(root)' in win_app,
           "Windows 单文件首次双击自动创建桌面快捷方式（仅一次）")
 
     print("== 时间戳跨平台（Windows CRT 越界保护）==")
@@ -5404,8 +5404,8 @@ def main():
                             and _pr_u_out == "http://127.0.0.1:8765/?token=a%26b%3D%E4%B8%AD%E6%96%87"
                             and _st_u.returncode == 1
                             and not any(m == "POST" for m, _ in _s401_reqs)
-                            and "--print-url" in _bat_mod.BAT_HEAD
-                            and "--stop" in _bat_mod.BAT_HEAD)
+                            and "--print-url" in _bat_mod.LOADER_TAIL
+                            and "--stop" in _bat_mod.LOADER_TAIL)
             finally:
                 import shutil as _shutil_u
                 _shutil_u.rmtree(_bat_u_dir, ignore_errors=True)

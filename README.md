@@ -51,7 +51,7 @@
 ./start.sh q waste --here --days 7
 ```
 
-从本仓库构建的 deb 也可把 `./start.sh q` 换成 `tt` 或 `token-trace q`。Windows 用 `.\TokenTrace.bat q`。查询默认输出简短文本，加 `--json` 获取源记录引用和筛选范围。[完整用法](docs/USAGE.md#agent-cli)
+本仓库构建的 deb 和 Windows 单文件版都提供 `tt`。Windows 首次双击后新开终端即可用 `tt` 替换上面的 `./start.sh q`，原有 `.\TokenTrace.bat q` 也可用。查询默认输出简短文本，加 `--json` 获取源记录引用和筛选范围。[完整用法](docs/USAGE.md#agent-cli)
 
 
 `token-trace` 简称 **`tt`**。Agent 通过本机只读 JSON API 读取其他平台的会话记录（如果不希望隐私会话或工作区被 API 读取，可使用[隐私模式](docs/USAGE.md#隐私模式)进行屏蔽），**作为跨会话、跨平台的共享上下文**，直接说需求即可：
@@ -176,7 +176,9 @@ TRACE_NO_BROWSER=1 ./start.sh  # 后台启动，不开浏览器
 
 ### Windows
 
-单文件 `TokenTrace.bat` 自包含，首次双击自动创建桌面与开始菜单快捷方式并启动服务：
+双击本仓库构建的 `TokenTrace.bat`，会把程序安装到 `%LOCALAPPDATA%\TokenTrace`，更新桌面和开始菜单的快捷方式，并把 `tt.cmd` 所在目录加入当前用户的 PATH。无需管理员权限。
+
+**旧版升级**时直接双击下载的新 BAT 即可，即使文件被重命名或放在其他目录，原有快捷方式也会指向固定位置。已验证的旧服务会切换到新版本，已有配置保留。安装成功后可以删除下载的副本。
 
 ```powershell
 Invoke-WebRequest "https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/TokenTrace.bat" -OutFile TokenTrace.bat
@@ -184,7 +186,10 @@ Invoke-WebRequest "https://github.com/The-garden-of-sinner/token-trace/releases/
 .\TokenTrace.bat start          # 后台启动，不开浏览器
 .\TokenTrace.bat status         # 探活：0 运行中，1 未运行
 .\TokenTrace.bat stop           # 停止
+.\TokenTrace.bat shortcut       # 修复快捷方式和 tt，不重启服务
 ```
+
+安装后新开终端或重开 Agent 客户端，即可在项目目录运行 `tt sessions --here`。`tt` 和 `.\TokenTrace.bat q` 只查询，已有服务会继续运行。旧终端还没收到 PATH 变更时，可直接执行 `& "$env:LOCALAPPDATA\TokenTrace\tt.cmd" --help`。
 
 源码运行需要 PowerShell 5.1+：
 
@@ -195,7 +200,7 @@ Invoke-WebRequest "https://github.com/The-garden-of-sinner/token-trace/releases/
 .\windows\start.ps1 restart            # 重启
 .\windows\start.ps1 -Port 9000         # 换端口
 .\windows\start.ps1 start -NoBrowser   # 后台启动，不开浏览器
-.\windows\install-shortcut.ps1         # 首次创建快捷方式
+.\windows\install-shortcut.ps1         # 注册源码版快捷方式和 tt 命令
 ```
 
 数据目录默认 `%USERPROFILE%\.workbuddy`，可由 `-WorkBuddyHome` 或 `WORKBUDDY_HOME` 覆盖。

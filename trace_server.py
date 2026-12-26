@@ -44,13 +44,14 @@ sys.dont_write_bytecode = True
 # 会在项目目录里冒出 __pycache__（自检「运行期零写盘」实测抓到过）。
 os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from core.desktop import SOURCE_HEADER, source_digest
+from core.desktop import SOURCE_HEADER, source_digest, version_key as _ver_key
 from core import bloom as bloom_mod
 from core import index_cache as _IC
 from core import memory as mem
 
 # Linux 桌面用启动时的源码快照识别旧进程。Windows 单文件版的模块在内存中。
-SOURCE_DIGEST = source_digest() if os.name == "posix" and os.path.isfile(__file__) else ""
+SOURCE_DIGEST = getattr(sys, "_tt_bundle_id", "") or (
+    source_digest() if os.name == "posix" and os.path.isfile(__file__) else "")
 import gen_trace as G  # noqa: E402  复用 build / scan_all / brief / cmd_html
 import pricing  # noqa: E402  按刊例价估算成本，只用于排序与横向对比
 from core.privacy import (PasswordRequired, PasswordUnavailable, PrivacyRules, configure_password,
@@ -319,25 +320,6 @@ def _env_int(name, default):
         return default
 
 
-def _ver_key(text):
-    """版本号折成 ((主版本四元组), 正式版权重)——字符串比会把 1.4.10 判成小于 1.4.9。
-
-    预发布后缀（-exp / -rc1）不参与数字比较，改用独立权重位：同数字的正式版
-    严格大于预发布版。旧实现按 [.+-] 切，"2.0.0-exp" 得 4 元组而 "2.0.0" 得
-    3 元组，Python 里 (2,0,0) > (2,0,0,0) 为 False，预发布用户查不到同名正式版。
-    """
-    s = (text or "").strip().lstrip("vV")
-    if not s or s.lower() == "dev":
-        return None
-    main, sep, pre = s.partition("-")
-    if not sep:
-        main, _, pre = s.partition("+")
-    nums = [int(x) for x in re.findall(r"\d+", main.split("+", 1)[0])[:4]]
-    while len(nums) < 4:
-        nums.append(0)
-    return (tuple(nums), 0 if pre else 1)
-
-
 def update_newer():
     """当前版本是否落后于查到的最新 release。dev / 未查到 / 已关闭都返回 False。"""
     cur, latest = _ver_key(APP_VERSION), _ver_key(UPDATE.get("latest"))
@@ -599,8 +581,8 @@ def update_result_modal():
             path = esc(dl.get("path") or "")
             title = "更新包已就绪"
             if os.name == "nt":
-                msg = ("已下载到 <code>%s</code>。停止服务后用新文件替换旧的 "
-                       "TokenTrace.bat 即可。" % path)
+                msg = ("已下载到 <code>%s</code>。双击新版 TokenTrace.bat 即可更新本机程序、"
+                       "桌面快捷方式和 tt 命令。" % path)
             else:
                 msg = ("已下载并校验 <code>%s</code>。安装：<br>"
                        "<code>sudo dpkg -i %s</code>" % (path, path))

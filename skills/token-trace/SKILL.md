@@ -9,7 +9,7 @@ description: 用本机 token-trace（简称 tt）跨 WorkBuddy、Codex、ZCode�
 
 ## 1. 先选入口
 
-Linux 新版 deb 运行 `tt --help` 或 `token-trace q --help`。源码用 `./start.sh q --help`，Windows 用 `.\TokenTrace.bat q --help` 或 `.\windows\start.ps1 q --help`。以下示例用 `tt` 代指可用的查询入口，支持 `--json`。CLI 自动探活，连接被拒才无头启动，复用现有实例。
+Linux 和 Windows 都优先用 `tt --help`。Windows 已安装但当前终端尚未刷新 PATH 时，用 `& "$env:LOCALAPPDATA\TokenTrace\tt.cmd" --help`。兼容入口有 `token-trace q`、`./start.sh q`、`.\TokenTrace.bat q` 和 `.\windows\start.ps1 q`。只读任务不要双击安装包或调用 `shortcut`。以下示例用 `tt` 代指可用的查询入口，支持 `--json`。CLI 自动探活，连接被拒才无头启动，复用现有实例。
 
 仅有 HTTP 时，取 `TRACE_PORT`（默认 8765），以 `127.0.0.1` 直连，curl 加 `--noproxy '*'`。先 `GET /api/health`，确认 200 且响应头有 `Server: TokenTrace/`。若设置了 `TRACE_TOKEN`，每次用 Bearer 鉴权，非 ASCII 值改用 URL 编码的 `token` 参数。不得将令牌贴到输出中。
 

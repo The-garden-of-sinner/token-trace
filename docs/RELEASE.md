@@ -28,20 +28,13 @@ TRACE_PORT=9000 token-trace  # 换端口
 
 ### Windows：单文件 bat
 
-`TokenTrace.bat` 是**自包含**的：27 个运行期模块（3 个顶层 `.py` + `core/` 9 个 +
-`server/` 8 个 + `sources/` 7 个）与 `assets/TokenTrace.ico`、`skills/token-trace/SKILL.md` 经 zlib + base64 压缩后内嵌在文件尾部。双击时脚本自动寻找
-Python 3.8+（`py -3` → PATH → 常见安装目录 → WorkBuddy 内置运行时），把一段纯 ASCII
-loader 释放到 `%LOCALAPPDATA%\TokenTrace\launcher.py`，由它在内存里注册 `gen_trace`
-并启动服务，等就绪后打开浏览器。
+`TokenTrace.bat` 内嵌 28 个运行期模块（3 个顶层 `.py`、`core/` 10 个、`server/` 8 个、`sources/` 7 个）、版本、图标、快捷方式脚本与 Agent 技能。构建产物使用 ASCII、CRLF、无 BOM，用户路径通过参数和环境变量传递。
 
-- 单文件放到任意目录均可运行，普通用户权限即可；
-- 正常启动只写 `launcher.py`（纯 ASCII），全部运行期模块源码始终在内存里，避开中文 Windows
-  控制台的编码问题；图标只在 `shortcut` 子命令时释放为同目录 `TokenTrace.ico`。
-  bat 本身纯 ASCII + CRLF、无 BOM，不写死任何路径；
-- 重复双击只开浏览器，不会多起进程；启动横幅带版本号；
-- 子命令：`stop` / `status` / `shortcut`（建带图标的桌面与开始菜单快捷方式）/
-  `version` / `help`；`TRACE_PORT=9000` 换端口，
-  `TRACE_PYTHON=C:\path\to\python.exe` 指定解释器；
+- 双击后将 BAT、`launcher.py`、`TokenTrace.ico`、`tt.cmd` 和 `VERSION` 部署在 `%LOCALAPPDATA%\TokenTrace`。同内容文件不重写。桌面与开始菜单的 `Token Trace.lnk` 均指向固定副本。迁移时会替换旧版空标记，只有注册成功才记录当前位置和构建指纹。
+- `windows/install-shortcut.ps1` 复用同一套用户 PATH 注册逻辑。保留路径中的环境变量、原有类型及其他目录，通知 Explorer 环境变化。已有终端可能需要重开。
+- 双击启动时通过 `/health` 的服务标识、版本和 `X-Token-Trace-Source` 比对运行实例。旧版无指纹时，在身份和版本核验通过后切换。不会将较高版本降级。
+- `tt`、`q` 和 `start` 均不关闭现有服务。查询直接在内存加载客户端。用未安装的 BAT 在空闲端口无头启动时，按需写入 `portable\launcher.py`，保留已安装的副本。
+- `shortcut` 用于修复安装和快捷方式，`status` / `stop` / `version` / `help` 等旧命令保持可用。版本管理和兼容说明见[使用指南](USAGE.md#windows-安装与迁移)。
 - 图标源是 `scripts/make_icon.py`（Pillow 生成 16–256 七档 ico），
   Linux 侧同一份设计装进 hicolor 主题；`windows/install-shortcut.ps1` 也优先用它；
 - **bat 不能内嵌图标或做 Authenticode 签名**：批处理是纯文本，不是 PE 文件

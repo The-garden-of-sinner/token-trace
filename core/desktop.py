@@ -1,7 +1,8 @@
-"""Linux 桌面启动器。按服务启动时的源码指纹决定是否复用进程。"""
+"""通用 loopback 探活、版本比较，以及 Linux 桌面启动器。"""
 import hashlib
 import http.client
 import os
+import re
 from pathlib import Path
 import socket
 import subprocess
@@ -12,6 +13,25 @@ from urllib.parse import urlencode
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE_HEADER = "X-Token-Trace-Source"
+
+
+def version_key(text):
+    """版本号折成 ((主版本四元组), 正式版权重)——字符串比会把 1.4.10 判成小于 1.4.9。
+
+    预发布后缀（-exp / -rc1）不参与数字比较，改用独立权重位：同数字的正式版
+    严格大于预发布版。旧实现按 [.+-] 切，"2.0.0-exp" 得 4 元组而 "2.0.0" 得
+    3 元组，Python 里 (2,0,0) > (2,0,0,0) 为 False，预发布用户查不到同名正式版。
+    """
+    s = (text or "").strip().lstrip("vV")
+    if not s or s.lower() == "dev":
+        return None
+    main, sep, pre = s.partition("-")
+    if not sep:
+        main, _, pre = s.partition("+")
+    nums = [int(x) for x in re.findall(r"\d+", main.split("+", 1)[0])[:4]]
+    while len(nums) < 4:
+        nums.append(0)
+    return (tuple(nums), 0 if pre else 1)
 
 
 def runtime_files():
@@ -51,7 +71,7 @@ def _auth_req(path, token):
     return path + sep + urlencode({"token": token}), {}
 
 
-def request(port, token, method, path, timeout=3):
+def request(port, token, method, path, timeout=3, with_version=False):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         req_path, headers = _auth_req(path, token)
@@ -62,7 +82,11 @@ def request(port, token, method, path, timeout=3):
                                % (port, res.status))
         if path == "/health" and res.read(3) != b"ok":
             raise RuntimeError("端口 %d 的健康检查响应异常。" % port)
-        return res.getheader(SOURCE_HEADER, "")
+        digest = res.getheader(SOURCE_HEADER, "")
+        if with_version:
+            version = res.getheader("Server").split("/", 1)[1].split()
+            return (version[0] if version else ""), digest
+        return digest
     finally:
         conn.close()
 

@@ -123,7 +123,7 @@ curl --noproxy '*' -sS "http://127.0.0.1:8765/api/s/<sid>/compact"
 
 ## Agent CLI
 
-从本仓库构建的 deb 安装 `tt`，等价于 `token-trace q`。Linux 源码用 `./start.sh q`，Windows 用 `.\windows\start.ps1 q` 或 `.\TokenTrace.bat q`。也能在源码目录执行 `python3 -B core/cli.py`。`tt --help` 列出命令，每个子命令均支持 `--help`、`--json` 和 `--fresh`。
+Linux deb 与 Windows 安装版均可直接使用 `tt`。Linux 的 `token-trace q`、源码的 `./start.sh q`，以及 Windows 的 `.\windows\start.ps1 q`、`.\TokenTrace.bat q` 都保留。也能在源码目录执行 `python3 -B core/cli.py`。`tt --help` 列出命令，每个子命令均支持 `--help`、`--json` 和 `--fresh`。
 
 | 任务 | 命令示例 |
 | --- | --- |
@@ -144,6 +144,22 @@ curl --noproxy '*' -sS "http://127.0.0.1:8765/api/s/<sid>/compact"
 CLI 遇到端口拒绝连接时无头启动，运行中只发 GET。若已运行的旧服务不支持新接口，请用相应的启动器更新本机实例。查询失败退出码为 1，命令行参数解析错误为 2。
 
 `actions`、`commands` 和 `waste` 默认扫描最近 12 个匹配会话。需要查看全部时用 `--max-sessions 0`，可能耗时较长。时间窗推断的子代理关系、命令状态的文本推断和工具返回携带量都有局限，口径见 [API 说明](API.md#agent-查询)。
+
+### Windows 安装与迁移
+
+双击新版 BAT，程序会部署到 `%LOCALAPPDATA%\TokenTrace`，并重建旧版的 `Token Trace.lnk`。之前的 `.shortcut-done` 即使存在也不会阻止迁移。用户目录中的隐私规则、密码校验和缓存配置保持不变。后续升级只需双击新文件，无需手动覆盖旧下载文件。网页下载完成后仍需用户主动执行这一步。
+
+| 入口 | 行为 |
+| --- | --- |
+| 双击新版 BAT 或桌面图标 | 检查固定副本、图标、命令与版本。核验服务身份和令牌，通过后才切换旧版本或同版本不同构建。相同构建直接复用。 |
+| `tt …` 或 `TokenTrace.bat q …` | 只读查询。已有服务直接复用，连接被拒时才无头拉起。不会切换已安装版本或改 PATH。 |
+| `TokenTrace.bat start` | 无头启动，已有服务直接复用。可携带单个 BAT 临时运行。 |
+| `TokenTrace.bat shortcut` | 修复固定副本、桌面、开始菜单和用户 PATH，不重启服务。 |
+| `TokenTrace.bat status` / `stop` | 检查服务或显式停止当前端口的服务。 |
+
+在新终端用 `where.exe tt` 确认命令位置。终端、IDE 或 Agent 没有继承新 PATH 时重开应用，也可以先运行 `& "$env:LOCALAPPDATA\TokenTrace\tt.cmd" sessions --here`。若已有其他同名命令，使用此绝对路径。旧版服务若因中文令牌无法回应探活，先手动退出旧实例，再打开桌面图标。
+
+Windows 源码版运行 `.\windows\install-shortcut.ps1` 后会把仓库的 `windows\bin` 加入用户 PATH。`.\windows\install-shortcut.ps1 -Remove` 仅清理该源码入口和对应快捷方式。
 
 ## Agent 接入（skill）
 

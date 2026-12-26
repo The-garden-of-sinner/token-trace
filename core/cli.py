@@ -24,7 +24,11 @@ def ready(port, token):
         desktop.ensure_service(port, token, reuse_running=True)
         return
     script = sys.argv[0] if bundled else str(desktop.ROOT / "trace_server.py")
-    proc = subprocess.Popen([sys.executable, "-B", script, "--port", str(port)],
+    if bundled and hasattr(sys, "_tt_bat"):
+        from core.windows_app import server_script
+        script = server_script()
+    command = [sys.executable, "-B"] + (["-I"] if bundled else [])
+    proc = subprocess.Popen(command + [script, "--port", str(port)],
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     deadline = time.monotonic() + 15
