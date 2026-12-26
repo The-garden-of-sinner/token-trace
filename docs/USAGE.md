@@ -198,6 +198,8 @@ python3 -B core/cli.py demo --block 73
 
 自己的会话用 `tt handoff SID` 找到最近压缩前后的用户请求，在网页点击编号，或用 `tt around SID 块号 --before 1 --after 2` 查看上下文。若编号缺失，可在会话内用 `tt search "关键词" --sid SID --kind user` 定位要求，用 `tt commands --sid SID --q "测试命令"` 查找请求与结果。压缩前后的任务可能已经切换，先核对最近一次更正。历史命令仅供查证。
 
+指定 `--sid` 且未分组时，`tt search` 默认只受 `--limit` 限制，最多返回 10 条。跨会话或加 `--group` 时默认每个会话取 2 条，可用 `--per` 调整。注意压缩摘要也可能命中关键词。例如在这份订单样本中搜索 `singleflight` 并限定 `--kind user`，按时间倒序依次命中 #61、摘要 #60、原始请求 #53。
+
 ### 在网页查看与复制交接单
 
 在会话概览顶部选择「工作交接」。先看下一步建议，再点已完成、曾失败或待验证旁的块号核实原文。复制框和 `tt handoff SID` 使用同一规则。点击框内后按 Ctrl+A、Ctrl+C，macOS 用 Command+A、Command+C，手机可长按全选。页面不会自动操作剪贴板。

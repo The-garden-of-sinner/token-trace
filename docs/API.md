@@ -94,6 +94,7 @@ HTTP 404。工作区默认规则覆盖该组的现有及后续会话。关闭会
 - Windows 盘符路径和 UNC 路径在筛选与分组时忽略大小写、统一斜杠。`contains`、调用宽表和聚合接口都能用 `项目\Demo` 或 `项目/Demo` 查找 Windows 工作区。POSIX 路径精确匹配时区分大小写。
 - 首页和 API 用同一个名称展示同一 Windows 目录。例如 Antigravity 的 `file:///d:/Demo%20Repo` 与其他来源的 `D:\Demo Repo` 合并为一个工作区。隐私规则仍按来源的原始路径分别生效。
 - `/api/search?q=singleflight&kind=user,assistant&sort=latest&group=session&per=2` 按会话分组，`limit` 限制组数，`per` 限制组内命中数。会话按 `mtime` 倒序，`latest` 优先取各会话中的后期记录。触及单会话配额时计入 `meta.capped_sessions`。需要逐块查全可用 `/api/find`。`/api/sessions?sort=latest` 可全局按最近修改时间排序。
+- 指定 `sid` 且不分组时，`/api/search` 与 v2.3.0 的 `tt search --sid SID` 默认 `per=0`，仍受 `limit` 限制。CLI 默认 `limit=10`，跨会话或分组检索默认 `per=2`。显式传入 `--per` 时以该值为准，分组时须为正数。
 - 两个检索接口支持 `sort=latest`、`kind=user,assistant,tool_call,tool_result,injected` 的任意子集、`snippet_chars` 和 `time_by=event`。日期用 `from` / `to`，默认按会话最近修改日筛，`event` 按消息本地日期筛，缺时间的消息不参与日期区间。`kind` 只筛块。`scope=turns` 查原提问，`idx` 是轮号，`block_idx` 才是块号。`scope=all` 中同一块兼作输出时去重。
 - `fresh=1` 用于上述列表、单会话端点和工具查询，跳过索引 TTL 核对来源变动。单文件未变时可复用详情，多分片或共享库按增量签名检查。`/api/find?refresh=1` 还跳过结果缓存。宽表、排行和分组统计的 `refresh=1` 保留强制重扫行为。
 - `/api/find` 拒绝非法日期。`/api/search?strict=1` 和 `/calls/<seq>/context?strict=1` 分别严格校验日期和 `state`，保留旧调用方默认行为。越界轮号和显式指定的越界输出段返回 404。没有输出段且未传 `seg` 时仍返回空列表。

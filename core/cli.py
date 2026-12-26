@@ -124,7 +124,7 @@ def parser():
             p.add_argument("--kind", help="消息类型，多个用逗号隔开")
         if name == "search":
             p.add_argument("q")
-            p.add_argument("--per", type=int, default=2)
+            p.add_argument("--per", type=int, help="每会话上限，默认 2。指定 --sid 且不分组时默认只受 --limit 限制")
             p.add_argument("--scope", choices=("blocks", "turns", "outputs", "all"), default="blocks")
             p.add_argument("--group", action="store_const", const="session")
         if name in ("brief", "handoff", "timeline", "around"):
@@ -201,6 +201,7 @@ def build_request(args):
         params.update(fields="title,src,ws,mtime,calls", sort="latest")
     if cmd == "search":
         params["sort"] = "latest"
+        params.setdefault("per", 0 if "sid" in params and "group" not in params else 2)
     if cmd == "commands":
         params["operation"] = "shell"
         cmd = "actions"
@@ -268,7 +269,9 @@ def render(doc, cmd):
         print("合计 " + json.dumps(meta["totals"], ensure_ascii=False))
     if not data:
         print("没有匹配记录")
-    if meta.get("next") or meta.get("has_more") or meta.get("truncated") or meta.get("capped_sessions"):
+    if cmd == "search" and meta.get("capped_sessions") and meta.get("per_session"):
+        print("搜索触及上限，可调大每会话条数 --per 和总条数 --limit。")
+    elif meta.get("next") or meta.get("has_more") or meta.get("truncated") or meta.get("capped_sessions"):
         print("结果受限，可调整 --limit 或缩小查询范围。")
 
 
