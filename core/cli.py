@@ -41,9 +41,10 @@ def ready(port, token):
     raise RuntimeError("本机服务未就绪，请检查 TRACE_PORT 和 TRACE_TOKEN")
 
 
-def fetch(path, params, port, token):
-    ready(port, token)
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=120)
+def fetch(path, params, port, token, *, timeout=120, start=True):
+    if start:
+        ready(port, token)
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         url, headers = desktop._auth_req(path + "?" + urlencode(params), token)
         conn.request("GET", url, headers=headers)
@@ -61,9 +62,81 @@ def fetch(path, params, port, token):
         conn.close()
 
 
+def _wait(args):
+    from core import waiting
+    import threading
+    from concurrent.futures import Future, TimeoutError as Deadline
+
+    # 只在首次连接时探活并按需启动，等待期间掉线不能擅自重启服务。
+    connected = False
+
+    def poll(path, params, remaining):
+        nonlocal connected
+        result = Future()
+        deadline = time.monotonic() + remaining
+
+        def request():
+            try:
+                if not connected:
+                    ready(port, token)
+                budget = deadline - time.monotonic()
+                if budget <= 0:
+                    raise TimeoutError()
+                result.set_result(fetch(path, params, port, token, start=False, timeout=min(120, budget)))
+            except Exception as exc:
+                result.set_exception(exc)
+
+        # socket timeout 只限制单次 I/O，慢响应、启动锁和连续分段读取也要受总期限约束。
+        threading.Thread(target=request, name="tt-wait-read", daemon=True).start()
+        try:
+            doc = result.result(timeout=max(0, deadline - time.monotonic()))
+        except Deadline:
+            raise TimeoutError() from None
+        connected = True
+        return doc
+
+    try:
+        port = int(os.environ.get("TRACE_PORT") or 8765)
+        if not 1 <= port <= 65535:
+            raise ValueError("TRACE_PORT 必须在 1..65535 内")
+        token = os.environ.get("TRACE_TOKEN", "")
+        doc = waiting.wait(args.sid, poll, timeout=args.timeout, allow_idle=args.allow_idle,
+                           reply=args.reply, next_turn=args.next_turn)
+    except KeyboardInterrupt:
+        print("已停止本地等待，未向目标会话发送中断。", file=sys.stderr)
+        return 130
+    except (ValueError, RuntimeError, OSError, http.client.HTTPException, KeyError, TypeError, AttributeError):
+        msg = "无法读取轮次状态，请核对会话 ID、可见范围、连接和服务版本。"
+        if args.json:
+            print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False))
+        else:
+            print(msg, file=sys.stderr)
+        return 7
+    if args.json:
+        print(json.dumps(doc, ensure_ascii=False, separators=(",", ":")))
+    else:
+        waiting.render(doc)
+    return waiting.exit_code(doc)
+
+
+def _seconds(raw):
+    import math
+    n = float(raw)
+    if not math.isfinite(n) or n <= 0:
+        raise argparse.ArgumentTypeError("需要正数秒")
+    return n
+
+
 def parser():
     root = argparse.ArgumentParser(prog="tt", description="查询本机 Token 轨迹")
     subs = root.add_subparsers(dest="cmd", required=True)
+    wait = subs.add_parser("wait", help="等待指定会话的当前轮或下一轮任务结束")
+    wait.add_argument("sid", metavar="SID", help="公开会话的完整 ID")
+    wait.add_argument("--next", dest="next_turn", action="store_true", help="只等启动后新出现的第一轮")
+    wait.add_argument("--reply", action="store_true", help="附上本轮公开答复，最多 4000 字符")
+    wait.add_argument("--timeout", type=_seconds, default=1800, metavar="SEC", help="总等待上限，默认 1800 秒")
+    wait.add_argument("--allow-idle", type=_seconds, metavar="SEC", help="允许连续静默后返回疑似结束，退出码 5")
+    wait.add_argument("--json", action="store_true", help="只输出一次 JSON 结果")
     mcp = subs.add_parser("mcp", help="通过 MCP stdio 只读查询一个预先指定的会话")
     scope = mcp.add_mutually_exclusive_group(required=True)
     scope.add_argument("--sid", help="绑定一个公开会话的完整 ID")
@@ -368,6 +441,8 @@ def main(argv=None):
     root = parser()
     args = root.parse_args(argv)
     try:
+        if args.cmd == "wait":
+            return _wait(args)
         if args.cmd == "mcp":
             from core.mcp import serve
             if args.demo:
