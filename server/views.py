@@ -7,6 +7,8 @@ import shlex
 from urllib.parse import urlencode
 from core.events import raw_workspace, workspace_matches
 from core.share import carry_svg
+from core import handoff_text
+from . import handoff
 
 _T = None
 
@@ -435,11 +437,67 @@ def _share_panel(d):
             f'下载 SVG</a>　<a href="/s/{sid}/b/{idx}">核对第 {idx} 块原文 ↗</a></div></details>')
 
 
+def _session_nav(sid, selected=""):
+    links = (("", "会话概览", "/s/" + sid), ("handoff", "工作交接", "/s/" + sid + "?view=handoff"),
+             ("tools", "工具开销", "/s/" + sid + "/tools"))
+    return '<nav class="task-nav" aria-label="会话任务">' + "".join(
+        '<a%s href="%s">%s</a>' % (' aria-current="page"' if name == selected else "",
+                                   _T.esc_attr(url), label) for name, label, url in links) + '</nav>'
+
+
+def _handoff_page(d):
+    """在公开会话快照上按需生成，复制区不带标题、工作区或原始命令。"""
+    doc = handoff.report(_T, d, {})
+    data, meta = doc["data"], doc["meta"]
+    sid, esc = data["sid"], _T.esc
+    base = "/s/" + _T.esc_attr(sid)
+
+    def references(row):
+        if not row:
+            return ""
+        ids = row["refs"]
+        if len(ids) > 8:
+            ids = ids[:2] + [None] + ids[-4:]
+        return '<span class="proof-refs">' + " → ".join(
+            '<a href="%s/b/%d">#%d</a>' % (base, i, i) if i is not None else "…" for i in ids) + '</span>'
+
+    goal, first = data["goal"], data["next"]
+    body = _session_nav(sid, "handoff")
+    body += ('<main class="handoff"><section class="focus-step"><div>'
+             '<span>历史目标</span> %s %s</div><strong>下一步 · %s</strong> %s</section>'
+             % (esc(goal["text"] if goal else "未定位用户请求"), references(goal),
+                esc(first["text"]), references(first)))
+    body += '<div class="sheet-main"><div class="proof-list">'
+    for key, title in handoff_text.SECTIONS:
+        items = data[key]
+        body += '<section class="proof-%s"><h2>%s <small>%d</small></h2>' % (key, title, len(items))
+        if not items:
+            body += '<p class="fine">%s</p>' % ("预算内未列出" if meta["omitted"][key] else "无明确记录")
+        for row in items:
+            body += ('<div class="proof-row"><div><b>%s</b><small>%s</small></div>%s</div>'
+                     % (esc(row["text"]), esc(handoff_text.basis(row)), references(row)))
+        body += '</section>'
+    scope = handoff_text.scope_notes(meta)
+    if scope:
+        body += '<p class="fine">范围 · %s</p>' % esc(scope)
+    body += ('</div><aside class="sheet-copy"><label for="sheet">复制给接手的 Agent</label>'
+             '<p id="copy-help">在框内全选并复制。含会话 ID 和部分文件名，仅供本机使用。</p>'
+             '<textarea readonly id="sheet" spellcheck="false" aria-describedby="copy-help" rows="13">%s</textarea>'
+             '<p>点击块号核对历史原文。当前工作区、CI 和操作授权需另行核实。</p>'
+             '<a href="/api/s/%s/handoff">查看交接 JSON ↗</a></aside></div></main>'
+             % (esc(handoff_text.sheet(data, meta)), _T.esc_attr(sid)))
+    return _T.page("工作交接", [("索引", "/"), ("会话概览", "/s/" + sid), ("工作交接", "")],
+                   body, sub="%s · 基于当时可见的记录" % data["src"], need=("nav",))
+
+
 def v_session(q, sid):
+    view = _T.qstr(q, "view", "turns")
+    if view == "handoff":
+        _T.STORE.fresh(sid)
+        return _handoff_page(_T.STORE.get(sid))
     d = _T.STORE.get(sid)
     s, st = d["s"], d["stats"]
     p = _T.qint(q, "p")
-    view = _T.qstr(q, "view", "turns")
     crumbs = [("索引", "/"), (d["title"][:30], "")]
     items = [("对话轮次", _T.nfmt(st["turns"])), ("模型调用", _T.nfmt(st["calls"])),
              ("上下文块", _T.nfmt(st["blocks"])), ("归档原文", _T.nfmt(st["chars"]) + " 字"),
@@ -450,7 +508,7 @@ def v_session(q, sid):
     if st["credit"] > 0:      # 积分只有 WorkBuddy 有，其他平台不显示 0
         items.append(("累计积分", "%.2f" % st["credit"]))
     items.append(("冷启动断点", _T.nfmt(st["cold"])))
-    body = _T.kpi(items)
+    body = _session_nav(sid) + _T.kpi(items)
     # 模型切换提示：换模型等于换缓存池，之前缓存的上下文要按未命中价重读一遍。
     # 实测 132 个会话里 38 个切过模型（最多 5 个），这些会话命中率明显偏低
     # （Ling 71.5% / gemini-3.8-flash 80.7%），值得在会话页直接点出来。

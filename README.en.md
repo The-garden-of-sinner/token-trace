@@ -52,6 +52,8 @@ To inspect the same synthetic case as a handoff, run `python3 -B core/cli.py dem
 
 With the current source server running, use `python3 -B core/cli.py handoff --here` in the project directory. If several sessions match, choose one and run `python3 -B core/cli.py handoff SID --json`. Each finding links back to the original block numbers. The report separates completed work, past failures and open checks. Its human-readable labels are in Chinese. For v2.2.1 use `sessions` and `brief` below.
 
+Open **工作交接** on a session page to preview the handoff, follow the original block links, and copy the text manually. Check the session ID and file names before sharing.
+
 ## Install
 
 Install Python 3.8 or later first.

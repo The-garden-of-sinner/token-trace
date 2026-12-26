@@ -247,13 +247,6 @@ def render(doc, cmd):
         print("结果受限，可调整 --limit 或缩小查询范围。")
 
 
-def _refs(row):
-    ids = ["#%d" % i for i in row["refs"]]
-    if len(ids) > 8:
-        ids = ids[:2] + ["…"] + ids[-4:]
-    return " → ".join(ids)
-
-
 def print_handoff(data, meta):
     if data["mode"] == "empty":
         print("当前工作区没有匹配的公开会话。")
@@ -272,48 +265,8 @@ def print_handoff(data, meta):
         if meta["next_offset"] is not None:
             print("下一页在原命令中使用 --offset %d" % meta["next_offset"])
         return
-    labels = {"exit_code": "退出码", "heuristic": "输出推断", "diff": "差异回执",
-              "receipt": "写入回执", "log": "日志", "scope": "范围待核对", "missing": "证据不足",
-              "output": "输出统计", "conflict": "证据冲突", "git_status": "当时的 Git 状态",
-              "assistant": "助手陈述"}
-    end = "截至 #%d" % meta["last_idx"] if meta["last_idx"] >= 0 else "无消息块"
-    name = "虚构会话" if meta.get("demo") else data["sid"]
-    print("%s · %s · 历史记录%s" % (data["src"], name, end))
-    goal, first = data["goal"], data["next"]
-    print("历史目标  " + (goal["text"] + "  " + _refs(goal) if goal else "未定位用户请求"))
-    print("下一步  %s  %s" % (first["text"], _refs(first)))
-    for key, title in (("completed", "已完成"), ("failed", "曾失败"), ("pending", "待验证")):
-        rows = data[key]
-        print(title if rows else title + ("  预算内未列出" if meta["omitted"][key] else "  无明确记录"))
-        for row in rows:
-            basis = labels[row["basis"]]
-            if row["basis"] == "exit_code":
-                basis += " %d" % row.get("exit_code", row.get("execution", {}).get("exit_code"))
-            if row.get("link_basis") == "order":
-                basis += "，按顺序关联"
-            if any(step.get("via") == "session_hint" for step in row.get("execution", {}).get("steps", [])):
-                basis += "，进程编号来自脚本提示"
-            if row.get("retry_refs"):
-                basis += "，同一命令后续通过 " + _refs({"refs": row["retry_refs"]})
-            print("  %s  [%s] %s" % (_refs(row), basis, row["text"]))
-    notes = []
-    if not meta["tool_results"]:
-        notes.append("未见工具返回")
-    if meta["parts"] > 1:
-        notes.append("共 %d 个分片，仅使用可回查的分片" % meta["parts"])
-    if meta["skipped_lines"]:
-        notes.append("跳过 %d 行" % meta["skipped_lines"])
-    if meta["last_compaction"] is not None:
-        notes.append("最近压缩 #%d%s" % (meta["last_compaction"], "，只有标记" if meta["coverage"] == "markers" else ""))
-    if sum(meta["omitted"].values()):
-        notes.append("省略 %d 条" % sum(meta["omitted"].values()))
-    if notes:
-        print("范围  " + " · ".join(notes))
-    if first["refs"]:
-        if meta.get("demo"):
-            print("回查  tt demo --block %d" % first["refs"][-1])
-        else:
-            print("回查  tt around %s %d" % (data["sid"], first["refs"][-1]))
+    from core.handoff_text import sheet
+    print(sheet(data, meta))
 
 
 def execution_label(item):

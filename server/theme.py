@@ -1097,6 +1097,30 @@ details.grp{animation:none}
 
 # 会话页入口卡片与分段控件：只在有 navgrid 的页面注入。
 CSS_NAV = """
+.task-nav{display:flex;flex-wrap:wrap;gap:7px;margin:14px 0}
+.task-nav a{padding:7px 14px;border:1px solid var(--line);border-radius:20px;font-size:12px;text-decoration:none;background:var(--panel)}
+.task-nav a[aria-current],.task-nav a:hover{color:var(--accent-fg);background:var(--accent-bg);border-color:var(--rule)}
+.handoff{font-size:13px;overflow-wrap:anywhere}
+.focus-step,.sheet-copy,.proof-list{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px 20px;min-width:0}
+.focus-step{background:var(--accent-bg);border-color:var(--rule);color:var(--accent-fg)}
+.focus-step strong{font-size:17px;display:inline-block;margin-top:6px;margin-right:10px;line-height:1.55}
+.sheet-main{display:grid;grid-template-columns:1.35fr 1fr;align-items:start;gap:16px;margin:16px 0}
+.proof-list h2{font-size:14px;margin:0 0 4px;font-weight:600}
+.proof-list section+section{margin-top:20px}
+.proof-list h2:before{content:"";display:inline-block;background:var(--accent);height:10px;width:4px;margin-right:7px;border-radius:2px}
+.proof-failed h2:before{background:var(--neg2)}
+.proof-pending h2:before{background:var(--warn)}
+.proof-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:5px;padding:8px 0}
+.proof-row b{font-weight:500}
+.proof-row small{display:block;margin-top:3px;color:var(--muted);font-size:11px}
+.proof-refs{font-size:11px;color:var(--faint);line-height:2.15}
+.proof-refs a{background:var(--panel2);color:var(--accent-fg);border:1px solid var(--line);padding:2px 5px;border-radius:6px;white-space:nowrap;text-decoration:none}
+.proof-refs a:hover{border-color:var(--accent)}
+.sheet-copy label{font-weight:600;font-size:14px}
+.sheet-copy p{font-size:12px;color:var(--muted);line-height:1.6;margin:8px 0 12px}
+.sheet-copy textarea{display:block;width:100%;box-sizing:border-box;resize:vertical;min-height:140px;background:var(--bg);color:var(--fg);font:12px/1.7 monospace;border:1px solid var(--line);padding:12px;border-radius:9px}
+.sheet-copy textarea:focus{outline:2px solid var(--accent);outline-offset:2px}
+@media(max-width:760px){.sheet-main{grid-template-columns:1fr}.sheet-copy,.proof-list,.focus-step{padding:13px}.task-nav a{padding:6px 11px}}
 /* 入口卡片：无边框、柔和渐变底，只靠左侧分类色细条区分，hover 时色条展开。 */
 .navgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:14px 0 10px}
 .share-panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;font-size:13px}

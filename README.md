@@ -53,6 +53,8 @@ Windows 可用 `py -3 -B core/cli.py demo`。`demo` 和会话页脱敏分享图�
 
 源码入口为 `./start.sh q handoff --here` 或 `python3 -B core/cli.py handoff --here`，需要本次源码的服务。v2.2.1 安装包可用下方的 `sessions` 和 `brief` 组合。
 
+也可以从会话概览打开「工作交接」，点块号查证，在只读文本框手动复制交接单。交接单含本机会话 ID 和部分文件名，请先预览再粘贴。
+
 ## 快速开始
 
 先安装 Python 3.8+，然后按系统选择安装包。

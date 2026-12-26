@@ -1,10 +1,12 @@
 """交接入口回归，临时目录只含合成的五源记录。"""
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
+import html
 import io
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -171,8 +173,32 @@ class PublicAPI(unittest.TestCase):
         try:
             agent.query(p, expected=404)
             agent.query("/api/s/no-such-sid/handoff", expected=404)
+            with self.assertRaises(KeyError):
+                agent.T.v_session({"view": ["handoff"]}, s)
         finally:
             agent.T.PUBLIC_VIEW.reset(token)
+
+    def test_handoff_page(self):
+        s = agent.sid("workbuddy")
+        with patch.object(handoff, "report", side_effect=AssertionError("eager analysis")):
+            self.assertIn("?view=handoff", agent.T.v_session({}, s))
+        page = agent.T.v_session({"view": ["handoff"]}, s)
+        copy = re.search(r'<textarea readonly[^>]*>(.*?)</textarea>', page, re.S)
+        self.assertIsNotNone(copy)
+        self.assertEqual(html.unescape(copy[1]), text(agent.query("/api/s/"+s+"/handoff")).rstrip("\n"))
+        self.assertIn('/s/'+s+'/b/73"', page)
+        self.assertIn('/api/s/'+s+'/handoff"', page)
+        self.assertNotIn("gh run view", page)
+        self.assertNotIn(agent.T.STORE.by_id(s)["ws"], page)
+        self.assertNotIn("<script", page.lower())
+        self.assertLessEqual(len(page.encode()), 200*1024)
+        from server.views import _handoff_page
+        doc = report(demo.sample())
+        doc["data"]["next"]["text"] = '</textarea><script>unsafe()</script>'
+        with patch.object(handoff, "report", return_value=doc):
+            escaped = _handoff_page({})
+        self.assertEqual(escaped.count("</textarea>"), 1)
+        self.assertNotIn("<script", escaped.lower())
 
     def test_candidates_not_selected_by_page_size(self):
         ws = agent.T.STORE.by_id(agent.sid("workbuddy"))["ws"]
