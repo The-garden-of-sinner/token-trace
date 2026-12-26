@@ -10,6 +10,7 @@ import tempfile
 import warnings
 from contextlib import contextmanager
 from pathlib import Path
+from core.events import raw_workspace
 
 
 def privacy_path():
@@ -67,7 +68,7 @@ class PrivacyRules:
         self.sessions = sessions or {}
 
     def enabled(self, summary):
-        return self.sessions.get(summary["id"], summary["ws"] in self.workspaces)
+        return self.sessions.get(summary["id"], raw_workspace(summary) in self.workspaces)
 
     @classmethod
     def load(cls, path):

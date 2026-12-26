@@ -940,6 +940,11 @@ details.grp{animation:none}
 .workspace-group .row{content-visibility:visible}
 .workspace-group>form{position:absolute;z-index:1;top:4px;right:8px}
 .workspace-group>details.grp>summary{padding-right:126px;overflow-wrap:anywhere}
+.ws-privacy{margin:4px 0 8px;font-size:12px;color:var(--dim)}
+.ws-privacy>summary{cursor:pointer}
+.ws-privacy>div{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px}
+.ws-privacy code{overflow-wrap:anywhere}
+.ws-privacy form{flex:none}
 @media(max-width:480px){.session-row{grid-template-columns:minmax(0,1fr);gap:3px}.session-row>form{justify-self:end}}
 /* 首页概览：暖燕麦外层托盘承托两块独立莫兰迪内卡——上层暖宣纸 KPI 数字带、
    下层暖石全库画像，中间留出 10px 呼吸槽并各带细边框与柔影，彻底告别生硬直拼感。 */

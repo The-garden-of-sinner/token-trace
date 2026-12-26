@@ -2187,7 +2187,7 @@ def _attach_ext_digests(external, sig_maps=None, no_rows=False, keep_g=False):
 _EMPTY_EXT = []
 
 
-def _scan_sources(changed, force, light=False):
+def _scan_sources(changed, force, light=False, local_ws=None):
     """大库让 worker 处理 WorkBuddy，外部源同时进同一个池 —— 三者真正并发。
 
     关键在“同时提交”与“逐文件增量”：
@@ -2255,16 +2255,9 @@ def _scan_sources(changed, force, light=False):
         else:
             sig = sigs.get(path)
             if sig is not None:
+                if local_ws is not None:
+                    summary["ws"] = local_ws[path]
                 _SCAN_FILES[path] = sig, summary
-
-    def save(flat, sigs_map):
-        for path, summary in flat:
-            if summary is None:
-                _SCAN_FILES.pop(path, None)
-            else:
-                sig = sigs_map.get(path)
-                if sig is not None:
-                    _SCAN_FILES[path] = sig, summary
 
     def remember_ext(ext_list):
         # 同一来源版本贯穿摘要、LRU、全文检索和磁盘倒排。去掉与来源无关的建库开关。
@@ -2769,7 +2762,8 @@ def _scan_sources(changed, force, light=False):
             if not ext_had_error:
                 remember_ext(external)
         return external, local
-    save([(p, _scan_existing(p)) for p in paths], sigs)
+    for p in paths:
+        save_one(p, _scan_existing(p))
     if need_ext:
         if ext_light_reuse is not None:
             external, ext_had_error = ext_light_reuse, False
@@ -3288,17 +3282,22 @@ def scan_all(force=False, light=False):
     file_entries = iter_jsonl_with_stat()
     files = [f for f, _ in file_entries]
     file_stats = {}
+    local_ws = {}
     changed = []
     no_rows = bool(os.environ.get("TRACE_NO_ROWS"))
     for f, st in file_entries:
         fsig = (st.st_mtime_ns, st.st_size)
         file_stats[f] = st
+        # 本地摘要早于 SessionIndex 落盘。读写缓存前就要能按原始工作区判断隐私。
+        sid = os.path.basename(f)[:-6]
+        local_ws[f] = (meta.get(sid, {}).get("cwd") or
+                       os.path.basename(os.path.dirname(f)).replace("-", "/"))
         hit = _SCAN_FILES.get(f)
-        if hit is None or hit[0] != fsig or (
+        if hit is None or hit[0] != fsig or hit[1].get("ws") != local_ws[f] or (
                 not light and not no_rows and "rows_b" not in hit[1] and not hit[1].get("_priv_stub")):
             changed.append((f, fsig))
     if _IC.enabled() and not force and changed:
-        disk_hits = _IC.load_local_many(dict(changed))
+        disk_hits = _IC.load_local_many(dict(changed), local_ws)
         if disk_hits:
             still_changed = []
             for f, fsig in changed:
@@ -3332,7 +3331,7 @@ def scan_all(force=False, light=False):
                     need_ngrams.append((sid, f, fsig))
                 else:
                     changed.append((f, fsig))
-    ext, local = _scan_sources(changed, force, light=light)
+    ext, local = _scan_sources(changed, force, light=light, local_ws=local_ws)
     if need_ngrams:
         ng_rows = _raw_bloom_worker((need_ngrams, True))
         ng_entries = []
@@ -3428,6 +3427,7 @@ def summarize_sessions(stats, meta, meta_ok):
     out = []
     seen = {}
     idx_by_sid = {}
+    windows_names = {}
     for s in stats:
         sid, f = s["id"], s["path"]
         if sid in seen:
@@ -3435,8 +3435,11 @@ def summarize_sessions(stats, meta, meta_ok):
                   file=sys.stderr)
         seen[sid] = f
         info = meta.get(sid, {})
-        ws = (info.get("cwd") or s.get("ws") or
-              os.path.basename(os.path.dirname(f)).replace("-", "/"))
+        raw_ws = (info.get("cwd") or s.get("ws") or
+                  os.path.basename(os.path.dirname(f)).replace("-", "/"))
+        # 在生成索引视图时统一展示名，旧磁盘摘要也能生效。原始路径仍用于隐私规则。
+        win = events.windows_workspace(raw_ws, s.get("src"))
+        ws = windows_names.setdefault(win.casefold(), win) if win else raw_ws
         # 全库统一展示名：一遍直接构造 named / dm_named，省去先深拷贝原始 dict 再整份丢弃。
         named = {}
         for key, token in s["models"].items():
@@ -3500,6 +3503,8 @@ def summarize_sessions(stats, meta, meta_ok):
             "bloom": s.get("bloom"),
             "bloom_scope": s.get("bloom_scope"),
         }
+        if ws != raw_ws:
+            entry["_raw_ws"] = raw_ws
         # 与 /api/stats、/api/analytics/calls 同口径：逐调用按刊例价汇总。
         # 只有索引尚未拿到摘要（浅索引 / 外部源预热前）才退回按模型占比估算。
         entry["cost"] = dig["cost"] if dig is not None else session_cost(entry)

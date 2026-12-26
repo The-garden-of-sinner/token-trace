@@ -1,7 +1,7 @@
 """Agent 的消息检索和取数范围。只接收 Store 提供的公开会话。"""
 import time
 from urllib.parse import urlencode
-from core.events import in_dir, snippet, workspace_key, workspace_matches
+from core.events import in_dir, session_workspace_key, snippet, workspace_key, workspace_matches
 
 
 class BadQuery(ValueError):
@@ -42,7 +42,7 @@ def selected(host, q, base):
         if not ws:
             raise BadQuery("ws_mode=here requires ws")
         path = workspace_key(ws)
-        keys = [(workspace_key(s["ws"], s["src"]), s) for s in sessions]
+        keys = [(session_workspace_key(s), s) for s in sessions]
         parent = max((k for k, _ in keys if k and in_dir(path, k)), key=len, default=None)
         sessions = [s for k, s in keys if k == parent]
     elif ws:

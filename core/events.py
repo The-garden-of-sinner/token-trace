@@ -11,21 +11,42 @@ def is_windows_path(path):
     return path.startswith(("\\\\", "//")) or bool(re.match(r"^/?[A-Za-z]:[\\/]", path))
 
 
-def workspace_key(path, src=""):
+def _workspace_path(path, src):
     path = path or ""
     if path.startswith("file:///"):
         path = unquote(path[7:])
     elif src == "antigravity":
         # 老版索引已经去掉 file://，保留了百分号编码。只解码一次。
         path = unquote(path)
-    if not path:
-        return ""
     if is_windows_path(path):
         # file:///C:/... 解码后多一个 /，UNC 的 //server/share 则必须保留。
         if path.startswith("/") and not path.startswith("//"):
             path = path[1:]
-        return ntpath.normpath(path).replace("\\", "/").casefold()
-    return posixpath.normpath(path)
+        path = ntpath.normpath(path)
+        if path[1:2] == ":":
+            path = path[0].upper() + path[1:]
+    return path
+
+
+def windows_workspace(path, src=""):
+    """返回 Windows 展示路径，保留目录名大小写。其他工作区沿用来源的原值。"""
+    path = _workspace_path(path, src)
+    return path if is_windows_path(path) else ""
+
+
+def workspace_key(path, src=""):
+    path = _workspace_path(path, src)
+    if is_windows_path(path):
+        return path.replace("\\", "/").casefold()
+    return posixpath.normpath(path) if path else ""
+
+
+def raw_workspace(s):
+    return s.get("_raw_ws", s.get("ws", ""))
+
+
+def session_workspace_key(s):
+    return workspace_key(raw_workspace(s), s.get("src"))
 
 
 def in_dir(path, parent):
@@ -35,13 +56,17 @@ def in_dir(path, parent):
 def workspace_matches(s, ws, mode="exact"):
     if not ws:
         return True
-    path = workspace_key(s.get("ws"), s.get("src"))
-    key = workspace_key(ws)
+    path = session_workspace_key(s)
     if mode == "contains":
+        # 片段如 Projects\Repo 没有盘符，以被筛选会话的路径判定分隔符。
+        if is_windows_path(path):
+            ws = ws.replace("\\", "/")
+        key = workspace_key(ws)
         return key.casefold() in path.casefold()
+    key = workspace_key(ws)
     if mode == "tree":
         return in_dir(path, key)
-    return path == key or s.get("ws") == ws
+    return path == key or raw_workspace(s) == ws
 
 
 SHELL_TOOLS = frozenset(("bash", "shell", "execute_command", "exec_command",

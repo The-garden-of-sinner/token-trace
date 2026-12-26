@@ -1,5 +1,5 @@
 @echo off
-REM token-trace 双击入口：转调 PowerShell 启动器，绕过默认执行策略
+rem Keep this wrapper ASCII so cmd.exe can read it in any code page.
 chcp 65001 >nul 2>&1
 where pwsh >nul 2>&1
 if %errorlevel%==0 (

@@ -4,6 +4,7 @@ import os
 import re
 import shlex
 from urllib.parse import urlencode
+from core.events import raw_workspace, workspace_matches
 
 _T = None
 
@@ -85,14 +86,14 @@ def v_index(q, can_manage=True):
     rules = _T.STORE.privacy
     filter_query = index_query(q)
     privacy_action = "/session-privacy" + ("?" + filter_query if filter_query else "")
-    ws = _T.qstr(q, "ws")
+    ws = _T.qstr(q, "ws").strip()
     src = _T.qstr(q, "src")
     sort = _T.qstr(q, "sort", "mtime")
     order = _T.qstr(q, "order", "desc")
     asc = order == "asc"
     # 平台筛选：不传 = 全部（WorkBuddy 与 Codex/ZCode 合并视图）
     ss = [s for s in ss_all if not src or (s.get("src") or "workbuddy") == src]
-    shown = [s for s in ss if not ws or s["ws"] == ws]
+    shown = [s for s in ss if workspace_matches(s, ws)]
     if sort == "credit":
         shown = sorted(shown, key=lambda s: s["credit"], reverse=not asc)
     elif sort == "calls":
@@ -268,11 +269,14 @@ def v_index(q, can_manage=True):
     # 同时累一份金额估算：积分只有 WorkBuddy 有，非 WB 平台的工作区改显示
     # 「≈¥x.xx」，摆一行「0.0 分」纯属噪声。
     ws_stat = {}
+    privacy_paths = {}
     for s in shown:
         a = ws_stat.setdefault(s["ws"], [0, 0.0, 0.0])
         a[0] += 1
         a[1] += s["credit"]
         a[2] += _sess_cost(s)
+        if can_manage:
+            privacy_paths.setdefault(s["ws"], set()).add(raw_workspace(s))
 
     has_multi_plat = any((s.get("src") or "workbuddy") != "workbuddy" for s in ss_all)
 
@@ -293,7 +297,7 @@ def v_index(q, can_manage=True):
             if has_multi_plat:
                 tag = _T.plat_badge("workbuddy") + tag
         control = (privacy_toggle(privacy_action, "session", s["id"], rules.enabled(s),
-                                  inherits=s["id"] not in rules.sessions and s["ws"] in rules.workspaces)
+                                  inherits=s["id"] not in rules.sessions and raw_workspace(s) in rules.workspaces)
                    if can_manage else "")
         return ('<div class="session-row" data-src="%s"><a class="%s" href="/s/%s" style="--cols:1fr 76px 90px 82px 82px 72px 68px">'
                 '<span class="grow"><span class="shead">%s%s<b style="font-weight:500">%s</b></span>'
@@ -358,7 +362,19 @@ def v_index(q, can_manage=True):
             money_note = " · ≈¥%.2f" % cost_all
         else:
             money_note = ""
-        control = privacy_toggle(privacy_action, "workspace", name, name in rules.workspaces) if can_manage else ""
+        # 合并展示不合并权限。不同来源的原始路径可能已有各自的隐私设置。
+        control = ""
+        paths = privacy_paths.get(name)
+        if paths:
+            toggles = [(path, privacy_toggle(privacy_action, "workspace", path, path in rules.workspaces))
+                       for path in sorted(paths)]
+            if len(toggles) == 1:
+                control = toggles[0][1]
+            else:
+                controls = "".join('<div><code>%s</code>%s</div>' % (_T.esc(path), toggle)
+                                   for path, toggle in toggles)
+                cards.insert(0, '<details class="ws-privacy"><summary>按原始路径设置工作区隐私</summary>'
+                             + controls + '</details>')
         # 起始占位高度按该组实际行数估算：固定 260px 对长分组严重低估，会让
         # content-visibility:auto 滚动时反复改高度；行高与 .session-row 的 60px 对齐。
         est_h = 64  # 分组标题（padding 10×2 + 行高）与 .in 内边距

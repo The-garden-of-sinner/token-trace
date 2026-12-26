@@ -86,7 +86,9 @@ HTTP 404。工作区默认规则覆盖该组的现有及后续会话。关闭会
 
 ### 检索与刷新
 
-- `/api/sessions`、`/api/search`、`/api/find`、`/api/actions`、`/api/waste` 和 `/api/tools?view=carry` 支持 `ws`、`ws_mode`、`exclude_sid`。`exact` 为默认值，`tree` 包含下级目录，`contains` 忽略大小写匹配子串，`here` 把 `ws` 当作当前目录，选最近的上级工作区。排除多个 ID 用逗号分隔。Windows 盘符路径忽略大小写，POSIX 路径保留大小写，AGY 的 URI 编码在匹配时解码。隐私规则仍使用原始工作区名。
+- `/api/sessions`、`/api/search`、`/api/find`、`/api/actions`、`/api/waste` 和 `/api/tools?view=carry` 支持 `ws`、`ws_mode`、`exclude_sid`。`exact` 为默认值，`tree` 包含下级目录，`contains` 忽略大小写匹配子串，`here` 把 `ws` 当作当前目录，选最近的上级工作区。排除多个 ID 用逗号分隔。
+- Windows 盘符路径和 UNC 路径在筛选与分组时忽略大小写、统一斜杠。`contains`、调用宽表和聚合接口都能用 `项目\Demo` 或 `项目/Demo` 查找 Windows 工作区。POSIX 路径精确匹配时区分大小写。
+- 首页和 API 用同一个名称展示同一 Windows 目录。例如 Antigravity 的 `file:///d:/Demo%20Repo` 与其他来源的 `D:\Demo Repo` 合并为一个工作区。隐私规则仍按来源的原始路径分别生效。
 - `/api/search?q=singleflight&kind=user,assistant&sort=latest&group=session&per=2` 按会话分组，`limit` 限制组数，`per` 限制组内命中数。会话按 `mtime` 倒序，`latest` 优先取各会话中的后期记录。触及单会话配额时计入 `meta.capped_sessions`。需要逐块查全可用 `/api/find`。`/api/sessions?sort=latest` 可全局按最近修改时间排序。
 - 两个检索接口支持 `sort=latest`、`kind=user,assistant,tool_call,tool_result,injected` 的任意子集、`snippet_chars` 和 `time_by=event`。日期用 `from` / `to`，默认按会话最近修改日筛，`event` 按消息本地日期筛，缺时间的消息不参与日期区间。`kind` 只筛块。`scope=turns` 查原提问，`idx` 是轮号，`block_idx` 才是块号。`scope=all` 中同一块兼作输出时去重。
 - `fresh=1` 用于上述列表、单会话端点和工具查询，跳过索引 TTL 核对来源变动。单文件未变时可复用详情，多分片或共享库按增量签名检查。`/api/find?refresh=1` 还跳过结果缓存。宽表、排行和分组统计的 `refresh=1` 保留强制重扫行为。

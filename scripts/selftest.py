@@ -23,7 +23,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from http.client import HTTPConnection
 from pathlib import Path
 from urllib.parse import quote, urlencode
@@ -976,18 +976,17 @@ def main():
         if not ready:
             return
 
-        live = subprocess.run(["bash", os.path.join(ROOT, "start.sh"), "status"], cwd=ROOT,
-                              env=dict(os.environ, TRACE_PORT=str(PORT), TRACE_TOKEN=""),
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
-        check(live.returncode == 0,
-              "start.sh status 识别运行中的临时服务并返回 0（Server 头校验匹配实际服务）")
-        with socket.socket() as probe_sock:
-            probe_sock.bind(("127.0.0.1", 0))
-            dead_port = probe_sock.getsockname()[1]
-        dead = subprocess.run(["bash", os.path.join(ROOT, "start.sh"), "status"], cwd=ROOT,
-                              env=dict(os.environ, TRACE_PORT=str(dead_port), TRACE_TOKEN=""),
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
-        check(dead.returncode == 1, "start.sh status 对未监听端口返回 1")
+        launcher = (["cmd.exe", "/d", "/c", r"windows\start.cmd"] if os.name == "nt"
+                    else ["bash", "start.sh"])
+        for port, expected in ((PORT, 0), (_unused_local_port(), 1)):
+            status_proc = subprocess.run(launcher + ["status"], cwd=ROOT,
+                                         env=dict(os.environ, TRACE_PORT=str(port), TRACE_TOKEN=""),
+                                         capture_output=True, timeout=15)
+            check(status_proc.returncode == expected,
+                  "%s status 在%s端口返回 %d" %
+                  (launcher[-1], "服务" if expected == 0 else "未监听", expected))
+            if os.name == "nt":
+                check(not status_proc.stderr.strip(), "Windows 源码启动器 status 无异常输出")
 
         st, body = get("/api/sessions")
         sessions = json.loads(body)["data"]
@@ -2393,8 +2392,11 @@ def main():
             memmod.sys = real_sys
         check(off_ok is False and off_sup is False,
               "非 Linux 平台不调 malloc_trim（模拟 win32 双双返回 False）")
-        check(memmod.trim_supported() is True,
-              "本机 Linux 上堆裁剪可用（trim 实测返回 True）")
+        if sys.platform.startswith("linux"):
+            check(memmod.trim_supported(), "本机 Linux 上支持 malloc_trim")
+        else:
+            check(not memmod.trim_supported() and not memmod.trim(),
+                  "本机非 Linux 平台跳过 malloc_trim")
 
         fake = [{"id": "loc-a", "mtime": 10, "path": "/p/a.jsonl"},
                 {"id": "loc-b", "mtime": 30, "path": "/p/b.jsonl"},
@@ -4126,6 +4128,10 @@ def main():
         _ic_wb = os.path.join(_ic_dir, "wb_home")
         _ic_proj = os.path.join(_ic_wb, "projects", "icache-ws")
         os.makedirs(_ic_proj, exist_ok=True)
+        _ic_ws = "d:/项目/Demo"
+        with closing(sqlite3.connect(os.path.join(_ic_wb, "workbuddy.db"))) as db, db:
+            db.execute("CREATE TABLE sessions (id TEXT, cwd TEXT, title TEXT, custom_title TEXT, model TEXT)")
+            db.execute("INSERT INTO sessions VALUES ('icache-s1', ?, '', '', '')", (_ic_ws,))
         for _idx_i, (_sid_i, _txt_i) in enumerate((
             ("icache-s1", "AlphaNeedle_TokenTrace 性能优化测试"),
             ("icache-s2", "BetaOther_Session 普通内容记录"),
@@ -4224,6 +4230,25 @@ def main():
                 _cand_after = _IC.candidate_sids("AlphaNeedle_TokenTrace", _fp_map, require_all_scope=False)
                 check(_cand_after is None or _drop_sid not in _cand_after[1],
                       "隐私/移除会话调用 drop_sids 后立即从倒排表清除")
+                # 原始工作区由 workbuddy.db 提供，旧 v4 缓存内可能没有 ws 字段。
+                _local = dict(T.G._SCAN_FILES[_old_path][1])
+                check(_local.pop("ws", None) == _ic_ws, "落盘前本地摘要保留原始工作区")
+                _IC.save_local_many([(_old_path, _old_sig, _local)])
+                _ag_ws = "/d:/%E9%A1%B9%E7%9B%AE/Demo"
+                _IC.save_ext_bundle(("test-ws",), False, [{"id": "antigravity-ws", "ws": _ag_ws, "digest": {}}])
+                _rules = T.PrivacyRules(workspaces=[_ic_ws, _ag_ws])
+                with patch.object(_IC, "_PRIVACY_FN", _rules.enabled):
+                    T.G._SCAN_FILES.clear()
+                    T.G._SCAN_LAST.update(sig=None, out=None)
+                    T.G.scan_all()
+                    _IC.load_ext_bundle(("test-ws",), False)
+                # 直接核对磁盘载荷，避免把读取时的内存脱敏误判为已写回。
+                with closing(sqlite3.connect(_ic_path)) as db:
+                    _loc = _IC._unpack(db.execute("SELECT payload FROM local_sessions WHERE path=?",
+                                                 (_old_path,)).fetchone()[0])
+                    _ext = _IC._unpack(db.execute("SELECT payload FROM ext_bundle").fetchone()[0])[0]
+                check(all(r.get("_priv_stub") and "digest" not in r and "rows_b" not in r
+                          for r in (_loc, _ext)), "自动模式按原始工作区修复本地和外部隐私摘要")
                 # 安全解码验证：无 pickle、拒绝恶意 pickle payload
                 import pickle as _pk_chk, zlib as _zl_chk, sqlite3 as _sq_chk
                 _evil_flag = []
@@ -5025,19 +5050,19 @@ def main():
                 _shutil_b.rmtree(_bat_check_dir, ignore_errors=True)
 
             _deb_sh = open(os.path.join(ROOT, "scripts", "build_deb.sh"), encoding="utf-8").read()
-            _bad_deb_sh = subprocess.run(["bash", os.path.join(ROOT, "scripts", "build_deb.sh"), "../evil"],
-                                         cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
-            _sh_help = subprocess.run(["bash", os.path.join(ROOT, "start.sh"), "--help"],
-                                      cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
-            _sh_bad = subprocess.run(["bash", os.path.join(ROOT, "start.sh"), "restart"],
-                                     cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
-            check(_bad_deb_sh.returncode != 0
-                  and 'exec "$PY" -B "$APPDIR/core/desktop.py" "$1"' in _deb_sh
+            check('exec "$PY" -B "$APPDIR/core/desktop.py" "$1"' in _deb_sh
                   and "urllib.request" not in _deb_sh
-                  and _sh_help.returncode == 0
-                  and _sh_bad.returncode == 2
                   and "exit 2" in _deb_sh,
-                  "build_deb.sh 校验非法版本号并委托 desktop.py；start.sh 与系统启动器白名单拒绝未知参数")
+                  "deb 启动器委托 desktop.py 并拒绝未知参数")
+            if os.name == "posix":
+                _bad_deb_sh = subprocess.run(["bash", "scripts/build_deb.sh", "../evil"],
+                                             cwd=ROOT, capture_output=True, timeout=15)
+                _sh_help = subprocess.run(["bash", "start.sh", "--help"],
+                                          cwd=ROOT, capture_output=True, timeout=10)
+                _sh_bad = subprocess.run(["bash", "start.sh", "restart"],
+                                         cwd=ROOT, capture_output=True, timeout=10)
+                check(_bad_deb_sh.returncode != 0 and _sh_help.returncode == 0 and _sh_bad.returncode == 2,
+                      "build_deb.sh 拒绝非法版本号，start.sh 支持帮助并拒绝未知参数")
 
             # 2) core/desktop.py 拒绝停止第三方服务、无 xdg-open 不崩、非法端口/CRLF 令牌拒绝
             from core import desktop as _desk

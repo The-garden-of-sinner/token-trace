@@ -93,7 +93,7 @@ API_MAX_LIMIT = 500    # /api/ 单次返回条数上限
 # /api/sessions 与 /api/s/<sid> 共用：索引里挂的 digest / rows_b / rows_c / uses
 # 都是进程内对象（BlockRows/CallRows），json_bytes 的 default=str 会把它们序列化成
 # "<gen_trace.BlockRows object at 0x...>"，既污染 JSON 契约又泄露内存地址。
-_PUBLIC_SESSION_SKIP = frozenset(("path", "digest", "rows_b", "rows_c", "uses",
+_PUBLIC_SESSION_SKIP = frozenset(("path", "_raw_ws", "digest", "rows_b", "rows_c", "uses",
                                     "file", "_rev", "bloom", "bloom_scope"))
 # /api/sessions 的公开字段白名单：与上面跳过集合互斥，供 fields 投影做 400 校验。
 _PUBLIC_SESSION_FIELDS = ("id", "ws", "src", "title", "model", "models", "agent",
@@ -1595,12 +1595,12 @@ class Store(object):
                 summary = self._by_id.get(key)
                 if summary is None:
                     raise KeyError(key)
-                if enabled == (summary["ws"] in workspaces):
+                if enabled == (G.events.raw_workspace(summary) in workspaces):
                     sessions.pop(key, None)
                 else:
                     sessions[key] = enabled
             else:
-                if not any(s["ws"] == key for s in ss_all):
+                if not any(G.events.raw_workspace(s) == key for s in ss_all):
                     raise KeyError(key)
                 if enabled:
                     workspaces.add(key)

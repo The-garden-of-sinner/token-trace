@@ -27,6 +27,10 @@ def package(path, version):
 
 
 class Deployment(unittest.TestCase):
+    def test_cmd_encoding(self):
+        for script in ("windows/start.cmd", "windows/bin/tt.cmd"):
+            self.assertTrue((ROOT/script).read_bytes().isascii(), script)
+
     def test_migration_and_repair(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(app, "register") as register:
             root = Path(folder)

@@ -2,7 +2,7 @@
 import bisect
 import hashlib
 from collections import Counter
-from core.events import is_windows_path, workspace_key
+from core.events import is_windows_path, session_workspace_key, workspace_key
 from . import history
 from .retrieval import (BadQuery, choice, content, dates, event_in_range,
                         number, param, selected)
@@ -33,7 +33,7 @@ def _page(host, path, q, rows, **meta):
 
 def _target(s, path):
     if not path.startswith(("/", "file:///")) and not is_windows_path(path):
-        root = workspace_key(s.get("ws"), s.get("src"))
+        root = session_workspace_key(s)
         path = root.rstrip("/") + "/" + path
     return workspace_key(path)
 

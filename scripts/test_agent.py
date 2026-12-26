@@ -1,4 +1,6 @@
 """Agent 路径回归。只在临时目录内生成五源样本，不访问用户数据。"""
+from contextlib import closing
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -353,6 +355,57 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(workspace_key("/C:/Foo/"), workspace_key("c:\\foo"))
         self.assertFalse(workspace_matches({"ws": "/tmp/foobar"}, "/tmp/foo", "tree"))
         self.assertFalse(workspace_matches({"ws": "/tmp/Foo"}, "/tmp/foo"))
+        self.assertFalse(workspace_matches({"ws": "/tmp/Foo"}, r"tmp\Foo", "contains"))
+        self.assertTrue(workspace_matches({"ws": r"\\Server\Share\Demo"}, r"share\demo", "contains"))
+
+    def test_windows_workspace_views(self):
+        # 使用各源真实的演示摘要，仅替换目录。保留独立快照，避免污染其他测试。
+        native = r"D:\项目\Demo Repo"
+        ag = "/d:/%E9%A1%B9%E7%9B%AE/Demo%20Repo"
+        paths = {"workbuddy": native, "codex": "d:/项目/demo repo", "antigravity": ag,
+                 "zcode": native, "dsh": native}
+        stats = []
+        for s in T.STORE.sessions().stats:
+            src = s.get("src") or "workbuddy"
+            if src in paths and s.get("calls"):
+                stats.append(dict(deepcopy(s), ws=paths.pop(src)))
+        self.assertFalse(set(paths) - {"dsh"})
+        stats.sort(key=lambda s: s["ws"] != native)
+        index = T.G.SessionIndex(stats, {}, True)
+        ids = {s["id"] for s in index}
+        store = T.Store(settings_path=HOME/"windows-privacy.json")
+        with patch.object(T.G, "scan_all", return_value=index):
+            store.sessions()
+        with patch.object(T, "STORE", store):
+            for path in (native, "d:/项目/demo repo", "/D:/项目/Demo Repo"):
+                sessions = get("/api/sessions", ws=path)
+                self.assertEqual({r["id"] for r in sessions}, ids)
+                self.assertEqual({r["ws"] for r in sessions}, {native})
+                self.assertFalse(any("_raw_ws" in r for r in sessions))
+                page = T.v_index({"ws": [path]})
+                self.assertEqual(page.count('class="workspace-group"'), 1)
+                self.assertTrue(all('href="/s/%s"' % i in page for i in ids))
+                self.assertIn('name="workspace" value="%s"' % ag, page)
+                self.assertIn('name="workspace" value="%s"' % native, page)
+            for part in ("项目/Demo", r"项目\demo"):
+                rows = get("/api/sessions", ws=part, ws_mode="contains")
+                self.assertEqual({r["id"] for r in rows}, ids)
+                calls = get("/api/analytics/calls", ws=part, limit=500)
+                self.assertEqual({c["sid"] for c in calls}, ids)
+                groups = get("/api/analytics/aggregate", by="ws", ws=part)
+                self.assertEqual([(g["ws"], g["calls"]) for g in groups], [(native, len(calls))])
+            self.assertEqual(get("/api/stats")["workspaces"], 1)
+
+        # 原始 AGY 工作区规则只隐藏自己的会话，同名 Windows 路径的其他来源仍可用。
+        store.set_privacy("workspace", ag, True)
+        self.assertEqual(store.privacy.workspaces, {ag})
+        token = T.PUBLIC_VIEW.set({"rules": store.privacy, "display": {}})
+        try:
+            with patch.object(T, "STORE", store):
+                self.assertFalse(get("/api/sessions", ws=native, src="antigravity"))
+                self.assertEqual(len(get("/api/sessions", ws=native)), len(ids) - 1)
+        finally:
+            T.PUBLIC_VIEW.reset(token)
 
     def test_resume(self):
         folder = HOME/"codex/sessions/2026/12/25"
@@ -374,15 +427,16 @@ class AgentTests(unittest.TestCase):
         self.assertNotIn("_rev", get(prefix)["session"])
 
     def test_zcode_change(self):
-        path = str(HOME/"zcode/cli/db/db.sqlite")
-        with sqlite3.connect(path) as db:
+        db_path = HOME/"zcode/cli/db/db.sqlite"
+        # Connection 的上下文管理只结束事务。Windows 删除临时库前还要关闭文件句柄。
+        with closing(sqlite3.connect(db_path)) as db, db:
             db.execute("alter table part add column time_updated integer default 0")
         p = "/api/s/" + sid("zcode")
         term = "UpdatedTailExampleXYZ"
         self.assertEqual(get(p)["stats"]["blocks"], 10)
         for path in ("/api/search", "/api/find"):
             self.assertFalse(get(path, q=term))
-        with sqlite3.connect(str(HOME/"zcode/cli/db/db.sqlite")) as db:
+        with closing(sqlite3.connect(db_path)) as db, db:
             rawsid, ts = db.execute("select id,time_created from session").fetchone()
             db.execute("insert into part(id,message_id,session_id,time_created,sequence,data) values(?,?,?,?,?,?)",
                        ("p-f3", "m-f2", rawsid, ts + 20000, 0, json.dumps({"type": "text", "text": term})))
@@ -391,7 +445,7 @@ class AgentTests(unittest.TestCase):
             self.assertTrue(get(path, q=term))
         updated = "ZcodeChangedInPlace"
         self.assertTrue(get("/api/search", q=term, sort="latest"))
-        with sqlite3.connect(str(HOME/"zcode/cli/db/db.sqlite")) as db:
+        with closing(sqlite3.connect(db_path)) as db, db:
             db.execute("update part set data=?, time_updated=1234 where id='p-f3'",
                        (json.dumps({"type": "text", "text": updated}),))
         self.assertEqual(get(p + "/blocks/10", fresh=1)["text"], updated)

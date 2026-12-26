@@ -719,11 +719,12 @@ def synced_ngram_fps():
             return {}
 
 
-def load_local_many(wanted):
+def load_local_many(wanted, workspaces=None):
     """批量加载命中 (mtime_ns, size) 的本地会话摘要，返回 {path: summary}。"""
     if not _STATE["enabled"] or not _STATE["save_index"] or not wanted:
         return {}
     out = {}
+    redacted = []
     with _LOCK:
         con = _STATE["con"]
         if con is None:
@@ -745,12 +746,20 @@ def load_local_many(wanted):
                             continue
                         if not isinstance(summ, dict):
                             continue
-                        if summ.get("_priv_stub") and not is_private(summ):
+                        if workspaces is not None:
+                            # 旧版摘要可能缺失 ws，且 workbuddy.db 的 cwd 可独立于 JSONL 变化。
+                            summ["ws"] = workspaces[p]
+                        private = is_private(summ)
+                        if summ.get("_priv_stub") and not private:
                             # 已解除隐私：丢弃磁盘脱敏存根，交由调用方重扫恢复完整元数据
                             continue
-                        if is_private(summ) and not summ.get("_priv_stub"):
+                        if private and not summ.get("_priv_stub"):
                             summ = scrub_summary(summ)
+                            redacted.append((p, sig, summ))
                         out[p] = summ
+            if redacted:
+                # 仅自动更新模式修复旧缓存，lazy / readonly 沿用原写入策略。
+                save_local_many(redacted)
         except sqlite3.Error:
             return {}
     return out
@@ -815,8 +824,14 @@ def load_ext_bundle(ext_sig, no_rows):
                 if any(isinstance(s, dict) and s.get("_priv_stub") and not is_private(s) for s in data):
                     # 至少一个外部隐私存根已解除隐私：退回重扫恢复完整元数据
                     return None
-                return [scrub_summary(s) if (isinstance(s, dict) and is_private(s) and not s.get("_priv_stub")) else s
-                        for s in data]
+                changed = False
+                for i, s in enumerate(data):
+                    if isinstance(s, dict) and not s.get("_priv_stub") and is_private(s):
+                        data[i] = scrub_summary(s)
+                        changed = True
+                if changed:
+                    save_ext_bundle(ext_sig, no_rows, data)
+                return data
         except Exception:
             return None
     return None
