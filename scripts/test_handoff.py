@@ -81,6 +81,36 @@ class Evidence(unittest.TestCase):
         doc = report(sample(edit(), shell("cargo build", "ok", 0)))
         self.assertEqual(doc["data"]["next"]["kind"], "recheck")
 
+    def test_unverified_claim_after_partial_pass(self):
+        failed = shell("pytest tests/test_export.py", "1 failed", 1)
+        passed = shell("pytest tests/test_core.py", "7 passed", 0)
+        for msg in ("测试全都通过了，已经发布", "测试均通过", "所有测试通过", "All tests passed"):
+            data = report(sample(failed, edit("src/format.py"), passed, ("assistant", msg)))["data"]
+            self.assertEqual(data["next"]["refs"], [0, 1])
+            self.assertNotIn("retry_refs", data["failed"][0])
+            self.assertEqual([(r["kind"], r["refs"]) for r in data["pending"]], [("claim", [6])])
+        for msg in ("已经发布", "CI通过"):
+            data = report(sample(passed, ("assistant", msg)))["data"]
+            self.assertEqual(data["pending"][0]["basis"], "assistant")
+        for msg in ("测试未全部通过", "Not all tests passed", "not deployed"):
+            self.assertFalse(report(sample(("assistant", msg)))["data"]["pending"])
+
+    def test_overlapping_checks(self):
+        start = shell("pytest", "Wall time: 0.1 seconds\nProcess running with session ID 411\nOutput:\n")
+        def end(code):
+            return ("write_stdin", {"session_id": 411, "chars": ""},
+                    "Wall time: 1.0 seconds\nProcess exited with code %d\nOutput:\n" % code)
+        data = report(sample(start, edit("tests/test_import.py"), end(0)))["data"]
+        self.assertEqual(data["completed"][0]["refs"], [0, 1, 4, 5])
+        self.assertIn("覆盖范围", data["pending"][0]["text"])
+        self.assertEqual(data["next"]["refs"], list(range(6)))
+        passed = shell("pytest", "1 passed", 0)
+        overlap = (start, passed, end(1))
+        self.assertNotIn("retry_refs", report(sample(*overlap))["data"]["failed"][0])
+        data = report(sample(*overlap, passed))["data"]
+        self.assertEqual(data["failed"][0]["retry_refs"], [6, 7])
+        self.assertEqual(data["next"]["kind"], "workspace")
+
     def test_multiple_retries(self):
         fail = shell("pytest", "failed", 1)
         doc = report(sample(fail, fail, shell("pytest", "1 passed", 0)))

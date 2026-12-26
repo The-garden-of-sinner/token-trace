@@ -33,8 +33,11 @@ _PATCH = re.compile(r"^\s*text\(\s*await\s+tools\.apply_patch\((?:String\.raw)?\
 _NO_TESTS = re.compile(r"(?im)^(?:[ \t=]*no tests (?:ran|collected)|Ran 0 tests\b|[ \t=]*0 passed\b)")
 _DIFF = re.compile(r"(?m)^@@ [+-]\d+(?:,\d+)? [+-]\d+(?:,\d+)? @@")
 _SENSITIVE = re.compile(r"secret|passwd|password|credential|private|access.key|token|\.env|id_rsa|\.pem", re.I)
-_CLAIM = re.compile(r"已(?:全部)?(?:上线|部署|发布|推送)|(?:全部|测试|自检|CI)\s*(?:都|已)?(?:通过|全绿)|"
-                    r"\b(?:deployed|published|all tests passed|CI passed)\b", re.I)
+_REMOTE_CLAIM = re.compile(r"已经?(?:全部)?(?:上线|部署|发布|推送)|"
+                           r"(?<![a-z])CI\s*(?:已经?)?(?:通过|全绿)|"
+                           r"(?<!not )\b(?:deployed|published|CI passed)\b", re.I)
+_TEST_CLAIM = re.compile(r"(?<![未没不])(?:全部|测试|自检)\s*(?:已经?)?(?:全都|全部|都|均)?(?:通过|全绿)|"
+                         r"(?<!not )\ball tests passed\b", re.I)
 
 
 def _goal(ctx):
@@ -251,21 +254,29 @@ def _observations(d, goal=None):
                     for previous in failed_checks.pop(a["command"], []):
                         if previous["refs"][-1] < a["idx"]:
                             previous["retry_refs"] = item["refs"]
+                        else:
+                            # 两个进程重叠，第二次启动早于第一次失败。保留到真正的后续复测。
+                            failed_checks.setdefault(a["command"], []).append(previous)
     pending = groups["pending"]
     if historical and measurement and historical["idx"] < measurement["idx"]:
         pending.append(dict(kind="baseline", text="历史指标与后续测量需核对版本和条件", basis="scope",
                             refs=_refs(historical) + _refs(measurement)))
     if last_write and (not last_pass or last_write["refs"][-1] > last_pass["refs"][0]):
         refs = (last_pass["refs"] if last_pass else []) + last_write["refs"]
-        pending.append(dict(kind="recheck", text="最后一次改动后未见测试通过记录", basis="scope",
+        overlap = last_pass and last_write["refs"][-1] < last_pass["refs"][-1]
+        text = "测试启动后仍有改动，需核对覆盖范围" if overlap else "最后一次改动后未见测试通过记录"
+        pending.append(dict(kind="recheck", text=text, basis="scope",
                             refs=sorted(set(refs))))
     for i in range(len(ctx)-1, -1, -1):
         if ctx[i]["k"] == "assistant" and re.search(r"旧代码|上一版代码|旧提交", ctx[i]["t"]):
             if any(r["kind"] == "ci_log" and r["refs"][-1] < i for r in pending):
                 pending.append(dict(kind="claim", text="助手提到旧版本，需核实提交关联", basis="assistant", refs=[i]))
                 break
-        if ctx[i]["k"] == "assistant" and _CLAIM.search(ctx[i]["t"]):
-            if not last_pass or re.search(r"上线|部署|发布|推送|deployed|published|\bCI\b", ctx[i]["t"], re.I):
+        if ctx[i]["k"] != "assistant":
+            continue
+        remote = _REMOTE_CLAIM.search(ctx[i]["t"])
+        if remote or _TEST_CLAIM.search(ctx[i]["t"]):
+            if remote or not last_pass or failed_checks:
                 pending.append(dict(kind="claim", text="助手声称已完成，需另查执行证据", basis="assistant", refs=[i]))
             break
     if last_action and not any(groups.values()):
@@ -304,10 +315,10 @@ def _next(groups, goal):
                 "kind": "workspace"}
     if pending and pending[0]["kind"] == "ambiguous":
         return {"text": "按请求和编号核对每次轮询的归属", "refs": pending[0]["refs"], "kind": "missing"}
-    if pending and pending[0]["kind"] in _NEXT:
+    failed = next((a for a in groups["failed"] if not a.get("retry_refs")), None)
+    if pending and pending[0]["kind"] in _NEXT and not (failed and pending[0]["kind"] == "claim"):
         row = pending[0]
         return {"text": _NEXT[row["kind"]], "refs": row["refs"], "kind": row["kind"]}
-    failed = next((a for a in groups["failed"] if not a.get("retry_refs")), None)
     if failed:
         return {"text": "核对失败原因及后续复测范围", "refs": failed["refs"], "kind": "failure"}
     if pending:
