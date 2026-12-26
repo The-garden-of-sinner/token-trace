@@ -63,8 +63,8 @@
 | `GET /api/schema` | 机器可读字段字典：宽表列 / 聚合维度与指标 / 排行行字段的类型、单位、可空与端点清单 |
 | `GET /api/analytics/calls?from=&to=&model=&ws=&tool=&src=&sid=&fields=&sort=&order=&format=&refresh=&offset=&limit=` | 跨会话扁平调用宽表（18 列，含 `is_sub` / `root`；`sid` 精筛、`refresh=1` 强制重扫并给出数据新鲜度；支持 `sort`/`order` 排序与 `format=csv\|jsonl` 流式导出；字段与量纲见 [API.md](API.md)） |
 | `GET /api/s/<sid>/brief` | 按字符预算摘录需求、回答和操作证据 |
-| `GET /api/handoff?ws=<当前目录>&ws_mode=here&fresh=1` | 源码版。按工作区列候选，唯一匹配时直接返回交接单 |
-| `GET /api/s/<sid>/handoff?budget_chars=900&fresh=1` | 源码版。查看指定会话的[完成项、失败记录与待验证事项](API.md#按证据交接) |
+| `GET /api/handoff?ws=<当前目录>&ws_mode=here&fresh=1` | v2.3.0 按工作区列候选，唯一匹配时直接返回交接单 |
+| `GET /api/s/<sid>/handoff?budget_chars=900&fresh=1` | v2.3.0 查看指定会话的[完成项、失败记录与待验证事项](API.md#按证据交接) |
 | `GET /api/s/<sid>/timeline` | 读取消息窗口或新增块 |
 | `GET /api/s/<sid>/tree` | 主会话与公开子代理的关系和合计 |
 | `GET /api/s/<sid>/diagnose?detail=0` | 查看命中率、冷启动和数据质量。需要压缩校验及骤降点详情时用 `detail=1` |
@@ -133,7 +133,7 @@ Linux 和 Windows 都用 `tt` 查询。服务已经在跑就直接复用，没�
 
 ### 不读取本机历史的离线演示
 
-`demo` 和分享图随本次源码更新提供。使用 v2.2.1 安装包的用户可以在源码目录执行以下命令。Windows 将 `python3` 换成 `py -3`。
+`demo` 和分享图在 v2.3.0 中提供。使用 v2.2.1 安装包的用户可以在源码目录执行以下命令。Windows 将 `python3` 换成 `py -3`。
 
 ```bash
 python3 -B core/cli.py demo
@@ -163,7 +163,7 @@ python3 -B core/cli.py demo --lang en --svg example.svg
 
 ### 查询自己的会话
 
-**从当前目录接续开发。** 使用本次源码和对应服务时，先运行 `tt handoff --here`。只有一个明确匹配时直接显示交接内容。多个候选按最近修改时间列出，默认展示 3 个。结合来源、时间和操作线索选择，再运行 `tt handoff SID`。没有候选时不会自动查其他工作区。
+**从当前目录接续开发。** 使用 v2.3.0 及对应服务时，先运行 `tt handoff --here`。只有一个明确匹配时直接显示交接内容。多个候选按最近修改时间列出，默认展示 3 个。结合来源、时间和操作线索选择，再运行 `tt handoff SID`。没有候选时不会自动查其他工作区。
 
 `--here` 可加 `--src workbuddy`、`--exclude-sid SID1,SID2`、`--limit 3` 或 `--offset 3`。CLI 从有效的 `CODEX_THREAD_ID` 排除当前 Codex 会话，无法确定当前 ID 时保留第一条。指定 SID 时不自动排除。两种方式都支持 `--json` 和 `--budget 900`。
 
@@ -180,8 +180,8 @@ python3 -B core/cli.py demo --lang en --svg example.svg
 | 任务 | 命令示例 |
 | --- | --- |
 | 选会话 | `tt sessions --here --limit 5` |
-| 从当前项目接续（源码版） | `tt handoff --here` |
-| 按会话核对证据（源码版） | `tt handoff SID --json` |
+| 从当前项目接续（v2.3.0） | `tt handoff --here` |
+| 按会话核对证据（v2.3.0） | `tt handoff SID --json` |
 | 跨平台找结论 | `tt search "连接池" --group --kind user,assistant --exclude-sid SID` |
 | 看上次做到哪一步 | `tt brief SID --last 5 --budget 4000` |
 | 核对命中前后文 | `tt around SID 59 --before 5 --after 15` |
@@ -192,8 +192,8 @@ python3 -B core/cli.py demo --lang en --svg example.svg
 | 查失败命令 | `tt commands --failed --days 7` |
 | 哪个工具的返回内容被带得最多 | `tt carry --here` |
 | 查重复操作 | `tt waste --sid SID --min-tokens 2000` |
-| 按累计携带量核查开销（源码版） | `tt waste --here --days 7 --priority --limit 5` |
-| 对比最近七天与前七天（源码版） | `tt compare --here --days 7` |
+| 按累计携带量核查开销（v2.3.0） | `tt waste --here --days 7 --priority --limit 5` |
+| 对比最近七天与前七天（v2.3.0） | `tt compare --here --days 7` |
 | 对比指定日期及其前一等长区间 | `tt compare --sid SID --from 2026-12-20 --to 2026-12-26 --json` |
 | 合计主会话和子代理的用量 | `tt tree SID` |
 

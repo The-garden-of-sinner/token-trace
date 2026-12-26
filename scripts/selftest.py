@@ -3717,6 +3717,8 @@ def main():
               "skill 引用的 %d 条 API 路径都在 ROUTE_SPEC 中%s"
               % (len(skill_paths), "" if not unknown else "；未知：" + ", ".join(unknown)))
         usg = open(os.path.join(ddir, "USAGE.md"), encoding="utf-8").read()
+        quick_routes = set(re.findall(r"^\| `GET (/api/[^?` ]+)", usg, re.M))
+        check(quick_routes == api_routes, "USAGE 速查与全部 JSON 路由逐一对应")
         check("skills/token-trace/SKILL.md" in rd and "skills/token-trace/SKILL.md" in usg
               and all(os.path.exists(os.path.join(ROOT, p))
                       for p in re.findall(r"\]\((skills/[\w./-]+)\)", rd)),
@@ -3755,6 +3757,11 @@ def main():
               and "Claude Code" not in rd,
               "README 快速开始、功能、Agent 接入与架构前置，模式后移，顶部带章节跳转且不含 Claude Code")
         en = (Path(ROOT) / "README.en.md").read_text(encoding="utf-8")
+        version = "v" + T.APP_VERSION
+        releases = (Path(ddir) / "RELEASE.md").read_text(encoding="utf-8")
+        check(all(version in body for body in (rd, en, (Path(ddir) / "API.md").read_text(encoding="utf-8")))
+              and re.search(r"^### " + re.escape(version) + r"(?![\w.-])", releases, re.M),
+              "当前版本在双语 README、API 和发布说明中均可定位")
         check("[简体中文](README.md)" in en and
               all("core/cli.py demo" in text and image in text and (Path(ROOT) / image).is_file()
                   for text, image in ((rd, "docs/demo-carry.svg"), (en, "docs/demo-carry.en.svg"))),

@@ -1,6 +1,6 @@
 # Token 轨迹 · Token Trace
 
-[English](README.en.md) · [下载 v2.2.1](https://github.com/The-garden-of-sinner/token-trace/releases/tag/v2.2.1) · [快速开始](#快速开始) · [功能](#功能) · [Agent 接入](#agent-接入) · [命令行](#命令行) · [API](docs/API.md)
+[English](README.en.md) · [下载正式版](https://github.com/The-garden-of-sinner/token-trace/releases/latest) · [快速开始](#快速开始) · [功能](#功能) · [Agent 接入](#agent-接入) · [命令行](#命令行) · [API](docs/API.md)
 
 **换个 AI 编程助手，接着上次的工作做。** 查清改了哪些文件、跑过哪些测试、哪段工具输出反复占用上下文。每条记录都能回到会话原文。
 
@@ -45,13 +45,13 @@ python3 -B core/cli.py demo --handoff
 python3 -B core/cli.py demo --block 55
 ```
 
-Windows 可用 `py -3 -B core/cli.py demo`。`demo` 和会话页脱敏分享图已在源码中提供，v2.2.1 安装包可用下面的命令查询自己的会话。
+Windows 可用 `py -3 -B core/cli.py demo`。本仓库的 **v2.3.0** 构建支持 `tt demo --handoff`，可用 `tt demo --block 73` 查看失败日志。下载版本以 [GitHub Releases](https://github.com/The-garden-of-sinner/token-trace/releases) 为准。
 
-### 用源码交接自己的任务
+### 交接自己的任务
 
 在项目目录运行 `tt handoff --here`。有多个会话时，先根据最后的操作和修改、验证记录选出 SID，再用 `tt handoff SID` 查看已完成、曾失败和待验证事项。每条附块号，便于核对原文。
 
-源码入口为 `./start.sh q handoff --here` 或 `python3 -B core/cli.py handoff --here`，需要本次源码的服务。v2.2.1 安装包可用下方的 `sessions` 和 `brief` 组合。
+源码入口为 `./start.sh q handoff --here` 或 `python3 -B core/cli.py handoff --here`。升级后先从新启动器打开一次应用。若仍在使用 v2.2.1，可用下方的 `sessions` 和 `brief` 组合。
 
 也可以从会话概览打开「工作交接」，点块号查证，在只读文本框手动复制交接单。交接单含本机会话 ID 和部分文件名，请先预览再粘贴。
 
@@ -81,7 +81,7 @@ tt waste --sid SID
 - **工具与插件分析**：按工具统计调用次数与 token / 积分消耗，按 Shell 程序统计执行次数，还能查重复注入的内容和长期占用上下文的工具输出
 - **上下文构成**：区分用户消息、后台任务、压缩摘要与子代理，压缩前原文可按关键字找回
 - **开销核查**用 `tt waste --here --priority` 找到值得复查的原文块。调整工具用法后，用 `tt compare --here --days 7` 比较相邻两周的输入、缓存未命中和重试。
-- **检索与取数**支持全文与块检索、时间筛选和排行。源码中的 30 个 JSON 端点支持交接、跨会话分析与 CSV / JSONL 导出。
+- **检索与取数**支持全文与块检索、时间筛选和排行。v2.3.0 的 30 个 JSON 端点支持交接、跨会话分析与 CSV / JSONL 导出。
 - **隐私模式**：可在界面选择会话或工作区开启隐私模式，隐私内容在详情与 JSON API 中均屏蔽，关闭需输入本机密码。[设置密码与使用说明](docs/USAGE.md#隐私模式)
 
 更多细节见 [docs/FEATURES.md](docs/FEATURES.md)。
@@ -192,9 +192,8 @@ tt waste --sid SID
 deb 包（Debian / Ubuntu / 银河麒麟 / 统信 UOS / Deepin）：
 
 ```bash
-V=2.2.1
-curl -fLO "https://github.com/The-garden-of-sinner/token-trace/releases/download/v$V/token-trace_${V}_all.deb"
-sudo dpkg -i "token-trace_${V}_all.deb"
+curl -fLO "https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/token-trace_all.deb"
+sudo dpkg -i token-trace_all.deb
 token-trace
 ```
 
@@ -267,7 +266,7 @@ Get-FileHash .\TokenTrace.bat -Algorithm SHA256
 
 Linux 和 Windows 都用 `tt`。从 Linux 源码目录运行时，把 `tt` 换成 `./start.sh q`。下面的 `SID` 换成搜索结果里的会话 ID，块号以 `59` 为例。
 
-本次源码和配套服务支持 `tt handoff --here` 和 `tt handoff SID --json`。只想体验虚构会话，可用 `./start.sh q demo --handoff`。已发布的 v2.2.1 可使用以下命令。
+v2.3.0 支持 `tt handoff --here` 和 `tt handoff SID --json`。只想体验虚构会话，可用 `tt demo --handoff`。以下命令在 v2.2.1 上也可用。
 
 ```bash
 tt sessions --here                       # 当前工作区最近的会话

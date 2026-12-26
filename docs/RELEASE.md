@@ -74,7 +74,15 @@ tar 成员与 gzip 容器头的 `mtime` 都固定为 0（`GzipFile(..., mtime=0)
 
 ## 版本与更新
 
-当前正式版 **v2.2.1**。版本号保存在 `scripts/VERSION`。
+仓库版本号保存在 `scripts/VERSION`。已发布版本和附件以 [GitHub Releases](https://github.com/The-garden-of-sinner/token-trace/releases) 为准。
+
+### v2.3.0 跨 Agent 工作交接与开销对照
+
+- 在项目目录运行 `tt handoff --here`。只有一个匹配时直接查看；有多个会话时先选 SID。交接单区分已完成、曾失败和待验证，保留回查原文的块号。
+- 会话页新增「工作交接」「工具开销」「用量对照」。交接单可以手动复制到本机其他 Agent，仍含会话 ID 和部分文件名。公开分享时可预览只含数字与固定说明的 SVG。
+- 补充 Codex 后台轮询和 WorkBuddy 任务回执的关联。脚本输出、执行状态和历史 Git 回执分开判断，缺少证据时明确提示。
+- 用 `tt waste --here --priority` 核查重复操作与大型返回。再用 `tt compare --here --days 7` 检查相邻两期的输入、未命中和重试。累计携带量是估算值，不代表实际可省费用。
+- 新增双语 README 和离线 `tt demo --handoff`。演示使用虚构会话，不扫描本机历史，也不启动服务。升级后先从新启动器打开一次应用，再用新版查询命令。
 
 ### v2.2.1（2026-12-26）跨会话接续与工具分析
 

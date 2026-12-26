@@ -1,6 +1,6 @@
 # Token Trace
 
-[简体中文](README.md) · [Download v2.2.1](https://github.com/The-garden-of-sinner/token-trace/releases/tag/v2.2.1) · [Try the demo](#try-the-demo) · [Install](#install) · [CLI](#query-your-sessions) · [API](docs/API.md)
+[简体中文](README.md) · [Download the latest release](https://github.com/The-garden-of-sinner/token-trace/releases/latest) · [Try the demo](#try-the-demo) · [Install](#install) · [CLI](#query-your-sessions) · [API](docs/API.md)
 
 **Pick up a coding task in another agent.** Find the last edit, check the test output, and see which tool results kept taking up context. Follow each finding back to the original message on your machine.
 
@@ -48,9 +48,9 @@ On Windows use `py -3 -B core/cli.py demo --lang en`. The offline demo and share
 
 To inspect the same synthetic case as a handoff, run `python3 -B core/cli.py demo --handoff --json`. Follow the block numbers with `demo --block 73`.
 
-### Hand off a task from the source tree
+### Hand off a task
 
-With the current source server running, use `python3 -B core/cli.py handoff --here` in the project directory. If several sessions match, choose one and run `python3 -B core/cli.py handoff SID --json`. Each finding links back to the original block numbers. The report separates completed work, past failures and open checks. Its human-readable labels are in Chinese. For v2.2.1 use `sessions` and `brief` below.
+The **v2.3.0** build supports `tt handoff --here` in your project directory. If several sessions match, choose one and run `tt handoff SID --json`. Each finding links back to the original block numbers. The report separates completed work, past failures and open checks. Its human-readable labels are in Chinese. For v2.2.1 use `sessions` and `brief` below.
 
 Open **工作交接** on a session page to preview the handoff, follow the original block links, and copy the text manually. Check the session ID and file names before sharing.
 
@@ -89,9 +89,9 @@ Install [SKILL.md](skills/token-trace/SKILL.md) in the agent's skills directory,
 
 > Use tt to find the WorkBuddy session that changed the cache in this project. Check the last edit, local tests and CI logs. Cite the block numbers and list anything still unverified. Don't edit files yet.
 
-The [API guide](docs/API.md) covers `GET /api/sessions`, `GET /api/s/<sid>/brief` and `GET /api/actions`. The [source build](docs/API.md#按证据交接) adds `GET /api/handoff?ws=<directory>` and `GET /api/s/<sid>/handoff`. Check `data.endpoints` in `GET /api/schema` to see which routes the running server supports.
+The [API guide](docs/API.md) covers `GET /api/sessions`, `GET /api/s/<sid>/brief` and `GET /api/actions`. The [v2.3.0 build](docs/API.md#按证据交接) adds `GET /api/handoff?ws=<directory>` and `GET /api/s/<sid>/handoff`. Check `data.endpoints` in `GET /api/schema` to see which routes the running server supports.
 
-With the source build, `tt waste --here --priority` groups overlapping findings by block and shows where to verify each one. Use `tt compare --here --days 7` to compare input, cache misses, and retries against the previous seven days. A lower total can also reflect a lighter workload.
+With v2.3.0, `tt waste --here --priority` groups overlapping findings by block and shows where to verify each one. Use `tt compare --here --days 7` to compare input, cache misses, and retries against the previous seven days. A lower total can also reflect a lighter workload.
 
 ## What the numbers mean
 
