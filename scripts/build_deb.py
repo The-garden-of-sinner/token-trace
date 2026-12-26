@@ -83,6 +83,7 @@ def main():
     postrm = heredoc("POSTRM")
 
     data_files = [("usr/bin/token-trace", launcher.encode("utf-8"), 0o755)]
+    data_files.append(("usr/bin/tt", heredoc("QUERY").encode("utf-8"), 0o755))
     for name in ("trace_server.py", "gen_trace.py", "pricing.py",
                  "README.md", "token-trace-accelerate.md", "LICENSE"):
         data_files.append(("usr/share/token-trace/" + name, read(name), 0o644))

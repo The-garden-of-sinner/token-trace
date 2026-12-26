@@ -48,7 +48,7 @@ SKILL_FILE = os.path.join(BASE, "skills", "token-trace", "SKILL.md")
 # fullname.replace(".", "/") 查 "xxx.py" / "xxx/__init__.py"。
 SOURCES = ("trace_server.py", "gen_trace.py", "pricing.py",
            "core/__init__.py", "core/text.py", "core/privacy.py", "core/desktop.py",
-           "core/memory.py", "core/events.py", "core/bloom.py", "core/index_cache.py",
+           "core/cli.py", "core/memory.py", "core/events.py", "core/bloom.py", "core/index_cache.py",
            "server/__init__.py", "server/retrieval.py", "server/history.py", "server/actions.py", "server/theme.py", "server/views.py",
            "server/analytics.py", "server/routing.py",
            "sources/__init__.py", "sources/bridge.py",
@@ -92,6 +92,7 @@ if /i "%~1"=="privacy-password" goto privacy_password
 if /i "%~1"=="shortcut" goto shortcut
 if /i "%~1"=="stop" goto stop
 if /i "%~1"=="status" goto status
+if /i "%~1"=="q" goto query
 if /i "%~1"=="start" goto start_headless
 
 echo(
@@ -107,6 +108,13 @@ if not errorlevel 1 goto open
 call :start_service
 if errorlevel 1 exit /b 1
 goto open
+
+:query
+call :extract
+if errorlevel 1 exit /b 1
+set "PYTHONUTF8=1"
+%PYEXE% %PYARGS% "%APPDIR%\launcher.py" %*
+exit /b %ERRORLEVEL%
 
 :start_headless
 rem Start the service without opening a browser (for agents / automation).
@@ -175,6 +183,7 @@ echo(
 echo   (no arg)   Install shortcuts on first run, start the service and open the browser
 echo   start      Start the service without opening a browser
 echo   stop       Stop the service on the current port
+echo   q ...      Read-only query (q --help)
 echo   status     Print /api/health as JSON (exit 1 if not running)
 echo   privacy-password   Set or change the local privacy password
 echo   shortcut   Create Desktop + Start Menu shortcuts with the app icon
@@ -355,6 +364,9 @@ sys.meta_path.insert(0, _MemFinder())
 sys._tt_bundle_mp_safe = True
 sys._tt_bundle_files = _M
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1].lower() == "q":
+        from core import cli
+        raise SystemExit(cli.main(sys.argv[2:]))
     import trace_server
     trace_server.main()
 """

@@ -7,7 +7,7 @@
     pythonw 没有控制台，sys.stdout 为 None，trace_server.main() 里的
     print() 会直接抛 AttributeError。
 .PARAMETER Action
-    start（默认）| stop | restart | status | privacy-password
+    start（默认）| stop | restart | status | privacy-password | q
 .PARAMETER Port
     服务端口，默认 8765；也可用环境变量 TRACE_PORT
 .PARAMETER NoBrowser
@@ -26,13 +26,15 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('start', 'stop', 'restart', 'status', 'privacy-password')]
+    [ValidateSet('start', 'stop', 'restart', 'status', 'privacy-password', 'q')]
     [string]$Action = 'start',
     [int]$Port = $(if ($env:TRACE_PORT) { [int]$env:TRACE_PORT } else { 8765 }),
     [switch]$NoBrowser,
     [string]$WorkBuddyHome,
     [Alias('ShutdownToken')]
-    [string]$Token
+    [string]$Token,
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$QueryArgs
 )
 
 $ErrorActionPreference = 'Stop'
@@ -223,6 +225,16 @@ function Start-Service {
         Start-Process $openUrl
     }
 }
+
+if ($Action -eq 'q') {
+    $Py = Resolve-Python
+    $Client = Join-Path (Split-Path -Parent $Server) 'core\cli.py'
+    $env:TRACE_PORT = "$Port"
+    if ($Token) { $env:TRACE_TOKEN = $Token }
+    & $Py -B $Client @QueryArgs
+    exit $LASTEXITCODE
+}
+if ($QueryArgs) { throw "Unexpected launcher arguments: $QueryArgs" }
 
 switch ($Action) {
     'privacy-password' {

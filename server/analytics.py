@@ -1598,7 +1598,10 @@ def _route(path, q):
                                    "error": "invalid limit (expected non-negative integer)"},
                                   400)
             lim = min(_T.API_MAX_LIMIT, lim_val)
-        ckey = (id(sessions), src, dfrom, dto, ws_f, model_q, bool(compact),
+        order = retrieval.choice(q, "sort", ("default", "latest"))
+        mode = retrieval.choice(q, "ws_mode", ("exact", "tree", "contains", "here"))
+        excluded = retrieval.param(q, "exclude_sid")
+        ckey = (id(sessions), src, dfrom, dto, ws_f, mode, excluded, order, model_q, bool(compact),
                 tuple(fields) if fields is not None else None, off, lim)
         # 按 (索引对象身份 + 全部筛选/分页/投影参数) 缓存已序列化 JSON bytes。
         with _API_CACHE_LOCK:
@@ -1608,7 +1611,11 @@ def _route(path, q):
         if (hit is not None and hit[0] is sessions and hit[1] == len(sessions)
                 and hit[2] == ckey):
             return hit[3]
-        shown = sessions
+        if order == "latest" or mode != "exact" or excluded:
+            shown = retrieval.selected(_T, q, sessions)
+            ws_f = ""
+        else:
+            shown = sessions
         if src:
             shown = [s for s in shown if (s.get("src") or "workbuddy") == src]
         if dfrom or dto:
@@ -1626,7 +1633,7 @@ def _route(path, q):
         # 块/调用明细吐进 /api/sessions 响应里（保持几百 KB / 毫秒级契约）。
         rows_out = [_public_session_view(s, fields, compact) for s in page_items]
         res = json_bytes(env(rows_out, total=total, offset=off, limit=lim,
-                             has_more=has_more,
+                             has_more=has_more, sort=order, ws_mode=mode,
                              compact=bool(compact and fields is None),
                              fields=fields))
         if len(res[2]) <= 4 * 1024 * 1024:

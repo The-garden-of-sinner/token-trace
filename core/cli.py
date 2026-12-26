@@ -1,0 +1,252 @@
+"""无第三方依赖的只读客户端。仅在端口拒绝连接时才启动本机服务。"""
+import argparse
+from datetime import date, timedelta
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+from urllib.parse import urlencode
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from core import desktop
+
+
+def ready(port, token):
+    if desktop.probe(port, token) is not None:
+        return
+    bundled = hasattr(sys, "_tt_bundle_files")
+    if os.name == "posix" and not bundled:
+        desktop.ensure_service(port, token, reuse_running=True)
+        return
+    script = sys.argv[0] if bundled else str(desktop.ROOT / "trace_server.py")
+    proc = subprocess.Popen([sys.executable, "-B", script, "--port", str(port)],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if desktop.probe(port, token, allow_reset=True) is not None:
+            return
+        if proc.poll() is not None:
+            break
+        time.sleep(.05)
+    raise RuntimeError("本机服务未就绪，请检查 TRACE_PORT 和 TRACE_TOKEN")
+
+
+def fetch(path, params, port, token):
+    ready(port, token)
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=120)
+    try:
+        url, headers = desktop._auth_req(path + "?" + urlencode(params), token)
+        conn.request("GET", url, headers=headers)
+        response = conn.getresponse()
+        if not (response.getheader("Server") or "").lower().startswith("tokentrace/"):
+            raise RuntimeError("端口上的服务未通过 TokenTrace 校验")
+        body = json.loads(response.read())
+        if response.status != 200 or not body.get("ok"):
+            msg = body.get("error", "查询失败")
+            if response.status == 404:
+                msg = "记录不可访问或当前服务版本不支持此查询"
+            raise RuntimeError("HTTP %d %s" % (response.status, msg))
+        return body
+    finally:
+        conn.close()
+
+
+def parser():
+    root = argparse.ArgumentParser(prog="tt", description="查询本机 Token 轨迹")
+    subs = root.add_subparsers(dest="cmd", required=True)
+    for name, help_text in (
+            ("sessions", "最近的会话"), ("search", "查找历史消息"), ("brief", "读取接续摘录"),
+            ("around", "查看命中块前后文"), ("timeline", "读取最近或新增消息"),
+            ("block", "读取原文片段"), ("actions", "查询工具和文件操作"),
+            ("commands", "查询 Shell 命令"), ("carry", "按来源统计工具结果累计携带量"),
+            ("waste", "定位重复操作和大返回"), ("tree", "主会话和子代理合计")):
+        p = subs.add_parser(name, help=help_text)
+        p.add_argument("--json", action="store_true", help="输出 API 原始 JSON")
+        p.add_argument("--fresh", action="store_true", help="立即核对源记录是否有更新")
+        if name in ("brief", "around", "timeline", "tree", "block"):
+            p.add_argument("sid")
+        else:
+            if name != "sessions":
+                p.add_argument("--sid")
+            p.add_argument("--src", choices=("workbuddy", "codex", "antigravity", "dsh", "zcode"))
+            g = p.add_mutually_exclusive_group()
+            g.add_argument("--here", action="store_true", help="当前目录最近的上级工作区")
+            g.add_argument("--ws", help="指定工作区路径")
+            p.add_argument("--exclude-sid", help="排除会话，多个用逗号隔开")
+        if name not in ("brief", "around", "tree"):
+            p.add_argument("--limit", type=int, default=2000 if name == "block" else 10)
+        if name in ("sessions", "actions", "commands", "waste", "search"):
+            p.add_argument("--days", type=int, help="含今天的最近 N 天")
+        if name in ("actions", "commands", "waste", "carry", "sessions"):
+            p.add_argument("--offset", type=int)
+        if name in ("actions", "commands", "waste"):
+            p.add_argument("--max-sessions", type=int, help="默认 12，0 表示全部匹配会话")
+        if name in ("actions", "commands"):
+            p.add_argument("--q", help="匹配工具名、参数或结果正文")
+            p.add_argument("--tool")
+            p.add_argument("--file")
+            g = p.add_mutually_exclusive_group()
+            g.add_argument("--failed", action="store_true")
+            g.add_argument("--status", choices=("ok", "failed", "unknown"))
+        if name in ("search", "around", "timeline"):
+            p.add_argument("--kind", help="消息类型，多个用逗号隔开")
+        if name == "search":
+            p.add_argument("q")
+            p.add_argument("--per", type=int, default=2)
+            p.add_argument("--scope", choices=("blocks", "turns", "outputs", "all"), default="blocks")
+            p.add_argument("--group", action="store_const", const="session")
+        if name in ("brief", "timeline", "around"):
+            p.add_argument("--budget", dest="budget_chars", type=int, help="正文字符预算")
+        if name == "brief":
+            p.add_argument("--last", type=int)
+        if name == "around":
+            p.add_argument("around", type=int, metavar="idx")
+            p.add_argument("--before", type=int)
+            p.add_argument("--after", type=int)
+        if name == "timeline":
+            p.add_argument("--after-idx", type=int)
+        if name == "block":
+            p.add_argument("idx", type=int)
+            g = p.add_mutually_exclusive_group()
+            g.add_argument("--offset", type=int)
+            g.add_argument("--around-pos", type=int)
+        if name == "waste":
+            p.add_argument("--min-tokens", type=int)
+        if name == "actions":
+            p.add_argument("--operation", choices=("read", "write", "shell", "other"))
+    return root
+
+
+def build_request(args):
+    params = {k: v for k, v in vars(args).items() if v is not None and k not in ("cmd", "json")}
+    cmd = args.cmd
+    if "sid" in params and not re.fullmatch(r"[0-9A-Za-z_-]+", params["sid"]):
+        raise ValueError("会话 ID 格式不正确")
+    if "ws" in params and not params["ws"].strip():
+        raise ValueError("--ws 需要工作区路径")
+    if params.pop("here", False):
+        params.update(ws=os.getcwd(), ws_mode="here")
+    if params.pop("fresh", False) or cmd in ("brief", "around", "timeline"):
+        params["fresh"] = 1
+    if params.pop("failed", False):
+        params["status"] = "failed"
+    if "days" in params:
+        days = params.pop("days")
+        if not 1 <= days <= 36500:
+            raise ValueError("--days 必须为 1 到 36500 之间的整数")
+        params["from"] = (date.today() - timedelta(days=days-1)).isoformat()
+        if cmd == "search":
+            params["time_by"] = "event"
+    if cmd in ("brief", "timeline", "around", "tree", "block"):
+        suffix = "timeline" if cmd == "around" else cmd
+        if cmd == "block":
+            suffix = "blocks/%d" % params.pop("idx")
+        return "/api/s/%s/%s" % (params.pop("sid"), suffix), params
+    if cmd == "sessions":
+        params.update(fields="title,src,ws,mtime,calls", sort="latest")
+    if cmd == "search":
+        params["sort"] = "latest"
+    if cmd == "commands":
+        params["operation"] = "shell"
+        cmd = "actions"
+    if cmd == "carry":
+        cmd = "tools"
+        params["view"] = "carry"
+    return "/api/" + cmd, params
+
+
+def render(doc, cmd):
+    data, meta = doc["data"], doc["meta"]
+    scope = meta.get("scope", {})
+    if scope.get("partial"):
+        print("仅查了最近 %d / %d 个匹配会话。用 --max-sessions 0 查全部。" %
+              (scope["selected_sessions"], scope["matched_sessions"]))
+    if cmd == "block":
+        print(data["text"])
+        if not data["eof"]:
+            print("下一片 --offset %d" % (data["offset"] + data["limit"]))
+        return
+    if cmd == "brief":
+        print("%s · %s · %s" % (data["src"], data["title"], data["sid"]))
+        print("最近块 #%s · 最近压缩 %s" % (meta["last_idx"], meta["last_compaction"]))
+        if not meta["tool_results"]:
+            print("未观察到工具返回，执行结果待核实。")
+        for key, title in (("dialogue", "近期对话"), ("actions", "操作记录"), ("background", "较早背景")):
+            if data[key]:
+                print("\n" + title)
+                print_messages(data[key])
+        return
+    if cmd in ("around", "timeline"):
+        print_messages(data)
+        print("下一次 --after-idx %d" % meta["next_after_idx"])
+        return
+    for r in data:
+        if cmd == "sessions":
+            print("%s · %s · %s · %s" % (r["id"], r["src"], r["title"], r["ws"]))
+        elif cmd == "search":
+            for m in r.get("matches", [r]):
+                idx = m.get("block_idx", m.get("idx"))
+                ref = "#%s" % idx if idx is not None else "seq=%s" % m.get("seq")
+                print("%s %s %s  %s" % (r["sid"], ref, m["label"], m["snippet"]))
+        elif cmd in ("actions", "commands"):
+            print("%s #%d → %s [%s/%s] %s %s\n%s" % (
+                r["sid"], r["idx"], r["result_idx"], r["status"], r["status_basis"],
+                r["tool"], r["command"] or ", ".join(r["files"]), r["result_snippet"]))
+        elif cmd == "waste":
+            print("%s #%d %s%s · ≈%d token·次 · %s" % (r["sid"], r["idx"], r["reason"],
+                  "（压缩后重读）" if r["after_compaction"] else "", r["usage_carry_tokens"], r["target"]))
+        elif cmd == "carry":
+            print("%s %s · %d 次结果 · ≈%d token·次 · 最大块 %s #%d · %s" %
+                  (r["src"], r["tool"], r["results"], r["usage_carry_tokens"], r["sid"], r["idx"], r["coverage"]))
+        elif cmd == "tree":
+            print("%s%s [%s] %s  in=%d out=%d" % ("  "*r["depth"], r["sid"],
+                                                   r["basis"], r["title"], r["pin"], r["pout"]))
+    if cmd == "tree":
+        print("关系覆盖 %s" % meta["coverage"])
+        print("合计 " + json.dumps(meta["totals"], ensure_ascii=False))
+    if not data:
+        print("没有匹配记录")
+    if meta.get("next") or meta.get("has_more") or meta.get("truncated") or meta.get("capped_sessions"):
+        print("结果受限，可调整 --limit 或缩小查询范围。")
+
+
+def print_messages(items):
+    for item in items:
+        status = " [%s/%s]" % (item["status"], item["status_basis"]) if "status" in item else ""
+        if item.get("result_idx") is not None:
+            status += " → #%d" % item["result_idx"]
+        print("#%d %s%s  %s" % (item["idx"], item.get("tool") or item.get("origin") or item["kind"],
+                                  status, item["text"]))
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    try:
+        path, params = build_request(args)
+        port = int(os.environ.get("TRACE_PORT") or 8765)
+        if not 1 <= port <= 65535:
+            raise ValueError("TRACE_PORT 必须在 1..65535 内")
+        doc = fetch(path, params, port, os.environ.get("TRACE_TOKEN", ""))
+        # 旧服务可能忽略筛选参数并返回全库结果。拒绝把它当成本次查询。
+        if (args.cmd == "search" and "time_by" not in doc["meta"]
+                or args.cmd == "sessions" and doc["meta"].get("sort") != "latest"
+                or args.cmd == "carry" and not doc["meta"].get("estimated")):
+            raise RuntimeError("当前服务不支持这些筛选条件，请从新版启动器重新启动服务")
+        if args.json:
+            print(json.dumps(doc, ensure_ascii=False, separators=(",", ":")))
+        else:
+            render(doc, args.cmd)
+        return 0
+    except (OSError, http.client.HTTPException, RuntimeError, ValueError, KeyError) as exc:
+        print("tt 查询失败，%s" % exc, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -37,16 +37,20 @@ case "${1:-}" in
     privacy-password)
         exec "$PY" -B "$DIR/trace_server.py" --set-privacy-password
         ;;
+    q)
+        shift
+        exec "$PY" -B "$DIR/core/cli.py" "$@"
+        ;;
     stop|status)
         exec "$PY" -B "$DIR/core/desktop.py" "$1"
         ;;
     -h|--help|help)
-        echo "用法: $0 [desktop|stop|status|privacy-password|help]"
+        echo "用法: $0 [desktop|stop|status|privacy-password|help|q ...]"
         exit 0
         ;;
     *)
         echo "未知参数: $1" >&2
-        echo "用法: $0 [desktop|stop|status|privacy-password|help]" >&2
+        echo "用法: $0 [desktop|stop|status|privacy-password|help|q ...]" >&2
         exit 2
         ;;
 esac

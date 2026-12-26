@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -43,6 +44,47 @@ def setup(home):
 
 
 class AgentTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "Linux 启动器")
+    def test_cli(self):
+        # 独立临时目录和空闲端口。只停止测试自己拉起的服务。
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = str(sock.getsockname()[1])
+        env = dict(os.environ, TRACE_PORT=port, TRACE_TOKEN="中文权限", TRACE_IDLE_TIMEOUT="45",
+                   TRACE_NO_WARM_BG="1", TRACE_NO_BROWSER="1", TRACE_LOG=str(HOME/"service.log"))
+        exe = [str(ROOT/"start.sh"), "q"]
+        def run(*args, prefix=exe):
+            return subprocess.run([*prefix, *args], env=env, cwd=HOME, timeout=35, check=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8").stdout
+        try:
+            records = json.loads(run("sessions", "--json"))["data"]
+            self.assertGreaterEqual(len(records), 6)
+            self.assertFalse(json.loads(run("sessions", "--here", "--json"))["data"])
+            s = sid("workbuddy")
+            self.assertIn("singleflight", run("brief", s))
+            self.assertIn("go test", run("around", s, "62"))
+            self.assertIn("连接池", run("search", "连接池", "--src", "workbuddy"))
+            self.assertTrue(json.loads(run("search", "singleflight", "--group", "--json"))["data"])
+            self.assertIn("go test", run("commands", "--failed"))
+            self.assertIn("lru.go", run("actions", "--operation", "write"))
+            self.assertIn("large_result", run("waste", "--sid", s))
+            self.assertIn("Bash", run("carry"))
+            self.assertIn("合计", run("tree", s))
+            self.assertIn("go test", run("block", s, "62"))
+            self.assertIn("下一次", run("timeline", s, "--after-idx", "65"))
+            from scripts import build_win_bat as bat
+            import base64
+            import zlib
+            modules = {path: (ROOT/path).read_text(encoding="utf-8") for path in bat.SOURCES}
+            blob = base64.b64encode(zlib.compress(json.dumps(modules).encode())).decode()
+            launcher = HOME/"launcher.py"
+            launcher.write_text(bat.LOADER_HEAD+blob+"\n"+bat.LOADER_TAIL, encoding="ascii")
+            prefix = [sys.executable, "-B", str(launcher), "q"]
+            self.assertIn("singleflight", run("brief", s, prefix=prefix))
+        finally:
+            subprocess.run([str(ROOT/"start.sh"), "stop"], env=env, cwd=HOME,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+
     def test_commands(self):
         for src, prog in (("codex", "kubectl"), ("dsh", "psql"), ("zcode", "psql")):
             if not get("/api/sessions", src=src) and src == "dsh":

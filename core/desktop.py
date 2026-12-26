@@ -193,7 +193,7 @@ def cmd_status(port, token):
     return 1
 
 
-def ensure_service(port, token, open_early=False):
+def ensure_service(port, token, open_early=False, reuse_running=False):
     # 在同一 checkout 同时双击只会重启一次。锁随启动器退出释放，无需写 PID 文件。
     import fcntl
     fd = os.open(str(ROOT), os.O_RDONLY)
@@ -204,6 +204,8 @@ def ensure_service(port, token, open_early=False):
         except socket.timeout:
             # 较早版本的探活会等索引锁。长扫描期间给它一次确认身份的机会。
             running = probe(port, token, timeout=15)
+        if reuse_running and running is not None:
+            return False
         wanted = None
         if running is not None:
             wanted = source_digest()

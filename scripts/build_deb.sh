@@ -91,21 +91,30 @@ case "${1:-}" in
     privacy-password)
         exec "$PY" -B "$APPDIR/trace_server.py" --set-privacy-password
         ;;
+    q)
+        shift
+        exec "$PY" -B "$APPDIR/core/cli.py" "$@"
+        ;;
     stop|status)
         exec "$PY" -B "$APPDIR/core/desktop.py" "$1"
         ;;
     -h|--help|help)
-        echo "用法: $0 [desktop|stop|status|privacy-password|help]"
+        echo "用法: $0 [desktop|stop|status|privacy-password|help|q ...]"
         exit 0
         ;;
     *)
         echo "未知参数: $1" >&2
-        echo "用法: $0 [desktop|stop|status|privacy-password|help]" >&2
+        echo "用法: $0 [desktop|stop|status|privacy-password|help|q ...]" >&2
         exit 2
         ;;
 esac
 LAUNCHER
 chmod 755 "$STAGE/usr/bin/$PKG"
+cat > "$STAGE/usr/bin/tt" <<'QUERY'
+#!/bin/sh
+exec /usr/bin/token-trace q "$@"
+QUERY
+chmod 755 "$STAGE/usr/bin/tt"
 
 # ---- desktop（单个主分类，避免应用菜单出现两次）
 cat > "$STAGE/usr/share/applications/$PKG.desktop" <<'DESKTOP'
