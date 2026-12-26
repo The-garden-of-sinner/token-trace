@@ -49,7 +49,7 @@ SOURCES = ("trace_server.py", "gen_trace.py", "pricing.py",
            "core/cli.py", "core/windows_app.py", "core/memory.py", "core/events.py", "core/bloom.py", "core/index_cache.py",
            "core/demo.py", "core/share.py", "scripts/__init__.py", "scripts/make_demo.py",
            "server/__init__.py", "server/retrieval.py", "server/history.py", "server/actions.py", "server/theme.py", "server/views.py",
-           "server/analytics.py", "server/routing.py",
+           "server/analytics.py", "server/routing.py", "server/codex_runs.py",
            "sources/__init__.py", "sources/bridge.py",
            "sources/codex.py", "sources/zcode.py", "sources/dsh.py",
            "sources/_zstd.py", "sources/antigravity.py")

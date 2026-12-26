@@ -179,6 +179,8 @@ python3 -B core/cli.py demo --lang en --svg example.svg
 
 `actions`、`commands` 和 `waste` 默认扫描最近 12 个匹配会话。需要查看全部时用 `--max-sessions 0`，可能耗时较长。时间窗推断的子代理关系、命令状态的文本推断和工具返回携带量都有局限，口径见 [API 说明](API.md#agent-查询)。
 
+**核对 Codex 后台任务。** 若 `tt brief SID` 里出现多组连续块号，第一组是启动和直接返回，后续各组是等待或轮询。用 `tt actions --sid SID --json` 查看 [`execution.steps`](API.md#codex-异步执行)，再用 `tt block SID 块号` 核对最终输出。看到“进程退出码 0”时仍需确认执行的命令和测试范围。若同时标着“进程编号来自脚本提示”，还要核对脚本启动的是哪个任务。
+
 ### Windows 安装与迁移
 
 **第一次用**，双击 `TokenTrace.bat`。程序装到 `%LOCALAPPDATA%\TokenTrace`，自动创建桌面和开始菜单快捷方式，并把安装目录加入当前用户的 PATH。新开一个终端，在项目目录执行 `tt sessions --here` 即可。

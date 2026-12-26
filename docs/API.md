@@ -82,7 +82,9 @@ HTTP 404。工作区默认规则覆盖该组的现有及后续会话。关闭会
 
 ## Agent 查询
 
-以下能力随 `v2.2.1` 发布。旧版服务可先核对 `GET /api/schema` 中的 `endpoints`。以下路径都用 GET，只返回公开会话。会话 ID 带平台前缀时保留前缀。`idx` 是从 0 起的上下文块号，`seq` 是从 1 起的会话内调用号，`ts` 按 Unix 毫秒给出，未知时为 0 或空。
+以下基础查询随 `v2.2.1` 发布，Codex 异步执行关联由当前源码提供。
+
+以下路径都用 GET，只返回公开会话。会话 ID 带平台前缀时保留前缀。`idx` 是从 0 起的上下文块号，`seq` 是从 1 起的会话内调用号，`ts` 按 Unix 毫秒给出，未知时为 0 或空。
 
 ### 检索与刷新
 
@@ -105,6 +107,19 @@ HTTP 404。工作区默认规则覆盖该组的现有及后续会话。关闭会
 | `/api/s/<sid>/calls?after_seq=33&fresh=1` | 只返回序号大于 33 的调用。`/turns/<n>` 还给出可确定的 `first_idx/last_idx`、`first_seq/last_seq`、`first_ts/last_ts`。 |
 
 摘录按规则选取，`url` 指向来源块，`result_idx` 指向工具结果。`truncated` 表示只展示部分内容。`result_has_failure` 表示结果文本里有失败信息，与命令退出状态分开判断。工具执行和助手说法分开核对，最终状态由调用方根据后续记录判断。部分来源只保留了助手块，无法准确关联的回答可以通过时间线查看。
+
+### Codex 异步执行
+
+`/api/actions` 和 `/api/s/<sid>/brief` 在识别到异步启动时，为启动操作附加可选的 `execution`。顶层 `result_idx` 始终指向启动请求的直接返回。轮询仍是独立操作，不改变原始块号和调用计数。
+
+| 字段 | 含义 |
+| --- | --- |
+| `execution.steps` | 从启动到轮询的有序引用。每步保留 `idx`、`result_idx` 和原始 `link_basis`。后续步骤的 `via` 为脚本单元编号 `cell_id`、进程编号 `session_id` 或脚本给出的进程编号提示 `session_hint`。 |
+| `execution.state` | `pending` 表示最后一次见到运行中，`unknown` 表示无法判定结果，`ambiguous` 表示编号冲突或轮询重叠，`exited` 表示有进程退出凭据。 |
+| `execution.final_idx`、`execution.exit_code` | 有退出凭据时给出最终结果块号和进程退出码，其余为 `null`。 |
+| `execution.final_url`、`execution.final_snippet` | 仅 `/api/actions` 在有最终结果时提供。摘录遵循 `snippet_chars`，`q` 也搜索最终输出。`brief` 将最终输出纳入原正文预算。 |
+
+仅在同一可见会话内关联。原生 `exec_command` 的状态可由匹配的 `write_stdin` 最终退出码确定。对于 `exec` 和 `wait` 包装脚本，内层进程退出码单独展示，不能替代脚本本身的状态或证明某项测试通过。脚本提示仅作为关联线索。无法识别的复合轮询、超过 262144 字符的 JSON 封装和缺失的结果应回查原文。
 
 ### 操作、成本与重复记录
 

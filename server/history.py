@@ -1,6 +1,7 @@
 """只摘录可定位的历史消息与操作，保留执行结果与助手说法的区别。"""
 import re
 from core.events import arguments, is_shell
+from . import codex_runs
 from .retrieval import BadQuery, number, param
 
 
@@ -10,6 +11,8 @@ _FAILURE = re.compile(r"(?im)^[ \t]*(?:--- )?(?:FAIL(?:ED)?\b|ERROR\b|Traceback 
                       r"|\b[1-9]\d* (?:failed|errors?)\b|^FAILED \(failures=")
 _EXIT = re.compile(r"(?:Process exited with code|Exit code:)\s*(-?\d+)\s*", re.I)
 _PASS = re.compile(r"(?im)^(?:PASS\s*$|ok\s+\S+|.*?\b\d+ passed\b)")
+# 只用于摘录排序，日志里的统计行不能决定执行状态。
+_SUMMARY = re.compile(r"(?im)^[ \t=]*(?:Ran \d+ tests?\b|\d+ (?:passed|failed)\b|共\s*\d+\s*项检查|Tests?:\s*\d+)")
 # 识别产生日志的命令。pytest --log-...、logs/ 路径和测试后的 | tail 都不改变来源。
 _LOG_READER = re.compile(
     r"(?:^|[;\n]|&&|\|\|)\s*(?:\S*[/\\])?"
@@ -76,7 +79,14 @@ def outcome(b, result, cmd):
 
 def actions(s, ctx):
     """一个工具参数块对应一项操作。结果缺失也保留请求，不能推断执行成功。"""
+    for row, _ in action_evidence(s, ctx):
+        yield row
+
+
+def action_evidence(s, ctx):
+    """最终进程输出只供搜索和摘录，不能把整段正文放进操作元数据。"""
     sid = s["id"]
+    runs = codex_runs.executions(ctx) if s["src"] == "codex" else {}
     for i, b in enumerate(ctx):
         if b["k"] != "tool_call":
             continue
@@ -85,12 +95,22 @@ def actions(s, ctx):
         op = operation(b)
         cmd = b["c"] if op == "shell" else ""
         files = paths(b) if op != "shell" else []
-        status, basis, code = outcome(b, result, cmd)
-        yield {"sid": sid, "src": s["src"], "idx": i, "seq": b.get("seq"), "ts": b.get("ts"),
+        run, output = runs.get(i, (None, None))
+        if run and op == "shell":
+            # 直接启动的进程才代表这条 Shell 命令。运行中输出不能用于推断通过。
+            code = run["exit_code"]
+            status, basis = ("unknown", "none") if code is None else (
+                "ok" if code == 0 else "failed", "exit_code")
+        else:
+            status, basis, code = outcome(b, result, cmd)
+        row = {"sid": sid, "src": s["src"], "idx": i, "seq": b.get("seq"), "ts": b.get("ts"),
                "tool": b.get("tool", ""), "operation": op, "command": cmd, "files": files,
                "result_idx": j, "link_basis": result.get("link_basis") if result else None,
                "status": status, "status_basis": basis, "exit_code": code,
                "result_chars": result["n"] if result else None}
+        if run:
+            row["execution"] = run
+        yield row, output
 
 
 def excerpt(text, n):
@@ -102,23 +122,32 @@ def excerpt(text, n):
     return text[:head] + " … " + text[-(n-3-head):]
 
 
-def evidence(text, n):
+def evidence(text, n, *, tail=False):
     if len(text) <= n:
         return text
     match = _FAILURE.search(text)
     if not match:
-        return excerpt(text, n)
+        if not tail or n == 0:
+            return excerpt(text, n)
+        # 进度点和收尾日志可能比测试结果长得多。截断时从末次统计行开始。
+        last = None
+        for summary in _SUMMARY.finditer(text):
+            last = summary
+        if last is None:
+            return text[-n:]
+        # unittest 的 OK / skipped 可能在统计行之后，连同相邻两行一起保留。
+        return "\n".join(text[last.start():last.start()+n].splitlines()[:3])
     # 短窗口从失败行开始，长窗口可保留前置上下文。
     start = max(0, min(match.start() - max(0, n - 100) // 3, len(text) - n))
     return text[start:start+n]
 
 
-def _operation_text(label, result, n):
+def _operation_text(label, result, n, *, tail=False):
     if not result or n < 4:
         return excerpt(label, n)
     # 防止原先的二次首尾截取把日志中段的唯一失败行再次裁掉。
     left = min(len(label), max(n // 2, n - 1 - len(result)))
-    return excerpt(label, left) + "\n" + evidence(result, n - left - 1)
+    return excerpt(label, left) + "\n" + evidence(result, n - left - 1, tail=tail)
 
 
 def _allocate(lengths, budget):
@@ -206,23 +235,38 @@ def brief(host, d, q):
     background = [_row(sid, i, ctx[i], ctx[i]["t"]) for i in sorted(earlier - selected)]
     # 预留最近的文件操作及验证记录。即使末尾只有 git status/log，也能看到此前的 CI 失败。
     changes, checks, recent = [], [], []
-    for a in actions(s, ctx):
+    polls = set()
+    for a, final in action_evidence(s, ctx):
+        if a["idx"] in polls:
+            continue
+        if final is not None:
+            polls.update(step["idx"] for step in a["execution"]["steps"][1:])
         cmd = a["command"]
         if a["operation"] == "write":
-            changes.append(a)
-        elif cmd and (_TEST.search(cmd) or "gh run" in cmd or a["status"] == "failed"):
-            checks.append(a)
+            changes.append((a, final))
+        elif ((cmd and (_TEST.search(cmd) or "gh run" in cmd or a["status"] == "failed"))
+              or (final is not None and (a["execution"]["exit_code"] or _SUMMARY.search(final)
+                                         or _FAILURE.search(final)))):
+            checks.append((a, final))
         else:
-            recent.append(a)
-    chosen = changes[-last:] + checks[-last:] + recent[-2:]
+            recent.append((a, final))
+    # 慢测试可能比后发的任务更晚返回。
+    def completed_at(pair):
+        a = pair[0]
+        return a.get("execution", {}).get("final_idx") or a["idx"]
+
+    chosen = (changes[-last:] + sorted(checks, key=completed_at)[-last:]
+              + sorted(recent, key=completed_at)[-2:])
     records, texts = [], {}
-    for a in sorted(chosen, key=lambda x: x["idx"]):
+    for a, final in sorted(chosen, key=lambda x: x[0]["idx"]):
         i, j = a["idx"], a["result_idx"]
         msg = a["command"] or ", ".join(a["files"]) or a["tool"]
-        result = ctx[j]["t"] if j is not None else ""
+        result = final if final is not None else (ctx[j]["t"] if j is not None else "")
         texts[i] = msg, result
-        text = _operation_text(msg, result, 760)
+        text = _operation_text(msg, result, 760, tail=final is not None)
         row = _row(sid, i, ctx[i], text)
+        if "execution" in a:
+            row["execution"] = a["execution"]
         row.update(operation=a["operation"], status=a["status"], status_basis=a["status_basis"],
                    link_basis=a["link_basis"], result_has_failure=bool(_FAILURE.search(result)),
                    truncated=len(text) < len(msg) + len(result) + bool(result))
@@ -238,12 +282,14 @@ def brief(host, d, q):
         for item, n in zip(group, sizes):
             item["truncated"] = item.get("truncated", False) or n < len(item["text"])
             if group is records:
-                item["text"] = _operation_text(*texts[item["idx"]], n)
+                item["text"] = _operation_text(*texts[item["idx"]], n,
+                                               tail=item.get("execution", {}).get("final_idx") is not None)
             else:
                 item["text"] = excerpt(item["text"], n)
+    used = sum(len(item["text"]) for group in groups for item in group)
     return host.env({"sid": sid, "src": s["src"], "title": s["title"], "ws": s["ws"],
                      "dialogue": dialogue, "actions": records, "background": background},
-                    budget_chars=budget, used_chars=budget-free, ts_unit="unix_ms",
+                    budget_chars=budget, used_chars=used, ts_unit="unix_ms",
                     last_idx=len(ctx)-1, last_seq=len(d["calls"]), coverage=coverage(s),
                     last_compaction=d["compacts"][-1]["at"] if d["compacts"] else None,
                     tool_results=any(b["k"] == "tool_result" for b in ctx))

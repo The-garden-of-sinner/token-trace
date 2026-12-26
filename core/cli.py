@@ -204,9 +204,10 @@ def render(doc, cmd):
                 ref = "#%s" % idx if idx is not None else "seq=%s" % m.get("seq")
                 print("%s %s %s  %s" % (r["sid"], ref, m["label"], m["snippet"]))
         elif cmd in ("actions", "commands"):
-            print("%s #%d → %s [%s/%s] %s %s\n%s" % (
-                r["sid"], r["idx"], r["result_idx"], r["status"], r["status_basis"],
-                r["tool"], r["command"] or ", ".join(r["files"]), r["result_snippet"]))
+            print("%s #%d %s [%s/%s]%s %s\n%s" % (
+                r["sid"], r["idx"], r["tool"], r["status"], r["status_basis"], execution_label(r),
+                r["command"] or ", ".join(r["files"]),
+                r.get("execution", {}).get("final_snippet", r["result_snippet"])))
         elif cmd == "waste":
             print("%s #%d %s%s · ≈%d token·次 · %s" % (r["sid"], r["idx"], r["reason"],
                   "（压缩后重读）" if r["after_compaction"] else "", r["usage_carry_tokens"], r["target"]))
@@ -225,16 +226,34 @@ def render(doc, cmd):
         print("结果受限，可调整 --limit 或缩小查询范围。")
 
 
+def execution_label(item):
+    refs = " → #%d" % item["result_idx"] if item.get("result_idx") is not None else ""
+    run = item.get("execution")
+    if not run:
+        return refs
+    steps = run["steps"][1:]
+    refs += "".join(" → #%d" % idx for step in steps
+                    for idx in (step["idx"], step["result_idx"]) if idx is not None)
+    state = {"pending": "未见最终结果", "ambiguous": "编号关联有歧义"}.get(run["state"], "进程结果待核实")
+    if run["state"] == "exited":
+        state = "进程退出码 %d" % run["exit_code"]
+    if any(s["via"] == "session_hint" for s in steps):
+        state += "，进程编号来自脚本提示"
+    return "%s [%s]" % (refs, state)
+
+
 def print_messages(items):
     for item in items:
         status = " [%s/%s]" % (item["status"], item["status_basis"]) if "status" in item else ""
         if item.get("result_has_failure"):
             status += " [结果含失败信息]"
-        if item.get("result_idx") is not None:
-            status += " → #%d" % item["result_idx"]
+        status += execution_label(item)
         origin = item.get("origin")
         label = item.get("tool") or (origin if origin and origin != "other" else item["kind"])
-        print("#%d %s%s  %s" % (item["idx"], label, status, item["text"]))
+        text = item["text"]
+        if item.get("execution") and text.startswith(label + "\n"):
+            text = text[len(label)+1:]
+        print("#%d %s%s  %s" % (item["idx"], label, status, text))
 
 
 def main(argv=None):

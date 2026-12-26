@@ -29,6 +29,7 @@ Linux 和 Windows 都先试 `tt --help`。服务已在运行时直接复用，�
 - `tt brief SID --last 5 --budget 4000` 取近期对话、工具记录和较早目标。优先检查用户最近的更正。助手回答是当时的陈述，另查验证记录。
 - `tt around SID 59 --before 5 --after 15` 取块 #59 前后文。`tt block SID 59 --around-pos 1200 --limit 600` 读命中处。增量跟进用 `tt timeline SID --after-idx 59`。块号从 0 起，调用号从 1 起。
 - 核对文件历史用 `tt actions --here --file src/main.py`。找测试命令用 `tt commands --here --q "pytest"`。检查 `status_basis`，区分退出码、文本推断和未知。查询到失败日志不代表查询命令失败。
+- Codex 后台任务用 `tt actions --sid SID --json` 查看 `execution.steps`，按块号从启动追到最后一次轮询。`result_idx` 是直接返回，`execution.final_idx` 是进程退出的结果。遇到 `session_hint` 时核实脚本给出的编号。内层进程退出码不能证明外层脚本或全部测试通过。
 - 回复中引用关键 `sid / idx` 或 `sid / seq`。新请求与历史计划冲突时，以用户当前要求为准。
 
 HTTP 对应 `/api/sessions`、`/api/search`、`/api/find`、`/api/s/<sid>/brief`、`/api/s/<sid>/timeline`、`/api/s/<sid>/blocks/<idx>`、`/api/actions`。结果陈旧时加 `fresh=1`。长会话避免盲取全文。跨平台优先从消息块找回复，`/api/s/<sid>/outputs/<seq>` 只含已关联的段。

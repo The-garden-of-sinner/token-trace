@@ -60,7 +60,7 @@ def query(host, q):
             continue
         wanted = _target(s, file) if file else ""
         ctx = content(host, s)[0]
-        for a in history.actions(s, ctx):
+        for a, final in history.action_evidence(s, ctx):
             if (not event_in_range(host, a["ts"], bounds) or (name and a["tool"].casefold() != name)
                     or (op != "all" and a["operation"] != op)
                     or (status != "all" and a["status"] != status)):
@@ -69,8 +69,12 @@ def query(host, q):
                 continue
             i, j = a["idx"], a["result_idx"]
             text = ctx[j]["t"] if j is not None else ""
-            if term and not any(term in value.casefold() for value in (a["tool"], ctx[i]["t"], text)):
+            if term and not any(term in value.casefold() for value in (a["tool"], ctx[i]["t"], text, final or "")):
                 continue
+            if final is not None:
+                run = a["execution"]
+                run["final_snippet"] = history.evidence(final, size, tail=True) if size else ""
+                run["final_url"] = "/api/s/%s/blocks/%d" % (a["sid"], run["final_idx"])
             a["command_truncated"] = len(a["command"]) > 800
             a["command"] = history.excerpt(a["command"], 800)
             a["result_snippet"] = history.evidence(text, size) if size else ""

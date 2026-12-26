@@ -527,6 +527,184 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(get("/api/find", q="FreshTailExample", sid=s, refresh=1)[0]["idx"], before)
 
 
+class CodexRunTests(unittest.TestCase):
+    """合成回执只含虚构的编号和正文。用真实适配器走一次 API，其余直接测试配对边界。"""
+    cell = "Script running with cell ID g1:8\nWall time 1.0 seconds\nOutput:\n"
+    poll = "text(await tools.write_stdin({session_id:42,chars:'',yield_time_ms:100}))"
+    native = "Chunk ID: abc\nWall time: 0.1 seconds\nProcess %s\nOutput:\n%s"
+
+    @staticmethod
+    def wrapped(*parts):
+        header = "Script completed\nWall time 0.1 seconds\nOutput:\n"
+        return json.dumps([dict(type="input_text", text=t) for t in (header, *parts)])
+
+    @staticmethod
+    def receipt(**fields):
+        return json.dumps(dict(chunk_id="fff", wall_time_seconds=0.1, output="done", **fields))
+
+    @staticmethod
+    def records(*pairs, src="codex"):
+        from core.events import link_tools
+        from server.history import actions
+        ctx = []
+        for i, (name, args, result) in enumerate(pairs):
+            for kind, text in (("tool_call", args), ("tool_result", result)):
+                if text is not None:
+                    t = text if isinstance(text, str) else json.dumps(text)
+                    ctx.append(dict(k=kind, tool=name, cid=str(i), t=t, n=len(t), c="", src=src))
+        link_tools(ctx)
+        original = deepcopy(ctx)
+        rows = list(actions({"id": "sample", "src": src}, ctx))
+        if original != ctx:
+            raise AssertionError("evidence changed source blocks")
+        return rows
+
+    def test_async_api(self):
+        from core.cli import execution_label
+        from core.privacy import PrivacyRules
+        folder = HOME/"codex/sessions/2026/12/27"
+        folder.mkdir(parents=True, exist_ok=True)
+        rows = [("session_meta", {"session_id": "async-test"}),
+                ("response_item", {"type": "message", "role": "user", "content": "检查这次修改"})]
+        final = json.dumps(dict(chunk_id="abc", wall_time_seconds=0.2, exit_code=0,
+                                output="."*800 + "\n共 123 项检查，失败 0 项\n" + "cleanup\n"*110))
+        pairs = [
+            ("exec", 'await run("check")', self.cell),
+            ("exec", 'await run("unrelated")', self.cell.replace("g1:8", "g1:9")),
+            ("wait", '{"cell_id":"g1:9"}', self.wrapped("unrelated")),
+            ("wait", '{"cell_id":"g1:8"}', self.wrapped("...", '{"session":42}')),
+            ("exec", self.poll, self.wrapped(final)),
+            ("exec", 'view()', self.wrapped("last")),
+            ("exec", 'view()', self.wrapped("last")),
+            ("exec_command", '{"cmd":"pytest"}', self.native % ("running with session ID 50", "2 passed")),
+            ("write_stdin", '{"session_id":50,"chars":""}', self.native % ("exited with code 1", "FAIL"))]
+        # 比测试更晚的普通异步查询不能把验证记录挤掉。
+        for k in range(6):
+            pairs.extend([("exec_command", '{"cmd":"pwd"}', self.native % (
+                "running with session ID %d" % (100+k), "")),
+                ("write_stdin", json.dumps({"session_id": 100+k, "chars": ""}),
+                 self.native % ("exited with code 0", "example"))])
+        for i, (tool, args, result) in enumerate(pairs):
+            rows.extend([("response_item", {"type": "custom_tool_call", "call_id": str(i),
+                                            "name": tool, "input": args}),
+                         ("response_item", {"type": "custom_tool_call_output", "call_id": str(i),
+                                            "output": result})])
+        rows.append(("token_usage_record", {"usage": {"input_tokens": 10}}))
+        (folder/"rollout-async-test.jsonl").write_text("".join(
+            json.dumps(dict(timestamp=1797800000000+i*1000, type=t, payload=p))+"\n"
+            for i, (t, p) in enumerate(rows)), encoding="utf-8")
+        s = "codex-async-test"
+        p = "/api/s/" + s
+        actions = get("/api/actions", sid=s, fresh=1, limit=50)
+        self.assertEqual(len(actions), len(pairs))
+        failed = get("/api/actions", sid=s, operation="shell", status="failed", snippet_chars=0)
+        self.assertEqual([(a["command"], a["execution"]["final_idx"]) for a in failed], [("pytest", 18)])
+        self.assertEqual(failed[0]["execution"]["final_snippet"], "")
+        root = next(a for a in actions if a["idx"] == 1)
+        self.assertEqual((root["result_idx"], root["status"], root["exit_code"]), (2, "unknown", None))
+        run = root["execution"]
+        self.assertEqual([(x["idx"], x["result_idx"], x.get("via")) for x in run["steps"]],
+                         [(1, 2, None), (7, 8, "cell_id"), (9, 10, "session_hint")])
+        self.assertTrue(all(x["link_basis"] == "id" for x in run["steps"]))
+        self.assertEqual((run["state"], run["exit_code"], run["final_idx"]), ("exited", 0, 10))
+        self.assertIn("123 项检查", run["final_snippet"])
+        self.assertNotIn(".....", run["final_snippet"])
+        self.assertIn("123", get(run["final_url"])["text"])
+        self.assertIn("cell ID", get(root["result_url"])["text"])
+        self.assertIn(1, [a["idx"] for a in get("/api/actions", sid=s, q="123 项检查")])
+        for n in (100, 900, 4000):
+            doc = query(p + "/brief", budget_chars=n)
+            chars = sum(len(a["text"]) for group in ("dialogue", "actions", "background")
+                        for a in doc["data"][group])
+            self.assertEqual(doc["meta"]["used_chars"], chars)
+            self.assertLessEqual(doc["meta"]["used_chars"], n)
+            a = next(x for x in doc["data"]["actions"] if x["idx"] == 1)
+            self.assertTrue(next(x for x in doc["data"]["actions"] if x["idx"] == 15)["result_has_failure"])
+            self.assertNotIn("final_snippet", a["execution"])
+            self.assertIn("#7 → #8 → #9 → #10", execution_label(a))
+            if n >= 900:
+                self.assertIn("123 项检查", a["text"])
+                self.assertNotIn(".....", a["text"])
+        token = T.PUBLIC_VIEW.set({"rules": PrivacyRules(sessions={s: True}), "display": {}})
+        try:
+            query("/api/actions", sid=s, expected=404)
+            query(p + "/brief", expected=404)
+            query(run["final_url"], expected=404)
+            self.assertFalse(get("/api/actions", q="123 项检查"))
+        finally:
+            T.PUBLIC_VIEW.reset(token)
+
+    def test_native_parallel(self):
+        def launch(n):
+            return "exec_command", {"cmd": "pytest"}, self.native % ("running with session ID %d" % n, "3 passed")
+
+        def poll(n, result):
+            return "write_stdin", {"session_id": n, "chars": ""}, result
+
+        rows = self.records(launch(4), launch(5), poll(4, launch(4)[2]),
+                            poll(5, self.native % ("exited with code 1", "FAIL")),
+                            poll(4, self.native % ("exited with code 0", "test.log: FAIL")))
+        self.assertEqual([(a["status"], a["exit_code"], a["execution"]["final_idx"]) for a in rows[:2]],
+                         [("ok", 0, 9), ("failed", 1, 7)])
+        self.assertEqual([s["idx"] for s in rows[0]["execution"]["steps"]], [0, 4, 8])
+        self.assertEqual(rows[0]["status_basis"], "exit_code")
+        pending = self.records(launch(4))[0]
+        self.assertEqual((pending["status"], pending["execution"]["state"]), ("unknown", "pending"))
+        self.assertNotIn("execution", self.records(poll(4, rows[0]["command"]))[0])
+        self.assertNotIn("execution", self.records(launch(4), src="workbuddy")[0])
+        reused = self.records(launch(4), poll(4, self.native % ("exited with code 0", "")),
+                              launch(4), poll(4, self.native % ("exited with code 1", "")))
+        self.assertEqual([reused[i]["status"] for i in (0, 2)], ["ok", "failed"])
+        mismatch = self.records(launch(4), poll(4, launch(5)[2]))
+        self.assertEqual(mismatch[0]["execution"]["state"], "ambiguous")
+
+    def test_overlapping_polls(self):
+        from server.codex_runs import executions
+        ctx = [
+            dict(k="tool_call", tool="exec_command", t="{}", result_idx=1),
+            dict(k="tool_result", t=self.native % ("running with session ID 42", "")),
+            dict(k="tool_call", tool="write_stdin", t='{"session_id":42,"chars":""}', result_idx=5),
+            dict(k="tool_call", tool="write_stdin", t='{"session_id":42,"chars":""}', result_idx=4),
+            dict(k="tool_result", t=self.native % ("exited with code 1", "FAIL")),
+            dict(k="tool_result", t=self.native % ("exited with code 0", "PASS"))]
+        run, final = executions(ctx)[0]
+        self.assertEqual((run["state"], run["exit_code"], run["final_idx"], final),
+                         ("ambiguous", None, None, None))
+
+    def test_missing_conflicting_and_untrusted(self):
+        start = ("exec", "run()", self.cell)
+        wait = ("wait", {"cell_id": "g1:8"}, self.wrapped('{"session":42}'))
+        end = ("exec", self.poll, self.wrapped(self.receipt(exit_code=0)))
+        for pairs in ((start, start, wait, end), (start, wait, ("exec", "other()", wait[2]), end)):
+            rows = self.records(*pairs)
+            self.assertEqual(rows[0]["execution"]["state"], "ambiguous")
+            self.assertFalse(any(r.get("execution", {}).get("exit_code") is not None for r in rows))
+        for fake in (None, "exit_code: 0", self.wrapped('{"exit_code":0}'), self.wrapped('{"exit":0}'),
+                     self.wrapped(self.receipt(exit_code=True)), self.wrapped(self.receipt(exit_code="0")),
+                     self.wrapped(self.receipt(exit_code=0), "more"),
+                     self.wrapped(self.receipt(exit_code=0)[:-1]+',"exit_code":1}'),
+                     self.wrapped('{"exit_code":0,"output":"ok"}'), "["*2000, "["*300000):
+            run = self.records(start, wait, ("exec", self.poll, fake))[0]["execution"]
+            self.assertEqual((run["state"], run["exit_code"]), ("unknown", None))
+        for script in ("// "+self.poll, self.poll+"; other()", self.poll.replace("42", "43"),
+                       self.poll.replace("''", "'yes'"), self.poll.replace("42", "x")):
+            run = self.records(start, wait, ("exec", script, end[2]))[0]["execution"]
+            self.assertEqual((run["state"], run["exit_code"]), ("pending", None))
+        done = self.records(start, ("wait", wait[1], end[2]))[0]["execution"]
+        self.assertEqual((done["state"], done["exit_code"]), ("unknown", None))
+
+    def test_repeated_wait(self):
+        args = {"cell_id": "g1:8"}
+        rows = self.records(("exec", "run()", self.cell), ("wait", args, self.cell),
+                            ("wait", args, self.wrapped(self.receipt(session_id=42))),
+                            ("exec", self.poll, self.wrapped(self.receipt(session_id=42))),
+                            ("exec", self.poll, self.wrapped(self.receipt(exit_code=2))))
+        run = rows[0]["execution"]
+        self.assertEqual((run["exit_code"], run["final_idx"]), (2, 9))
+        self.assertEqual([s.get("via") for s in run["steps"]],
+                         [None, "cell_id", "cell_id", "session_id", "session_id"])
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="tt-agent-") as directory:
         HOME = Path(directory)
