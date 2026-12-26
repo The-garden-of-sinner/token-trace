@@ -112,3 +112,8 @@ def link_tools(ctx):
             b["l"] = "工具返回 · " + b["tool"]
         if request.get("c"):
             b["c"] = request["c"]
+
+
+def snippet(text, pos, width, size):
+    start = max(0, min(pos - max(0, size - width) // 2, len(text) - size))
+    return text[start:start + size]

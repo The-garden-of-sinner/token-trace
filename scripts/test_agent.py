@@ -72,6 +72,44 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(get(p + "/calls")[1]["vf"], 0)
         self.assertIn("仅展示日志", T.v_compact({}, s))
 
+    def test_filtered_search(self):
+        s = sid("workbuddy")
+        ws = T.STORE.by_id(s)["ws"]
+        args = dict(q="singleflight", src="workbuddy", ws=ws+"/internal", ws_mode="here",
+                    sort="latest", kind="user,assistant", snippet_chars=40, per=2)
+        T.STORE._cache.clear()
+        with patch.object(T, "_EARLY_LINE_CHUNK", 256):
+            result = get("/api/search", **args)
+        first = next(x for x in result if x["sid"] == s)
+        self.assertEqual(first["idx"], 81)
+        self.assertLessEqual(len(first["snippet"]), 40)
+        T.STORE.get(s)
+        self.assertEqual(get("/api/search", **args), result)
+        grouped = get("/api/search", group="session", exclude_sid=s, **args)
+        self.assertTrue(grouped and all(r["sid"] != s and r["matches"] for r in grouped))
+        self.assertFalse(get("/api/search", q="checkout", ws=ws+"-other"))
+        day = T.G.day_key(first["ts"])
+        self.assertTrue(get("/api/find", time_by="event", **dict(args, **{"from": day, "to": day})))
+        self.assertFalse(get("/api/find", time_by="event", to="1999-01-01", **args))
+        query("/api/find", q="checkout", status=400, **{"from": "invalid"})
+        query("/api/search", q="checkout", status=400, kind="bogus")
+        p = "/api/s/" + s
+        query(p + "/outputs/2", seg=99, status=404)
+        query(p + "/turns/999", status=404)
+        query(p + "/calls/1/context", state="invalid", strict=1, status=400)
+
+    def test_unlocked_search(self):
+        s = sid("workbuddy")
+        T.STORE.get(s)
+        original = T._block_rows_for
+
+        def checked(*args, **kwargs):
+            self.assertFalse(T.SEARCH_LOCK._is_owned())
+            return original(*args, **kwargs)
+
+        with patch.object(T, "_block_rows_for", checked):
+            self.assertTrue(get("/api/find", q="checkout", sid=s, refresh=1))
+
     def test_long_question(self):
         p = HOME/"projects/demo/long-question.jsonl"
         p.parent.mkdir(exist_ok=True)

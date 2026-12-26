@@ -945,9 +945,8 @@ def v_search(q, sid=None):
     d = _T.STORE.get(sid) if sid else None
     t0 = _T.time.time()
     st = {}
-    with _T.SEARCH_LOCK:
-        hits, warn = _T.search(term, sid=sid, scope=scope, limit=limit, src=src,
-                            stats=st, per_session=per, dfrom=dfrom, dto=dto)
+    hits, warn = _T.search(term, sid=sid, scope=scope, limit=limit, src=src,
+                        stats=st, per_session=per, dfrom=dfrom, dto=dto)
     ms = int((_T.time.time() - t0) * 1000)
     action = "/s/%s/search" % sid if sid else "/search"
     crumbs = [("索引", "/")] + ([(d["title"][:24], "/s/%s" % sid)] if d else []) + [("搜索", "")]
@@ -1107,10 +1106,9 @@ def v_find(q, sid=None):
     dfrom = "" if sid else _T._norm_date(_T.qstr(q, "from", ""))
     dto = "" if sid else _T._norm_date(_T.qstr(q, "to", ""))
     d = _T.STORE.get(sid) if sid else None
-    with _T.SEARCH_LOCK:
-        rows, warn, nsessions, ms = _T.find_blocks(
-            term, sid=sid, refresh=_T.qstr(q, "refresh") == "1", src=src,
-            dfrom=dfrom, dto=dto)
+    rows, warn, nsessions, ms = _T.find_blocks(
+        term, sid=sid, refresh=_T.qstr(q, "refresh") == "1", src=src,
+        dfrom=dfrom, dto=dto)
     total = len(rows)
     p = _T.clamp_p(q, total, _T.FIND_MAX_BLOCKS)
     lo = p * _T.FIND_MAX_BLOCKS

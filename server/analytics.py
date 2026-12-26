@@ -1,4 +1,6 @@
 """只读 JSON API、分析宽表、分组聚合、排行导出与字段字典模块。"""
+from . import retrieval
+
 import csv
 import datetime
 import io
@@ -26,7 +28,7 @@ def paged(data, total, offset, limit, base, q):
     m = {"total": total, "offset": offset, "limit": limit}
     if offset + limit < total:
         # 翻页链接自动剥离一次性 refresh 参数，防止脚本顺着 meta.next 每页重扫全库。
-        rest = {k: v[0] for k, v in q.items() if k not in ("offset", "limit", "refresh") and v}
+        rest = {k: v[0] for k, v in q.items() if k not in ("offset", "limit", "refresh", "fresh") and v}
         rest.update({"offset": offset + limit, "limit": limit})
         m["next"] = base + "?" + urlencode(rest)
     return env(data, **m)
@@ -646,8 +648,6 @@ def _export_cell(v):
 
 
 def _csv_chunks(rows, cols):
-    import csv
-    import io
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
     w.writerow(cols)
@@ -1499,6 +1499,13 @@ def _parse_date_filter(q):
 
 
 def api_route(path, q):
+    try:
+        return _route(path, q)
+    except retrieval.BadQuery as e:
+        return json_bytes({"ok": False, "error": str(e)}, 400)
+
+
+def _route(path, q):
     if path == "/api/health":
         # 探活严格非阻塞：既不等全量 deep，也不在冷启动首访时同步跑 4s 轻索引，
         # 避免打爆启动器（如 start.ps1 的 2s 超时）与健康检查探针。
@@ -1682,6 +1689,16 @@ def api_route(path, q):
                                "error": "unknown format: %s (allowed: json,csv,jsonl)" % fmt}, 400)
         obj, st = analytics_calls(q)
         return json_bytes(obj, st)
+    if path in ("/api/search", "/api/find"):
+        if path == "/api/find" or _T.qstr(q, "strict") == "1":
+            retrieval.dates(_T, q)
+        if any(_T.qstr(q, key) for key in retrieval.FILTERS):
+            if path == "/api/find" and (_T.qstr(q, "fresh") == "1" or _T.qstr(q, "refresh") == "1"):
+                _T.STORE.fresh(_T.qstr(q, "sid") or None)
+            try:
+                return json_bytes(retrieval.search(_T, q, find=path == "/api/find"))
+            except KeyError:
+                return json_bytes({"ok": False, "error": "unknown session"}, 404)
     if path == "/api/search":
         sid = _T.qstr(q, "sid") or None
         if sid:
@@ -1692,11 +1709,10 @@ def api_route(path, q):
         limit, per, dfrom, dto = _T._parse_search_opts(q, sid=sid)
         src = "" if sid else (_T.qstr(q, "src") or "")
         st = {}
-        with _T.SEARCH_LOCK:
-            hits, warn = _T.search(_T.qstr(q, "q"), sid=sid,
-                                scope=_T.qstr(q, "scope", "all"),
-                                limit=limit, src=src or None, stats=st,
-                                per_session=per, dfrom=dfrom, dto=dto)
+        hits, warn = _T.search(_T.qstr(q, "q"), sid=sid,
+                            scope=_T.qstr(q, "scope", "all"),
+                            limit=limit, src=src or None, stats=st,
+                            per_session=per, dfrom=dfrom, dto=dto)
         meta = {"total": len(hits), "note": warn, "limit": limit,
                 "per_session": per, "scanned": st.get("scanned", 0)}
         if dfrom:
@@ -1717,10 +1733,9 @@ def api_route(path, q):
         src = "" if sid else (_T.qstr(q, "src") or "")
         dfrom = "" if sid else _T._norm_date(_T.qstr(q, "from", ""))
         dto = "" if sid else _T._norm_date(_T.qstr(q, "to", ""))
-        with _T.SEARCH_LOCK:
-            rows, warn, nsessions, ms = _T.find_blocks(
-                _T.qstr(q, "q"), sid=sid, refresh=_T.qstr(q, "refresh") == "1",
-                src=src or None, dfrom=dfrom, dto=dto, checked=True)
+        rows, warn, nsessions, ms = _T.find_blocks(
+            _T.qstr(q, "q"), sid=sid, refresh=_T.qstr(q, "refresh") == "1",
+            src=src or None, dfrom=dfrom, dto=dto, checked=True)
         off = _T.qint(q, "offset")
         lim = min(_T.API_MAX_LIMIT, _T.qint(q, "limit", _T.FIND_MAX_BLOCKS, 1))
         resp = paged(rows[off:off + lim], len(rows), off, lim, "/api/find", q)
@@ -1822,6 +1837,8 @@ def api_route(path, q):
             lim = min(_T.API_MAX_LIMIT, _T.qint(q, "limit", 50, 1))
             state = _T.qstr(q, "state", "all")
             if state not in ("all", "hit", "miss", "part"):
+                if _T.qstr(q, "strict") == "1":
+                    raise retrieval.BadQuery("invalid state")
                 state = "all"
             idxs = list(range(o["lo"], o["hi"])) if state == "all" else [
                 j for j in range(o["lo"], o["hi"]) if _T.call_state(d, seq - 1, j) == state]
@@ -1901,11 +1918,12 @@ def api_route(path, q):
         seq = int(mm.group(1))
         if seq < 1 or seq > len(d["calls"]):
             return json_bytes({"ok": False, "error": "call out of range"}, 404)
-        seg = _T.qint(q, "seg")
+        seg = retrieval.number(q, "seg", 0, 0, 1000000)
         outs = d["calls"][seq - 1]["out"]
-        if not outs:
+        if not outs and "seg" not in q:
             return json_bytes(env({"seq": seq, "segments": [], "text": ""}))
-        seg = min(seg, len(outs) - 1)
+        if seg >= len(outs):
+            return json_bytes({"ok": False, "error": "output segment out of range"}, 404)
         text = outs[seg]["text"]
         off = _T.qint(q, "offset", 0, 0, _T.MAX_CHARS)
         lim = (max(0, len(text) - off) if _T.qstr(q, "full") == "1"
@@ -1920,8 +1938,10 @@ def api_route(path, q):
     mm = re.match(r"^/turns/(\d+)$", rest)
     if mm:
         n = int(mm.group(1))
+        if not 0 < n <= len(d["turns"]):
+            return json_bytes({"ok": False, "error": "turn out of range"}, 404)
         return json_bytes(env({
-            "turn": _T.turn_brief(d, d["turns"][n - 1]) if 0 < n <= len(d["turns"]) else None,
+            "turn": _T.turn_brief(d, d["turns"][n - 1]),
             "calls": [_T.call_brief(d["calls"][k]) for k in d["by_turn"].get(n, [])],
         }))
     return json_bytes({"ok": False, "error": "unknown endpoint: " + path}, 404)

@@ -1777,7 +1777,7 @@ def rss_mb():
 
 STORE = Store()
 CALC_LOCK = threading.RLock()    # stats / rank / tools / analytics 纯内存聚合锁
-SEARCH_LOCK = threading.RLock()  # search / find 磁盘扫描与并行检索独立锁，不阻塞统计/排行页
+SEARCH_LOCK = threading.RLock()  # 只保护检索 LRU，磁盘扫描与 worker 不持锁
 START_TS = time.time()
 
 
@@ -2593,7 +2593,8 @@ def _block_rows_ext(s, term, needles, fold, rx):
 _EARLY_LINE_CHUNK = 1 << 20   # 行级早停分块大小：1 MB 足以让高频词在巨型会话开头即截断
 
 
-def _line_search_blocks_early(s, term, needles, fold, max_rows=0, hit_cap=FIND_MAX_HITS):
+def _line_search_blocks_early(s, term, needles, fold, max_rows=0, hit_cap=FIND_MAX_HITS,
+                              reverse=False, accept=None, snippet_chars=None):
     """单次 mmap 分块行级块检索，支持 max_rows 早停与增量块号计数。
 
     返回 (status, rows)：
@@ -2620,6 +2621,11 @@ def _line_search_blocks_early(s, term, needles, fold, max_rows=0, hit_cap=FIND_M
                 ent = LINE_CACHE.get(path)
                 if ent is not None and ent[0] == st.st_mtime_ns and ent[1] == size:
                     cached_pre = (ent[2], ent[3])
+                if reverse and cached_pre is None:
+                    # 倒扫不能靠从头累加块数。只有命中文件才按需建立行前缀。
+                    cached_pre = _line_prefix_cached(path)
+                    if cached_pre is None:
+                        return "fallback", None
                 rows = []
                 any_byte_hit = False
                 may_have_other = False
@@ -2627,9 +2633,11 @@ def _line_search_blocks_early(s, term, needles, fold, max_rows=0, hit_cap=FIND_M
                 pref_total = 0
                 qenc = urlencode({"q": term})
                 sid, ws = s["id"], s["ws"]
-                chunk_pos = 0
-                while chunk_pos < size:
-                    if chunk_pos + _EARLY_LINE_CHUNK >= size:
+                chunk_pos, chunk_end = 0, size
+                while (chunk_end > 0 if reverse else chunk_pos < size):
+                    if reverse:
+                        chunk_pos = mm.rfind(b"\n", 0, max(0, chunk_end - _EARLY_LINE_CHUNK)) + 1
+                    elif chunk_pos + _EARLY_LINE_CHUNK >= size:
                         chunk_end = size
                     else:
                         nl_end = mm.find(b"\n", chunk_pos + _EARLY_LINE_CHUNK)
@@ -2665,7 +2673,7 @@ def _line_search_blocks_early(s, term, needles, fold, max_rows=0, hit_cap=FIND_M
                             nnl = mm.find(b"\n", h, chunk_end)
                             b = nnl if nnl >= 0 else chunk_end
                             spans.add((a, b))
-                        for a, b in sorted(spans):
+                        for a, b in sorted(spans, reverse=reverse):
                             raw = mm[a:b].strip()
                             if not raw:
                                 continue
@@ -2696,6 +2704,8 @@ def _line_search_blocks_early(s, term, needles, fold, max_rows=0, hit_cap=FIND_M
                                 continue
                             matched = []
                             for k, blk in enumerate(ctx_line):
+                                if accept and not accept(blk):
+                                    continue
                                 pos, capped = _hit_positions(blk["t"], term, hit_cap)
                                 if pos:
                                     matched.append((k, blk, pos, capped))
@@ -2723,7 +2733,7 @@ def _line_search_blocks_early(s, term, needles, fold, max_rows=0, hit_cap=FIND_M
                                 base_idx = pref_total
                                 pref_total += len(ctx_line)
                                 pref_pos = b + 1 if b < size else size
-                            for k, blk, pos, capped in matched:
+                            for k, blk, pos, capped in (reversed(matched) if reverse else matched):
                                 idx = base_idx + k
                                 parts = sorted(set(p // PART_CHARS for p in pos))
                                 lo = max(0, pos[0] - 60)
@@ -2737,9 +2747,16 @@ def _line_search_blocks_early(s, term, needles, fold, max_rows=0, hit_cap=FIND_M
                                     "snippet": blk["t"][lo:hi],
                                     "href": "/s/%s/b/%d?part=%d&%s" % (sid, idx, parts[0], qenc),
                                 })
+                                if accept:
+                                    rows[-1]["ts"] = blk["ts"]
+                                    if snippet_chars:
+                                        rows[-1]["snippet"] = G.events.snippet(blk["t"], pos[0], len(term), snippet_chars)
                                 if max_rows and len(rows) >= max_rows:
                                     return "full", rows
-                    chunk_pos = chunk_end
+                    if reverse:
+                        chunk_end = chunk_pos
+                    else:
+                        chunk_pos = chunk_end
                 if not any_byte_hit:
                     return "empty", []
                 if not may_have_other:
@@ -2955,15 +2972,16 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None,
             _idx_fp[0] = _index_fingerprint(base)
         return _idx_fp[0]
 
-    hit = SEARCH_CACHE.get(key)
-    if hit is not None and now - hit[1] < FIND_CACHE_TTL:
-        if hit[0] is base or (len(hit) > 5 and hit[5] == _get_fp()):
-            SEARCH_CACHE.move_to_end(key)
-            if stats is not None:
-                stats["scanned"] = hit[3] if len(hit) > 3 else 0
-                if len(hit) > 4:
-                    stats["total"] = hit[4]
-            return hit[2]
+    with SEARCH_LOCK:
+        hit = SEARCH_CACHE.get(key)
+        if hit is not None and now - hit[1] < FIND_CACHE_TTL:
+            if hit[0] is base or (len(hit) > 5 and hit[5] == _get_fp()):
+                SEARCH_CACHE.move_to_end(key)
+                if stats is not None:
+                    stats["scanned"] = hit[3] if len(hit) > 3 else 0
+                    if len(hit) > 4:
+                        stats["total"] = hit[4]
+                return hit[2]
     rx = re.compile(re.escape(q), re.I)
     hits = []
     truncated = False
@@ -3178,11 +3196,12 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None,
         stats["scanned"] = n_scan[0]
         stats["total"] = total_targets
     if not sid:
-        SEARCH_CACHE[key] = (base, now, result, n_scan[0], total_targets,
-                             _index_fingerprint(base))
-        SEARCH_CACHE.move_to_end(key)
-        while len(SEARCH_CACHE) > SEARCH_CACHE_MAX:
-            SEARCH_CACHE.popitem(last=False)
+        with SEARCH_LOCK:
+            SEARCH_CACHE[key] = (base, now, result, n_scan[0], total_targets,
+                                 _index_fingerprint(base))
+            SEARCH_CACHE.move_to_end(key)
+            while len(SEARCH_CACHE) > SEARCH_CACHE_MAX:
+                SEARCH_CACHE.popitem(last=False)
     return result
 
 
@@ -3387,144 +3406,144 @@ def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto="", check
     full_key = (term, sid or "", src or "")
     key = full_key if (not dfrom and not dto) else (term, sid or "", src or "", dfrom, dto)
     now = time.time()
-    with SEARCH_LOCK:
-        if refresh and not checked:
-            STORE.fresh(sid)
-        base = STORE.sessions(light_ok=True)
-        _idx_fp = [None]
-
-        def _get_fp():
-            if _idx_fp[0] is None:
-                _idx_fp[0] = _index_fingerprint(base)
-            return _idx_fp[0]
-
-        targets = _find_targets(base, sid, src)
-        if not sid and (dfrom or dto):
-            targets = _filter_sessions_mtime(targets, dfrom, dto, sorted_desc=False)
-        entry = FIND_CACHE.get(key)
-        if entry is not None and not refresh and now - entry["ts"] < FIND_CACHE_TTL:
+    if refresh and not checked:
+        STORE.fresh(sid)
+    base = STORE.sessions(light_ok=True)
+    _idx_fp = [None]
+    def _get_fp():
+        if _idx_fp[0] is None:
+            _idx_fp[0] = _index_fingerprint(base)
+        return _idx_fp[0]
+    targets = _find_targets(base, sid, src)
+    if not sid and (dfrom or dto):
+        targets = _filter_sessions_mtime(targets, dfrom, dto, sorted_desc=False)
+    if not refresh:
+        # _reuse_find 可能增量读取文件，修改副本，避免改动其他线程持有的旧条目。
+        with SEARCH_LOCK:
+            cached = FIND_CACHE.get(key)
+            full_entry = FIND_CACHE.get(full_key) if key != full_key else None
+        if cached is not None and now - cached["ts"] < FIND_CACHE_TTL:
+            entry = cached.copy()
             reused = _reuse_find(entry, base, term, targets)
             if reused is not None:
-                FIND_CACHE.move_to_end(key)
+                with SEARCH_LOCK:
+                    if FIND_CACHE.get(key) is cached:
+                        FIND_CACHE[key] = entry
+                        FIND_CACHE.move_to_end(key)
                 return reused
-        if key != full_key and not refresh:
-            full_entry = FIND_CACHE.get(full_key)
-            if full_entry is not None and now - full_entry["ts"] < FIND_CACHE_TTL:
-                if full_entry["fp"] == _get_fp():
-                    FIND_CACHE.move_to_end(full_key)
-                    return _find_result(full_entry, targets, 0)
-        if not targets:
-            return [], "", 0, 0
-        t0 = time.time()
-        rx = re.compile(re.escape(term), re.I)
-        by_sid = {}
-        no_linescan = bool(os.environ.get("TRACE_NO_LINESCAN")
-                           or os.environ.get("TRACE_NO_PREFILTER"))
-        no_extscan = bool(os.environ.get("TRACE_NO_EXTSCAN")
-                          or os.environ.get("TRACE_NO_PREFILTER"))
-        spec = None if (no_linescan and no_extscan) else _prefilter_needles(term)
-        needles, fold = spec if spec is not None else (None, False)
-        cached_targets = []
-        uncached_targets = []
-        bchecks = () if os.environ.get("TRACE_NO_PREFILTER") else bloom_mod.query_checks(term)
-        ic_cand = (
-            _IC.candidate_sids(term, _get_fp(), require_all_scope=False)
-            if (not sid and _IC.enabled() and not os.environ.get("TRACE_NO_PREFILTER"))
-            else None
-        )
-        for s in targets:
-            if s["id"] in STORE._cache or not s.get("path"):
-                cached_targets.append(s)
-            elif ic_cand is not None and s["id"] in ic_cand[1] and s["id"] not in ic_cand[0]:
-                # 可选持久化 SQLite n-gram 倒排表精确剪枝：确定不含该词，直接跳过
-                continue
-            elif bchecks and s.get("bloom") and not bloom_mod.may_contain(s["bloom"], bchecks):
-                # 4 KB 会话级 3-gram/2-gram Bloom 确定不含该词：直接跳过，零 I/O（覆盖 SQLite / .zst）
-                continue
-            else:
-                uncached_targets.append(s)
-        for s in cached_targets:
-            rows = _block_rows_for(s, rx, term)
-            if rows:
-                by_sid[s["id"]] = rows
-        ran_parallel = False
-        if (not sid and len(uncached_targets) >= 8
-                and G._can_spawn_pool()
-                and not os.environ.get("TRACE_NO_FIND_PARALLEL")):
-            try:
-                import multiprocessing
-                from concurrent.futures import ProcessPoolExecutor
-                workers = min(8, len(uncached_targets), G._cpu_workers())
-                avail = mem.available_mb()
-                if avail is not None and avail < 1500:
-                    workers = min(workers, 2)
-                if workers >= 2 and not multiprocessing.current_process().daemon:
-                    qenc = urlencode({"q": term})
-
-                    def _est_sz(s):
-                        sz = s.get("source_bytes") or 0
-                        if not sz and s.get("file"):
-                            try:
-                                sz = os.path.getsize(s["file"])
-                            except OSError:
-                                sz = 0
-                        return sz or (s.get("calls") or 0) * 4096
-
-                    def _job_item(s):
-                        p = s.get("path") or ""
-                        pre_pack = None
-                        if p and "://" not in p:
-                            ent = LINE_CACHE.get(p)
-                            if ent is not None:
-                                pre_pack = (ent[0], ent[1], ent[2].tobytes(), ent[3].tobytes())
-                        return (s["id"], s["ws"], p, s.get("file"), pre_pack)
-
-                    ordered = sorted(uncached_targets, key=lambda s: -_est_sz(s))
-                    big = [s for s in ordered if _est_sz(s) >= 512 * 1024]
-                    small = [s for s in ordered if _est_sz(s) < 512 * 1024]
-                    jobs = []
-                    for s in big:
-                        jobs.append(([_job_item(s)],
-                                     term, needles, fold, FIND_MAX_HITS, FIND_MAX_PARTS,
-                                     PART_CHARS, qenc, no_linescan, no_extscan))
-                    for i in range(0, len(small), 4):
-                        chunk = [_job_item(s) for s in small[i:i + 4]]
-                        jobs.append((chunk, term, needles, fold, FIND_MAX_HITS, FIND_MAX_PARTS,
-                                     PART_CHARS, qenc, no_linescan, no_extscan))
-                    with ProcessPoolExecutor(
-                            workers, mp_context=multiprocessing.get_context("spawn")) as pool:
-                        futs = [pool.submit(G._find_worker, job) for job in jobs]
-                        for fut in futs:
-                            for r_sid, r_rows in fut.result():
-                                if r_rows:
-                                    by_sid[r_sid] = r_rows
-                    ran_parallel = True
-            except (ImportError, OSError, RuntimeError):
-                ran_parallel = False
-        if not ran_parallel:
-            if spec is None:
-                scan_targets, _pruned = _prefilter(uncached_targets, term) if not sid else (uncached_targets, 0)
-                for s in scan_targets:
+        if full_entry is not None and now - full_entry["ts"] < FIND_CACHE_TTL:
+            if full_entry["fp"] == _get_fp():
+                return _find_result(full_entry, targets, 0)
+    if not targets:
+        return [], "", 0, 0
+    t0 = time.time()
+    rx = re.compile(re.escape(term), re.I)
+    by_sid = {}
+    no_linescan = bool(os.environ.get("TRACE_NO_LINESCAN")
+                       or os.environ.get("TRACE_NO_PREFILTER"))
+    no_extscan = bool(os.environ.get("TRACE_NO_EXTSCAN")
+                      or os.environ.get("TRACE_NO_PREFILTER"))
+    spec = None if (no_linescan and no_extscan) else _prefilter_needles(term)
+    needles, fold = spec if spec is not None else (None, False)
+    cached_targets = []
+    uncached_targets = []
+    bchecks = () if os.environ.get("TRACE_NO_PREFILTER") else bloom_mod.query_checks(term)
+    ic_cand = (
+        _IC.candidate_sids(term, _get_fp(), require_all_scope=False)
+        if (not sid and _IC.enabled() and not os.environ.get("TRACE_NO_PREFILTER"))
+        else None
+    )
+    for s in targets:
+        if s["id"] in STORE._cache or not s.get("path"):
+            cached_targets.append(s)
+        elif ic_cand is not None and s["id"] in ic_cand[1] and s["id"] not in ic_cand[0]:
+            # 可选持久化 SQLite n-gram 倒排表精确剪枝：确定不含该词，直接跳过
+            continue
+        elif bchecks and s.get("bloom") and not bloom_mod.may_contain(s["bloom"], bchecks):
+            # 4 KB 会话级 3-gram/2-gram Bloom 确定不含该词：直接跳过，零 I/O（覆盖 SQLite / .zst）
+            continue
+        else:
+            uncached_targets.append(s)
+    for s in cached_targets:
+        rows = _block_rows_for(s, rx, term)
+        if rows:
+            by_sid[s["id"]] = rows
+    ran_parallel = False
+    if (not sid and len(uncached_targets) >= 8
+            and G._can_spawn_pool()
+            and not os.environ.get("TRACE_NO_FIND_PARALLEL")):
+        try:
+            import multiprocessing
+            from concurrent.futures import ProcessPoolExecutor
+            workers = min(8, len(uncached_targets), G._cpu_workers())
+            avail = mem.available_mb()
+            if avail is not None and avail < 1500:
+                workers = min(workers, 2)
+            if workers >= 2 and not multiprocessing.current_process().daemon:
+                qenc = urlencode({"q": term})
+                def _est_sz(s):
+                    sz = s.get("source_bytes") or 0
+                    if not sz and s.get("file"):
+                        try:
+                            sz = os.path.getsize(s["file"])
+                        except OSError:
+                            sz = 0
+                    return sz or (s.get("calls") or 0) * 4096
+                def _job_item(s):
+                    p = s.get("path") or ""
+                    pre_pack = None
+                    if p and "://" not in p:
+                        ent = LINE_CACHE.get(p)
+                        if ent is not None:
+                            pre_pack = (ent[0], ent[1], ent[2].tobytes(), ent[3].tobytes())
+                    return (s["id"], s["ws"], p, s.get("file"), pre_pack)
+                ordered = sorted(uncached_targets, key=lambda s: -_est_sz(s))
+                big = [s for s in ordered if _est_sz(s) >= 512 * 1024]
+                small = [s for s in ordered if _est_sz(s) < 512 * 1024]
+                jobs = []
+                for s in big:
+                    jobs.append(([_job_item(s)],
+                                 term, needles, fold, FIND_MAX_HITS, FIND_MAX_PARTS,
+                                 PART_CHARS, qenc, no_linescan, no_extscan))
+                for i in range(0, len(small), 4):
+                    chunk = [_job_item(s) for s in small[i:i + 4]]
+                    jobs.append((chunk, term, needles, fold, FIND_MAX_HITS, FIND_MAX_PARTS,
+                                 PART_CHARS, qenc, no_linescan, no_extscan))
+                with ProcessPoolExecutor(
+                        workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+                    futs = [pool.submit(G._find_worker, job) for job in jobs]
+                    for fut in futs:
+                        for r_sid, r_rows in fut.result():
+                            if r_rows:
+                                by_sid[r_sid] = r_rows
+                ran_parallel = True
+        except (ImportError, OSError, RuntimeError):
+            ran_parallel = False
+    if not ran_parallel:
+        if spec is None:
+            scan_targets, _pruned = _prefilter(uncached_targets, term) if not sid else (uncached_targets, 0)
+            for s in scan_targets:
+                rows = _block_rows_for(s, rx, term)
+                if rows:
+                    by_sid[s["id"]] = rows
+        else:
+            for s in uncached_targets:
+                rows = None if no_linescan else _block_rows_line(s, term, needles, fold, rx)
+                if rows is None:
+                    rows = _block_rows_ext(s, term, needles, fold, rx)
+                if rows is None:
                     rows = _block_rows_for(s, rx, term)
-                    if rows:
-                        by_sid[s["id"]] = rows
-            else:
-                for s in uncached_targets:
-                    rows = None if no_linescan else _block_rows_line(s, term, needles, fold, rx)
-                    if rows is None:
-                        rows = _block_rows_ext(s, term, needles, fold, rx)
-                    if rows is None:
-                        rows = _block_rows_for(s, rx, term)
-                    if rows:
-                        by_sid[s["id"]] = rows
-        entry = {"ts": now, "fp": _index_fingerprint(base), "by_sid": by_sid, "base": base}
-        res = _find_result(entry, targets, int((time.time() - t0) * 1000))
-        entry["cached_result"] = (res[0], res[1], res[2], 0)
+                if rows:
+                    by_sid[s["id"]] = rows
+    entry = {"ts": now, "fp": _index_fingerprint(base), "by_sid": by_sid, "base": base}
+    res = _find_result(entry, targets, int((time.time() - t0) * 1000))
+    entry["cached_result"] = (res[0], res[1], res[2], 0)
+    with SEARCH_LOCK:
         FIND_CACHE[key] = entry
         FIND_CACHE.move_to_end(key)
         while len(FIND_CACHE) > FIND_CACHE_MAX:
             FIND_CACHE.popitem(last=False)
-        return res
+    return res
 
 
 SHELL_SKIP = {"sudo", "env", "time", "nohup", "command", "exec", "eval", "builtin"}
