@@ -29,7 +29,9 @@ def package(path, version):
 class Deployment(unittest.TestCase):
     def test_bundled_demo(self):
         with tempfile.TemporaryDirectory() as folder:
-            bat = package(Path(folder)/"TokenTrace.bat", "2.3.0")
+            version = (ROOT/"scripts/VERSION").read_text(encoding="ascii").strip()
+            bat = package(Path(folder)/"TokenTrace.bat", version)
+            self.assertIn('set "VER=%s"' % version, bat.read_text(encoding="ascii"))
             proc = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c", builder.BOOTSTRAP,
                                    str(bat), "q", "demo", "--json"], cwd=folder, timeout=15,
                                   env=dict(os.environ, TRACE_PORT="invalid", LOCALAPPDATA=folder),
@@ -49,7 +51,7 @@ class Deployment(unittest.TestCase):
                                      env=dict(os.environ, TRACE_PORT="invalid", LOCALAPPDATA=folder),
                                      input=wire, capture_output=True, encoding="utf-8", check=True)
             init, tool = map(json.loads, service.stdout.splitlines())
-            self.assertEqual(init["result"]["serverInfo"]["version"], "2.3.0")
+            self.assertEqual(init["result"]["serverInfo"]["version"], version)
             self.assertEqual(json.loads(tool["result"]["content"][0]["text"])["data"]["next"]["refs"], [72, 73])
             self.assertEqual(list(Path(folder).iterdir()), [bat])
 
@@ -90,7 +92,7 @@ class Deployment(unittest.TestCase):
     def test_activation(self):
         with patch.object(desktop, "request") as probe, patch.object(desktop, "stop_previous") as stop, \
                 patch.object(app.cli, "ready") as ready:
-            for live in [("2.3.0", "new"), ("2.4.0", "newer")]:
+            for live in [("2.3.0", "new"), ("2.3.1", "newer")]:
                 probe.return_value = live
                 app.activate(8765, "key", "2.3.0", "new")
             stop.assert_not_called()
