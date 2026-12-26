@@ -468,6 +468,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
                     if k == "user":
                         if _CODEX_TAG_RE.match(txt.lstrip()) or txt.lstrip().startswith(("<", "# AGENTS.md instructions")):
                             continue
+                        item["digest"] = hashlib.sha256(txt.encode("utf8", "replace")).hexdigest()
                     else:
                         if pl.get("phase") not in (None, "final_answer"):
                             continue

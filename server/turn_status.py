@@ -164,6 +164,14 @@ def status(d, q, lineage="", unstable=False):
     if unstable or d["meta"].get("_skipped_lines"):
         meta["retryable"] = True
         data["reason"] = "unstable_snapshot"
+        # 读到部分尾行时，只能固定已有原生起点。下一次必须仍命中该轮。
+        # 不把尚未核准的终态、时间或答复交给客户端。
+        if not turn and not after and rows:
+            last = rows[-1]
+            if (src == "codex" and last["start"]["kind"] == "start"
+                    and not last["invalid"] and last["end"] is None):
+                data["turn_id"] = last["tid"]
+                meta["anchor"] = last["anchor"]
         return doc
     if s.get("_parts", 1) > 1 and not joined:
         data["reason"] = d.get("_reason", "unverified_parts")
@@ -270,9 +278,12 @@ def _multipart(store, s, q):
     d = dict(s=s, ctx=(), calls=(), meta={})
     try:
         joined = codex_parts.collect(store, s)
-        doc = status(dict(d, _joined=joined), q)
-        if codex_parts.stamps(joined["group"]) != joined["stamps"]:
-            raise codex_parts.Incomplete("unstable_snapshot")
+        snapshot = dict(d, _joined=joined)
+        if not codex_parts.unchanged(joined):
+            return status(snapshot, q, unstable=True)
+        doc = status(snapshot, q)
+        if not codex_parts.unchanged(joined):
+            return status(snapshot, q, unstable=True)
         return doc
     except codex_parts.Incomplete as exc:
         reason = str(exc)
@@ -315,6 +326,8 @@ def query(store, sid, q):
         raise KeyError(sid)
     if s.get("_rev") != current.get("_rev"):
         return status(dict(s=s, ctx=(), calls=(), meta={}), q, unstable=True)
+    if catalog and doc["meta"]["retryable"]:
+        store._wait_catalog = None
     return doc
 
 

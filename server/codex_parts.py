@@ -21,13 +21,16 @@ def members(s):
     return group
 
 
-def stamps(group):
+def stamps(group, *, initial=False):
     out = []
     for path, expected in group:
         st = os.stat(path)
-        if (st.st_mtime_ns, st.st_size) != expected:
+        actual = (st.st_mtime_ns, st.st_size)
+        # 索引扫描和请求之间可能又追加了事件。只允许暂时用它定位起点，
+        # 码表未追上、文件截短或读完后签名再次变化时绝不报告完成。
+        if actual != expected and not (initial and st.st_size > expected[1]):
             raise Incomplete("unstable_snapshot")
-        out.append((path, expected, st.st_dev, st.st_ino, st.st_ctime_ns))
+        out.append((path, actual, st.st_dev, st.st_ino, st.st_ctime_ns))
     return out
 
 
@@ -37,8 +40,6 @@ def _verify(s, r):
             or workspace_key(r["cwd"], "codex") != session_workspace_key(s)
             or (meta.get("parent") or "") != (s.get("root") or "")):
         raise Incomplete("unverified_parts")
-    if r["bad"]:
-        raise Incomplete("unstable_snapshot")
 
 
 def _index(store, s, stamp):
@@ -50,13 +51,13 @@ def _index(store, s, stamp):
             return cache[key]
     r = codex.parse(stamp[0], turn_index=True)
     _verify(s, r)
-    events = r["meta"].get("_turn_events", ())
+    result = r["meta"].get("_turn_events", ()), bool(r["bad"])
     with store.lock:
         if not store.privacy.enabled(s):
-            cache[key] = events
+            cache[key] = result
             while len(cache) > 128:
                 cache.popitem(last=False)
-    return events
+    return result
 
 
 def _order(starts, sequences):
@@ -95,9 +96,11 @@ def merge(parts, main):
     """返回按原生轮次排序的轻量证据，part 和 at 始终是各自快照内的编号。"""
     starts, ends, invalid = {}, {}, set()
     users, answers, activity = {}, defaultdict(list), defaultdict(int)
+    prompts, unbound = {}, defaultdict(list)
     sequences, orphan = [], []
     for part, ledger in enumerate(parts):
         active, detached, seq = None, None, []
+        seen_users = set()
         sequences.append(seq)
         for e in ledger:
             kind, tid, ts = e["kind"], e.get("turn_id"), e["ts"]
@@ -106,6 +109,10 @@ def merge(parts, main):
                 if not active:
                     orphan.append(ts)
                 else:
+                    if active not in seen_users:
+                        seen_users.add(active)
+                        if prompts.setdefault(active, e["digest"]) != e["digest"]:
+                            invalid.add(active)
                     if part == main:
                         users.setdefault(active, e["at"])
                     activity[active] = max(activity[active], ts)
@@ -119,6 +126,8 @@ def merge(parts, main):
                     activity[owner] = max(activity[owner], ts)
                 else:
                     detached = e
+                    if e["final"]:
+                        unbound[e["digest"]].append((part, e))
                 continue
             if not tid or not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,160}", tid) or not ts:
                 orphan.append(ts)
@@ -148,11 +157,16 @@ def merge(parts, main):
     if any(not ts or ts >= starts[order[-1]]["ts"] for ts in orphan):
         raise Incomplete("unverified_parts")
     rows = []
-    for tid in order:
+    for i, tid in enumerate(order):
         start, end = starts[tid], ends.get(tid)
         if end and end["ts"] < start["ts"]:
             invalid.add(tid)
         matches = [(p, m) for p, m in answers[tid] if m["ts"] >= start["ts"]]
+        if end and end.get("reply_digest") and not matches:
+            # 起点、正文和终态可能分别在三个文件。只认唯一时间窗内指纹吻合的正式答复。
+            upper = starts[order[i+1]]["ts"] if i+1 < len(order) else float("inf")
+            matches = [(p, m) for p, m in unbound[end["reply_digest"]]
+                       if start["ts"] <= m["ts"] < upper]
         reply = _answer(matches, end, main) if end else None
         rows.append(dict(start=start, end=end, tid=tid, invalid=tid in invalid,
                          user_idx=users.get(tid), reply=reply, activity=activity[tid]))
@@ -161,10 +175,19 @@ def merge(parts, main):
 
 def collect(store, s):
     group = members(s)
-    before = stamps(group)
+    before = stamps(group, initial=True)
     main = next(i for i, (p, _) in enumerate(group) if p == s["file"])
-    rows = merge([_index(store, s, stamp) for stamp in before], main)
-    return dict(rows=rows, group=group, stamps=before, main=main)
+    pieces = [_index(store, s, stamp) for stamp in before]
+    dirty = any(piece[1] for piece in pieces)
+    rows = merge([piece[0] for piece in pieces], main)
+    return dict(rows=rows, group=group, stamps=before, main=main, dirty=dirty)
+
+
+def unchanged(joined):
+    try:
+        return not joined["dirty"] and stamps(joined["group"]) == joined["stamps"]
+    except (Incomplete, OSError):
+        return False
 
 
 def read_reply(s, joined, reply):
@@ -173,6 +196,8 @@ def read_reply(s, joined, reply):
     path = joined["group"][part][0]
     r = codex.parse(path, tokens=False)
     _verify(s, r)
+    if r["bad"]:
+        raise Incomplete("unstable_snapshot")
     idx = msg["at"]
     if idx < len(r["ctx"]):
         block = r["ctx"][idx]

@@ -109,6 +109,89 @@ class MultipartWait(unittest.TestCase):
         self.assertFalse(doc["data"]["already_finished"])
         self.assertNotIn("answer-C", str(doc))
 
+    def test_many_replays_and_fragment_only_reply(self):
+        # 26 份历史和一个新文件。相同原生起点只能算一轮。
+        a = turn("A", 0, calls=3)
+        self.old.write_bytes(rollout(a))
+        for i in range(25):
+            p = self.old.with_name("rollout-copy-%d.jsonl" % i)
+            self.addCleanup(p.unlink, missing_ok=True)
+            p.write_bytes(rollout(a))
+        self.new.write_bytes(rollout(turn("B", 10, extra=(record("compacted"),))))
+        doc = self.status(reply=1)
+        self.completed(doc, "B", None)
+        self.assertEqual(doc["meta"]["parts"], 27)
+        ref = doc["data"]["reply_ref"]
+        self.assertEqual(ref["idx"], 1)
+        self.assertEqual(ref["turn"], doc["meta"]["anchor"])
+        self.assertNotIn("rollout-", str(doc))
+        self.assertNotIn("answer-B", str(self.status(turn=ref["turn"])))
+        self.completed(self.status(turn=ref["turn"], reply=1), "B", None)
+        code, cli_doc = self.proc.launch("--reply", "--timeout", "6")
+        self.assertEqual(code, 0)
+        self.assertEqual(cli_doc["data"]["reply_ref"], ref)
+
+    def test_independent_reply_part_and_hidden_information(self):
+        a = turn("A", 0, calls=2)
+        self.old.write_bytes(rollout(a[:-2]))
+        middle = self.old.with_name("rollout-other.jsonl")
+        self.addCleanup(middle.unlink, missing_ok=True)
+        middle.write_bytes(rollout(at(3, message("answer-A", phase="final_answer"))))
+        self.new.write_bytes(rollout(a[-1:]))
+        self.completed(self.status(reply=1), "A", None)
+        middle.write_bytes(rollout(at(3, message("answer-A", phase="commentary"))))
+        self.assertIsNone(self.status(reply=1)["data"]["final_reply"])
+        middle.write_bytes(rollout(at(3, message("answer-A", phase="final_answer")))
+                           .replace(b'"/project"', b'"/not-the-project"'))
+        mixed = self.status(reply=1)
+        self.assertEqual(mixed["data"]["status"], "unknown")
+        for secret in ("answer-A", "not-the-project", "rollout-other"):
+            self.assertNotIn(secret, str(mixed))
+
+    def test_conflicting_request_and_incomparable_order(self):
+        a = turn("A", 0)
+        self.old.write_bytes(rollout(a))
+        for other in (rollout(a).replace(b"request-A", b"request-other"), rollout(turn("B", 0))):
+            self.new.write_bytes(other)
+            doc = self.status(reply=1)
+            self.assertEqual(doc["data"]["status"], "unknown")
+            self.assertNotIn("answer-", str(doc))
+
+    def test_partial_line_recovery_preserves_identity(self):
+        a, b = turn("A", 0, calls=2), turn("B", 10)
+        self.old.write_bytes(rollout(a))
+        partial = json.dumps(b[-1]).encode()
+        self.new.write_bytes(rollout(b[:-1])+partial[:8])
+        first = self.status(reply=1)
+        self.assertTrue(first["meta"]["retryable"])
+        self.assertEqual(first["data"]["turn_id"], "B")
+        self.assertNotIn("answer-", str(first))
+
+        def finish():
+            with self.new.open("ab") as f:
+                f.write(partial[8:]+b"\n")
+            append(self.new, turn("C", 20))
+        code, doc = self.proc.launch("--reply", "--timeout", "6", on_read=finish)
+        self.assertEqual(code, 0, doc)
+        self.assertEqual(doc["data"]["final_reply"], "answer-B")
+        self.assertNotIn("answer-C", str(doc))
+
+    def test_visibility_during_multipart_wait(self):
+        from core.privacy import PrivacyRules
+        b = turn("B", 10)
+        self.old.write_bytes(rollout(turn("A", 0, calls=3)))
+        self.new.write_bytes(rollout(b[:2]))
+        def revoke():
+            PrivacyRules(sessions={test_wait_e2e.SID: True}).save(self.proc.privacy)
+            append(self.new, b[2:])
+        try:
+            code, doc = self.proc.launch("--reply", "--timeout", "6", on_read=revoke)
+            self.assertEqual(code, 7, doc)
+            self.assertFalse(doc["ok"])
+            self.assertNotIn("answer-B", str(doc))
+        finally:
+            PrivacyRules().save(self.proc.privacy)
+
     def test_conflicting_terminal_events(self):
         a = turn("A", 0, calls=1)
         self.old.write_bytes(rollout(a))
