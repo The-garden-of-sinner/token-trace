@@ -14,9 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 
-def query(path, status=200, **params):
+def query(path, expected=200, **params):
     code, _, body = T.api_route(path, parse_qs(urlencode(params)))
-    if code != status:
+    if code != expected:
         raise AssertionError((path, code, body[:200]))
     return json.loads(body)
 
@@ -94,6 +94,71 @@ class AgentTests(unittest.TestCase):
         self.assertFalse(ag["meta"]["tool_results"])
         self.assertIn("DROP INDEX", str(ag["data"]["dialogue"]))
 
+    def test_actions(self):
+        sid_wb = sid("workbuddy")
+        failed = get("/api/actions", sid=sid_wb, status="failed")
+        self.assertEqual([(x["idx"], x["result_idx"], x["status_basis"]) for x in failed],
+                         [(54, 55, "heuristic")])
+        edit = get("/api/actions", file="internal/cache/lru.go", operation="write", sid=sid_wb)
+        self.assertEqual([x["idx"] for x in edit], [57])
+        self.assertIn("l.group.Do", get(edit[0]["result_url"])["text"])
+        self.assertEqual(get("/api/actions", file="deploy/prod/values.yaml")[0]["tool"], "apply_patch")
+        self.assertTrue(query("/api/actions", max_sessions=1)["meta"]["scope"]["partial"])
+        self.assertEqual(get("/api/actions", src="antigravity")[0]["status_basis"], "none")
+        with patch.object(T.STORE, "get", side_effect=AssertionError("unexpected full parse")):
+            carry = get("/api/tools", sid=sid_wb, view="carry")
+        self.assertGreater(carry[0]["uses"], carry[0]["usage_uses"])
+        self.assertEqual(carry[0]["idx"], 3)
+        largest = get("/api/waste", sid=sid_wb)[0]
+        self.assertEqual((largest["idx"], largest["uses"], largest["usage_uses"]), (3, 33, 16))
+
+    def test_repeat(self):
+        p = HOME/"projects/demo/repeat.jsonl"
+        p.parent.mkdir(exist_ok=True)
+        rows = []
+        for i, name in enumerate(["Read", "Read", "Edit", "Read", "Read", "Bash", "Bash"]):
+            if i == 4:
+                rows.append({"type": "message", "role": "user", "content": [{"text": "summary"}],
+                             "providerData": {"isCompacted": True}})
+            rows.extend([{"type": "function_call", "name": name, "callId": str(i),
+                          "arguments": '{"command":"go test"}' if name == "Bash" else '{"file_path":"foo.py"}'},
+                         {"type": "function_call_result", "name": name, "callId": str(i),
+                          "output": {"text": "same", "exit_code": int(name == "Bash")}}])
+        p.write_text("".join(json.dumps(x) + "\n" for x in rows))
+        r = get("/api/waste", sid="repeat", fresh=1)
+        self.assertEqual([(x["idx"], x["reason"], x["after_compaction"]) for x in r],
+                         [(3, "repeated_read", False), (14, "repeated_failure", False),
+                          (10, "repeated_read", True)])
+        self.assertEqual(get("/api/actions", sid="repeat", status="failed")[0]["status_basis"], "exit_code")
+
+    def test_tree(self):
+        folder = HOME/"codex/sessions/2026/12/26"
+        folder.mkdir(parents=True, exist_ok=True)
+        for i in range(3):
+            source = {"subagent": {"thread_spawn": {"parent_thread_id": "branch%d" % (i-1)}}} if i else "cli"
+            rows = [{"type": "session_meta", "payload": {"session_id": "branch%d" % i, "source": source}},
+                    {"type": "token_usage_record", "payload": {"usage": {"input_tokens": i+1}}}]
+            (folder/("rollout-branch%d.jsonl" % i)).write_text("".join(json.dumps(x)+"\n" for x in rows))
+        s = "codex-branch0"
+        tree = query("/api/s/"+s+"/tree", fresh=1)
+        self.assertEqual([r["depth"] for r in tree["data"]], [0,1,2])
+        self.assertEqual(tree["meta"]["totals"]["pin"], 6)
+        p = "/api/analytics/aggregate"
+        self.assertEqual(query(p, by="src", sid=s)["meta"]["totals"]["pin"], 1)
+        self.assertEqual(query(p, by="src", sid=s, include_children=1)["meta"]["totals"]["pin"], 6)
+        query(p, by="src", include_children=1, expected=400)
+        from core.privacy import PrivacyRules
+        token = T.PUBLIC_VIEW.set({"rules": PrivacyRules(sessions={"codex-branch1": True}), "display": {}})
+        try:
+            self.assertEqual(query("/api/s/"+s+"/tree")["meta"]["totals"]["pin"], 1)
+            self.assertEqual(query(p, by="src", sid=s, include_children=1)["meta"]["totals"]["pin"], 1)
+            for path in ("/api/actions", "/api/waste", "/api/tools"):
+                query(path, sid="codex-branch1", view="carry", expected=404)
+            for suffix in ("/brief", "/tree", "/timeline"):
+                query("/api/s/codex-branch1"+suffix, expected=404)
+        finally:
+            T.PUBLIC_VIEW.reset(token)
+
     def test_timeline(self):
         p = "/api/s/" + sid("workbuddy")
         doc = query(p + "/timeline", around=59, before=2, after=6, budget_chars=350)
@@ -105,9 +170,9 @@ class AgentTests(unittest.TestCase):
         self.assertTrue(nxt["meta"]["has_more"])
         self.assertEqual(get(p + "/calls", after_seq=33)[0]["seq"], 34)
         self.assertEqual(get(p + "/blocks/3", around_pos=1000, limit=100)["offset"], 950)
-        query(p + "/timeline", around=99999, status=404)
-        query(p + "/timeline", around=5, after_idx=2, status=400)
-        query(p + "/brief", budget_chars=-2, status=400)
+        query(p + "/timeline", around=99999, expected=404)
+        query(p + "/timeline", around=5, after_idx=2, expected=400)
+        query(p + "/brief", budget_chars=-2, expected=400)
 
     def test_filtered_search(self):
         s = sid("workbuddy")
@@ -128,12 +193,12 @@ class AgentTests(unittest.TestCase):
         day = T.G.day_key(first["ts"])
         self.assertTrue(get("/api/find", time_by="event", **dict(args, **{"from": day, "to": day})))
         self.assertFalse(get("/api/find", time_by="event", to="1999-01-01", **args))
-        query("/api/find", q="checkout", status=400, **{"from": "invalid"})
-        query("/api/search", q="checkout", status=400, kind="bogus")
+        query("/api/find", q="checkout", expected=400, **{"from": "invalid"})
+        query("/api/search", q="checkout", expected=400, kind="bogus")
         p = "/api/s/" + s
-        query(p + "/outputs/2", seg=99, status=404)
-        query(p + "/turns/999", status=404)
-        query(p + "/calls/1/context", state="invalid", strict=1, status=400)
+        query(p + "/outputs/2", seg=99, expected=404)
+        query(p + "/turns/999", expected=404)
+        query(p + "/calls/1/context", state="invalid", strict=1, expected=400)
 
     def test_unlocked_search(self):
         s = sid("workbuddy")

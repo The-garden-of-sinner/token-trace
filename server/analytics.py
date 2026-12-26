@@ -1,5 +1,5 @@
 """只读 JSON API、分析宽表、分组聚合、排行导出与字段字典模块。"""
-from . import history, retrieval
+from . import actions, history, retrieval
 
 import csv
 import datetime
@@ -800,6 +800,9 @@ def analytics_aggregate(q):
     is_sub_f, err = _flag("is_sub", allow_none=True)
     if err:
         return {"ok": False, "error": err}, 400
+    include_children, err = _flag("include_children")
+    if err or (include_children and not _T.qstr(q, "sid").strip()):
+        return {"ok": False, "error": err or "include_children requires sid"}, 400
     billed_only, err = _flag("billed_only")
     if err:
         return {"ok": False, "error": err}, 400
@@ -815,7 +818,7 @@ def analytics_aggregate(q):
 
     # 缓存键不含 (off, lim)：翻页直接复用同一份分组表并切片，避免重算全库。
     ckey = (tuple(by_dims), lo, hi, mf, wf, tf, src_f, sid_f,
-            is_sub_f, billed_only)
+            is_sub_f, billed_only, include_children)
     sessions = _T.STORE.sessions(refresh=refresh)
     scope = _T.PUBLIC_VIEW.get()
     if sid_f and scope is not None and any(
@@ -828,6 +831,16 @@ def analytics_aggregate(q):
             if ent is not None and ent[0] is sessions and ent[1] == len(sessions):
                 _AGG_CACHE.move_to_end(ckey)
                 return _agg_slice_env(ent[2], by_dims, off, lim, False), 200
+
+    selected_ids = {sid_f} if sid_f else None
+    inferred_edges = 0
+    if include_children:
+        try:
+            nodes = actions.family(_T, sessions, sid_f)
+        except KeyError:
+            return {"ok": False, "error": "unknown session"}, 404
+        selected_ids = {s["id"] for s, _, _, _ in nodes}
+        inferred_edges = sum(basis == "time_window" for _, _, _, basis in nodes)
 
     by_set = set(by_dims)
     need_day = "day" in by_set
@@ -868,7 +881,7 @@ def analytics_aggregate(q):
         if src_f and s_src != src_f:
             continue
         s_id = s["id"]
-        if sid_f and s_id != sid_f:
+        if selected_ids is not None and s_id not in selected_ids:
             continue
         s_sub = bool(s.get("is_sub"))
         if is_sub_f is not None and s_sub != is_sub_f:
@@ -1052,8 +1065,9 @@ def analytics_aggregate(q):
         "scope": {
             "filters": {"src": src_f, "ws": wf, "model": mf, "tool": tf,
                         "sid": sid_f, "is_sub": is_sub_f,
-                        "billed_only": billed_only,
+                        "billed_only": billed_only, "include_children": include_children,
                         "from": raw_from, "to": raw_to},
+            "inferred_edges": inferred_edges,
             "time_field": "call ts (server local date, inclusive)",
             "call_time_filtered": True,
             "session_time_filtered": False,
@@ -1194,7 +1208,7 @@ def schema_doc():
                     for k in AGG_UNITS
                 },
                 "filterable": ["by", "from", "to", "model", "ws", "tool",
-                               "src", "sid", "is_sub", "billed_only",
+                               "src", "sid", "is_sub", "billed_only", "include_children",
                                "offset", "limit", "refresh"],
             },
             "rank": {
@@ -1747,6 +1761,15 @@ def _route(path, q):
             resp["meta"]["to"] = dto
         return json_bytes(resp)
 
+    if path in ("/api/actions", "/api/waste") or (
+            path == "/api/tools" and _T.qstr(q, "view") == "carry"):
+        if path != "/api/tools" and _T.qstr(q, "fresh") == "1":
+            _T.STORE.fresh(_T.qstr(q, "sid") or None)
+        handler = {"/api/actions": actions.query, "/api/waste": actions.waste, "/api/tools": actions.carry}
+        try:
+            return json_bytes(handler[path](_T, q))
+        except KeyError:
+            return json_bytes({"ok": False, "error": "unknown session"}, 404)
     if path == "/api/tools":
         sid = _T.qstr(q, "sid") or None
         if sid:
@@ -1777,6 +1800,11 @@ def _route(path, q):
     sid, rest = m.group(1), m.group(2) or ""
     if _T.qstr(q, "fresh") == "1" or _T.qstr(q, "refresh") == "1":
         _T.STORE.fresh(sid)
+    if rest == "/tree":
+        try:
+            return json_bytes(actions.tree(_T, sid))
+        except KeyError:
+            return json_bytes({"ok": False, "error": "unknown session"}, 404)
     if rest == "/diagnose":
         # 放在 STORE.get() 之前：detail=0 纯内存诊断，不能先触发整份全文解析。
         return session_diagnose(sid, _T.qstr(q, "detail", "0").strip().lower()

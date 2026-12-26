@@ -5006,16 +5006,17 @@ def subagent_relations(ss):
     by_req = {}
     for m in ss:
         for rid in m.get("agent_reqs") or ():
-            by_req.setdefault(rid, m)
-    timed = [m for m in mains if m.get("agent_calls")]
+            by_req.setdefault((m.get("src", "workbuddy"), rid), m)
+    timed = [m for m in mains if m.get("src", "workbuddy") == "workbuddy" and m.get("agent_calls")]
     timed_ts = None
     timed_meta = None
     rel, unmatched = OrderedDict(), []
     for sub in subs:
-        best = by_req.get(sub.get("root") or "")
+        src = sub.get("src", "workbuddy")
+        best = by_req.get((src, sub.get("root") or ""))
         if best is not None and best["id"] == sub["id"]:
             best = None
-        if best is None and timed:
+        if best is None and timed and src == "workbuddy" and not sub.get("root"):
             ts = _ms(sub.get("first_ts"))      # 0 = 没有可用时间，不做就近匹配
             if ts:
                 # 仅在确实出现未精确命中且带时间的子代理时才展开排序一次，

@@ -872,6 +872,30 @@ def _tool_bucket(name):
     return t[:i] if i > 0 else t
 
 
+def tool_carry(ctx, calls, uses):
+    """按返回内容的来源统计携带量，与调用发出时的 usage 独立。"""
+    counted = _block_uses((c for c in calls if c["pin"]), len(ctx))
+    by_tool = {}
+    for i, b in enumerate(ctx):
+        if b["k"] != "tool_result":
+            continue
+        tool = b.get("tool") or b["l"].partition(" · ")[2].strip() or "(unknown)"
+        item = by_tool.get(tool)
+        if item is None:
+            item = by_tool[tool] = dict(results=0, est=0, max_est=-1, uses=0, usage_uses=0,
+                                        carry_tokens=0, usage_carry_tokens=0)
+        est = b.get("e") or 0
+        item["results"] += 1
+        item["est"] += est
+        item["uses"] += uses[i]
+        item["usage_uses"] += counted[i]
+        item["carry_tokens"] += est * uses[i]
+        item["usage_carry_tokens"] += est * counted[i]
+        if est > item["max_est"]:
+            item.update(max_est=est, idx=i)
+    return by_tool
+
+
 def session_summary(ctx, calls, meta, turns, sid="", ws="", uses=None):
     """把一次完整解析压成「全库统计需要的那一小块」（本机约 1 KB/会话）。
 
@@ -960,6 +984,7 @@ def session_summary(ctx, calls, meta, turns, sid="", ws="", uses=None):
                                   "kind": b["k"], "label": b["l"]})
     if uses is None:
         uses = _block_uses(calls, n)
+    dig["tool_carry"] = tool_carry(ctx, calls, uses)
     costs = []
     for i, b in enumerate(ctx):
         est = b.get("e") or (b["n"] // 3)

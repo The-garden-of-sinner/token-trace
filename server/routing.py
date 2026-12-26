@@ -80,7 +80,7 @@ def _build_routes():
           "format=csv|jsonl 流式导出（上限 %d 行）、refresh=1 强制重扫并在 meta 给出数据新鲜度（详见 docs/API.md）"
           % _T.ANALYTICS_EXPORT_MAX,
           "/api/analytics/calls?limit=3"),
-        A("/api/analytics/aggregate?by=&from=&to=&model=&ws=&tool=&src=&sid=&is_sub=&billed_only=&offset=&limit=&refresh=",
+        A("/api/analytics/aggregate?by=&from=&to=&model=&ws=&tool=&src=&sid=&is_sub=&billed_only=&include_children=&offset=&limit=&refresh=",
           "服务端分组聚合：by 任选 day/week/hour/model/ws/tool/src/is_sub 组合；from/to 按调用 ts 过滤；"
           "limit 只截断 rows，meta.totals 为全量合计并带 total_groups/truncated/fallback_sessions",
           "/api/analytics/aggregate?by=day,model&limit=5"),
@@ -92,6 +92,7 @@ def _build_routes():
           "机器可读字段字典：宽表列 / 聚合维度与指标 / 排行行字段的类型、单位、可空与端点清单",
           "/api/schema"),
         A("/api/s/<sid>", "单会话全量统计 + 每一轮摘要", "/api/s/{sid}"),
+        A("/api/s/<sid>/tree?fresh=", "公开子代理树、归属依据和去重合计", "/api/s/{sid}/tree"),
         A("/api/s/<sid>/brief?last=&budget_chars=&fresh=", "接续摘录，按预算返回需求、回答和操作证据", "/api/s/{sid}/brief"),
         A("/api/s/<sid>/timeline?around=&before=&after=&after_idx=&limit=&kind=&budget_chars=&fresh=",
           "按块号取前后文或增量消息，默认取末尾", "/api/s/{sid}/timeline?around=0"),
@@ -104,7 +105,7 @@ def _build_routes():
         A("/api/s/<sid>/calls/<seq>/context?offset=&limit=&state=", "上下文块清单（分页 / 按状态筛选）", "/api/s/{sid}/calls/1/context?limit=3"),
         A("/api/s/<sid>/blocks/<idx>?offset=&limit=&full=1&around_pos=", "块全文（Range 语义，full=1 一次取完）", "/api/s/{sid}/blocks/0?limit=100"),
         A("/api/s/<sid>/blocks/<idx>/users?offset=&limit=", "哪些调用带上了这个块", "/api/s/{sid}/blocks/0/users?limit=3"),
-        A("/api/s/<sid>/outputs/<seq>?seg=&offset=&limit=", "输出全文（分段 + 分片）", "/api/s/{sid}/outputs/1?seg=0&limit=100"),
+        A("/api/s/<sid>/outputs/<seq>?seg=&offset=&limit=", "输出全文（分段 + 分片）", "/api/s/{sid}/outputs/1?limit=100"),
         A("/api/s/<sid>/turns/<n>", "某一轮的全部调用", "/api/s/{sid}/turns/1"),
         A("/api/search?q=&sid=&scope=&limit=&per=&from=&to=&src=&ws=&ws_mode=&kind=&exclude_sid=&sort=&time_by=&group=&snippet_chars=&fresh=",
           "全文搜索，返回片段与跳转链接（块结果带 part；默认 limit=80 / per=4，支持按会话 mtime 筛时间范围）",
@@ -113,7 +114,11 @@ def _build_routes():
           "按块精确检索：命中块、命中数、命中分片（支持按会话 mtime 筛时间范围）",
           "/api/find?q=token&limit=3"),
         A("/api/s/<sid>/blocks/<idx>/find?q=&offset=&limit=", "单块内全部命中位置与所在分片", "/api/s/{sid}/blocks/0/find?q=token&limit=3"),
-        A("/api/tools?sid=&src=&view=&tool=&offset=&limit=&refresh=", "工具聚合 / Shell 程序频次，带 tool 时下钻", "/api/tools?limit=3"),
+        A("/api/actions?sid=&ws=&ws_mode=&src=&q=&file=&tool=&operation=&status=&from=&to=&max_sessions=&offset=&limit=&fresh=",
+          "工具请求和实际结果，默认最近 12 个匹配会话，按操作时间筛选", "/api/actions?sid={sid}&limit=3"),
+        A("/api/waste?sid=&ws=&ws_mode=&src=&from=&to=&min_tokens=&max_sessions=&offset=&limit=&fresh=",
+          "大返回、重复读取、重复执行或失败和注入观察项", "/api/waste?sid={sid}"),
+        A("/api/tools?sid=&src=&view=&tool=&offset=&limit=&refresh=", "工具聚合 / Shell 程序频次 / view=carry 工具结果持续携带量", "/api/tools?limit=3"),
         A("/api/s/<sid>/trend?g=&offset=&limit=", "逐调用上下文演化与相邻 delta", "/api/s/{sid}/trend?limit=3"),
         A("/api/s/<sid>/compact", "压缩事件：真实 pin/hit/credit 与修正前后可见字数对照", "/api/s/{sid}/compact"),
     ]

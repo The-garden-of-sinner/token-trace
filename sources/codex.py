@@ -365,7 +365,12 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
         pt = pl.get("type") if isinstance(pl, dict) else None
 
         if t == "session_meta":
-            meta = {"sid": pl.get("session_id") or "", "cwd": pl.get("cwd") or "",
+            source = pl.get("source")
+            sub = source.get("subagent") if isinstance(source, dict) else None
+            spawn = sub.get("thread_spawn") if isinstance(sub, dict) else None
+            parent = spawn.get("parent_thread_id") if isinstance(spawn, dict) else None
+            meta = {"sid": pl.get("session_id") or pl.get("id") or "", "cwd": pl.get("cwd") or "",
+                    "parent": parent if isinstance(parent, str) else "",
                     "cli": pl.get("cli_version") or "",
                     "provider": pl.get("model_provider") or "",
                     "ts": _ms(d.get("timestamp"))}
@@ -665,9 +670,9 @@ def merge_parsed(items, mtime_map=None):
             "miss": pin - hit, "rate": (hit / pin) if pin else 0,
             "models": models, "votes": {k: {k: v} for k, v in models.items()},
             "days": days, "day_models": day_models, "agent": "codex",
-            "is_sub": 0, "root": "",
+            "is_sub": int(bool(r["meta"].get("parent"))), "root": r["meta"].get("parent") or "",
             "first_ts": cs[0]["ts"] if cs else 0,
-            "agent_calls": [], "agent_reqs": [], "skipped": r["bad"], "meta_ok": True,
+            "agent_calls": [], "agent_reqs": [sid], "skipped": r["bad"], "meta_ok": True,
             "ws": r["cwd"] or "(未知工作区)", "src": "codex",
             "raw_calls": len(cs), "file": g["file"],
             "mtime": g["mtime"], "parts": g["files"],
