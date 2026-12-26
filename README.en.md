@@ -54,6 +54,8 @@ The **v2.3.0** build supports `tt handoff --here` in your project directory. If 
 
 Open **工作交接** on a session page to preview the handoff, follow the original block links, and copy the text manually. Check the session ID and file names before sharing.
 
+For an optional [read-only MCP connection](docs/USAGE.md#只读-mcp-接入), configure your stdio client to launch `tt mcp --demo`. To expose a real handoff and usage findings, pin one session at startup with `tt mcp --sid SID`. Only connect a client you trust with that summary.
+
 ## Install
 
 Install Python 3.8 or later first.

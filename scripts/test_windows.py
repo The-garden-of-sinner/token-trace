@@ -41,6 +41,16 @@ class Deployment(unittest.TestCase):
                                    env=dict(os.environ, TRACE_PORT="invalid", LOCALAPPDATA=folder),
                                    capture_output=True, encoding="utf-8", check=True)
             self.assertEqual(json.loads(sheet.stdout)["data"]["next"]["refs"], [72, 73])
+            from scripts.test_mcp import handshake, message
+            lines = handshake()+[message("tools/call", 2, name="tt_handoff")]
+            wire = "".join(json.dumps(r)+"\n" for r in lines)
+            service = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c", builder.BOOTSTRAP,
+                                      str(bat), "q", "mcp", "--demo"], cwd=folder, timeout=15,
+                                     env=dict(os.environ, TRACE_PORT="invalid", LOCALAPPDATA=folder),
+                                     input=wire, capture_output=True, encoding="utf-8", check=True)
+            init, tool = map(json.loads, service.stdout.splitlines())
+            self.assertEqual(init["result"]["serverInfo"]["version"], "2.3.0")
+            self.assertEqual(json.loads(tool["result"]["content"][0]["text"])["data"]["next"]["refs"], [72, 73])
             self.assertEqual(list(Path(folder).iterdir()), [bat])
 
     def test_cmd_encoding(self):

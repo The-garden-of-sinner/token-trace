@@ -47,7 +47,7 @@ SKILL_FILE = os.path.join(BASE, "skills", "token-trace", "SKILL.md")
 SOURCES = ("trace_server.py", "gen_trace.py", "pricing.py",
            "core/__init__.py", "core/text.py", "core/privacy.py", "core/desktop.py",
            "core/cli.py", "core/windows_app.py", "core/memory.py", "core/events.py", "core/bloom.py", "core/index_cache.py",
-           "core/demo.py", "core/share.py", "core/handoff_text.py", "core/cost_text.py",
+           "core/demo.py", "core/share.py", "core/handoff_text.py", "core/cost_text.py", "core/mcp.py",
            "scripts/__init__.py", "scripts/make_demo.py",
            "server/__init__.py", "server/retrieval.py", "server/history.py", "server/actions.py", "server/theme.py", "server/views.py",
            "server/analytics.py", "server/routing.py", "server/codex_runs.py", "server/workbuddy_runs.py",

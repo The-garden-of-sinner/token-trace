@@ -90,6 +90,7 @@ tar 成员与 gzip 容器头的 `mtime` 都固定为 0（`GzipFile(..., mtime=0)
 - 用 `tt waste --here --priority` 核查重复操作与大型返回。再用 `tt compare --here --days 7` 检查相邻两期的输入、未命中和重试。累计携带量是估算值，不代表实际可省费用。
 - 新增双语 README 和离线 `tt demo --handoff`。演示使用虚构会话，不扫描本机历史，也不启动服务。升级后先从新启动器打开一次应用，再用新版查询命令。
 - 已有 uv 或 pipx 时，可在源码根目录用 `uv tool install --offline .` 或 `pipx install .` 安装本地 `tt`。
+- 可选 `tt mcp --sid SID` 仅向 stdio 客户端提供已绑定会话的交接与开销线索。用 `tt mcp --demo` 先体验虚构会话。
 
 ### v2.2.1（2026-12-26）跨会话接续与工具分析
 

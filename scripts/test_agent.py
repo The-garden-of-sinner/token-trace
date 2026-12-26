@@ -139,6 +139,15 @@ class AgentTests(unittest.TestCase):
             self.assertIn("每次未命中 token", run("compare", "--sid", s, "--days", "7"))
             periods = json.loads(run("compare", "--here", "--json"))
             self.assertIsNone(periods["data"]["delta"]["pin"])
+            from scripts.test_mcp import exchange, handshake, message
+            replies = exchange(["--sid", s], env, handshake() + [
+                message("tools/call", 2, name="tt_handoff"),
+                message("tools/call", 3, name="tt_priority")])
+            sheet, priority_rows = (json.loads(r["result"]["content"][0]["text"])["data"] for r in replies[1:])
+            self.assertEqual(sheet["next"]["refs"], [72, 73])
+            self.assertEqual(priority_rows[0]["usage_carry_tokens"], 55040)
+            self.assertNotIn("target", priority_rows[0])
+            self.assertNotIn("tool", priority_rows[0])
             self.assertIn("singleflight", run("brief", s))
             self.assertIn("go test", run("around", s, "62"))
             self.assertIn("连接池", run("search", "连接池", "--src", "workbuddy"))

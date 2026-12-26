@@ -145,6 +145,26 @@ Linux 和 Windows 都用 `tt` 查询。服务已经在跑就直接复用，没�
 
 如需卸载，按所选工具运行 `uv tool uninstall token-trace-local` 或 `pipx uninstall token-trace-local`。pipx 首次配置共享 pip 时可能需要下载，完全离线时优先使用已具备本地解释器的 uv。已在 uv 0.12.12 与 pipx 1.7.1 验证，早期 pipx 可能无法识别目录参数。不要省略本地路径或按同名公开包猜测安装来源。
 
+### 只读 MCP 接入
+
+可让支持 MCP stdio 的客户端启动一个只读进程。先在客户端配置中使用虚构会话。下面是一个配置示例，具体字段以宿主为准。
+
+```json
+{
+  "mcpServers": {
+    "token-trace": {"command": "tt", "args": ["mcp", "--demo"]}
+  }
+}
+```
+
+这个进程等待标准输入上的客户端消息，不接受普通查询的 `--json` 或 `--fresh`。若使用源码，将 `command` 换成 Python 解释器，将 `args` 换成 `["-B", "/absolute/path/to/core/cli.py", "mcp", "--demo"]`。演示只开放 `tt_handoff`，不启动本机服务。
+
+1. 在本机终端用 `tt handoff --here` 选会话，再用 `tt handoff SID` 和 `tt waste --sid SID --priority --limit 5` 检查将要开放的内容。
+2. 将参数换成 `["mcp", "--sid", "完整SID"]`，重新连接。两个工具都不接受参数。`tt_handoff` 给出交接单，`tt_priority` 返回最多 5 条开销线索。
+3. 真实模式沿用普通查询的本机服务与权限设置。只有宿主环境能提供所需凭据时才可调用。不要把令牌写入共享配置。会话设为私密后，后续调用返回不可访问，不会改查其他记录。
+
+MCP 进程不新增监听端口，不提供全库发现、任意文件、原始对话或命令执行工具。返回仍可能包含 SID、普通文件名和统计量，宿主可能记录或转发这些内容。请只授权可信客户端。撤回权限不能收回已经传给客户端的结果。
+
 ### 不读取本机历史的离线演示
 
 `demo` 和分享图在 v2.3.0 中提供。使用 v2.2.1 安装包的用户可以在源码目录执行以下命令。Windows 将 `python3` 换成 `py -3`。

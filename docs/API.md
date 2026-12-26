@@ -173,6 +173,14 @@ v2.3.0 提供 `GET /api/s/<sid>/handoff?budget_chars=900&fresh=1`。与 `brief` 
 - 每期 `retry_evidence` 最多列出 20 组 SID 与前后请求、结果块号，含失败依据和重试状态。`retry_evidence_truncated` 表示证据列表被截断。不会返回完整命令或会话正文。
 - `meta.scope` 记录两期合并后的候选和实际处理数，默认最多分析最近 12 个候选。`max_sessions=0` 可放开限制。留意 `partial`、`unreadable_sessions`、`skipped_lines`、`undated_calls` 和 `undated_tool_calls`。任务量或模型有变化时，不能直接将用量差额归因于某次优化。
 
+### MCP stdio 协议
+
+`tt mcp --sid SID` 或 `tt mcp --demo` 使用 [MCP 2025-11-25 的 stdio 传输](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)，采用 UTF-8 的逐行 JSON-RPC 2.0 消息。它复用上述 HTTP 查询，不计入 HTTP 端点数。
+
+客户端先发 `initialize`，核对响应版本后通知 `notifications/initialized`。随后可用 `tools/list`、`tools/call`，也支持 `ping`。工具仅返回文本块中的 JSON。协议或参数错误返回 JSON-RPC 错误。调用期间发生会话不可用、服务版本不匹配或结果超限时，按[工具协议](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)返回 `isError=true` 和简短提示。
+
+请求每行最多 64 KiB，工具 JSON 结果最多 192 KiB。不接受客户端传入 SID、工作区、命令或 URL。真实模式每次调用重新核对公开范围，`tt_handoff` 的正文预算为 900，`tt_priority` 仅返回前 5 条。两者按字段白名单保留摘要、依据、证据块号和统计量，HTTP 接口新增的字段不会自动转发。演示模式只提供虚构交接。具体配置参阅[接入说明](USAGE.md#只读-mcp-接入)。
+
 ### 操作、成本与重复记录
 
 - `/api/actions?sid=<sid>&operation=shell&status=failed` 支持 `tool`、`file`、`q`（工具名、参数及结果文本）、`operation=read|write|shell|other`、`status=ok|failed|unknown` 和 `snippet_chars`。`link_basis=id|order` 表示调用标识或唯一顺序候选。

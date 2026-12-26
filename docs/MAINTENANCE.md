@@ -45,6 +45,7 @@ python3 -B scripts/test_workbuddy_runs.py         # WorkBuddy 用户包装、编
 python3 -B scripts/test_waste.py                  # 去重、重复行、注入证据和网页隐私
 python3 -B scripts/test_compare.py                # 事件日、相邻等长区间、失败后重试和基期缺失
 python3 -B scripts/test_wheel.py                  # 离线构建白名单、内容校验、安装后的命令与服务
+python3 -B scripts/test_mcp.py                    # stdio 握手、消息边界、绑定会话与隐私切换
 python3 -B scripts/benchmark_handoff.py            # 三种 CLI 的固定任务对照，--json 展开逐例结果
 python3 -B scripts/selftest.py                    # 全站检查
 TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
