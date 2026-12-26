@@ -695,6 +695,12 @@ def parse(path, keep_ctx=True, home=None, tokens=True):
                     if ctx[j]["k"] == "assistant":
                         calls[-1]["out"] = [{"kind": "assistant", "label": "回答",
                                              "idx": j, "text": ctx[j]["t"]}]
+        if keep_ctx:
+            # 仅有预告的工具时，正文也只是进度。transcript 和 steps 任一来源都可阻断。
+            tool_steps = {r["idx"] for r in rows if r.get("tool")}
+            for i, step in enumerate(block_idxs):
+                if ctx[i]["k"] == "assistant" and (step in tool_steps or s15_tools.get(step)):
+                    ctx[i]["_wait_unsafe"] = True
         return {"sid": sid, "title": _title(sid, home), "cwd": cwd, "ctx": ctx,
                 "calls": calls, "bad": bad, "block_idxs": block_idxs,
                 "user_idxs": user_idxs}
@@ -856,6 +862,9 @@ def build(path, tokens=True):
     r = parse(p, keep_ctx=True, tokens=tokens)
     cs = r["calls"]
     meta = {"aiTitle": r["title"], "_compactions": [], "_skipped_lines": r["bad"]}
+    blocked = [i for i, b in enumerate(r["ctx"]) if b.pop("_wait_unsafe", False)]
+    if blocked:
+        meta["_wait_blocked"] = blocked
     return r["ctx"], cs, meta, sorted({c["turn"] for c in cs if c["turn"]})
 
 

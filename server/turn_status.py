@@ -30,7 +30,7 @@ def _request(b):
         return False
     t = b["t"].strip()
     return bool(t) and not t.startswith("# AGENTS.md instructions") and (
-        not t.startswith("<") or t.startswith("<user_query>"))
+        not t.startswith("<") or (t.startswith("<user_query>") and t.endswith("</user_query>")))
 
 
 def _turns(d, seed):
@@ -106,13 +106,18 @@ def _candidate(d, row):
     i = len(ctx) - 1
     if start.get("idle_disabled") or i < start["at"] or ctx[i]["k"] != "assistant" or not ctx[i]["t"].strip():
         return None
+    if src not in ("codex", "workbuddy", "zcode", "dsh", "antigravity"):
+        return None
+    blocked = d["meta"].get("_wait_blocked", ())
+    if i in blocked or d["s"].get("is_sub"):
+        return None
     if src == "codex":
         phase, tid = d["meta"].get("_turn_messages", {}).get(i, ("other", ""))
         if phase not in (None, "final_answer") or (tid and tid != row["tid"]):
             return None
     for j in range(start["at"], i):
         b = ctx[j]
-        if b["k"] == "tool_call" and b.get("result_idx") is None:
+        if b["k"] == "tool_call" and (b.get("result_idx") is None or j in blocked):
             return None
     adapter = {"codex": codex_runs, "workbuddy": workbuddy_runs}.get(src)
     if adapter:

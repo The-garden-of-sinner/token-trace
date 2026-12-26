@@ -126,9 +126,9 @@ def blocks(con, sid, tokens=True):
             continue
         if r["message_id"] not in msg_role:
             try:
-                msg_role[r["message_id"]] = json.loads(r["mdata"]).get("role") or "assistant"
+                msg_role[r["message_id"]] = json.loads(r["mdata"]).get("role") or ""
             except Exception:
-                msg_role[r["message_id"]] = "assistant"
+                msg_role[r["message_id"]] = ""
         role = msg_role[r["message_id"]]
         t = p.get("type")
         raw_ts = _ms(r["time_created"]) or _ms(r["mts"])
@@ -144,6 +144,8 @@ def blocks(con, sid, tokens=True):
                             "l": "用户输入" if role == "user" else "助手回复",
                             "n": len(txt), "t": txt, "c": "", "ts": ts,
                             "e": _est(txt) if tokens else 0, "src": "zcode"})
+                if role not in ("user", "assistant"):
+                    ctx[-1]["_wait_unsafe"] = True
         elif t == "tool":
             name = p.get("tool") or ""
             st = p.get("state")
@@ -159,6 +161,8 @@ def blocks(con, sid, tokens=True):
                         "t": args, "c": cmd_s[:120], "ts": ts,
                         "e": _est(args) if tokens else 0,
                         "src": "zcode"})
+            if st.get("status") not in (None, "completed", "success", "ok"):
+                ctx[-1]["_wait_unsafe"] = True
             out = st.get("output")
             if out:
                 if not isinstance(out, str):
@@ -238,8 +242,13 @@ def build(con, sid, tokens=True):
         mid = c.pop("message_id", None)
         if mid:
             by_message[mid] = c if mid not in by_message else None
+    blocked = []
     for idx, b in enumerate(ctx):
-        c = by_message.get(b.pop("mid", None))
+        mid = b.pop("mid", None)
+        c = by_message.get(mid)
+        if b.pop("_wait_unsafe", False) or (b["k"] == "assistant" and mid in by_message
+                                           and (not c or c.get("status") != "ok" or c.get("n_tool"))):
+            blocked.append(idx)
         if c:
             b["seq"] = c["seq"]
             if b["k"] == "assistant":
@@ -247,6 +256,8 @@ def build(con, sid, tokens=True):
     row = con.execute("select title from session where id = ?", (sid,)).fetchone()
     title = (row["title"] if row else "") or sid[:8]
     meta = {"aiTitle": title, "_compactions": [], "_skipped_lines": 0}
+    if blocked:
+        meta["_wait_blocked"] = blocked
     return ctx, cs, meta, sorted({c["turn"] for c in cs if c["turn"]})
 
 
