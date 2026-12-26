@@ -222,6 +222,26 @@ class MultipartWait(unittest.TestCase):
         self.assertEqual((code, doc["data"]["status"]), (6, "unknown"))
         self.assertNotIn("answer-A", str(doc))
 
+    def test_mcp_reconnect_catches_first_turn_without_reply_text(self):
+        from scripts.test_mcp import exchange, handshake, message as rpc
+        a = turn("A", 0, calls=3)
+        self.old.write_bytes(rollout(a))
+        self.new.write_bytes(rollout(a))
+        def short_wait(args):
+            rows = exchange(["--sid", test_wait_e2e.SID, "--with-wait"], self.proc.env, handshake() + [
+                rpc("tools/call", 3, name="tt_wait", arguments=dict(timeout_seconds=1, **args))])
+            result = rows[-1]["result"]
+            self.assertFalse(result["isError"])
+            self.assertNotIn("answer-", str(result))
+            return json.loads(result["content"][0]["text"])
+        before = short_wait({"next": True})
+        self.assertEqual(before["data"]["status"], "timeout")
+        append(self.new, turn("B", 10)+turn("C", 20))
+        after = short_wait({"cursor": before["meta"]["wait_cursor"]})
+        self.assertEqual(after["data"]["turn_id"], "B")
+        self.assertEqual(after["data"]["status"], "completed")
+        self.assertNotIn("final_reply", after["data"])
+
 
 if __name__ == "__main__":
     unittest.main()

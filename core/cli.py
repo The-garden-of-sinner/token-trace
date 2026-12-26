@@ -62,8 +62,7 @@ def fetch(path, params, port, token, *, timeout=120, start=True):
         conn.close()
 
 
-def _wait(args):
-    from core import waiting
+def _wait_reader(port, token):
     import threading
     from concurrent.futures import Future, TimeoutError as Deadline
 
@@ -94,13 +93,18 @@ def _wait(args):
             raise TimeoutError() from None
         connected = True
         return doc
+    return poll
+
+
+def _wait(args):
+    from core import waiting
 
     try:
         port = int(os.environ.get("TRACE_PORT") or 8765)
         if not 1 <= port <= 65535:
             raise ValueError("TRACE_PORT 必须在 1..65535 内")
         token = os.environ.get("TRACE_TOKEN", "")
-        doc = waiting.wait(args.sid, poll, timeout=args.timeout, allow_idle=args.allow_idle,
+        doc = waiting.wait(args.sid, _wait_reader(port, token), timeout=args.timeout, allow_idle=args.allow_idle,
                            reply=args.reply, next_turn=args.next_turn, cursor=args.cursor)
     except KeyboardInterrupt:
         print("已停止本地等待，未向目标会话发送中断。", file=sys.stderr)
@@ -144,6 +148,7 @@ def parser():
     scope = mcp.add_mutually_exclusive_group(required=True)
     scope.add_argument("--sid", help="绑定一个公开会话的完整 ID")
     scope.add_argument("--demo", action="store_true", help="只提供虚构交接，不查询本机历史")
+    mcp.add_argument("--with-wait", action="store_true", help="为指定会话开放只读短等待，不返回答复正文")
     demo = subs.add_parser("demo", help="离线体验虚构会话，不读取本机历史")
     demo.add_argument("--lang", choices=("zh", "en"), default="zh", help="演示说明和分享图语言")
     demo.add_argument("--block", type=int, help="查看演示块原文")
@@ -449,6 +454,8 @@ def main(argv=None):
         if args.cmd == "mcp":
             from core.mcp import serve
             if args.demo:
+                if args.with_wait:
+                    root.error("--with-wait 需要 --sid")
                 return serve(None, None)
             if not re.fullmatch(r"[0-9A-Za-z_-]+", args.sid):
                 raise ValueError("会话 ID 格式不正确")
@@ -456,7 +463,8 @@ def main(argv=None):
             if not 1 <= port <= 65535:
                 raise ValueError("TRACE_PORT 必须在 1..65535 内")
             token = os.environ.get("TRACE_TOKEN", "")
-            return serve(args.sid, lambda path, params: fetch(path, params, port, token))
+            return serve(args.sid, lambda path, params: fetch(path, params, port, token),
+                         wait_reader=_wait_reader(port, token) if args.with_wait else None)
         if args.cmd == "demo":
             if args.handoff and (args.svg or args.block is not None or args.lang != "zh"):
                 root.error("--handoff 仅用于中文交接演示，可与 --json 组合")

@@ -35,6 +35,45 @@ def exchange(args, env, requests):
 
 
 class Protocol(unittest.TestCase):
+    def test_wait_is_opt_in_and_bounded(self):
+        reader = Mock()
+        for sid, fetch in ((None, reader), ("allowed", None), ("allowed", reader)):
+            session = mcp.Session(sid, None, fetch)
+            for msg in handshake():
+                session.reply(msg)
+            tools = session.reply(message("tools/list", 2))["result"]["tools"]
+            self.assertEqual("tt_wait" in [t["name"] for t in tools], bool(sid and fetch))
+            for args in ({"sid": "other"}, {"reply": True}, {"candidate": 1}, {"path": "/shutdown"},
+                         {"timeout_seconds": True}, {"timeout_seconds": 0}, {"timeout_seconds": 16},
+                         {"next": 1}, {"cursor": None}, {"cursor": "x"}, {"cursor": "turn:"+"0"*32, "next": True}):
+                res = session.reply(message("tools/call", 3, name="tt_wait", arguments=args))
+                self.assertEqual(res["error"]["code"], -32602)
+        reader.assert_not_called()
+        with self.assertRaises(subprocess.CalledProcessError):
+            exchange(["--demo", "--with-wait"], dict(os.environ, TRACE_PORT="invalid"), [])
+
+    def test_wait_cannot_request_text(self):
+        private = "hidden-value"
+        anchor = "a"*32
+        payload = dict(ok=True, data=dict(sid="fixed", status="completed", turn_id="b", refs=[12],
+                                          final_reply=private, candidate_reply=private, extra=private),
+                       meta=dict(anchor=anchor, activity="1", extra=private))
+        reader = Mock(side_effect=[payload, RuntimeError(private)])
+        session = mcp.Session("fixed", None, reader)
+        for msg in handshake():
+            session.reply(msg)
+        request = message("tools/call", 3, name="tt_wait", arguments={"cursor":"turn:"+anchor})
+        result = session.reply(request)["result"]
+        self.assertFalse(result["isError"])
+        self.assertNotIn(private, str(result))
+        self.assertEqual(json.loads(result["content"][0]["text"])["data"]["refs"], [12])
+        path, params, seconds = reader.call_args.args
+        self.assertEqual((path, params), ("/api/s/fixed/turn-status", {"turn":anchor}))
+        self.assertTrue(0 < seconds <= 5)
+        denied = session.reply(request)["result"]
+        self.assertTrue(denied["isError"])
+        self.assertNotIn(private, str(denied))
+
     def test_demo(self):
         rows = exchange(["--demo"], dict(os.environ, TRACE_PORT="invalid"),
                         handshake()+[message("ping", 2), message("tools/list", "list"),
