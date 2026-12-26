@@ -60,7 +60,7 @@ For an optional [read-only MCP connection](docs/USAGE.md#只读-mcp-接入), con
 
 ### Wait for another agent's turn
 
-With the **v2.4.0** CLI and server, run `tt wait SID --reply --json` once from your background task. Replace `SID` with a full session ID from `tt sessions --here`. The result identifies the target turn, its status, the recorded end time and, when available, the final reply. Add `--next` to wait for the first new turn. Without `--reply`, the command omits message text.
+With the **v2.3.1** CLI and server, run `tt wait SID --reply --json` once from your background task. Replace `SID` with a full session ID from `tt sessions --here`. The result identifies the target turn, its status, the recorded end time and, when available, the final reply. Add `--next` to wait for the first new turn. Without `--reply`, the command omits message text.
 
 The default timeout is 1,800 seconds. Only a confirmed `completed` turn exits with code 0. Codex and DeepSeek Harness can provide explicit turn events. On sources with weaker evidence, `--allow-idle 120` can return a tentative `idle` result (exit 5) with no confirmed end time. A completed turn can still report a failed test. The v2.3.0 release lacks this command. [Usage and exit codes](docs/USAGE.md#等待一轮工作结束)
 

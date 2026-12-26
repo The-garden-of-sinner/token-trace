@@ -63,7 +63,7 @@ Windows 可用 `py -3 -B core/cli.py demo`。本仓库的 **v2.3.0** 构建支�
 
 ### 等另一个 Agent 完成本轮工作
 
-**v2.4.0** 的命令和配套服务支持 `tt wait`。例如 WorkBuddy 想等 Codex 给出最终答复，可以先用 `tt sessions --here` 找到目标会话，再把下面一条命令交给后台任务执行。将 `SID` 换成完整会话 ID。
+**v2.3.1** 的命令和配套服务支持 `tt wait`。例如 WorkBuddy 想等 Codex 给出最终答复，可以先用 `tt sessions --here` 找到目标会话，再把下面一条命令交给后台任务执行。将 `SID` 换成完整会话 ID。
 
 ```bash
 tt wait SID --reply --json
@@ -97,7 +97,7 @@ tt waste --sid SID
 - **工具与插件分析**：按工具统计调用次数与 token / 积分消耗，按 Shell 程序统计执行次数，还能查重复注入的内容和长期占用上下文的工具输出
 - **上下文构成**：区分用户消息、后台任务、压缩摘要与子代理，压缩前原文可按关键字找回
 - **开销核查**用 `tt waste --here --priority` 找到值得复查的原文块。调整工具用法后，用 `tt compare --here --days 7` 比较相邻两周的输入、缓存未命中和重试。
-- **检索与取数**支持全文与块检索、时间筛选和排行。v2.4.0 的 31 个 JSON 端点支持轮次状态、交接、跨会话分析与 CSV / JSONL 导出。
+- **检索与取数**支持全文与块检索、时间筛选和排行。v2.3.1 的 31 个 JSON 端点支持轮次状态、交接、跨会话分析与 CSV / JSONL 导出。
 - **隐私模式**：可在界面选择会话或工作区开启隐私模式，隐私内容在详情与 JSON API 中均屏蔽，关闭需输入本机密码。[设置密码与使用说明](docs/USAGE.md#隐私模式)
 
 更多细节见 [docs/FEATURES.md](docs/FEATURES.md)。

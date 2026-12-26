@@ -66,7 +66,7 @@
 | `GET /api/handoff?ws=<当前目录>&ws_mode=here&fresh=1` | v2.3.0 按工作区列候选，唯一匹配时直接返回交接单 |
 | `GET /api/s/<sid>/handoff?budget_chars=900&fresh=1` | v2.3.0 查看指定会话的[完成项、失败记录与待验证事项](API.md#按证据交接) |
 | `GET /api/s/<sid>/timeline` | 读取消息窗口或新增块 |
-| `GET /api/s/<sid>/turn-status?turn=&after=&reply=&candidate=` | v2.4.0 单次核对轮次状态，默认不带答复正文。持续等待用 `tt wait` |
+| `GET /api/s/<sid>/turn-status?turn=&after=&reply=&candidate=` | v2.3.1 单次核对轮次状态，默认不带答复正文。持续等待用 `tt wait` |
 | `GET /api/s/<sid>/tree` | 主会话与公开子代理的关系和合计 |
 | `GET /api/s/<sid>/diagnose?detail=0` | 查看命中率、冷启动和数据质量。需要压缩校验及骤降点详情时用 `detail=1` |
 | `GET /api/actions` | 工具操作、命令及结果关联 |
@@ -213,7 +213,7 @@ tt wait SID --allow-idle 120 --reply --json
 
 第一条等待当前轮，最近一轮有明确终态时立即返回。第二条只等开始观察后的第一个新轮次，最长一小时。第三条额外接受连续静默 120 秒的候选结果。三条是独立用法。源码入口为 `./start.sh q wait SID --reply --json`，跨平台可用 `python3 -B core/cli.py wait SID --reply --json`。
 
-需要 v2.4.0 命令和服务。升级后使用新启动器打开一次应用。可用 `tt wait --help` 和 `GET /api/schema` 核对能力。旧进程可能读到新版 Skill，但仍不提供新端点。
+需要 v2.3.1 命令和服务。升级后使用新启动器打开一次应用。可用 `tt wait --help` 和 `GET /api/schema` 核对能力。旧进程可能读到新版 Skill，但仍不提供新端点。
 
 | 退出码 | 状态 | 接手方怎样处理 |
 | --- | --- | --- |
@@ -268,7 +268,7 @@ tt wait SID --allow-idle 120 --reply --json
 | 选会话 | `tt sessions --here --limit 5` |
 | 从当前项目接续（v2.3.0） | `tt handoff --here` |
 | 按会话核对证据（v2.3.0） | `tt handoff SID --json` |
-| 等待另一个 Agent（v2.4.0） | `tt wait SID --reply --json` |
+| 等待另一个 Agent（v2.3.1） | `tt wait SID --reply --json` |
 | 跨平台找结论 | `tt search "连接池" --group --kind user,assistant --exclude-sid SID` |
 | 看上次做到哪一步 | `tt brief SID --last 5 --budget 4000` |
 | 核对命中前后文 | `tt around SID 59 --before 5 --after 15` |
