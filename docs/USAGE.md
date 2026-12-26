@@ -189,6 +189,7 @@ python3 -B core/cli.py demo --lang en --svg example.svg
 | 查失败命令 | `tt commands --failed --days 7` |
 | 哪个工具的返回内容被带得最多 | `tt carry --here` |
 | 查重复操作 | `tt waste --sid SID --min-tokens 2000` |
+| 按累计携带量核查开销（源码版） | `tt waste --here --days 7 --priority --limit 5` |
 | 合计主会话和子代理的用量 | `tt tree SID` |
 
 `SID` 指服务返回的完整会话 ID，块号从 0 起。`--here` 从有公开会话的工作区中选最近的上级目录，没匹配时返回空。`handoff` 只接受 `--here` 或一个 SID。其他支持 `--ws` 的命令中，`--here` 与 `--ws` 二选一。`--days` 含今天，会话列表按最近修改日，检索和操作按消息发生日。`handoff`、`brief`、`around`、`timeline` 默认核对新记录。
@@ -200,6 +201,8 @@ python3 -B core/cli.py demo --lang en --svg example.svg
 `actions`、`commands` 和 `waste` 默认扫描最近 12 个匹配会话。需要查看全部时用 `--max-sessions 0`，可能耗时较长。时间窗推断的子代理关系、命令状态的文本推断和工具返回携带量都有局限，口径见 [API 说明](API.md#agent-查询)。
 
 **核对 Codex 后台任务。** 若 `tt brief SID` 里出现多组连续块号，第一组是启动和直接返回，后续各组是等待或轮询。用 `tt actions --sid SID --json` 查看 [`execution.steps`](API.md#codex-异步执行)，再用 `tt block SID 块号` 核对最终输出。看到“进程退出码 0”时仍需确认执行的命令和测试范围。若同时标着“进程编号来自脚本提示”，还要核对脚本启动的是哪个任务。
+
+**哪些返回值得先看。** `tt waste --sid SID --priority` 将同一块的多种命中原因合并。先看携带量最大的条目，再按提示核实当时的参数、返回和后续调用。跨压缩重读可能是恢复上下文所需。大返回、重复行或未观察到调用都不能单独证明浪费。完整口径见[开销核查优先级](API.md#开销核查优先级)。
 
 ### Windows 安装与迁移
 

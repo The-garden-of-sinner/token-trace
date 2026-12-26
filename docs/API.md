@@ -153,6 +153,15 @@ HTTP 404。工作区默认规则覆盖该组的现有及后续会话。关闭会
 
 仅在同一可见会话内关联。原生 `exec_command` 的状态可由匹配的 `write_stdin` 最终退出码确定。对于 `exec` 和 `wait` 包装脚本，内层进程退出码单独展示，不能替代脚本本身的状态或证明某项测试通过。脚本提示仅作为关联线索。无法识别的复合轮询、超过 262144 字符的 JSON 封装和缺失的结果应回查原文。
 
+### 开销核查优先级
+
+`GET /api/waste?view=priority&sid=<sid>` 在分页前按会话与结果块合并同一位置的多种原因。默认的 `view=observations` 仍可逐项查看。两种视图均将跨压缩边界的重复项单列在后，组内按估算累计携带量降序。优先级视图不返回原命令或文件路径的 `target` 字段。
+
+- `reasons`、`basis`、`suggestion` 给出触发条件和核查建议。`url`、`request_url`、`previous_url`、`previous_request_url` 和 `uses_url` 回查本次、前次和携带调用。缺少对应块时为 `null`。
+- 大返回的 `line_sample` 最多读取前 131072 个字符，排除末尾残行。去除两端空白不足 12 个字符的行不参与匹配。按未修剪的整行精确比较，仅统计首次之后的重复部分，不保存行内容。重复至少 3 行且达到样本字符数的四分之一时建议先聚合核查。
+- `compaction_idx` 是两次记录之间的首个压缩边界。重复技能目录的 `invocation_count` 仅计算下一份目录或压缩前、时间范围内可见且与目录名称精确匹配的 Skill 请求。未找到可验证匹配时为 `null`，不能推出未使用。插件推荐和附件也不推断调用次数。
+- `meta.observations` 为命中总数，`unique_blocks`、`usage_carry_tokens` 在所选会话内按块去重。`missing_results`、`skipped_lines`、`multipart_sessions` 提示缺失。估算只计有正输入用量的调用，无法直接换算为可节省费用。
+
 ### 操作、成本与重复记录
 
 - `/api/actions?sid=<sid>&operation=shell&status=failed` 支持 `tool`、`file`、`q`（工具名、参数及结果文本）、`operation=read|write|shell|other`、`status=ok|failed|unknown` 和 `snippet_chars`。`link_basis=id|order` 表示调用标识或唯一顺序候选。

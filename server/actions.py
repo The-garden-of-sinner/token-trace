@@ -1,16 +1,17 @@
 """只读操作记录及重复携带分析。所有字数及次数均来自选中的可见会话。"""
 import bisect
 import hashlib
+import re
 from collections import Counter
 from core.events import is_windows_path, session_workspace_key, workspace_key
-from . import history
-from .retrieval import (BadQuery, choice, content, dates, event_in_range,
+from . import codex_runs, history
+from .retrieval import (choice, content, dates, event_in_range,
                         number, param, selected)
 
 
-def _scope(host, q):
+def _scope(host, q, base=None):
     bounds = dates(host, q)
-    targets = selected(host, q, host.STORE.sessions())
+    targets = selected(host, q, host.STORE.sessions() if base is None else base)
     # 时间过滤以块事件为准，不能用最后一次 usage 时间剪掉尾部工具结果。
     if any(bounds):
         targets = [s for s in targets if s.get("rows_b") is None or
@@ -115,21 +116,106 @@ def _fingerprint(text):
     return hashlib.sha256(text.encode("utf-8", "replace")).digest()
 
 
-def _candidates(host, s, ctx, calls, meta, bounds, threshold):
+_SKILL_ENTRY = re.compile(r"- ([\w.:-]+): .*\(file: [^()]+[/\\]SKILL\.md\)[ \t]*")
+
+
+def _listed_skills(text):
+    """只认 Available skills 标题后的连续目录项，忽略后文的代码示例等内容。"""
+    section = text.replace("\r\n", "\n").partition("\n### Available skills\n")[2]
+    names = set()
+    for line in section.lstrip("\n").splitlines():
+        entry = _SKILL_ENTRY.fullmatch(line)
+        if not entry:
+            break
+        names.add(entry[1])
+    return names
+
+
+def _injections(host, s, ctx, bounds, boundaries, record):
+    """仅认注入块里的显式目录和后续同名 Skill 请求。没有调用凭据时保留未知。"""
+    seen, rows = {}, []
+    catalog, names = None, set()
+    for i, b in enumerate(ctx):
+        if i in boundaries:
+            catalog = None
+        if b["k"] == "tool_call" and catalog is not None and b.get("tool") == "Skill":
+            # 和异步请求凭据一样，排除键重复、无法解析或过长的 JSON。
+            args = codex_runs._json(b["t"])
+            name = args.get("skill") if isinstance(args, dict) else None
+            if isinstance(name, str) and name in names and event_in_range(host, b["ts"], bounds):
+                catalog.update(invocation="matched", invocation_basis="listed_skill_name",
+                               invocation_idx=catalog["invocation_idx"] or i,
+                               invocation_count=(catalog["invocation_count"] or 0) + 1)
+        if b["k"] != "injected" or not b["n"]:
+            continue
+        text = b["t"].strip()
+        kind = "unknown"
+        if s["src"] == "zcode" and b.get("l", "").startswith("附件 · "):
+            kind = "attachment"
+        elif text.startswith("<skills_instructions>"):
+            catalog = None
+            if text.endswith("</skills_instructions>"):
+                kind = "skills_instructions"
+        elif text.startswith("<recommended_plugins>") and text.endswith("</recommended_plugins>"):
+            kind = "recommended_plugins"
+        if not event_in_range(host, b["ts"], bounds):
+            continue
+        key = _fingerprint(b["t"])
+        if key in seen:
+            row = record("repeated_injection", i, seen[key])
+            row.update(injection_kind=kind, invocation="unknown", invocation_basis="unknown",
+                       invocation_idx=None, invocation_count=None)
+            rows.append(row)
+            if kind == "skills_instructions":
+                # 新目录和压缩标记截断匹配区间，一次请求至多归到一处。目录中的示例不作调用。
+                names = _listed_skills(text)
+                catalog = row if names else None
+        seen[key] = i
+    return rows
+
+
+def _repeat_lines(text):
+    """有界抽样，统计重复完整行的字符量，不把原文放入分析结果。"""
+    limit = 128 * 1024
+    sample = text[:limit]
+    clipped = len(text) > limit
+    if clipped:
+        sample = sample.rpartition("\n")[0]  # 排除截断的最后一行
+    seen = set()
+    count = chars = 0
+    for line in sample.splitlines():
+        if len(line.strip()) < 12:
+            continue
+        if line in seen:
+            count += 1
+            chars += len(line)
+        else:
+            seen.add(line)
+    return dict(sample_chars=len(sample), partial=clipped, repeated_lines=count, repeated_chars=chars)
+
+
+def _candidates(host, s, ctx, calls, meta, bounds, threshold, stats=None):
     """仅匹配同会话内的相同请求与完整结果。压缩后读取作为单独观察项。"""
     n = len(ctx)
     uses = host.G._block_uses(calls, n)
     counted = host.G._block_uses((c for c in calls if c["pin"]), n)
     boundaries = [cp["at"] for cp in meta.get("_compactions", ())]
-    seen, edits, injected = {}, {}, {}
+    seen, edits = {}, {}
     previous = None
 
     def record(reason, i, prev=None, a=None):
         b = ctx[i]
         est = b["e"]
-        after = prev is not None and bisect.bisect_right(boundaries, prev) < bisect.bisect_right(boundaries, i)
+        boundary = None
+        if prev is not None:
+            start = bisect.bisect_right(boundaries, prev)
+            if start < len(boundaries) and boundaries[start] <= i:
+                boundary = boundaries[start]
         return {"reason": reason, "sid": s["id"], "src": s["src"], "idx": i,
-                "previous_idx": prev, "after_compaction": after, "ts": b.get("ts"),
+                "previous_idx": prev, "after_compaction": boundary is not None, "ts": b.get("ts"),
+                "previous_request_idx": ctx[prev].get("request_idx") if prev is not None else None,
+                "compaction_idx": boundary, "link_basis": a["link_basis"] if a else None,
+                "status": a["status"] if a else "unknown", "status_basis": a["status_basis"] if a else "none",
                 "tool": a["tool"] if a else None, "request_idx": a["idx"] if a else None,
                 "target": history.excerpt((a["command"] or ", ".join(a["files"])), 160) if a else "",
                 "est": est, "uses": uses[i], "usage_uses": counted[i],
@@ -141,7 +227,10 @@ def _candidates(host, s, ctx, calls, meta, bounds, threshold):
         if a["operation"] == "write":
             for p in targets:
                 edits[p] = i
-        if j is None or not ctx[j]["n"] or not event_in_range(host, a["ts"], bounds):
+        in_range = event_in_range(host, a["ts"], bounds)
+        if j is None and in_range and stats is not None:
+            stats["missing_results"] += 1
+        if j is None or not ctx[j]["n"] or not in_range:
             previous = None
             continue
         if ctx[j]["e"] >= threshold:
@@ -149,38 +238,118 @@ def _candidates(host, s, ctx, calls, meta, bounds, threshold):
         sig = (a["tool"], _fingerprint(ctx[i]["t"]), _fingerprint(ctx[j]["t"]))
         failed = a["status"] == "failed"
         if failed and previous and sig == previous[0]:
-            yield record("repeated_failure", j, previous[1], a)
+            yield dict(record("repeated_failure", j, previous[1], a), previous_status_basis=previous[2])
         elif a["operation"] in ("read", "shell") and (targets or a["command"]):
             prev = seen.get(sig)
             if prev is not None and prev < i and not any(edits.get(p, -1) > prev for p in targets):
                 yield record("repeated_" + a["operation"], j, prev, a)
             seen[sig] = j
-        previous = (sig, j) if failed else None
+        previous = (sig, j, a["status_basis"]) if failed else None
 
-    for i, b in enumerate(ctx):
-        if b["k"] == "injected" and b["n"] and event_in_range(host, b["ts"], bounds):
-            key = _fingerprint(b["t"])
-            if key in injected:
-                yield record("repeated_injection", i, injected[key])
-            injected[key] = i
+    yield from _injections(host, s, ctx, bounds, set(boundaries), record)
 
 
-def waste(host, q):
-    targets, bounds, scope = _scope(host, q)
+def _explain(row, threshold):
+    """仅对本页条目生成说明和原文链接。提示和依据不拼接历史正文。"""
+    base = "/api/s/%s/blocks/" % row["sid"]
+    for prefix in ("", "request_", "previous_", "previous_request_", "invocation_"):
+        idx = row.get(prefix + "idx")
+        row[prefix + "url"] = base + str(idx) if idx is not None else None
+    row["uses_url"] = row["url"] + "/users"
+    reason, prev = row["reason"], row["previous_idx"]
+    basis, suggestion = "", ""
+    if reason == "repeated_read":
+        basis = "与 #%d 的读取参数和返回文本相同，期间未观察到目标文件写入。" % prev
+        suggestion = "先确认文件版本，未变更时可复用前次结果或只读相关行。"
+    elif reason == "repeated_shell":
+        basis = "与 #%d 的命令参数和返回文本相同。" % prev
+        suggestion = "核对输入、环境和副作用，确认是只读查询且结果仍有效时再复用。"
+    elif reason == "repeated_failure":
+        basis = "相邻两次请求的工具、参数和返回文本相同（对照 #%d）。" % prev
+        if "heuristic" in (row["status_basis"], row["previous_status_basis"]):
+            basis += "至少一次失败由文本推断。"
+        else:
+            basis += "两次退出码均非零。"
+        suggestion = "先对照两次报错，定位输入或环境问题，再决定是否重试。"
+    elif reason == "repeated_injection":
+        basis = "与 #%d 的注入文本相同。" % prev
+        suggestion = "核对注入来源和生效范围，保留必要约束，可将重复说明改为按需加载。"
+        if row["injection_kind"] == "attachment":
+            basis = "与 #%d 的附件名相同，未比较文件内容。" % prev
+            suggestion = "先核对附件版本和内容，再判断是否重复附加。"
+        elif row["invocation"] == "matched":
+            basis += "后续有 %d 次 Skill 请求与目录列名匹配，首个请求见 #%d。" % (
+                row["invocation_count"], row["invocation_idx"])
+        elif row["injection_kind"] in ("skills_instructions", "recommended_plugins"):
+            basis += "无法确认调用情况。"
+    if row["after_compaction"]:
+        basis += "两块间有压缩标记 #%d。" % row["compaction_idx"]
+        if reason in ("repeated_read", "repeated_injection"):
+            suggestion = "先核对压缩后仍可见的内容，必要时保留重读或重新注入。"
+        else:
+            suggestion = "压缩后可先回查原始返回。" + suggestion
+    if "large_result" in row["reasons"]:
+        basis += "返回约 %d token，达到 %d token 阈值。" % (row["est"], threshold)
+        dup = row.get("line_sample")
+        if dup and dup["repeated_lines"] >= 3 and dup["repeated_chars"] * 4 >= dup["sample_chars"]:
+            basis += "%s有 %d 行与前文完全相同，重复部分共 %d 字符。" % (
+                "开头样本中" if dup["partial"] else "其中", dup["repeated_lines"], dup["repeated_chars"])
+            suggestion += "可先按相同行聚合并保留次数、时间范围与异常行，再回查完整记录。"
+        else:
+            suggestion += "如只需局部证据，可限定日志时段、行数或返回字段，保留原文供回查。"
+    row.update(basis=basis, suggestion=suggestion)
+
+
+def waste_session(host, d, limit=5, min_tokens=2000):
+    """会话页复用本次已读的公开快照，避免跨版本拼接块号。"""
+    return waste(host, {"sid": [d["s"]["id"]], "view": ["priority"], "limit": [str(limit)],
+                        "min_tokens": [str(min_tokens)]}, snapshot=d)
+
+
+def waste(host, q, *, snapshot=None):
+    targets, bounds, scope = _scope(host, q, [snapshot["s"]] if snapshot is not None else None)
+    view = choice(q, "view", ("observations", "priority"))
     threshold = number(q, "min_tokens", 2000, 1, 100000000)
-    rows = []
+    rows, unique, stats = [], {}, Counter()
     for s in targets:
-        if host.STORE.is_cached(s["id"]):
-            d = host.STORE.get(s["id"])
+        if snapshot is not None or host.STORE.is_cached(s["id"]):
+            d = snapshot if snapshot is not None else host.STORE.get(s["id"])
             ctx, calls, meta = d["ctx"], d["calls"], d["meta"]
         else:
             ctx, calls, meta, _ = host.G.build(s["path"], full=True, file_hint=s.get("file"))
-        rows.extend(_candidates(host, s, ctx, calls, meta, bounds, threshold))
+        stats["skipped_lines"] += meta.get("_skipped_lines", 0)
+        for row in _candidates(host, s, ctx, calls, meta, bounds, threshold, stats):
+            stats["observations"] += 1
+            key = (row["sid"], row["idx"])
+            row["reasons"] = [row["reason"]]
+            if view == "priority" and row["reason"] == "large_result":
+                row["line_sample"] = _repeat_lines(ctx[row["idx"]]["t"])
+            if view == "observations":
+                rows.append(row)
+            elif key in unique:
+                # 大返回先产生。后续重复记录有完整的前次请求、结果和压缩依据。
+                row["reasons"].extend(unique[key]["reasons"])
+                row["line_sample"] = unique[key]["line_sample"]
+            unique[key] = row
+    if view == "priority":
+        rows = list(unique.values())
     rows.sort(key=lambda r: (r["after_compaction"], -r["usage_carry_tokens"]))
-    return _page(host, "/api/waste", q, rows, scope=scope, min_tokens=threshold,
-                 candidates=sum(not r["after_compaction"] for r in rows),
-                 after_compaction=sum(r["after_compaction"] for r in rows),
-                 estimated=True, note="观察项可能重叠。压缩后重读单列，累计携带量不可当作可节省费用。")
+    after = sum(r["after_compaction"] for r in rows)
+    doc = _page(host, "/api/waste", q, rows, scope=scope, min_tokens=threshold, view=view,
+                candidates=len(rows)-after, after_compaction=after, estimated=True,
+                observations=stats["observations"], unique_blocks=len(unique),
+                usage_carry_tokens=sum(r["usage_carry_tokens"] for r in unique.values()),
+                coverage_by_src={s["src"]: history.coverage(s) for s in targets},
+                missing_results=stats["missing_results"], skipped_lines=stats["skipped_lines"],
+                multipart_sessions=sum(s.get("_parts", 1) > 1 for s in targets),
+                note="重复和大返回仅供核查，观察项可能重叠。累计携带量按块去重，估算仅计有输入 usage 的调用，不能推算节省费用。"
+                     "压缩后重读单列。Codex 只有标记，边界未知时可能高估，缺少返回或 usage 时可能低估。")
+    for row in doc["data"]:
+        _explain(row, threshold)
+        if view == "priority":
+            # 优先级视图只提供可复核的引用，不复制原始命令或文件路径。
+            row.pop("target", None)
+    return doc
 
 
 def family(host, sessions, sid):

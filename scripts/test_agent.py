@@ -152,6 +152,12 @@ class AgentTests(unittest.TestCase):
             self.assertNotIn("token=", page["meta"]["next"])
             self.assertIn("lru.go", run("actions", "--operation", "write"))
             self.assertIn("large_result", run("waste", "--sid", s))
+            priority = run("waste", "--sid", s, "--priority")
+            self.assertIn("55,040 token·次", priority)
+            self.assertIn("tt around " + s + " 3", priority)
+            self.assertNotIn("kubectl", priority)
+            self.assertEqual(json.loads(run("waste", "--priority", "--sid", s, "--json"))["meta"]["view"],
+                             "priority")
             self.assertIn("Bash", run("carry"))
             self.assertIn("合计", run("tree", s))
             self.assertIn("go test", run("block", s, "62"))

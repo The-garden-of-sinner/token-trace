@@ -39,6 +39,8 @@ HTTP 对应 `/api/sessions`、`/api/search`、`/api/find`、`/api/s/<sid>/brief`
 
 ## 3. 分析用量
 
+- 支持时用 `tt waste --here --priority --json`，查看 `reasons`、`basis`、`suggestion` 和 `uses_url`。同一块不要重复计数。跨压缩重读、技能调用未观测和相同行日志都需要二次核实。不要仅凭携带量建议移除技能或删除诊断信息。
+
 - `tt tree SID` 查看公开子代理与合计。`/api/analytics/aggregate?sid=SID&include_children=1&by=src,model` 可分组。按调用日统计用该聚合接口。`/api/stats` 的日期筛选按会话修改日。
 - `tt carry --here` 查看工具结果的估算累计携带量。`tt waste --here --days 7` 查重复读取、重试和过长的工具输出。`/api/tools?view=carry` 与 `/api/waste` 返回同一口径。区分全部携带次数和有输入 usage 的次数。压缩后重读单列，不直接推算可节省金额。
 - 操作和重复查询默认最多扫描最近 12 个匹配会话。留意 `meta.scope.partial`、`meta.next` 和 `has_more`。需要完整扫描才加 `--max-sessions 0`。

@@ -136,6 +136,8 @@ def parser():
             g.add_argument("--around-pos", type=int)
         if name == "waste":
             p.add_argument("--min-tokens", type=int)
+            p.add_argument("--priority", dest="view", action="store_const", const="priority",
+                           help="合并同一块的多个原因，显示核查依据和建议")
         if name == "actions":
             p.add_argument("--file", help="匹配文件操作的路径或文件名，搜索命令内容请用 commands --q")
             p.add_argument("--operation", choices=("read", "write", "shell", "other"))
@@ -197,6 +199,8 @@ def render(doc, cmd):
     if scope.get("partial"):
         print("仅查了最近 %d / %d 个匹配会话。用 --max-sessions 0 查全部。" %
               (scope["selected_sessions"], scope["matched_sessions"]))
+    if cmd == "waste" and meta.get("view") == "priority":
+        return print_priority(data, meta)
     if cmd == "block":
         print(data["text"])
         if not data["eof"]:
@@ -245,6 +249,24 @@ def render(doc, cmd):
         print("没有匹配记录")
     if meta.get("next") or meta.get("has_more") or meta.get("truncated") or meta.get("capped_sessions"):
         print("结果受限，可调整 --limit 或缩小查询范围。")
+
+
+def print_priority(rows, meta):
+    from core.cost_text import label, limits
+    print("%d 次命中 · %d 个不同块 · 其中 %d 个跨压缩边界 · 累计约 %s token·次" %
+          (meta["observations"], meta["unique_blocks"], meta["after_compaction"],
+           format(meta["usage_carry_tokens"], ",")))
+    if not rows:
+        print("本页无匹配记录")
+    for row in rows:
+        print("\n%s #%d · %s · ≈%s token·次" %
+              (row["sid"], row["idx"], label(row), format(row["usage_carry_tokens"], ",")))
+        print("  " + row["basis"])
+        print("  " + row["suggestion"])
+        print("  回查  tt around %s %d" % (row["sid"], row["idx"]))
+    if meta.get("next"):
+        print("保留当前筛选并加 --offset %d 继续。" % (meta["offset"] + meta["limit"]))
+    print(limits(meta))
 
 
 def print_handoff(data, meta):
@@ -321,6 +343,7 @@ def main(argv=None):
         doc = fetch(path, params, port, os.environ.get("TRACE_TOKEN", ""))
         # 旧服务可能忽略筛选参数并返回全库结果。拒绝把它当成本次查询。
         if (args.cmd == "search" and "time_by" not in doc["meta"]
+                or args.cmd == "waste" and args.view == "priority" and doc["meta"].get("view") != "priority"
                 or args.cmd == "handoff" and (not isinstance(doc["data"], dict)
                     or doc["data"].get("mode") not in ("handoff", "candidates", "empty"))
                 or args.cmd == "sessions" and doc["meta"].get("sort") != "latest"
