@@ -148,6 +148,9 @@ python3 -B core/cli.py demo --lang en --svg example.svg
 
 ### 查询自己的会话
 
+源码版用 `tt handoff SID` 查看交接内容。交接只报告当时可观察的记录。按提示用 `tt around SID 块号` 读原文，再核对当前工作区。输出可能含 SID 和普通源码文件名，不适合直接公开。v2.2.1 安装包使用 `tt sessions --here` 和 `tt brief SID`。
+
+
 | 运行方式 | 查看帮助 |
 | --- | --- |
 | Linux deb | `tt --help` 或 `token-trace q --help` |

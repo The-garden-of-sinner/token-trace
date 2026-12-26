@@ -1,0 +1,170 @@
+"""交接入口回归，临时目录只含合成的五源记录。"""
+from contextlib import redirect_stdout
+from copy import deepcopy
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from scripts import test_agent as agent
+from scripts.handoff_cases import edit, sample, shell
+from core import cli, demo
+from server import analytics, handoff
+
+
+def text(doc):
+    output = io.StringIO()
+    with redirect_stdout(output):
+        cli.render(doc, "handoff")
+    return output.getvalue()
+
+
+def report(d, budget=900):
+    return handoff.report(analytics, d, {"budget_chars": [str(budget)]})
+
+
+class Evidence(unittest.TestCase):
+    def test_checkout(self):
+        d = demo.sample()
+        original = deepcopy(d["ctx"])
+        doc = report(d)
+        self.assertEqual(d["ctx"], original)
+        data = doc["data"]
+        self.assertEqual(data["goal"]["refs"], [75])
+        self.assertEqual(data["next"]["kind"], "ci_log")
+        self.assertEqual(data["next"]["refs"], [72, 73])
+        self.assertIn(([57, 58], "diff"), [(r["refs"], r["basis"]) for r in data["completed"]])
+        self.assertIn(([62, 63], "heuristic"), [(r["refs"], r["basis"]) for r in data["completed"]])
+        self.assertEqual([r["refs"] for r in data["failed"]], [[54, 55]])
+        self.assertIn([74], [r["refs"] for r in data["pending"]])
+        self.assertIn("lru.go", text(doc))
+        self.assertIn("18427", text(doc))
+        self.assertNotIn("gh run", str(doc))
+
+    def test_test_outcomes(self):
+        d = sample(shell("pytest a", "1 failed", 1), shell("pytest b", "2 passed", 0))
+        self.assertEqual(report(d)["data"]["next"]["kind"], "failure")
+        d = sample(shell("pytest a", "1 failed", 1), shell("pytest a", "2 passed", 0))
+        r = report(d)["data"]
+        self.assertEqual(r["failed"][0]["retry_refs"], [2, 3])
+        self.assertEqual(r["completed"][0]["exit_code"], 0)
+        self.assertEqual(r["next"]["kind"], "workspace")
+        for cmd, output, code, kind in (("pytest", "1 failed", 0, "conflict"),
+                                        ("python3 scripts/selftest.py", "共 12 项检查，失败 1 项", 0, "conflict"),
+                                        ("pytest --collect-only", "5 tests collected", 0, "unconfirmed"),
+                                        ("pytest", "no tests ran", 0, "unconfirmed"),
+                                        ("pytest | tail", "4 passed", 0, "compound"),
+                                        ("cat pytest.log", "FAIL", 0, "log"),
+                                        ("pytest", None, None, "unconfirmed")):
+            data = report(sample(shell(cmd, output, code)))["data"]
+            self.assertFalse(data["completed"])
+            self.assertFalse(data["failed"])
+            self.assertEqual(data["pending"][0]["kind"], kind)
+
+    def test_claims_and_staleness(self):
+        doc = report(sample(("user", "修复缓存"), ("user", "先审查"), ("assistant", "已部署")))
+        self.assertEqual(doc["data"]["goal"]["refs"], [1])
+        self.assertFalse(doc["data"]["completed"])
+        self.assertEqual(doc["data"]["pending"][0]["basis"], "assistant")
+        doc = report(sample(shell("go test ./...", "ok cache"), edit()))
+        self.assertEqual(doc["data"]["next"]["kind"], "recheck")
+        self.assertEqual(doc["data"]["next"]["refs"], [0, 1, 2, 3])
+        self.assertFalse(report(sample(edit(result=None)))["data"]["completed"])
+        doc = report(sample(edit(), shell("cargo build", "ok", 0)))
+        self.assertEqual(doc["data"]["next"]["kind"], "recheck")
+
+    def test_multiple_retries(self):
+        fail = shell("pytest", "failed", 1)
+        doc = report(sample(fail, fail, shell("pytest", "1 passed", 0)))
+        self.assertEqual([r.get("retry_refs") for r in doc["data"]["failed"]], [[4, 5], [4, 5]])
+        self.assertEqual(doc["data"]["next"]["kind"], "workspace")
+
+    def test_wrapped_stats(self):
+        start = ("exec", "run()", agent.CodexRunTests.wrapped('{"session":42}'))
+        def summary(output, code):
+            result = dict(chunk_id="abc", wall_time_seconds=0.3, output=output, exit_code=code)
+            end = ("exec", agent.CodexRunTests.poll, agent.CodexRunTests.wrapped(json.dumps(result)))
+            return report(sample(start, end))["data"]
+
+        ok = "共 123 项检查，失败 0 项"
+        fail = "共 123 项检查，失败 1 项"
+        data = summary(ok, 0)
+        self.assertEqual(data["completed"][0]["refs"], [0, 1, 2, 3])
+        self.assertEqual(data["completed"][0]["basis"], "output")
+        self.assertEqual(data["next"]["kind"], "scope")
+        self.assertFalse(summary(ok, 2)["completed"])
+        self.assertFalse(summary(fail+"\n"+ok, 0)["completed"])
+        self.assertEqual(summary(fail, 1)["failed"][0]["kind"], "report")
+
+    def test_privacy_and_budget(self):
+        sentinel = "hiddenSentinel"
+        d = sample(("user", "修复 "+sentinel), ("assistant", "已上线 "+sentinel),
+                   ("user", "<send_user_message_question_reply>授权</send_user_message_question_reply>"),
+                   edit("/home/"+sentinel+"/demo.py"), edit(r"C:\secrets\hiddenSentinel.py"),
+                   edit("token_hiddenSentinel.py"), shell("pytest --token "+sentinel, sentinel, 0),
+                   *[shell("pytest %d" % i, "secret", 1) for i in range(9)],
+                   skipped=2, parts=3, compaction=2)
+        d["s"].update(ws="/"+sentinel, title=sentinel)
+        for size in (100, 150, 900):
+            doc = report(d, size)
+            self.assertNotIn(sentinel, str(doc) + text(doc))
+            self.assertEqual(doc["data"]["goal"]["refs"], [0])
+            self.assertLessEqual(doc["meta"]["used_chars"], size)
+            self.assertTrue(doc["meta"]["omitted"]["failed"])
+            self.assertIn("只有标记", text(doc))
+            self.assertIn("3 个分片", text(doc))
+            self.assertIn("跳过 2 行", text(doc))
+        self.assertIsNone(report(sample())["data"]["goal"])
+        self.assertNotIn("#-1", text(report(sample())))
+
+
+class PublicAPI(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory(prefix="tt-handoff-")
+        cls.addClassCleanup(tmp.cleanup)
+        env = patch.dict(os.environ, {})
+        env.start()
+        cls.addClassCleanup(env.stop)
+        agent.HOME = Path(tmp.name)
+        agent.setup(agent.HOME)
+
+    def test_five_sources(self):
+        for src in ("workbuddy", "codex", "dsh", "zcode", "antigravity"):
+            sid = agent.sid(src)
+            path = "/api/s/" + sid
+            doc = agent.query(path + "/handoff")
+            self.assertEqual(doc["data"]["sid"], sid)
+            self.assertIn("回查", text(doc))
+            for key in ("completed", "failed", "pending"):
+                for row in doc["data"][key]:
+                    for idx in row["refs"]:
+                        self.assertIn("text", agent.get(path + "/blocks/%d" % idx))
+            if src == "antigravity":
+                self.assertFalse(doc["data"]["completed"])
+                self.assertTrue(doc["data"]["pending"])
+                self.assertFalse(doc["meta"]["tool_results"])
+
+    def test_private_and_invalid(self):
+        from core.privacy import PrivacyRules
+        s = agent.sid("workbuddy")
+        p = "/api/s/"+s+"/handoff"
+        agent.query(p, expected=400, budget_chars=99)
+        args = cli.parser().parse_args(["handoff", s, "--json"])
+        self.assertEqual(cli.build_request(args), (p, {"fresh": 1}))
+        agent.query(p)
+        token = agent.T.PUBLIC_VIEW.set({"rules": PrivacyRules(sessions={s: True}), "display": {}})
+        try:
+            agent.query(p, expected=404)
+            agent.query("/api/s/no-such-sid/handoff", expected=404)
+        finally:
+            agent.T.PUBLIC_VIEW.reset(token)
+
+if __name__ == "__main__":
+    unittest.main()

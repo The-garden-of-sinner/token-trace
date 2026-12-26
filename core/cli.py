@@ -71,6 +71,7 @@ def parser():
     demo.add_argument("--svg", metavar="FILE", help="保存演示分享图，不覆盖已有文件")
     for name, help_text in (
             ("sessions", "最近的会话"), ("search", "查找历史消息"), ("brief", "读取接续摘录"),
+            ("handoff", "按证据交接开发进度"),
             ("around", "查看命中块前后文"), ("timeline", "读取最近或新增消息"),
             ("block", "读取原文片段"), ("actions", "查询工具和文件操作"),
             ("commands", "查询 Shell 命令"), ("carry", "按来源统计工具结果累计携带量"),
@@ -78,7 +79,7 @@ def parser():
         p = subs.add_parser(name, help=help_text)
         p.add_argument("--json", action="store_true", help="输出 API 原始 JSON")
         p.add_argument("--fresh", action="store_true", help="立即核对源记录是否有更新")
-        if name in ("brief", "around", "timeline", "tree", "block"):
+        if name in ("brief", "handoff", "around", "timeline", "tree", "block"):
             p.add_argument("sid")
         else:
             if name != "sessions":
@@ -88,7 +89,7 @@ def parser():
             g.add_argument("--here", action="store_true", help="当前目录最近的上级工作区")
             g.add_argument("--ws", help="指定工作区路径")
             p.add_argument("--exclude-sid", help="排除会话，多个用逗号隔开")
-        if name not in ("brief", "around", "tree"):
+        if name not in ("brief", "handoff", "around", "tree"):
             p.add_argument("--limit", type=int, default=2000 if name == "block" else 10)
         if name in ("sessions", "actions", "commands", "waste", "search"):
             p.add_argument("--days", type=int, help="含今天的最近 N 天")
@@ -109,7 +110,7 @@ def parser():
             p.add_argument("--per", type=int, default=2)
             p.add_argument("--scope", choices=("blocks", "turns", "outputs", "all"), default="blocks")
             p.add_argument("--group", action="store_const", const="session")
-        if name in ("brief", "timeline", "around"):
+        if name in ("brief", "handoff", "timeline", "around"):
             p.add_argument("--budget", dest="budget_chars", type=int, help="正文字符预算")
         if name == "brief":
             p.add_argument("--last", type=int)
@@ -141,7 +142,7 @@ def build_request(args):
         raise ValueError("--ws 需要工作区路径")
     if params.pop("here", False):
         params.update(ws=os.getcwd(), ws_mode="here")
-    if params.pop("fresh", False) or cmd in ("brief", "around", "timeline"):
+    if params.pop("fresh", False) or cmd in ("brief", "handoff", "around", "timeline"):
         params["fresh"] = 1
     if params.pop("failed", False):
         params["status"] = "failed"
@@ -152,7 +153,7 @@ def build_request(args):
         params["from"] = (date.today() - timedelta(days=days-1)).isoformat()
         if cmd == "search":
             params["time_by"] = "event"
-    if cmd in ("brief", "timeline", "around", "tree", "block"):
+    if cmd in ("brief", "handoff", "timeline", "around", "tree", "block"):
         suffix = "timeline" if cmd == "around" else cmd
         if cmd == "block":
             suffix = "blocks/%d" % params.pop("idx")
@@ -172,6 +173,8 @@ def build_request(args):
 
 def render(doc, cmd):
     data, meta = doc["data"], doc["meta"]
+    if cmd == "handoff":
+        return print_handoff(data, meta)
     scope = meta.get("scope", {})
     if scope.get("partial"):
         print("仅查了最近 %d / %d 个匹配会话。用 --max-sessions 0 查全部。" %
@@ -226,6 +229,55 @@ def render(doc, cmd):
         print("结果受限，可调整 --limit 或缩小查询范围。")
 
 
+def _refs(row):
+    ids = ["#%d" % i for i in row["refs"]]
+    if len(ids) > 8:
+        ids = ids[:2] + ["…"] + ids[-4:]
+    return " → ".join(ids)
+
+
+def print_handoff(data, meta):
+    labels = {"exit_code": "退出码", "heuristic": "输出推断", "diff": "差异回执",
+              "receipt": "写入回执", "log": "日志", "scope": "范围待核对", "missing": "证据不足",
+              "output": "输出统计", "conflict": "证据冲突", "git_status": "当时的 Git 状态",
+              "assistant": "助手陈述"}
+    end = "截至 #%d" % meta["last_idx"] if meta["last_idx"] >= 0 else "无消息块"
+    name = data["sid"]
+    print("%s · %s · 历史记录%s" % (data["src"], name, end))
+    goal, first = data["goal"], data["next"]
+    print("历史目标  " + (goal["text"] + "  " + _refs(goal) if goal else "未定位用户请求"))
+    print("下一步  %s  %s" % (first["text"], _refs(first)))
+    for key, title in (("completed", "已完成"), ("failed", "曾失败"), ("pending", "待验证")):
+        rows = data[key]
+        print(title if rows else title + ("  预算内未列出" if meta["omitted"][key] else "  无明确记录"))
+        for row in rows:
+            basis = labels[row["basis"]]
+            if row["basis"] == "exit_code":
+                basis += " %d" % row.get("exit_code", row.get("execution", {}).get("exit_code"))
+            if row.get("link_basis") == "order":
+                basis += "，按顺序关联"
+            if any(step.get("via") == "session_hint" for step in row.get("execution", {}).get("steps", [])):
+                basis += "，进程编号来自脚本提示"
+            if row.get("retry_refs"):
+                basis += "，同一命令后续通过 " + _refs({"refs": row["retry_refs"]})
+            print("  %s  [%s] %s" % (_refs(row), basis, row["text"]))
+    notes = []
+    if not meta["tool_results"]:
+        notes.append("未见工具返回")
+    if meta["parts"] > 1:
+        notes.append("共 %d 个分片，仅使用可回查的分片" % meta["parts"])
+    if meta["skipped_lines"]:
+        notes.append("跳过 %d 行" % meta["skipped_lines"])
+    if meta["last_compaction"] is not None:
+        notes.append("最近压缩 #%d%s" % (meta["last_compaction"], "，只有标记" if meta["coverage"] == "markers" else ""))
+    if sum(meta["omitted"].values()):
+        notes.append("省略 %d 条" % sum(meta["omitted"].values()))
+    if notes:
+        print("范围  " + " · ".join(notes))
+    if first["refs"]:
+        print("回查  tt around %s %d" % (data["sid"], first["refs"][-1]))
+
+
 def execution_label(item):
     refs = " → #%d" % item["result_idx"] if item.get("result_idx") is not None else ""
     run = item.get("execution")
@@ -272,6 +324,8 @@ def main(argv=None):
         doc = fetch(path, params, port, os.environ.get("TRACE_TOKEN", ""))
         # 旧服务可能忽略筛选参数并返回全库结果。拒绝把它当成本次查询。
         if (args.cmd == "search" and "time_by" not in doc["meta"]
+                or args.cmd == "handoff" and (not isinstance(doc["data"], dict)
+                    or doc["data"].get("mode") != "handoff")
                 or args.cmd == "sessions" and doc["meta"].get("sort") != "latest"
                 or args.cmd == "carry" and not doc["meta"].get("estimated")):
             raise RuntimeError("当前服务不支持这些筛选条件，请从新版启动器重新启动服务")

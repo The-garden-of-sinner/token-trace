@@ -1,5 +1,5 @@
 """只读 JSON API、分析宽表、分组聚合、排行导出与字段字典模块。"""
-from . import actions, history, retrieval
+from . import actions, handoff, history, retrieval
 
 import csv
 import datetime
@@ -1855,6 +1855,8 @@ def _route(path, q):
 
     if rest == "/brief":
         return json_bytes(history.brief(_T, d, q))
+    if rest == "/handoff":
+        return json_bytes(handoff.report(_T, d, q))
     if rest == "/timeline":
         try:
             return json_bytes(history.timeline(_T, d, q))

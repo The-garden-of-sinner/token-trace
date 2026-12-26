@@ -128,6 +128,7 @@ class AgentTests(unittest.TestCase):
             self.assertGreaterEqual(len(records), 6)
             self.assertFalse(json.loads(run("sessions", "--here", "--json"))["data"])
             s = sid("workbuddy")
+            self.assertIn("CI 运行 18427", run("handoff", s))
             self.assertIn("singleflight", run("brief", s))
             self.assertIn("go test", run("around", s, "62"))
             self.assertIn("连接池", run("search", "连接池", "--src", "workbuddy"))
@@ -156,6 +157,7 @@ class AgentTests(unittest.TestCase):
             launcher.write_text(bat.LOADER_HEAD+blob+"\n"+bat.LOADER_TAIL, encoding="ascii")
             prefix = [sys.executable, "-B", str(launcher), "q"]
             self.assertIn("singleflight", run("brief", s, prefix=prefix))
+            self.assertEqual(json.loads(run("handoff", s, "--json", prefix=prefix))["data"]["sid"], s)
         finally:
             subprocess.run([str(ROOT/"start.sh"), "stop"], env=env, cwd=HOME,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)

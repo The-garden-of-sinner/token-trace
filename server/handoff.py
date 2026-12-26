@@ -1,0 +1,282 @@
+"""只从单个公开快照提取可复核的事实。不执行历史命令，不把对话内容复制到交接结果。"""
+import re
+
+from . import history, retrieval
+
+
+# 固定类别，不用标题、提示词、工具参数或日志行充当结论。
+_GOALS = (
+    (r"回滚|rollback", "核对回滚步骤"),
+    (r"压测|阈值", "核查性能指标"),
+    (r"索引|建表", "核对数据库变更"),
+    (r"上线步骤|上线说明|发布说明|release notes", "整理上线或发布说明"),
+    (r"交接|接续|handoff|compact|压缩上下文", "接续工作或恢复上下文"),
+    (r"审查|审计|评审|review", "审查改动"),
+    (r"\bci\b|流水线", "核查 CI"),
+    (r"修复|修好|修掉|修了|\bfix\b", "修复问题"),
+    (r"测试|自检|复测|pytest|\btests?\b", "核查测试结果"),
+    (r"构建|打包|\bbuild\b", "构建或打包"),
+    (r"排查|定位|分析|调研|调查|diagnose|investigate", "排查或分析问题"),
+    (r"文档|readme", "更新文档"),
+)
+_CHECK = re.compile(
+    r"^(?:(?:python[23]?(?:\.\d+)?\s+(?:-[BIu]+\s+)*(?:-m\s+)?)(?:unittest|pytest|"
+    r"(?:[\w./-]+/)?(?:test[_\w]*|selftest)\.py)|(?:go|cargo|npm|pnpm|yarn|bun|deno|dotnet|mvn)\s+"
+    r"(?:run\s+)?test|pytest|ctest|make\s+(?:check|test))(?=\s|$)", re.I)
+_BUILD = re.compile(r"^(?:make|(?:go|cargo|dotnet|npm run|pnpm|yarn)\s+build|cmake\s+--build)(?=\s|$)", re.I)
+_CI = re.compile(r"^gh\s+run\s+view\b(?:\s+([0-9]{1,14})\b)?")
+_PATCH = re.compile(r"^\s*text\(\s*await\s+tools\.apply_patch\((?:String\.raw)?\x60\*\*\* Begin Patch\r?\n")
+_STAT = re.compile(r"(?m)^[ \t]*共\s*([0-9]{1,7})\s*项检查[，,]\s*失败\s*([0-9]{1,7})\s*项\s*$")
+_NO_TESTS = re.compile(r"(?im)^(?:[ \t=]*no tests (?:ran|collected)|Ran 0 tests\b|[ \t=]*0 passed\b)")
+_DIFF = re.compile(r"(?m)^@@ [+-]\d+(?:,\d+)? [+-]\d+(?:,\d+)? @@")
+_SENSITIVE = re.compile(r"secret|passwd|password|credential|private|access.key|token|\.env|id_rsa|\.pem", re.I)
+_CLAIM = re.compile(r"已(?:全部)?(?:上线|部署|发布|推送)|(?:全部|测试|自检|CI)\s*(?:都|已)?(?:通过|全绿)|"
+                    r"\b(?:deployed|published|all tests passed|CI passed)\b", re.I)
+
+
+def _goal(ctx):
+    for i in range(len(ctx)-1, -1, -1):
+        b = ctx[i]
+        if b["k"] != "user" or b.get("origin") in ("compact", "injected", "task"):
+            continue
+        text = b["t"].strip()[:2000]
+        if not text or text.startswith(("<", "# AGENTS.md instructions")):
+            continue
+        topic = next((label for regex, label in _GOALS if re.search(regex, text, re.I)), "查看最近用户请求")
+        return {"text": topic, "basis": "user", "refs": [i]}
+    return None
+
+
+def _file(files):
+    """仅展示普通相对路径的源码文件名，不输出目录、配置、长标识符或绝对路径。"""
+    for path in files:
+        path = path.replace("\\", "/")
+        if path.startswith("/") or ":" in path or ".." in path.split("/") or _SENSITIVE.search(path):
+            continue
+        name = path.rsplit("/", 1)[-1]
+        if re.fullmatch(r"[A-Za-z_][\w.-]{0,39}\.(?:py|go|rs|java|[jt]sx?|c|cpp|h|rb|sh|md|css|html)", name):
+            return name
+    return "文件"
+
+
+def _refs(a):
+    steps = a["execution"]["steps"] if "execution" in a else [a]
+    return [idx for step in steps for idx in (step["idx"], step["result_idx"]) if idx is not None]
+
+
+def _fact(kind, text, basis, a):
+    row = dict(kind=kind, text=text, basis=basis, refs=_refs(a),
+               status_basis=a["status_basis"], link_basis=a["link_basis"])
+    if a["exit_code"] is not None:
+        row["exit_code"] = a["exit_code"]
+    if "execution" in a:
+        row["execution"] = a["execution"]
+    return row
+
+
+def _check(a, result):
+    """命令状态只用于对应进程。拒绝把管道末端、日志或混合输出解释成测试全过。"""
+    cmd = a["command"].strip()
+    ci = _CI.search(cmd)
+    log = history._LOG_READER.search(cmd)
+    fail = history._FAILURE.search(result)
+    if ci or log:
+        label = ("CI 运行 " + ci[1] if ci and ci[1] else "CI" if ci else "查询")
+        if a["result_idx"] is None:
+            yield "pending", _fact("unconfirmed", "查询未见工具返回", "missing", a)
+            return
+        if fail:
+            yield "pending", _fact("ci_log" if ci else "log", label + " 的输出含失败信息", "log", a)
+        if a["status"] == "failed":
+            yield "failed", _fact("command", "读取日志的进程失败", a["status_basis"], a)
+        elif ci and not fail:
+            yield "pending", _fact("ci_log", label + " 的验证范围待核对", "log", a)
+        return
+    test, build = _CHECK.match(cmd), _BUILD.match(cmd)
+    label = "本地测试" if test else "构建" if build else "命令"
+    status, basis = a["status"], a["status_basis"]
+    if not (test or build):
+        if status == "failed" and basis == "exit_code":
+            yield "failed", _fact("command", "命令退出码 %d" % a["exit_code"], basis, a)
+        elif cmd.startswith("git status --short") and re.search(r"(?m)^(?:\?\?|[ MADRCU]{2}) \S", result):
+            yield "completed", _fact("workspace", "当时工作区有未提交变更", "git_status", a)
+        elif a["result_idx"] is None or ("execution" in a and status == "unknown"):
+            yield "pending", _fact("unconfirmed", "命令缺少最终结果", "missing", a)
+        return
+    kind = "test" if test else "build"
+    if re.search(r"[;&|\n\(\)<>]", cmd):
+        yield "pending", _fact("compound", label + "处于复合命令中，单项结果待核对", "scope", a)
+    elif test and (_NO_TESTS.search(result) or re.search(r"(?:^|\s)--(?:collect-only|version|help)(?:\s|$)", cmd)):
+        yield "pending", _fact("unconfirmed", "未见实际运行测试的证据", "missing", a)
+    elif status == "unknown":
+        yield "pending", _fact("unconfirmed", label + "缺少可判定的结果", "missing", a)
+    elif status == "ok" and (fail or any(int(m[2]) for m in _STAT.finditer(result))):
+        yield "pending", _fact("conflict", label + "状态与输出中的失败信息冲突", "conflict", a)
+    elif status == "failed":
+        yield "failed", _fact(kind, label + ("进程失败" if basis == "exit_code" else "输出显示失败"), basis, a)
+    else:
+        yield "completed", _fact(kind, label + ("进程正常退出" if basis == "exit_code" else "输出显示通过"), basis, a)
+
+
+def _operation(a, result, request):
+    if a.get("execution", {}).get("state") == "ambiguous":
+        yield "pending", _fact("ambiguous", "异步编号冲突，退出结果无法归属", "conflict", a)
+    elif a["operation"] == "write":
+        label = _file(a["files"])
+        if a["status"] == "failed":
+            yield "failed", _fact("write", label + " 写入失败", a["status_basis"], a)
+        elif history._FAILURE.search(result):
+            yield "pending", _fact("write", label + " 回执含失败信息", "conflict", a)
+        elif _DIFF.search(result) and re.search(r"(?m)^[+-][^+-]", result):
+            yield "completed", _fact("write", label + " 返回修改差异", "diff", a)
+        elif a["status"] == "ok" or result.strip() in ("Done", "Done!", "Success", "OK"):
+            yield "completed", _fact("write", label + " 收到写入回执", "receipt", a)
+        else:
+            yield "pending", _fact("write", label + " 写入未确认", "missing", a)
+    elif a["operation"] == "shell":
+        yield from _check(a, result)
+    elif a["src"] == "codex" and a["tool"] == "exec" and _PATCH.match(request):
+        label = _file(history._PATCH_FILE.findall(request))
+        yield "pending", _fact("patch", label + " 有补丁请求，需核对写入结果", "missing", a)
+    elif "execution" in a:
+        run = a["execution"]
+        if run["state"] != "exited":
+            yield "pending", _fact("unconfirmed", "未定位异步进程退出结果", "missing", a)
+            return
+        stats = [tuple(map(int, m.groups())) for m in _STAT.finditer(result)]
+        reported_failure = False
+        if stats:
+            if len(stats) != 1 or not stats[0][0] or stats[0][1] > stats[0][0]:
+                yield "pending", _fact("conflict", "检查统计不唯一或计数异常，需核对完整输出", "conflict", a)
+            else:
+                total, failed = stats[0]
+                text = "输出报告 %d 项检查，失败 %d 项" % (total, failed)
+                reported_failure = failed > 0
+                if failed or run["exit_code"] or history._FAILURE.search(result):
+                    section = "failed" if failed else "pending"
+                else:
+                    section = "completed"
+                yield section, _fact("report", text, "output", a)
+        if run["exit_code"] and not reported_failure:
+            yield "failed", _fact("process", "脚本内进程退出码 %d" % run["exit_code"], "exit_code", a)
+        if stats or any(step.get("via") == "session_hint" for step in run["steps"]):
+            yield "pending", _fact("scope", "需核对脚本内进程实际检查的范围", "scope", a)
+    elif a["status"] == "failed":
+        yield "failed", _fact("tool", "工具返回非零退出码", a["status_basis"], a)
+
+
+def _observations(d):
+    ctx, session = d["ctx"], d["s"]
+    groups = {"completed": [], "failed": [], "pending": []}
+    last_action = last_pass = last_write = None
+    failed_checks = {}
+    for a, final in history.action_evidence(session, ctx):
+        last_action = a
+        j = a["result_idx"]
+        result = final if final is not None else (ctx[j]["t"] if j is not None else "")
+        for section, item in _operation(a, result, ctx[a["idx"]]["t"]):
+            groups[section].append(item)
+            if item["kind"] == "write" and section == "completed":
+                last_write = item
+            if item["kind"] in ("test", "build"):
+                if section == "failed":
+                    failed_checks.setdefault(a["command"], []).append(item)
+                if section == "completed":
+                    if item["kind"] == "test":
+                        last_pass = item
+                    for previous in failed_checks.pop(a["command"], []):
+                        if previous["refs"][-1] < a["idx"]:
+                            previous["retry_refs"] = item["refs"]
+    pending = groups["pending"]
+    if last_write and (not last_pass or last_write["refs"][-1] > last_pass["refs"][0]):
+        refs = (last_pass["refs"] if last_pass else []) + last_write["refs"]
+        pending.append(dict(kind="recheck", text="最后一次改动后未见测试通过记录", basis="scope",
+                            refs=sorted(set(refs))))
+    for i in range(len(ctx)-1, -1, -1):
+        if ctx[i]["k"] == "assistant" and re.search(r"旧代码|上一版代码|旧提交", ctx[i]["t"]):
+            if any(r["kind"] == "ci_log" and r["refs"][-1] < i for r in pending):
+                pending.append(dict(kind="claim", text="助手提到旧版本，需核实提交关联", basis="assistant", refs=[i]))
+                break
+        if ctx[i]["k"] == "assistant" and _CLAIM.search(ctx[i]["t"]):
+            if not last_pass or re.search(r"上线|部署|发布|推送|deployed|published|\bCI\b", ctx[i]["t"], re.I):
+                pending.append(dict(kind="claim", text="助手声称已完成，需另查执行证据", basis="assistant", refs=[i]))
+            break
+    if last_action and not any(groups.values()):
+        pending.append(_fact("unconfirmed", "仅有操作线索，未确认验证结果", "missing", last_action))
+    return groups
+
+
+# 优先保留能改变下一步的证据。各组独立保留历史，不用后来一次通过抹去失败。
+_PRIORITY = {"conflict": 10, "ambiguous": 10, "ci_log": 9, "recheck": 8, "report": 7, "test": 6, "write": 6,
+             "build": 5, "compound": 5, "scope": 4, "log": 4, "patch": 3, "claim": 3, "unconfirmed": 2}
+_NEXT = {
+    "ci_log": "核对 CI 对应的提交是否包含这次改动",
+    "log": "核对日志来源及失败发生的时间",
+    "conflict": "对照进程状态和完整输出",
+    "recheck": "核对最后改动后是否已复测",
+    "write": "核对写入结果和当前工作区",
+    "patch": "核对补丁是否实际写入",
+    "claim": "查找助手说法对应的执行回执",
+    "scope": "核对启动脚本和实际检查范围",
+    "compound": "核对复合命令中各步骤的结果",
+}
+
+
+def _next(groups, goal):
+    pending = groups["pending"]
+    if pending and pending[0]["kind"] == "ambiguous":
+        return {"text": "按请求和编号核对每次轮询的归属", "refs": pending[0]["refs"], "kind": "missing"}
+    if pending and pending[0]["kind"] in _NEXT:
+        row = pending[0]
+        return {"text": _NEXT[row["kind"]], "refs": row["refs"], "kind": row["kind"]}
+    failed = next((a for a in groups["failed"] if not a.get("retry_refs")), None)
+    if failed:
+        return {"text": "核对失败原因及后续复测范围", "refs": failed["refs"], "kind": "failure"}
+    if pending:
+        return {"text": "查找缺失的执行结果", "refs": pending[0]["refs"], "kind": "missing"}
+    if groups["completed"]:
+        return {"text": "对照当前工作区与历史结果", "refs": groups["completed"][0]["refs"], "kind": "workspace"}
+    return {"text": "核对任务目标和已有证据", "refs": goal["refs"] if goal else [], "kind": "goal"}
+
+
+def report(host, d, q):
+    budget = retrieval.number(q, "budget_chars", 900, 100, 100000)
+    ctx, s = d["ctx"], d["s"]
+    goal = _goal(ctx)
+    groups = _observations(d)
+    totals = {name: len(rows) for name, rows in groups.items()}
+    for name, rows in groups.items():
+        rows.sort(key=lambda r: (_PRIORITY.get(r["kind"], 1), r["refs"][-1]), reverse=True)
+        # 多次轮询及连续自检只列最近一条同类记录，旧结果仍可按时间线回查。
+        seen = set()
+        groups[name] = []
+        for row in rows:
+            if row["kind"] in ("report", "scope", "unconfirmed", "process", "patch"):
+                key = (row["kind"], row["text"] if row["kind"] in ("patch", "unconfirmed") else "")
+                if key in seen:
+                    continue
+                seen.add(key)
+            groups[name].append(row)
+    first = _next(groups, goal)
+    data = dict(mode="handoff", sid=s["id"], src=s["src"], goal=goal, next=first,
+                completed=[], failed=[], pending=[])
+    used = len(first["text"]) + (len(goal["text"]) if goal else 0)
+    # 各栏轮流取完整记录，空栏的名额留给其他栏，避免短交接也丢掉连续改动。
+    slots = min(100, max(9, budget // 100))
+    for i in range(min(slots, max(map(len, groups.values())))):
+        for section in ("pending", "failed", "completed"):
+            rows = groups[section]
+            if not slots or i >= len(rows):
+                continue
+            item = rows[i]
+            if used + len(item["text"]) <= budget:
+                data[section].append(item)
+                used += len(item["text"])
+                slots -= 1
+    omitted = {key: count - len(data[key]) for key, count in totals.items()}
+    markers = d.get("compacts") or []
+    return host.env(data, budget_chars=budget, used_chars=used, omitted=omitted,
+                    last_idx=len(ctx)-1, coverage=history.coverage(s),
+                    last_compaction=markers[-1]["at"] if markers else None,
+                    parts=s.get("_parts", 1), skipped_lines=d.get("meta", {}).get("_skipped_lines", 0),
+                    tool_results=any(b["k"] == "tool_result" for b in ctx))
