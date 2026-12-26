@@ -264,6 +264,8 @@ Get-FileHash .\TokenTrace.bat -Algorithm SHA256
 
 Linux 和 Windows 都用 `tt`。从 Linux 源码目录运行时，把 `tt` 换成 `./start.sh q`。下面的 `SID` 换成搜索结果里的会话 ID，块号以 `59` 为例。
 
+本次源码和配套服务支持 `tt handoff --here` 和 `tt handoff SID --json`。只想体验虚构会话，可用 `./start.sh q demo --handoff`。已发布的 v2.2.1 可使用以下命令。
+
 ```bash
 tt sessions --here                       # 当前工作区最近的会话
 tt search "连接池" --here --group        # 按会话列出命中片段
@@ -273,7 +275,7 @@ tt commands --sid SID --failed           # 哪些命令执行失败
 tt waste --here --days 7                 # 近 7 天有哪些重复操作
 ```
 
-查其他项目用 `--ws 工作区路径`，取 JSON 加 `--json`。各平台的命令入口和完整示例见 [Agent CLI](docs/USAGE.md#agent-cli)。
+查其他项目用 `tt sessions --ws 工作区路径` 选定 SID，取 JSON 加 `--json`。各平台的命令入口和完整示例见 [Agent CLI](docs/USAGE.md#agent-cli)。
 
 ### 直接运行 Python
 

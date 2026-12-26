@@ -87,7 +87,7 @@ Install [SKILL.md](skills/token-trace/SKILL.md) in the agent's skills directory,
 
 > Use tt to find the WorkBuddy session that changed the cache in this project. Check the last edit, local tests and CI logs. Cite the block numbers and list anything still unverified. Don't edit files yet.
 
-The [API guide](docs/API.md) describes the read-only JSON endpoints, including `GET /api/sessions`, `GET /api/s/<sid>/brief` and `GET /api/actions`. See `/api/schema` for machine-readable fields.
+The [API guide](docs/API.md) covers `GET /api/sessions`, `GET /api/s/<sid>/brief` and `GET /api/actions`. The [source build](docs/API.md#按证据交接) adds `GET /api/handoff?ws=<directory>` and `GET /api/s/<sid>/handoff`. Check `data.endpoints` in `GET /api/schema` to see which routes the running server supports.
 
 ## What the numbers mean
 

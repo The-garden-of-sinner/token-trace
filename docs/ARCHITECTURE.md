@@ -17,6 +17,8 @@
 
 ## 实现要点
 
+**交接查询**从 `core/cli.py` 发起。`server/handoff.py` 通过 `retrieval.selected` 在公开会话中匹配工作区，多个候选只返回选择线索。选定 SID 后，`history.action_evidence` 读取单会话快照，`codex_runs.py` 关联异步启动和轮询。交接单保留原始块号，按需通过块接口回查，不执行历史命令。离线 `demo --handoff` 对内存中的虚构会话调用同一套判断规则。
+
 入口、数据层与计算层在 `trace_server.py`，样式 / HTML 视图 / JSON 分析接口 / HTTP 路由拆分在 `server/`
 （`theme` / `views` / `analytics` / `routing`，通过 `bind()` 晚绑定宿主模块并由 `trace_server` 原名重导出，保持外部入口与单测兼容），
 解析原语在 `gen_trace.py`（`build`、`scan_all`、`brief`、`cmd_html`、`seg_user`），通用能力在 `core/`

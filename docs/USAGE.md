@@ -48,7 +48,7 @@
 > 不要擅自换端口另起实例。完整步骤见 [API.md §2](API.md#2-快速开始)。
 
 统一信封 `{"ok":true,"data":...,"meta":{...}}`；出错是 `{"ok":false,"error":"..."}` 加 4xx/5xx。
-分页统一 `offset` / `limit`，`meta` 给 `total` / `offset` / `limit`，有下一页时给 `next` 完整 URL。
+常规分页使用 `offset` / `limit`，`meta` 给 `total` / `offset` / `limit`，有下一页时给 `next` 完整 URL。交接候选使用 `meta.matched_sessions` 和 `meta.next_offset`，翻页时保留原筛选条件。
 
 > 更多细节参阅 **[API.md](API.md)**：字段字典、时间戳量纲、pandas 示例与扩展性评估；
 > 实时端点与字段以服务自身的 `/api` 页和 `GET /api/schema` 为准。
@@ -63,8 +63,11 @@
 | `GET /api/schema` | 机器可读字段字典：宽表列 / 聚合维度与指标 / 排行行字段的类型、单位、可空与端点清单 |
 | `GET /api/analytics/calls?from=&to=&model=&ws=&tool=&src=&sid=&fields=&sort=&order=&format=&refresh=&offset=&limit=` | 跨会话扁平调用宽表（18 列，含 `is_sub` / `root`；`sid` 精筛、`refresh=1` 强制重扫并给出数据新鲜度；支持 `sort`/`order` 排序与 `format=csv\|jsonl` 流式导出；字段与量纲见 [API.md](API.md)） |
 | `GET /api/s/<sid>/brief` | 按字符预算摘录需求、回答和操作证据 |
+| `GET /api/handoff?ws=<当前目录>&ws_mode=here&fresh=1` | 源码版。按工作区列候选，唯一匹配时直接返回交接单 |
+| `GET /api/s/<sid>/handoff?budget_chars=900&fresh=1` | 源码版。查看指定会话的[完成项、失败记录与待验证事项](API.md#按证据交接) |
 | `GET /api/s/<sid>/timeline` | 读取消息窗口或新增块 |
 | `GET /api/s/<sid>/tree` | 主会话与公开子代理的关系和合计 |
+| `GET /api/s/<sid>/diagnose?detail=0` | 查看命中率、冷启动和数据质量。需要压缩校验及骤降点详情时用 `detail=1` |
 | `GET /api/actions` | 工具操作、命令及结果关联 |
 | `GET /api/waste` | 重复操作、大返回和压缩后的重读 |
 | `GET /api/s/<sid>` | 会话统计 + 每轮摘要 + 冷启动调用号 |
@@ -168,6 +171,8 @@ python3 -B core/cli.py demo --lang en --svg example.svg
 | 任务 | 命令示例 |
 | --- | --- |
 | 选会话 | `tt sessions --here --limit 5` |
+| 从当前项目接续（源码版） | `tt handoff --here` |
+| 按会话核对证据（源码版） | `tt handoff SID --json` |
 | 跨平台找结论 | `tt search "连接池" --group --kind user,assistant --exclude-sid SID` |
 | 看上次做到哪一步 | `tt brief SID --last 5 --budget 4000` |
 | 核对命中前后文 | `tt around SID 59 --before 5 --after 15` |
@@ -180,11 +185,11 @@ python3 -B core/cli.py demo --lang en --svg example.svg
 | 查重复操作 | `tt waste --sid SID --min-tokens 2000` |
 | 合计主会话和子代理的用量 | `tt tree SID` |
 
-`SID` 指服务返回的完整会话 ID，块号从 0 起。`--here` 与 `--ws` 二选一。`--here` 从有公开会话的工作区中选最近的上级目录，没匹配时返回空。`--days` 含今天，会话列表按最近修改日，检索和操作按消息发生日。`brief`、`around`、`timeline` 默认核对新记录。
+`SID` 指服务返回的完整会话 ID，块号从 0 起。`--here` 从有公开会话的工作区中选最近的上级目录，没匹配时返回空。`handoff` 只接受 `--here` 或一个 SID。其他支持 `--ws` 的命令中，`--here` 与 `--ws` 二选一。`--days` 含今天，会话列表按最近修改日，检索和操作按消息发生日。`handoff`、`brief`、`around`、`timeline` 默认核对新记录。
 
 同一 Windows 目录在不同平台记录的斜杠、盘符大小写可能不同。首页、`tt sessions` 和按工作区聚合的统计会统一显示。若该组包含多种原始路径，可展开首页的「按原始路径设置工作区隐私」，分别查看和修改各条规则。
 
-查询失败时退出码为 1，命令行参数有误时为 2。旧服务缺少新接口时，请先升级服务再查。
+查询失败时退出码为 1，命令行参数有误时为 2。若 `tt --help` 列出 `handoff`，但运行中服务的 `GET /api/schema` 尚未列出交接接口，可先用 `tt sessions --here` 和 `tt brief SID`。源码服务会从磁盘读取 `/skill`，导出新版技能并不意味着服务已经加载新版路由。
 
 `actions`、`commands` 和 `waste` 默认扫描最近 12 个匹配会话。需要查看全部时用 `--max-sessions 0`，可能耗时较长。时间窗推断的子代理关系、命令状态的文本推断和工具返回携带量都有局限，口径见 [API 说明](API.md#agent-查询)。
 
