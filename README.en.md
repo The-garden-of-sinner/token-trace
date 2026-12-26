@@ -64,6 +64,8 @@ With the **v2.3.1** CLI and server, run `tt wait SID --reply --json` once from y
 
 The default timeout is 1,800 seconds. Only a confirmed `completed` turn exits with code 0. Codex and DeepSeek Harness can provide explicit turn events. On sources with weaker evidence, `--allow-idle 120` can return a tentative `idle` result (exit 5) with no confirmed end time. A completed turn can still report a failed test. The v2.3.0 release lacks this command. [Usage and exit codes](docs/USAGE.md#等待一轮工作结束)
 
+For resumed Codex sessions, Token Trace checks native turn events across files and keeps citations scoped to the file they came from. If a short wait times out with `meta.wait_cursor`, run `tt wait SID --cursor CURSOR --reply --json` to keep the original target, even if several turns finished in the meantime. Opt in to status-only MCP waits with `tt mcp --sid SID --with-wait`. The extra `tt_wait` tool cannot send prompts or return reply text.
+
 ## Install
 
 Install Python 3.8 or later first.

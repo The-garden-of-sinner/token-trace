@@ -69,7 +69,7 @@ class Protocol(unittest.TestCase):
         self.assertEqual(json.loads(result["content"][0]["text"])["data"]["refs"], [12])
         path, params, seconds = reader.call_args.args
         self.assertEqual((path, params), ("/api/s/fixed/turn-status", {"turn":anchor}))
-        self.assertTrue(0 < seconds <= 5)
+        self.assertTrue(0 < seconds <= mcp.WAIT_DEFAULT)
         denied = session.reply(request)["result"]
         self.assertTrue(denied["isError"])
         self.assertNotIn(private, str(denied))

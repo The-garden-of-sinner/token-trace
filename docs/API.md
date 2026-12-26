@@ -171,9 +171,16 @@ v2.3.0 提供 `GET /api/s/<sid>/handoff?budget_chars=900&fresh=1`。与 `brief` 
 - `data.status` 为 `running`、`waiting`、`completed`、`failed`、`aborted` 或 `unknown`。其中 `running` 只表示有开始记录、尚未读到终态。服务没有探测 Agent 进程是否存活。CLI 另有 `timeout` 和 `idle`，见[等待规则与退出码](USAGE.md#等待一轮工作结束)。
 - `data.basis` 给出原始事件类型或候选请求依据，`reason` 说明无法判断的原因。`refs` 为可复核的会话块号，`reply_idx` 为答复块号，0 是合法编号。终态事件本身不新增消息块。查看完整回复时检查 `truncated` 并用原始块接口回查。
 - `ended_at` 优先使用来源的完成时间，缺失时使用终态记录时间，分别对应 `meta.time_basis=completed_at` 和 `event`。没有可信时间时为 `null`。`observed_at` 为状态查询时间，`last_activity_at` 为最近可定位的活动时间。时间是含时区的 ISO 8601，不用文件 mtime 推算结束时刻。
-- `meta.activity` 只用于同一目标的变化检测。`idle_eligible` 表示可以开始观察静默，`retryable` 表示快照可能正在写入，`reply_pending` 表示 Codex 终态对应的公开正文尚未确认。CLI 会对缺正文做短暂复核。等待结果另带 `data.already_finished`、`meta.elapsed_seconds` 和 `meta.polls`，不透传内部游标。
-- Codex 关联 [原生轮次事件](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/protocol.rs#L2348-L2378)与[正式消息阶段](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/models.rs#L994-L1004)。仅有进度、单次调用或可恢复错误不触发完成。多分片归属不明确时返回 `multiple_parts`。DeepSeek Harness 按[原生 turn/end 原因](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/core/session/src/types.ts#L202-L231)区分完成、错误、中断和未知。旧记录若只含消息则无法还原强终态。
+- `meta.activity` 只用于同一目标的变化检测。`idle_eligible` 表示可以开始观察静默，`retryable` 表示快照可能正在写入，`reply_pending` 表示 Codex 终态对应的公开正文尚未确认。CLI 会对缺正文做短暂复核。等待结果另带 `data.already_finished`、`meta.elapsed_seconds` 和 `meta.polls`。超时且已取得起点时给出 `meta.wait_cursor`。
+- Codex 关联 [原生轮次事件](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/protocol.rs#L2348-L2378)与[正式消息阶段](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/models.rs#L994-L1004)。仅有进度、单次调用或可恢复错误不触发完成。同一 SID 的多个文件按原生轮次合并，压缩不单独拆轮。DeepSeek Harness 按[原生 turn/end 原因](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/core/session/src/types.ts#L202-L231)区分完成、错误、中断和未知。旧记录若只含消息则无法还原强终态。
 - WorkBuddy、ZCode、Antigravity 的助手消息最多作为静默候选。已知待决工具、审批、子代理或不完整快照阻止静默判定。完成回复不代表代码检查通过。请按当前授权另查 `handoff` 和原始回执。
+
+#### 跨分片核查与续等
+
+- 只在当前公开 SID、相同工作区和父会话归属下合并。按原生轮次 ID、开始时间和片内先后顺序定位，去重历史重放。主详情继续使用原有选片规则。轮次状态不重排普通时间线、消息编号或用量。
+- `meta.parts` 表示多文件快照的成员数。只给出主详情中可核验的 `refs` 和 `reply_idx`。若正式答复只出现在其他片，`reply_idx=null`，`reply_ref` 提供 `part`（本次快照中从 1 开始的片序号）、`idx`（从 0 开始的片内块号）和 `turn`（不透明的轮次定位值）。不要把片内块号传给 `/blocks`。需复查时，在原 SID 的 `turn-status` 传 `turn=定位值&reply=1`。分片可能变化，片序号不作为长期身份。正文仍受长度上限约束。
+- `ambiguous_turn` 表示顺序或同一轮的证据冲突。`unverified_parts` 表示无法核实文件归属。`history_changed` 表示找不到原目标。`unstable_snapshot` 表示读取中发生变化或有残行。能固定原生起点时可短暂重查，不能确认时返回未知。多分片不作静默推断。若旧服务仍回报 `multiple_parts`，检查服务是否已加载本次修复。
+- `tt wait` 的 `meta.wait_cursor` 采用 `after:` 或 `turn:` 前缀。前者记录尚未出现新轮次时的原始起点，后者表示已选定轮次。续等用 `--cursor` 原样传回，不能与 `--next` 同用。游标不授权访问，重新校验权限和历史，不继承上次连接的静默时长。HTTP 调用方仍使用本节原有的无前缀字段 `after` 和 `turn`。
 
 ### WorkBuddy 执行证据
 
@@ -223,6 +230,8 @@ v2.3.0 提供 `GET /api/s/<sid>/handoff?budget_chars=900&fresh=1`。与 `brief` 
 客户端先发 `initialize`，核对响应版本后通知 `notifications/initialized`。随后可用 `tools/list`、`tools/call`，也支持 `ping`。工具仅返回文本块中的 JSON。协议或参数错误返回 JSON-RPC 错误。调用期间发生会话不可用、服务版本不匹配或结果超限时，按[工具协议](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)返回 `isError=true` 和简短提示。
 
 请求每行最多 64 KiB，工具 JSON 结果最多 192 KiB。不接受客户端传入 SID、工作区、命令或 URL。真实模式每次调用重新核对公开范围，`tt_handoff` 的正文预算为 900，`tt_priority` 仅返回前 5 条。两者按字段白名单保留摘要、依据、证据块号和统计量，HTTP 接口新增的字段不会自动转发。演示模式只提供虚构交接。具体配置参阅[接入说明](USAGE.md#只读-mcp-接入)。
+
+仅在启动时显式传入 `tt mcp --sid SID --with-wait` 时提供 `tt_wait`。默认等当前轮。可选参数 `next`（布尔值）和 `cursor`（上次的 `meta.wait_cursor`）只能提供其一，`timeout_seconds` 为 1 至 15 的整数，默认 10。返回经过筛选的等待状态、时间、编号和续等信息。等待超时是可处理的状态，工具调用本身仍可成功。会话不可用时返回 `isError=true`。没有传入提示词、启动程序、读取答复正文、允许静默或切换 SID 的参数。演示模式不提供此工具。
 
 ### 操作、成本与重复记录
 

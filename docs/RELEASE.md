@@ -85,6 +85,7 @@ tar 成员与 gzip 容器头的 `mtime` 都固定为 0（`GzipFile(..., mtime=0)
 ### v2.3.1 等待另一位 Agent 完成本轮工作
 
 - 在接手方运行一次 `tt wait SID --reply --json`，获取本轮状态、结束时间和可核实的正式答复。只要状态可去掉 `--reply`。用 `--next` 等启动后出现的第一轮，`--timeout` 控制总等待秒数。
+- 支持跨文件核对 Codex 的原生轮次。超时后可用 `--cursor` 续等同一目标。给 `tt mcp --sid SID` 加 `--with-wait` 可启用只读短等待，不传输答复正文。
 - Codex 和 DeepSeek Harness 识别原生轮次事件。缺少终态时默认报告未知。仅在显式开启 `--allow-idle` 时给出静默候选，候选不带确认结束时间。
 - 新增只读 `GET /api/s/<sid>/turn-status`。会话设为私密后，新请求不再返回内容。升级后从新启动器打开一次应用，确保 CLI 和服务均支持等待。
 

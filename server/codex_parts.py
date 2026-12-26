@@ -4,7 +4,6 @@ import os
 import re
 
 from core.events import session_workspace_key, workspace_key
-from sources import codex
 
 
 class Incomplete(Exception):
@@ -42,6 +41,7 @@ def _verify(s, r):
 
 
 def _index(store, s, stamp):
+    from sources import codex
     key = (s["id"], session_workspace_key(s), s.get("root"), stamp)
     with store.lock:
         cache = store._wait_parts
@@ -211,6 +211,7 @@ def unchanged(joined):
 
 def read_reply(s, joined, reply):
     """仅在 --reply 时取一次对应分片的同一块，复核角色、内容与来源。"""
+    from sources import codex
     part, msg = reply
     path = joined["group"][part][0]
     r = codex.parse(path, turn_index=True, reply_key=(msg["at"], msg["digest"]))

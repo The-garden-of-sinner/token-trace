@@ -306,7 +306,8 @@ def query(store, sid, q):
     # 文件名可能完全不含 SID。固定轮次后也要发现新文件，不能只 stat 原详情文件。
     catalog = None
     if sid.startswith("codex-"):
-        catalog = _key(codex_parts.codex.session_file_sigs())
+        from sources import codex
+        catalog = _key(codex.session_file_sigs())
     pinned = bool({"turn", "after"} & q.keys()) and not ({"fresh", "refresh"} & q.keys())
     if not (catalog and pinned and store._wait_catalog == catalog and store.peek_by_id(sid)):
         store.fresh(sid)
