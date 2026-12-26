@@ -103,6 +103,23 @@ class WorkBuddyTests(unittest.TestCase):
             _, other = evaluate(*events[:-1], bad)
             self.assertFalse(any(r["kind"] == "git_tracking" for r in other["completed"]))
 
+    def test_full_snapshot_and_performance_audit(self):
+        a = start()
+        name, args, raw = poll(a, "EXIT=0\n共 22 项检查，失败 0 项")
+        full = (name, args, raw.replace("delta;", "full snapshot;"))
+        note = ("Write", {"file_path": "review.md"}, "Successfully created and wrote to new file: review.md")
+        rows, doc = evaluate(("user", "<user_query>请审计性能</user_query>"),
+                             bash("git show HEAD:stats", "RSS 1.2 GB · 60 fps"),
+                             bash("git pull", "Updating abc..def\nFast-forward"),
+                             a, full, bash("python measure.py", "p50 (ms) 14.30, p95 23.0"), note)
+        self.assertEqual(rows[2]["status"], "ok")
+        self.assertEqual(doc["next"]["refs"], [1, 2, 9, 10])
+        self.assertEqual(doc["next"]["kind"], "baseline")
+        self.assertTrue({"git_pull", "test", "document"} <= {r["kind"] for r in doc["completed"]})
+        self.assertFalse(any(r["kind"] == "recheck" for r in doc["pending"]))
+        self.assertEqual(evaluate(a, (name, args, full[2].replace("chars=0-", "chars=10-")))[0][0]["status"],
+                         "unknown")
+
 
 if __name__ == "__main__":
     unittest.main()

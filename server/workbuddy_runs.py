@@ -6,7 +6,7 @@ from core.events import arguments
 
 _START = re.compile(r"^Status: Running in background with task_id: ([A-Za-z0-9_-]{1,96})\r?\n")
 _END = re.compile(r"\nExit Code: (-?[0-9]{1,10})\r?\nSignal: \(none\)\s*\Z")
-_DELTA = re.compile(r"Stdout \(delta; chars=0-\d+; caught_up=true; more_expected=false\):\n")
+_STDOUT = re.compile(r"Stdout \((delta|full snapshot); chars=0-\d+; caught_up=true; more_expected=false\):\n")
 _TEST_EXIT = re.compile(
     r"(?:^|&&|;|\n)\s*(?:\w+=[^\s;&|]+\s+)*(?:timeout\s+\d+\s+)?"
     r"(?:python[0-9.]*\s+(?:-[BuI]+\s+)*(?:[\w./-]*/)?selftest\.py|pytest|go\s+test)"
@@ -53,9 +53,10 @@ def _poll(text, task, command):
     if state == "running":
         return "pending", None
     header, _, delta = rest.partition("\n\n")
-    if state != "completed" or not header.startswith("Duration: ") or not _DELTA.match(delta):
+    envelope = _STDOUT.match(delta)
+    if state != "completed" or not header.startswith("Duration: ") or not envelope:
         return "unknown", None
-    body, sep, _ = delta.partition("\nStderr (delta;")
+    body, sep, _ = delta.partition("\nStderr (%s;" % envelope[1])
     if not sep:
         return "unknown", None
     return "reported", body.split("\n", 1)[1]

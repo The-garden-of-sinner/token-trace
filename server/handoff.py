@@ -7,6 +7,7 @@ from .workbuddy_runs import STATS as _STAT
 
 # 固定类别，不用标题、提示词、工具参数或日志行充当结论。
 _GOALS = (
+    (r"性能|帧率|基线|benchmark|profiling", "复核性能与实测基线"),
     (r"清理.*(?:push|推送)", "核对清理和 Git 推送"),
     (r"\bpush\b|推送", "核对 Git 推送"),
     (r"回滚|rollback", "核对回滚步骤"),
@@ -142,11 +143,13 @@ def _check(a, result):
 
 def _git_receipt(cmd, result):
     """命令和回执同时匹配才报告历史 Git 事实，不从 push 管道的退出码推断已发布。"""
-    sub = re.search(r"(?:^|&&|;)\s*git\s+(commit|push|status)\b", cmd)
+    sub = re.search(r"(?:^|&&|;)\s*git\s+(commit|push|pull|status)\b", cmd)
     if not sub:
         return None
     if result.startswith("Stdout: "):
         result = result[8:].partition("\nStderr: ")[0]
+    if sub[1] == "pull" and any(line.strip() == "Fast-forward" for line in result.splitlines()):
+        return "git_pull", "当时收到 Git 快进回执"
     if sub[1] == "push" and re.search(r"(?m)^To \S+\r?\n\s+[0-9a-f]{7,40}\.\.[0-9a-f]{7,40}\s+\S+ -> \S+\s*$", result):
         return "git_push", "当时收到 Git 推送范围回执"
     if sub[1] == "status" and re.search(r"(?m)^## [^\s.][^\s]*\.\.\.\S+\r?$", result):
@@ -168,9 +171,13 @@ def _operation(a, result, request):
         elif _DIFF.search(result) and re.search(r"(?m)^[+-][^+-]", result):
             yield "completed", _fact("write", label + " 返回修改差异", "diff", a)
         elif (a["src"] == "workbuddy" and len(a["files"]) == 1 and
-              result.strip() == "Successfully edited file: " + a["files"][0]):
+              (a["tool"].casefold(), result.strip()) in (
+                  ("edit", "Successfully edited file: " + a["files"][0]),
+                  ("write", "Successfully created and wrote to new file: " + a["files"][0]))):
             if "/.workbuddy/memory/" in ("/" + a["files"][0].replace("\\", "/")):
                 yield "completed", _fact("note", "收到本地记忆文件编辑回执", "receipt", a)
+            elif a["files"][0].lower().endswith((".md", ".rst")):
+                yield "completed", _fact("document", "收到文档写入回执", "receipt", a)
             else:
                 yield "completed", _fact("write", label + " 收到编辑回执", "receipt", a)
         elif a["status"] == "ok" or result.strip() in ("Done", "Done!", "Success", "OK"):
@@ -209,15 +216,28 @@ def _operation(a, result, request):
         yield "failed", _fact("tool", "工具返回非零退出码", a["status_basis"], a)
 
 
-def _observations(d):
+_METRIC = re.compile(r"(?i)(?<![a-z])(?:p50|p95|p99|fps|rss|cpu)(?![a-z])")
+
+
+def _observations(d, goal=None):
     ctx, session = d["ctx"], d["s"]
     groups = {"completed": [], "failed": [], "pending": []}
     last_action = last_pass = last_write = None
     failed_checks = {}
+    perf = goal and goal["text"] == "复核性能与实测基线"
+    historical = measurement = None
     for a, final in history.action_evidence(session, ctx):
         last_action = a
         j = a["result_idx"]
         result = final if final is not None else (ctx[j]["t"] if j is not None else "")
+        if (perf and a["operation"] == "shell" and a["status"] == "ok"
+                and len(set(m.lower() for m in _METRIC.findall(result))) >= 2):
+            if re.search(r"(?:^|&&|;)\s*git\s+show\b", a["command"]):
+                historical = a
+            elif (not history._LOG_READER.search(a["command"])
+                  and re.search(r"(?i)\bp(?:50|95|99)\b", result)
+                  and re.search(r"\d+\.\d+", result)):
+                measurement = a
         for section, item in _operation(a, result, ctx[a["idx"]]["t"]):
             groups[section].append(item)
             if item["kind"] == "write" and section == "completed":
@@ -232,6 +252,9 @@ def _observations(d):
                         if previous["refs"][-1] < a["idx"]:
                             previous["retry_refs"] = item["refs"]
     pending = groups["pending"]
+    if historical and measurement and historical["idx"] < measurement["idx"]:
+        pending.append(dict(kind="baseline", text="历史指标与后续测量需核对版本和条件", basis="scope",
+                            refs=_refs(historical) + _refs(measurement)))
     if last_write and (not last_pass or last_write["refs"][-1] > last_pass["refs"][0]):
         refs = (last_pass["refs"] if last_pass else []) + last_write["refs"]
         pending.append(dict(kind="recheck", text="最后一次改动后未见测试通过记录", basis="scope",
@@ -252,9 +275,11 @@ def _observations(d):
 
 # 优先保留能改变下一步的证据。各组独立保留历史，不用后来一次通过抹去失败。
 _PRIORITY = {"conflict": 10, "ambiguous": 10, "ci_log": 9, "recheck": 8, "report": 7, "test": 6, "write": 6,
+             "baseline": 8, "document": 6, "git_pull": 7,
              "git_push": 9, "git_tracking": 8, "git_commit": 6, "blocked": 5,
              "build": 5, "compound": 5, "scope": 4, "log": 4, "patch": 3, "claim": 3, "unconfirmed": 2}
 _NEXT = {
+    "baseline": "核对上次实测版本、测量条件和指标差异",
     "ci_log": "核对 CI 对应的提交是否包含这次改动",
     "log": "核对日志来源及失败发生的时间",
     "conflict": "对照进程状态和完整输出",
@@ -296,7 +321,7 @@ def report(host, d, q):
     budget = retrieval.number(q, "budget_chars", 900, 100, 100000)
     ctx, s = d["ctx"], d["s"]
     goal = _goal(ctx)
-    groups = _observations(d)
+    groups = _observations(d, goal)
     totals = {name: len(rows) for name, rows in groups.items()}
     for name, rows in groups.items():
         rows.sort(key=lambda r: (_PRIORITY.get(r["kind"], 1), r["refs"][-1]), reverse=True)
@@ -304,7 +329,7 @@ def report(host, d, q):
         seen = set()
         groups[name] = []
         for row in rows:
-            if row["kind"] in ("report", "scope", "unconfirmed", "process", "patch"):
+            if row["kind"] in ("report", "scope", "unconfirmed", "process", "patch", "git_tracking"):
                 key = (row["kind"], row["text"] if row["kind"] in ("patch", "unconfirmed") else "")
                 if key in seen:
                     continue
