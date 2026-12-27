@@ -184,6 +184,7 @@ v2.3.0 提供 `GET /api/s/<sid>/handoff?budget_chars=900&fresh=1`。与 `brief` 
 - `unverified_parts` 表示来源仍无法核实。可选的 `meta.part_issue` 只给固定类别，包括 `membership`（文件清单）、`session`、`workspace`、`parent` 和 `target_missing`（缺目标线程）。不返回路径、其他线程 ID 或正文。归属冲突时 `--next` 也不会猜测起点。若旧服务只回报 `multiple_parts` 或没有分类，核对常驻进程是否已更新。
 - `ambiguous_turn` 表示轮次顺序或证据冲突，`history_changed` 表示找不到原目标。`unstable_snapshot` 表示读取期间发生变化或有残行。仅在文件增长、没有残行且仍能核对等待边界时给出 `meta.growing=true`，客户端按退避间隔继续等至总时限。其他不稳定读数只做有限重试。任何不稳定快照都不用于确认终态。多分片不作静默推断。
 - `tt wait` 的 `meta.wait_cursor` 采用 `after:` 或 `turn:` 前缀。前者记录尚未出现新轮次时的原始起点，后者表示已选定轮次。续等用 `--cursor` 原样传回，不能与 `--next` 同用。游标不授权访问，重新校验权限和历史，不继承上次连接的静默时长。HTTP 调用方仍使用本节原有的无前缀字段 `after` 和 `turn`。
+- CLI 和 MCP 返回 `completed`、`failed` 或 `aborted` 且目标起点有效时，`meta.next_cursor` 取值为 `after:` 加本次目标的定位值。需要连续观察时用它接收之后的第一轮。即使此时还有更新的轮次，也不会跳到历史末尾。`unknown` 和 `idle` 不推进边界。超时仍使用 `meta.wait_cursor`。重复使用同一游标可能再次读到同一轮，接收方按 SID 和 `turn_id` 去重。
 
 ### WorkBuddy 执行证据
 
@@ -234,7 +235,7 @@ v2.3.0 提供 `GET /api/s/<sid>/handoff?budget_chars=900&fresh=1`。与 `brief` 
 
 请求每行最多 64 KiB，工具 JSON 结果最多 192 KiB。不接受客户端传入 SID、工作区、命令或 URL。真实模式每次调用重新核对公开范围，`tt_handoff` 的正文预算为 900，`tt_priority` 仅返回前 5 条。两者按字段白名单保留摘要、依据、证据块号和统计量，HTTP 接口新增的字段不会自动转发。演示模式只提供虚构交接。具体配置参阅[接入说明](USAGE.md#只读-mcp-接入)。
 
-仅在启动时显式传入 `tt mcp --sid SID --with-wait` 时提供 `tt_wait`。默认等当前轮。可选参数 `next`（布尔值）和 `cursor`（上次的 `meta.wait_cursor`）只能提供其一，`timeout_seconds` 为 1 至 15 的整数，默认 10。返回经过筛选的等待状态、时间、编号和续等信息。等待超时是可处理的状态，工具调用本身仍可成功。会话不可用时返回 `isError=true`。没有传入提示词、启动程序、读取答复正文、允许静默或切换 SID 的参数。演示模式不提供此工具。
+仅在启动时显式传入 `tt mcp --sid SID --with-wait` 时提供 `tt_wait`。默认等当前轮。可选参数 `next`（布尔值）和 `cursor`（超时的 `meta.wait_cursor` 或终态的 `meta.next_cursor`）只能提供其一，`timeout_seconds` 为 1 至 15 的整数，默认 10。返回经过筛选的等待状态、时间、编号和续等信息。等待超时是可处理的状态，工具调用本身仍可成功。会话不可用时返回 `isError=true`。没有传入提示词、启动程序、读取答复正文、允许静默或切换 SID 的参数。演示模式不提供此工具。
 
 ### 操作、成本与重复记录
 

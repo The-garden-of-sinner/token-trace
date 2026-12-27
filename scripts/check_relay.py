@@ -51,7 +51,8 @@ def check(sid, nonce, fetch, *, cursor=None, timeout):
     if not matches(d, sid, "TT-ACK/1 " + nonce):
         return 6, dict(status="stopped", reason="ack_unconfirmed", turn_status=d["status"])
     return 0, dict(status="confirmed", turn_id=d["turn_id"], ended_at=d["ended_at"],
-                   reply_idx=d.get("reply_idx"), reply_ref=d.get("reply_ref"))
+                   reply_idx=d.get("reply_idx"), reply_ref=d.get("reply_ref"),
+                   next_cursor=result["meta"]["next_cursor"])
 
 
 def main():

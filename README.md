@@ -73,6 +73,8 @@ tt wait SID --reply --json
 
 Codex 在恢复或压缩后仍可按原生轮次核对多个文件。子线程先结束不会让主任务提前报完成。宿主执行时间有限时，可先用 `tt wait SID --timeout 15 --reply --json`。超时拿到 `meta.wait_cursor` 后，用 `tt wait SID --cursor CURSOR --reply --json` 继续等原来的目标。希望通过 MCP 等待时，可在绑定会话的启动参数中显式加 `--with-wait`，通过 `tt_wait` 分次等待，不返回答复原文。
 
+连续协作时，终态结果的 `meta.next_cursor` 可用于[接收下一轮](docs/USAGE.md#连续接收后续轮次)。首页日期默认按实际调用日统计，起止选同一天即可核对完整月历中的当天用量。也可以切换到「修改日」查看整段会话。
+
 ## 快速开始
 
 先安装 Python 3.8+，然后按系统选择安装包。

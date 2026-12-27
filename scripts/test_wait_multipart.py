@@ -381,6 +381,27 @@ class MultipartWait(unittest.TestCase):
         self.assertEqual(after["data"]["turn_id"], "B")
         self.assertEqual(after["data"]["status"], "completed")
         self.assertNotIn("final_reply", after["data"])
+        later = short_wait({"cursor": after["meta"]["next_cursor"]})
+        self.assertEqual(later["data"]["turn_id"], "C")
+        self.assertEqual(later["data"]["status"], "completed")
+        self.assertNotIn("final_reply", later["data"])
+
+    def test_continue_after_reply_even_if_another_turn_finished(self):
+        self.old.write_bytes(rollout(turn("A", 0, calls=3)))
+        code, initial = self.proc.launch("--reply", "--timeout", "5")
+        self.assertEqual(code, 0)
+        cursor = initial["meta"]["next_cursor"]
+        self.new.write_bytes(rollout(turn("B", 10)+turn("C", 20)))
+        for expected in ("B", "C"):
+            code, result = self.proc.launch("--cursor", cursor, "--reply", "--timeout", "5")
+            self.assertEqual(code, 0)
+            self.completed(result, expected, None)
+            self.assertNotEqual(cursor, result["meta"]["next_cursor"])
+            cursor = result["meta"]["next_cursor"]
+        code, no_more = self.proc.launch("--cursor", cursor, "--timeout", "1")
+        self.assertEqual(code, 4)
+        self.assertEqual(no_more["meta"]["wait_cursor"], cursor)
+        self.assertNotIn("next_cursor", no_more["meta"])
 
 
 if __name__ == "__main__":

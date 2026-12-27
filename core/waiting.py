@@ -13,7 +13,7 @@ CURSOR_PATTERN = r"(turn|after):([0-9a-f]{32})"
 
 def check_cursor(value):
     if not isinstance(value, str) or not re.fullmatch(CURSOR_PATTERN, value):
-        raise ValueError("需要等待超时返回的 meta.wait_cursor")
+        raise ValueError("需要完整的 meta.wait_cursor 或 meta.next_cursor")
     return value
 
 
@@ -85,7 +85,11 @@ def wait(sid, fetch, *, timeout=1800, allow_idle=None, reply=False, next_turn=Fa
             out["truncated"] = bool(data.get("truncated"))
         details = dict(elapsed_seconds=round(clock() - started, 3), polls=polls)
         # 游标仅定位起点。重新等待要重新鉴权、重新计时，不延续静默观察窗口。
-        if status == "timeout" and re.fullmatch("[0-9a-f]{32}", anchor or after or ""):
+        if terminal and re.fullmatch("[0-9a-f]{32}", anchor or ""):
+            # 用本次已确认的目标作边界。meta.cursor 可能已指向后来完成的任务，
+            # 从那里重新 --next 会漏掉两次接收之间的消息。
+            details["next_cursor"] = "after:" + anchor
+        elif status == "timeout" and re.fullmatch("[0-9a-f]{32}", anchor or after or ""):
             details["wait_cursor"] = "turn:" + anchor if anchor else "after:" + after
         if terminal and isinstance(data.get("reply_ref"), dict):
             ref = data["reply_ref"]

@@ -66,6 +66,8 @@ The default timeout is 1,800 seconds. Only a confirmed `completed` turn exits wi
 
 For resumed Codex sessions, Token Trace checks native turn events across files and keeps citations scoped to the file they came from. A child thread finishing under the same session ID cannot complete the root turn. If a short wait times out with `meta.wait_cursor`, run `tt wait SID --cursor CURSOR --reply --json` to keep the original target, even if several turns finished in the meantime. Opt in to status-only MCP waits with `tt mcp --sid SID --with-wait`. The extra `tt_wait` tool cannot send prompts or return reply text.
 
+To receive subsequent turns in order, pass the terminal result’s `meta.next_cursor` to `--cursor`. The home page groups usage by the local date of each call. Select the same start and end date to check a single day against the full calendar, or switch to modification date to count whole sessions.
+
 ## Install
 
 Install Python 3.8 or later first.

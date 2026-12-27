@@ -67,6 +67,8 @@ class Relay(unittest.TestCase):
             self.assertEqual((result["status"], result["turn_id"]), ("confirmed", "B"))
             self.assertEqual(result["reply_idx"], 3)
             self.assertTrue(result["ended_at"])
+            self.assertTrue(result["next_cursor"].startswith("after:"))
+            self.assertNotEqual(result["next_cursor"], start)
 
     def test_no_search_past_wrong_target(self):
         cursor = self.arm()

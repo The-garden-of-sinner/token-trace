@@ -66,6 +66,19 @@ def rendered(doc):
 
 
 class Targets(unittest.TestCase):
+    def test_next_cursor_starts_after_result_not_tail(self):
+        a, b, c = "a"*32, "b"*32, "c"*32
+        for status in ("completed", "failed", "aborted"):
+            result = Feed(snapshot(status, anchor=b, turn="B", cursor=c)).wait(cursor="after:"+a)
+            self.assertEqual(result["meta"]["next_cursor"], "after:"+b)
+            self.assertNotIn("wait_cursor", result["meta"])
+            later = Feed(snapshot("completed", anchor=c, turn="C", cursor=c))
+            self.assertEqual(later.wait(cursor=result["meta"]["next_cursor"])["data"]["turn_id"], "C")
+            self.assertEqual(later.params, [{"after": b}])
+        for doc in (Feed(snapshot(anchor=b)).wait(timeout=1), Feed(snapshot("unknown", anchor=b)).wait(),
+                    Feed(*([snapshot(anchor=b, eligible=True)]*2)).wait(allow_idle=1)):
+            self.assertNotIn("next_cursor", doc["meta"])
+
     def test_sustained_growth_preserves_target_beyond_short_retries(self):
         a, b = "a"*32, "b"*32
         growing = snapshot("unknown", src="codex", reason="unstable_snapshot",
