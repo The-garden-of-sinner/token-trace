@@ -51,6 +51,8 @@ The same session contained a large log at block 3. It accounted for **75.2%** of
 
 On [15 fixed tasks](scripts/benchmark_handoff.py), `handoff` cited every required block in 15 cases, `brief` in 13, and the last five messages in 6. These development fixtures measure citation coverage. They do not predict the success rate on new tasks.
 
+**How far did you get?** [Share a blocker or a step you could skip](https://github.com/The-garden-of-sinner/token-trace/issues/new?template=first-use.yml). Issues are public. Please leave out real sessions, screenshots, logs and paths.
+
 **Already have the source?** Run these offline with Python 3.8+ from the repository root. The original sample messages keep their language.
 
 ```bash

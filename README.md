@@ -51,6 +51,8 @@ uvx --from git+https://github.com/The-garden-of-sinner/token-trace@v2.3.0 tt dem
 
 在 [15 个固定任务](docs/BENCHMARKS.md#交接时能否直接找到关键证据)中，`handoff` 直接列全必查块号的有 15 个，`brief` 有 13 个，只看最近 5 块有 6 个。样本用于开发回归，衡量证据覆盖，不代表真实任务成功率。
 
+**试到哪一步了？** 欢迎[反馈一个卡点或省下的一步](https://github.com/The-garden-of-sinner/token-trace/issues/new?template=first-use.yml)。公开反馈只需描述现象，请勿粘贴真实会话、截图、日志或路径。
+
 **已有源码，离线运行** · 在仓库目录使用 Python 3.8+。演示不需要账号，也不会启动服务。
 
 ```bash

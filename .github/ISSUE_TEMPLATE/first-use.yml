@@ -1,0 +1,48 @@
+name: "试用反馈 · Try Token Trace"
+description: "告诉我们哪里卡住了，或这次接手省去了哪项重复工作。 Share a blocker or a step you could skip."
+title: "[Feedback] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **这里是公开页面。** 请用虚构项目描述问题，不要上传会话、截图、交接单、日志、令牌、SID、游标或私有路径。涉及隐私泄露或安全漏洞时，请勿在此公开细节。
+
+        **This issue is public.** Use a fictional example. Leave out transcripts, screenshots, handoff sheets, logs, credentials, session IDs, cursors and private paths. Do not post security or privacy incidents here.
+  - type: dropdown
+    id: stage
+    attributes:
+      label: "你尝试了哪一步？ / Which step did you try?"
+      options:
+        - "免安装练习 / Browser exercise"
+        - "下载或安装 / Download or install"
+        - "选择会话 / Find a session"
+        - "交接与核对原文 / Verify a handoff"
+        - "等待与接力 / Wait for another agent"
+        - "分析用量 / Investigate token usage"
+        - "其他 / Other"
+    validations:
+      required: true
+  - type: dropdown
+    id: outcome
+    attributes:
+      label: "结果如何？ / What happened?"
+      options:
+        - "没能开始 / Could not get started"
+        - "试过，但无法判断下一步 / Tried it but could not decide what to do next"
+        - "完成了示例 / Completed the example"
+        - "在实际项目里用过一次 / Used it on one real task"
+        - "已在另一次任务中复用 / Came back for another task"
+    validations:
+      required: true
+  - type: textarea
+    id: experience
+    attributes:
+      label: "最希望改进什么？ / What would you change?"
+      description: "一句话即可，也可以描述省去的步骤。 One sentence is enough. You can also mention work you avoided."
+      placeholder: "例如，看到多条会话后，我不知道该选哪个。 / I found several sessions and could not tell which to pick."
+  - type: input
+    id: environment
+    attributes:
+      label: "可选环境信息 / Optional environment"
+      description: "只填版本、系统和入口。 Version, OS and entry point only."
+      placeholder: "v2.3.0 · Windows · BAT"
