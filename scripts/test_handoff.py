@@ -83,9 +83,26 @@ class Evidence(unittest.TestCase):
         self.assertIn(([62, 63], "heuristic"), [(r["refs"], r["basis"]) for r in data["completed"]])
         self.assertEqual([r["refs"] for r in data["failed"]], [[54, 55]])
         self.assertIn([74], [r["refs"] for r in data["pending"]])
+        self.assertIn(("ci_revision", [79, 80]), [(r["kind"], r["refs"]) for r in data["pending"]])
+        self.assertNotIn("d0d4f0a", str(doc))
         self.assertIn("lru.go", text(doc))
         self.assertIn("18427", text(doc))
         self.assertNotIn("gh run", str(doc))
+
+    def test_local_commits_are_only_pointers_for_ci_review(self):
+        ci = shell("gh run view 42 --log-failed", "FAIL example")
+        log = shell("git log --oneline -5", "abcdef0 secretSubject\n0123456 another", 0)
+        doc = report(sample(ci, log, log))
+        self.assertEqual(doc["data"]["next"]["refs"], [0, 1])
+        self.assertEqual([r["refs"] for r in doc["data"]["pending"] if r["kind"] == "ci_revision"], [[4, 5]])
+        self.assertFalse(doc["data"]["completed"])
+        self.assertNotRegex(str(doc)+text(doc, "en"), "abcdef0|secretSubject")
+        for events in ((log,), (log, ci), (ci, shell("git log --oneline", "fatal: missing", 1)),
+                       (ci, shell("git log --oneline -5", None, None)),
+                       (ci, shell("git log --oneline | tail -5", "abcdef0 not trusted", 0)),
+                       (ci, shell("git log --oneline", "abcdef0 unconfirmed", 1)),
+                       (ci, shell("echo git log --oneline", "abcdef0 not trusted", 0))):
+            self.assertNotIn("ci_revision", str(report(sample(*events))))
 
     def test_requests_around_compaction(self):
         doc = report(demo.sample())

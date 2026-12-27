@@ -77,6 +77,7 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(json.loads(demo("--handoff", "--lang", "en", "--json")), sheet)
             translated = demo("--handoff", "--lang", "en")
             for label in ("Fictional session", "CI run 18427", "lru.go", "before #53 · after #61",
+                          "singleflight", "unit tests", "on-call team", "#79 → #80",
                           "inferred from output", "Needs verification", "tt demo --block 73"):
                 self.assertIn(label, translated)
             replay = json.loads(demo("--relay", "--json"))
@@ -137,7 +138,10 @@ class AgentTests(unittest.TestCase):
                 self.assertNotRegex(page.lower(), r"<(?:script|link|iframe|form)\b|(?:src|href)=|url\(|javascript:")
                 self.assertNotIn(demo.sample()["s"]["id"], page)
                 self.assertNotIn(str(ROOT), page)
-                self.assertEqual(page.count("<details>"), 7)
+                self.assertEqual(page.count("<details>"), 10)
+                self.assertIn("#79 → #80", page)
+                self.assertIn("#76 → #77", page)
+                self.assertIn("#75", page)
                 choices = re.findall(r'<input [^>]*id="([^"]+)"', page)
                 self.assertEqual(len(choices), 5)
                 self.assertEqual(choices, re.findall(r'<label for="([^"]+)"', page))

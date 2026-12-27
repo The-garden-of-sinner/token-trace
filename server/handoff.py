@@ -29,6 +29,8 @@ _CHECK = re.compile(
     r"(?:run\s+)?test|pytest|ctest|make\s+(?:check|test))(?=\s|$)", re.I)
 _BUILD = re.compile(r"^(?:make|(?:go|cargo|dotnet|npm run|pnpm|yarn)\s+build|cmake\s+--build)(?=\s|$)", re.I)
 _CI = re.compile(r"^gh\s+run\s+view\b(?:\s+([0-9]{1,14})\b)?")
+_LOG_LIMIT = r"(?:-[0-9]+|-n\s*[0-9]+|--max-count=[0-9]+)"
+_LOCAL_LOG = re.compile(r"git[ \t]+log[ \t]+(?:" + _LOG_LIMIT + r"[ \t]+)?--oneline(?:[ \t]+" + _LOG_LIMIT + r")?")
 _PATCH = re.compile(r"^\s*text\(\s*await\s+tools\.apply_patch\((?:String\.raw)?\x60\*\*\* Begin Patch\r?\n")
 _NO_TESTS = re.compile(r"(?im)^(?:[ \t=]*no tests (?:ran|collected)|Ran 0 tests\b|[ \t=]*0 passed\b)")
 _DIFF = re.compile(r"(?m)^@@ [+-]\d+(?:,\d+)? [+-]\d+(?:,\d+)? @@")
@@ -243,6 +245,7 @@ def _observations(d, goal=None):
     ctx, session = d["ctx"], d["s"]
     groups = {"completed": [], "failed": [], "pending": []}
     last_action = last_pass = last_write = None
+    last_ci_end = local_log = None
     failed_checks = {}
     perf = goal and goal["text"] == "复核性能与实测基线"
     historical = measurement = None
@@ -250,6 +253,12 @@ def _observations(d, goal=None):
         last_action = a
         j = a["result_idx"]
         result = final if final is not None else (ctx[j]["t"] if j is not None else "")
+        # CI 日志之后的本地提交清单可用于对照。它不能证明 CI 测过其中任何提交。
+        if (last_ci_end is not None and a["idx"] > last_ci_end and j is not None
+                and a["operation"] == "shell" and a["status"] != "failed"
+                and _LOCAL_LOG.fullmatch(a["command"].strip())
+                and re.search(r"(?m)^(?:Stdout: )?[0-9a-f]{7,64}[ \t]+\S", result)):
+            local_log = a
         if (perf and a["operation"] == "shell" and a["status"] == "ok"
                 and len(set(m.lower() for m in _METRIC.findall(result))) >= 2):
             if re.search(r"(?:^|&&|;)\s*git\s+show\b", a["command"]):
@@ -260,6 +269,8 @@ def _observations(d, goal=None):
                 measurement = a
         for section, item in _operation(a, result, ctx[a["idx"]]["t"]):
             groups[section].append(item)
+            if item["kind"] == "ci_log":
+                last_ci_end, local_log = item["refs"][-1], None
             if item["kind"] == "write" and section == "completed":
                 last_write = item
             if item["kind"] in ("test", "build"):
@@ -275,6 +286,8 @@ def _observations(d, goal=None):
                             # 两个进程重叠，第二次启动早于第一次失败。保留到真正的后续复测。
                             failed_checks.setdefault(a["command"], []).append(previous)
     pending = groups["pending"]
+    if local_log:
+        pending.append(_fact("ci_revision", "可对照本地提交列表，CI 所测版本仍待核实", "scope", local_log))
     if historical and measurement and historical["idx"] < measurement["idx"]:
         pending.append(dict(kind="baseline", text="历史指标与后续测量需核对版本和条件", basis="scope",
                             refs=_refs(historical) + _refs(measurement)))
@@ -302,7 +315,7 @@ def _observations(d, goal=None):
 
 
 # 优先保留能改变下一步的证据。各组独立保留历史，不用后来一次通过抹去失败。
-_PRIORITY = {"conflict": 10, "ambiguous": 10, "ci_log": 9, "recheck": 8, "report": 7, "test": 6, "write": 6,
+_PRIORITY = {"conflict": 10, "ambiguous": 10, "ci_log": 9, "ci_revision": 5, "recheck": 8, "report": 7, "test": 6, "write": 6,
              "baseline": 8, "document": 6, "git_pull": 7,
              "git_push": 9, "git_tracking": 8, "git_commit": 6, "blocked": 5,
              "build": 5, "compound": 5, "scope": 4, "log": 4, "patch": 3, "claim": 3, "unconfirmed": 2}

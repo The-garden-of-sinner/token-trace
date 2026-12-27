@@ -78,19 +78,22 @@ def render(en=False):
     relay = demo.relay_walkthrough(d)
     ctx = d["ctx"]
 
-    def evidence(step, label):
-        i, j = step["idx"], step["result_idx"]
+    def evidence(i, j, label):
         req = json.loads(ctx[i]["t"])
-        action = req["file_path"] if step["operation"] == "write" else req["command"]
+        action = req.get("file_path") or req["command"]
         return _block(label, [i, j], action + "\n\n" + ctx[j]["t"])
 
-    failed, edit, local, ci = history["steps"]
-    evidence_rows = "".join((
-        evidence(failed, tr("并发测试第一次失败", "The original concurrency test failed")),
-        evidence(edit, tr("缓存代码返回了修改差异", "The cache edit produced a diff")),
-        evidence(local, tr("本地全量测试输出显示通过", "The full local test run looks green")),
-        evidence(ci, tr("CI 日志里还有同名失败", "The CI log still shows the same failure")),
-    ))
+    labels = (tr("并发测试第一次失败", "The original concurrency test failed"),
+              tr("缓存代码返回了修改差异", "The cache edit produced a diff"),
+              tr("本地全量测试输出显示通过", "The full local test run looks green"),
+              tr("CI 日志里还有同名失败", "The CI log still shows the same failure"))
+    evidence_rows = "".join(evidence(step["idx"], step["result_idx"], label)
+                            for step, label in zip(history["steps"], labels))
+    data = sheet["data"]
+    workspace = next(row for row in data["completed"] if row["kind"] == "workspace")
+    commits = next(row for row in data["pending"] if row["kind"] == "ci_revision")
+    git_rows = (evidence(*workspace["refs"], tr("当时的工作区仍有未提交改动", "The working tree still had changes")) +
+                evidence(*commits["refs"], tr("本地提交列表，尚未与 CI 对照", "Local commits to compare with CI")))
     challenge = _choices("check", tr("接手后，你先做什么？", "What would you do first?"), [
         ("rerun", tr("重跑本地测试", "Rerun local tests"),
          tr("本地已有一次通过记录", "There is already a local pass"),
@@ -103,8 +106,14 @@ def render(en=False):
     ])
 
     before, after = history["pre_compaction_user_idx"], history["post_compaction_user_idx"]
-    requests = (_block(tr("压缩前的要求", "Before compaction"), [before], ctx[before]["t"]) +
-                _block(tr("压缩后补充的要求", "After compaction"), [after], ctx[after]["t"]))
+    def request(index, label):
+        original = ctx[index]["t"]
+        body = demo.EXAMPLE_NOTES[index] + "\n\n" + original if en else original
+        return _block(label, [index], body)
+
+    requests = (request(before, tr("压缩前的要求", "Before compaction")) +
+                request(after, tr("压缩后补充的要求", "After compaction")) +
+                request(data["goal"]["refs"][0], tr("最新要求", "Latest request")))
     p = history["peak"]
     carried = p["usage_carry_tokens"]
     total = p["tool_usage_carry_tokens"]
@@ -136,7 +145,7 @@ def render(en=False):
 <section><div class="tag">01　{tr("核对原文", "INSPECT THE EVIDENCE")}</div>
 <h2>{tr("四次操作，逐条展开", "Four actions to inspect")}</h2>
 <div class="trace">{evidence_rows}</div>{challenge}
-<div class="trace"><details><summary><span>{tr("查看 tt handoff 生成的交接单", "Read the actual tt handoff output")}</span></summary>
+<div class="trace">{git_rows}<details><summary><span>{tr("查看 tt handoff 生成的交接单", "Read the actual tt handoff output")}</span></summary>
 <pre>{escape(handoff_text.sheet(sheet["data"], sheet["meta"], en=en))}</pre></details></div>
 </section>
 <div class="grid"><section><div class="tag">02　{tr("找回要求", "RECOVER THE REQUEST")}</div>

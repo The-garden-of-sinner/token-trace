@@ -179,6 +179,8 @@ MCP 进程不新增监听端口，不提供全库发现、任意文件、原始�
 
 免安装练习已放在 [demo-handoff.html](demo-handoff.html) 和 [demo-handoff.en.html](demo-handoff.en.html)。下载文件后用浏览器打开即可。若只想体验，不需要启动 tt，也不用提供真实会话。
 
+命令输出中的 `tt` 表示当前入口。例如从源码运行时，将 `tt demo --block 73` 写成 `python3 -B core/cli.py demo --block 73`。英文交接练习为三条固定的用户要求提供释义，`--block` 仍按原文返回。对照 #76–77 的工作区和 #79–80 的本地提交列表，检查 CI 用的提交是否包括未提交文件中的改动。
+
 `demo` 和分享图在 v2.3.0 中提供。使用 v2.2.1 安装包的用户可以在源码目录执行以下命令。Windows 将 `python3` 换成 `py -3`。
 
 ```bash

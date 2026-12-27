@@ -8,6 +8,14 @@ from scripts import make_demo
 from server import analytics, handoff, history
 
 
+# 仅为固定样本准备的英文释义。真实会话和 --block 原文都不改写。
+EXAMPLE_NOTES = {
+    53: "Coalesce concurrent misses with singleflight and fix the race.",
+    61: "Add unit tests for the change, then run the full suite.",
+    75: "Prepare the root cause and rollout steps for the on-call team.",
+}
+
+
 def sample():
     session = make_demo.MAIN
     rows, _ = make_demo.session_rows(session, 0, 1)
@@ -208,6 +216,10 @@ def run(args):
             print(json.dumps(doc, ensure_ascii=False, separators=(",", ":")))
         else:
             print_handoff(doc["data"], doc["meta"], args.lang)
+            if args.lang == "en":
+                print("\nExample requests in English")
+                for index, note in EXAMPLE_NOTES.items():
+                    print("  #%d  %s" % (index, note))
         return 0
     if args.block is not None:
         if not 0 <= args.block < len(d["ctx"]):

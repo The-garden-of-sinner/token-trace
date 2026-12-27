@@ -51,6 +51,7 @@ REASONS = {"有修改和验证记录": "Edits and checks", "有修改请求": "E
 
 # All prose comes from a controlled vocabulary. Preserve only file labels, run IDs and counts.
 _FACTS = {
+    "可对照本地提交列表，CI 所测版本仍待核实": "Compare the local commit list with the revision CI actually tested",
     "后台输出已返回，检查结果待核对": "Background output arrived. Check the outcome",
     "检查脚本报告非零状态": "The check script reported a nonzero status",
     "工具调用被拦截，未确认执行": "A hook blocked the tool call. Execution is unconfirmed",

@@ -84,6 +84,7 @@ tar 成员与 gzip 容器头的 `mtime` 都固定为 0（`GzipFile(..., mtime=0)
 
 ### v2.3.1 等待另一位 Agent 完成本轮工作
 
+- 交接单在 CI 日志后发现本地提交列表时，会给出回查块号，保留 CI 版本待核对的判断。
 - 新增中英文交接练习。在网页「帮助与工具」打开，或用 `tt demo --html handoff.html` 保存单个离线文件。练习只使用虚构记录，支持逐条看原文、核对 CI 范围和模拟用户插话。
 - `tt handoff --here --lang en`、`tt handoff SID --lang en` 和 `tt demo --handoff --lang en` 支持英文交接，保留相同的原文引用。没有匹配会话时显示离线体验入口。
 - 在接手方运行一次 `tt wait SID --reply --json`，获取本轮状态、结束时间和可核实的正式答复。只要状态可去掉 `--reply`。用 `--next` 等启动后出现的第一轮，`--timeout` 控制总等待秒数。
