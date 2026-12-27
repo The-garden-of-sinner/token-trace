@@ -414,6 +414,12 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
                     "cli": pl.get("cli_version") or "",
                     "provider": pl.get("model_provider") or "",
                     "ts": _ms(d.get("timestamp"))}
+            # SessionMeta.session_id 是根线程，id 才是当前线程。仅有一个字段的
+            # 旧记录仍用原有 SID。守候根线程时不要扫描或缓存其他线程的正文。
+            if want_turns and pl.get("id") and pl["id"] != meta["sid"]:
+                meta["_turn_other_thread"] = True
+                if turn_index:
+                    break
             continue
         if t == "compacted":
             markers.append({"at": nblocks, "ts": _ms(d.get("timestamp")),
@@ -834,7 +840,7 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
             c.setdefault("src", "codex")
         turns = sorted({c["turn"] for c in cs if c["turn"]})
         meta = {"aiTitle": r["title"], "_compactions": r["meta"].get("_compactions", []), "_skipped_lines": r["bad"]}
-        for key in ("_turn_events", "_turn_messages"):
+        for key in ("_turn_events", "_turn_messages", "_turn_other_thread"):
             if key in r["meta"]:
                 meta[key] = r["meta"][key]
         return r["ctx"], cs, meta, turns

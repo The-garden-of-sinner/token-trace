@@ -31,6 +31,15 @@ def append(path, rows):
             f.write(json.dumps(row).encode() + b"\n")
 
 
+def thread(rows, tid="sample", parent=None, cwd="/project"):
+    # Codex SessionMeta.session_id 标识根线程，id 标识当前线程。
+    meta = dict(session_id="sample", id=tid, cwd=cwd)
+    if parent:
+        spawn = dict(parent_thread_id=parent)
+        meta.update(parent_thread_id=parent, source=dict(subagent=dict(thread_spawn=spawn)))
+    return json.dumps(record("session_meta", **meta)).encode()+b"\n"+rollout(rows).split(b"\n", 1)[1]
+
+
 class MultipartWait(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -111,6 +120,59 @@ class MultipartWait(unittest.TestCase):
         self.addCleanup(third.unlink, missing_ok=True)
         third.write_bytes(rollout(b[2:]))
         self.completed(self.status(turn=anchor, reply=1), "B", None)
+
+    def test_next_excludes_other_threads_under_same_session_id(self):
+        self.old.write_bytes(thread(turn("A", 0, calls=3)))
+        for i in range(26):
+            p = self.old.with_name("rollout-child-%d.jsonl" % i)
+            self.addCleanup(p.unlink, missing_ok=True)
+            # 既有直接子代理，也有孙线程和没有 spawn 信息的独立线程。
+            parent = ("sample", "child-0", None)[i % 3]
+            p.write_bytes(thread(turn("private", 30), "child-%d" % i, parent))
+        current = self.status(reply=1)
+        self.completed(current, "A", 1)
+        self.assertEqual((current["meta"]["parts"], current["meta"]["thread_parts"]), (27, 1))
+        self.assertNotIn("private", str(current))
+        self.assertNotIn("child-", str(current))
+        code, doc = self.proc.launch("--next", "--reply", "--timeout", "15", on_read=lambda:
+                                     append(self.old, turn("B", 10)+turn("C", 20)))
+        self.assertEqual(code, 0, doc)
+        self.completed(doc, "B", 3)
+        self.assertEqual(doc["meta"]["thread_parts"], 1)
+        self.assertNotIn("private", str(doc))
+
+    def test_root_continuation_even_if_child_becomes_longer(self):
+        b = turn("B", 10)
+        self.old.write_bytes(thread(turn("A", 0, calls=1)+b[:2]))
+        anchor = self.status()["meta"]["anchor"]
+        self.new.write_bytes(thread(turn("private", 20, calls=4), "child", "sample")+b'{"type":')
+        active = self.status(turn=anchor)
+        self.assertEqual(active["data"]["status"], "running", active)
+        self.assertFalse(active["meta"]["idle_eligible"])
+        third = self.old.with_name("rollout-real-end.jsonl")
+        self.addCleanup(third.unlink, missing_ok=True)
+        third.write_bytes(thread(b[2:]))
+        result = self.status(turn=anchor, reply=1)
+        self.completed(result, "B", None)
+        self.assertEqual(result["meta"]["thread_parts"], 2)
+        self.assertEqual(result["data"]["reply_ref"]["turn"], anchor)
+        self.assertNotIn("private", str(result))
+
+    def test_missing_target_and_contradictory_parents_remain_unknown(self):
+        self.old.write_bytes(thread(turn("private", 0, calls=1), "child", "sample"))
+        for payload, issue in ((None, "target_missing"),
+                               (thread(turn("private", 10), "grandchild", "child"), "target_missing"),
+                               (thread(turn("private", 10), "sample", "wrong"), "parent")):
+            if payload:
+                self.new.write_bytes(payload)
+            doc = self.status(reply=1)
+            self.assertEqual(doc["data"]["reason"], "unverified_parts", doc)
+            self.assertEqual(doc["meta"]["part_issue"], issue)
+            self.assertFalse(doc["meta"]["retryable"])
+            self.assertNotIn("private", str(doc))
+            code, result = self.proc.launch("--next", "--reply", "--timeout", "2")
+            self.assertEqual(code, 6, result)
+            self.assertNotIn("private", str(result))
 
     def test_replayed_history_append_after_compaction(self):
         a = turn("A", 0, calls=1)

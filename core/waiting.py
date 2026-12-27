@@ -92,8 +92,9 @@ def wait(sid, fetch, *, timeout=1800, allow_idle=None, reply=False, next_turn=Fa
             if (type(ref.get("part")) is int and type(ref.get("idx")) is int
                     and ref.get("turn") == anchor and re.fullmatch("[0-9a-f]{32}", anchor or "")):
                 out["reply_ref"] = dict(part=ref["part"], idx=ref["idx"], turn=anchor)
-        if data and type(meta.get("parts")) is int:
-            details["parts"] = meta["parts"]
+        for field in ("parts", "thread_parts"):
+            if data and type(meta.get(field)) is int:
+                details[field] = meta[field]
         if terminal and meta.get("time_basis") in ("completed_at", "event"):
             details["time_basis"] = meta["time_basis"]
         return dict(ok=True, data=out, meta=details)

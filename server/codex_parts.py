@@ -36,14 +36,19 @@ def stamps(group, *, initial=False):
     return out
 
 
-def _verify(s, r):
+def _verify(s, r, *, selecting=False):
     meta = r["meta"]
     if meta.get("sid") != s["id"][len("codex-"):]:
         raise Incomplete("unverified_parts", "session")
+    if meta.get("_turn_other_thread"):
+        if selecting:
+            return False
+        raise Incomplete("unverified_parts", "target_missing")
     if not r["cwd"] or workspace_key(r["cwd"], "codex") != session_workspace_key(s):
         raise Incomplete("unverified_parts", "workspace")
     if (meta.get("parent") or "") != (s.get("root") or ""):
         raise Incomplete("unverified_parts", "parent")
+    return True
 
 
 def _index(store, s, stamp):
@@ -55,8 +60,9 @@ def _index(store, s, stamp):
             cache.move_to_end(key)
             return cache[key]
     r = codex.parse(stamp[0], turn_index=True)
-    _verify(s, r)
-    result = r["meta"].get("_turn_events", ()), bool(r["bad"])
+    result = None
+    if _verify(s, r, selecting=True):
+        result = r["meta"].get("_turn_events", ()), bool(r["bad"])
     with store.lock:
         if not store.privacy.enabled(s):
             cache[key] = result
@@ -209,10 +215,22 @@ def collect(store, s):
     group = members(s)
     before = stamps(group, initial=True)
     main = next(i for i, (p, _) in enumerate(group) if p == s["file"])
-    pieces = [_index(store, s, stamp) for stamp in before]
-    dirty = any(piece[1] for piece in pieces)
-    rows, tail = merge([piece[0] for piece in pieces], main)
-    return dict(rows=rows, tail=tail, group=group, stamps=before, main=main, dirty=dirty)
+    # 详情按调用量选片，可能选中子线程。仍保留其位置供引用判定，
+    # 但不能用它的父线程或块号代表根线程，也不能因此改变已签发的游标。
+    pieces = [None] * len(before)
+    pieces[main] = _index(store, s, before[main])
+    if pieces[main] is None:
+        s = dict(s, root="")
+    for i, stamp in enumerate(before):
+        if i != main:
+            pieces[i] = _index(store, s, stamp)
+    count = sum(piece is not None for piece in pieces)
+    if not count:
+        raise Incomplete("unverified_parts", "target_missing")
+    dirty = any(piece[1] for piece in pieces if piece is not None)
+    rows, tail = merge([piece[0] if piece is not None else () for piece in pieces], main)
+    return dict(rows=rows, tail=tail, group=group, stamps=before, main=main, dirty=dirty,
+                target=s, thread_parts=count)
 
 
 def unchanged(joined):

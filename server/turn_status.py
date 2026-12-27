@@ -141,6 +141,7 @@ def status(d, q, lineage="", unstable=False):
     s, ctx = d["s"], d["ctx"]
     sid, src = s["id"], s["src"]
     joined = d.get("_joined")
+    other_thread = src == "codex" and d["meta"].get("_turn_other_thread")
     if src == "codex":
         lineage = (session_workspace_key(s), s.get("root") or "")
     seed = _key(sid, src, lineage)
@@ -149,7 +150,7 @@ def status(d, q, lineage="", unstable=False):
     if cached and cached[0] == seed:
         _, rows, positions = cached
     else:
-        rows = _turns(d, seed)
+        rows = [] if other_thread else _turns(d, seed)
         positions = {seed: 0, **{row["anchor"]: i+1 for i, row in enumerate(rows)}}
         if lineage and not unstable:
             d["_wait_index"] = seed, rows, positions
@@ -161,6 +162,10 @@ def status(d, q, lineage="", unstable=False):
                 retryable=False)
     doc = dict(ok=True, data=data, meta=meta)
     turn, after = retrieval.param(q, "turn"), retrieval.param(q, "after")
+    if other_thread:
+        data["reason"] = "unverified_parts"
+        meta["part_issue"] = "target_missing"
+        return doc
     if unstable or d["meta"].get("_skipped_lines"):
         meta["retryable"] = True
         data["reason"] = "unstable_snapshot"
@@ -180,6 +185,7 @@ def status(d, q, lineage="", unstable=False):
         return doc
     if joined:
         meta["parts"] = len(joined["group"])
+        meta["thread_parts"] = joined["thread_parts"]
         if joined["tail"]:
             meta["part_issue"] = joined["tail"]
     if turn or after:
@@ -288,7 +294,7 @@ def _multipart(store, s, q):
     d = dict(s=s, ctx=(), calls=(), meta={})
     try:
         joined = codex_parts.collect(store, s)
-        snapshot = dict(d, _joined=joined)
+        snapshot = dict(d, s=joined["target"], _joined=joined)
         if not codex_parts.unchanged(joined):
             return status(snapshot, q, unstable=True)
         doc = status(snapshot, q)
