@@ -1,10 +1,20 @@
 # 数据来源与口径
 
-各平台字段映射、token 口径与已知坑。
+## 默认读取位置
 
-全部来自本地文件，只读；默认不写盘，可选 `--cache-db` 仅写独立 SQLite 缓存文件（默认关闭）；除「自动检查更新」这一条可关闭的外联外不联网。更多细节参阅 [README 的数据源表](../README.md#数据源) 与 [API.md](API.md)。
+`tt` 从已有的本机会话文件读取数据。下表中的环境变量可以指定各平台的数据根目录。平台未记录的工具输出或用量无法从助手回复中还原。
 
-**各平台的口径与坑**（都是实测得出，不是推测）：
+| 平台 | 默认根目录 | 主要记录 | 环境变量 |
+| --- | --- | --- | --- |
+| WorkBuddy | `~/.workbuddy/` | `projects/` 下的 JSONL 和 `workbuddy.db`，含调用、工具、压缩事件和积分 | `WORKBUDDY_HOME` |
+| Codex | `~/.codex/` | `sessions/` 和 `archived_sessions/` 下的工具、用量和原生轮次 | `CODEX_HOME` |
+| ZCode | `~/.zcode/` | `cli/db/db.sqlite` 和 `cli/rollout/`，含逐调用用量和工具记录 | `ZCODE_HOME` |
+| DeepSeek Harness | `~/.dsh/` | `sessions/` 下的压缩事件流，含消息、轮次和用量 | `DSH_HOME` |
+| Antigravity | `~/.gemini/antigravity/` | `conversations/` 和 `brain/` 下的会话数据库及可用的对话记录 | `AG_HOME` |
+
+源文件只读。磁盘索引默认关闭，开启 `--cache-db` 时使用独立的 SQLite 文件。自动更新检查可在[设置](USAGE.md#配置)中关闭。[API 字段字典](API.md)
+
+## 各平台的统计口径
 
 - **Codex** 的 `token_usage_record.usage` **就是本次调用增量**，累计值在 `turn_token_usage` /
   `thread_token_usage`；对 usage 再差分会重复计数。老版本只有 `event_msg/token_count`
