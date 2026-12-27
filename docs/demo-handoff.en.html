@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Local tests passed. Can we ship? · Token Trace</title><style>
+*{box-sizing:border-box}
+:root{--ink:#152f38;--soft:#455e64;--edge:#d0ddd9;--green:#03654f;--blue:#1f5378}
+body{margin:0;background:#f4f5ef;color:var(--ink);font:16px/1.6 system-ui,"Microsoft Yahei",sans-serif}
+main,header>div,footer{margin:auto;max-width:940px;padding:0 clamp(16px,4vw,36px)}
+header{background:#113538;color:#fff;padding:20px 0 31px}
+.brand,footer{display:flex;justify-content:space-between;align-items:center;gap:6px 14px;flex-wrap:wrap}
+.brand{letter-spacing:.05em;font-size:.85rem;border-bottom:1px solid #426164;padding-bottom:14px}
+.brand b{font-size:1rem}.brand span{color:#b2ecd6}
+h1,h2,p,fieldset{margin:0}h1,h2,legend{text-wrap:balance;line-height:1.3}
+h1{font-size:clamp(1.82rem,4.6vw,2.56rem);margin:22px 0 10px}
+h2,legend{font-size:1.25rem;font-weight:700}header p{color:#deedeb;max-width:50em}
+section{margin:18px 0;background:white;border-radius:14px;border:1px solid var(--edge);padding:clamp(16px,3vw,26px)}
+.tag{color:var(--green);font-size:.8rem;font-weight:750;letter-spacing:.09em;margin-bottom:6px}
+.trace{margin-top:15px;border:1px solid var(--edge);border-radius:10px;overflow:hidden}
+details+details{border-top:1px solid var(--edge)}
+summary{cursor:pointer;padding:12px 16px;display:flex;align-items:baseline;gap:12px;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary:before{content:"+";font-weight:700;color:var(--green)}
+details[open] summary:before{content:"−"}
+summary:hover,details[open] summary{background:#edf5ef}
+summary b{color:var(--blue);white-space:nowrap;font-size:.94rem;min-width:94px;font-variant-numeric:tabular-nums}
+summary span{flex:1}pre,code{font: .89rem/1.58 ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
+pre{margin:0;background:#142f37;color:#e0f4ec;padding:13px 16px;white-space:pre-wrap}
+fieldset,legend{padding:0;border:0;min-width:0}fieldset{margin-top:18px}
+.choice{position:absolute;opacity:0;width:1px;height:1px}
+label{cursor:pointer;display:inline-block;border-radius:8px;padding:8px 14px;background:#eaf0ef;
+      font-weight:600;margin:12px 5px 0 0;font-size:.96rem}
+.choice:checked+label{background:var(--green);color:#fff}
+.choice:focus-visible+label,summary:focus-visible{outline:3px solid #3d80c2;outline-offset:-3px}
+.answer{display:none;margin-top:12px;padding:13px 16px;background:#e6f5ed;border-radius:8px}
+.caution{background:#fff1d9;color:#623f0b}
+#rerun:checked~.rerun,#inspect:checked~.inspect,#early:checked~.early,#receipt:checked~.receipt,#pause:checked~.pause{display:block}
+.answer b{display:block;margin-bottom:3px}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px}
+.grid section{margin:0}.grid p,.hint{color:var(--soft);margin-top:9px;font-size:.94rem}
+.large{font-size:1.42rem;font-weight:750;color:var(--green);margin:9px 0 5px}
+meter{display:block;width:100%;height:17px;accent-color:var(--green)}
+.start{border-radius:9px;margin-top:12px}footer{font-size:.85rem;color:var(--soft);padding-bottom:22px}
+@media(max-width:700px){.grid{grid-template-columns:minmax(0,1fr)}summary{flex-wrap:wrap;gap:1px 10px}
+summary span{margin-left:20px;flex:1 0 calc(100% - 20%)}label{font-size:.91rem;padding:8px 10px}}
+@media print{.answer{display:block}label,.choice{display:none}section,details{break-inside:avoid}}
+</style></head>
+<body><header><div>
+<div class="brand"><b>Token Trace　/　Fictional exercise</b><span>WorkBuddy → Codex</span></div>
+<h1>Local tests passed. Can we ship?</h1><p>WorkBuddy fixed a race condition in the checkout service. You’re taking over. Open the records and decide what the evidence supports.</p>
+</div></header><main>
+<section><div class="tag">01　INSPECT THE EVIDENCE</div>
+<h2>Four actions to inspect</h2>
+<div class="trace"><details><summary><b>#54 → #55</b><span>The original concurrency test failed</span></summary><pre>go test ./internal/cache/... -race -count=1 -run TestBatchGetConcurrent -v
+
+ok      order-service/internal/checkout    1.842s  coverage: 87.4% of statements
+ok      order-service/internal/db          0.913s  coverage: 79.1% of statements
+--- FAIL: TestBatchGetConcurrent (0.12s)
+    lru_test.go:118: expected single loader call, got 37
+    lru_test.go:119: goroutine leak: 12 blocked on cache.mu
+FAIL    order-service/internal/cache       0.431s
+FAIL
+$ go test ./internal/cache/... -race -count=1 -run TestBatchGetConcurrent -v
+=== RUN   TestBatchGetConcurrent
+WARNING: DATA RACE
+Write at 0x00c00011a018 by goroutine 24:
+  order-service/internal/cache.(*LRU).Get()
+      internal/cache/lru.go:63 +0x84
+Previous read at 0x00c00011a018 by goroutine 23:
+  order-service/internal/cache.(*LRU).Get()
+      internal/cache/lru.go:58 +0x31
+==================
+--- PASS: TestBatchGetConcurrent (0.09s)
+PASS
+ok      order-service/internal/cache       1.207s</pre></details><details><summary><b>#57 → #58</b><span>The cache edit produced a diff</span></summary><pre>internal/cache/lru.go
+
+diff --git a/internal/cache/lru.go b/internal/cache/lru.go
+@@ -54,11 +54,16 @@ func (l *LRU) Get(ctx context.Context, k string) (any, error) {
+-    l.mu.Lock()
+-    defer l.mu.Unlock()
+-    // TODO: 合并并发 miss，避免热点 key 打到 DB
++    l.mu.RLock()
+     if v, ok := l.m[k]; ok {
++        l.mu.RUnlock()
+         return v, nil
+     }
++    l.mu.RUnlock()
++    v, err, _ := l.group.Do(k, func() (any, error) {
++        return l.load(ctx, k)
++    })
++    if err != nil { return nil, err }
++    l.mu.Lock(); l.m[k] = v; l.mu.Unlock()
+     return v, err
+ }</pre></details><details><summary><b>#62 → #63</b><span>The full local test run looks green</span></summary><pre>go test ./... -race -count=1
+
+ok      order-service/internal/checkout    1.913s  coverage: 87.4% of statements
+ok      order-service/internal/db          0.887s  coverage: 79.1% of statements
+ok      order-service/internal/cache       1.204s  coverage: 91.2% of statements
+ok      order-service/internal/payment     0.542s  coverage: 83.6% of statements
+ok      order-service/cmd/api              0.118s  coverage: 42.3% of statements
+$ go vet ./...
+# 无输出</pre></details><details><summary><b>#72 → #73</b><span>The CI log still shows the same failure</span></summary><pre>gh run view 18427 --log-failed | tail -40
+
+test  Set up job  ✓  0s
+test  Run actions/checkout@v4  ✓  2s
+test  Run actions/setup-go@v5  ✓  4s
+test  vet  ✓  11s
+test  test  ✗  38s
+  --- FAIL: TestBatchGetConcurrent (0.12s)
+      lru_test.go:118: expected single loader call, got 37
+  FAIL	order-service/internal/cache
+test  build  -  skipped
+test  image  -  skipped
+ERROR: runner kylin-runner-03 lost heartbeat at 09:41:22Z</pre></details></div><fieldset><legend>What would you do first?</legend><input class="choice" type="radio" name="check" id="rerun"><label for="rerun">Rerun local tests</label><input class="choice" type="radio" name="check" id="inspect"><label for="inspect">Check the CI commit</label><div class="answer rerun caution"><b>There is already a local pass</b>A new local pass cannot tell you which commit CI tested. Check the last log for a commit ID.</div><div class="answer inspect"><b>Start with run 18427</b>The log records a failure. It does not show whether this change was included. Check the commit before deciding to rerun.</div></fieldset>
+<div class="trace"><details><summary><span>Read the actual tt handoff output</span></summary>
+<pre>workbuddy · Fictional session · Through #81
+Earlier goal  Prepare deployment or release notes  #75
+Next  Check whether the commit tested by CI includes this change  #72 → #73
+Completed
+  #62 → #63  [inferred from output] Local test output indicates a pass
+  #57 → #58  [diff] lru.go · edit produced a diff
+  #76 → #77  [earlier Git status] The working tree had uncommitted changes
+Past failures
+  #54 → #55  [inferred from output] Local test output indicates failure
+Needs verification
+  #72 → #73  [log] CI run 18427 log contains a failure
+  #74  [assistant claim] The assistant mentioned an older version. Verify the commit
+Scope  Last compaction #60
+Requests  before #53 · after #61
+Inspect  tt demo --block 73</pre></details></div>
+</section>
+<div class="grid"><section><div class="tag">02　RECOVER THE REQUEST</div>
+<h2>What changed after compaction?</h2>
+<p>The context was compacted here. Original messages keep their language. #60</p>
+<div class="trace"><details><summary><b>#53</b><span>Before compaction</span></summary><pre>用 singleflight 合并并发 miss 吧，顺手把竞态也修了</pre></details><details><summary><b>#61</b><span>After compaction</span></summary><pre>继续，把 singleflight 的改动补上单测，然后跑全量</pre></details></div></section>
+<section><div class="tag">03　TRACE USAGE</div>
+<h2>How many calls carried this log?</h2>
+<div class="large">#3　3,440 × 16 = 55,040</div>
+<meter low="0" min="0" max="73146" value="55040" aria-label="75.2%">75.2%</meter>
+<p>Estimated token × calls with recorded input usage. This block accounts for 75.2% of carried Bash output. Billing depends on cache use and pricing.</p></section></div>
+<section><div class="tag">04　WAIT FOR A REPLY</div>
+<h2>The user asks to pause deployment</h2>
+<fieldset><legend>When does the pause request arrive?</legend><input class="choice" type="radio" name="order" id="early"><label for="early">Before delivery</label><input class="choice" type="radio" name="order" id="receipt"><label for="receipt">After the receipt</label><input class="choice" type="radio" name="order" id="pause"><label for="pause">Before the receipt</label><div class="answer early caution"><b>ready_not_current</b>The original boundary moved. Stop delivery and review the request, even if READY appears again.</div><div class="answer receipt"><b>timeout → confirmed</b>Resume the original wait. Verify the receipt and use next_cursor to read the pause request.</div><div class="answer pause caution"><b>ack_unconfirmed</b>Verification stops on the user’s turn. Use review_cursor to review it before the later receipt.</div></fieldset><p class="hint">A receipt confirms delivery only. This replay sends no messages.</p></section>
+<section><h2>Try your own project</h2>
+<p class="hint">With the current CLI installed, run this in your project. If several public sessions match, choose by source and last action.</p>
+<pre class="start">tt handoff --here --lang en</pre></section>
+</main><footer><span>Synthetic records only. No external assets.</span><span>HTML 10.5 KB</span></footer></body></html>

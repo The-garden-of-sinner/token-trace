@@ -10,6 +10,8 @@ Token Trace reads local history from **WorkBuddy, Codex, ZCode, DeepSeek Harness
 
 **WorkBuddy fixed a race condition. Can Codex tell you it's safe to ship?**
 
+**Try it without installing anything.** Choose the [English exercise](docs/demo-handoff.en.html) or [Chinese exercise](docs/demo-handoff.html). Use GitHub's [download button](https://docs.github.com/en/repositories/working-with-files/using-files/downloading-files-from-github#downloading-a-single-file) at the top right of the file and open the saved HTML in your browser. The 11 KB file works offline with fictional records.
+
 With uv and Git, run this from any directory. uv downloads and caches the v2.3.0 source and its environment. The demo uses a fictional checkout service and never reads your sessions.
 
 ```bash

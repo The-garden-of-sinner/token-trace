@@ -10,6 +10,8 @@
 
 **WorkBuddy 修了一个并发问题。Codex 接手时，能直接告诉你测试全过了吗？**
 
+**免安装体验** · 打开[中文练习](docs/demo-handoff.html)或[英文练习](docs/demo-handoff.en.html)，点 GitHub 文件页右上角的[下载按钮](https://docs.github.com/en/repositories/working-with-files/using-files/downloading-files-from-github#downloading-a-single-file)，用浏览器打开保存的 HTML。约 11 KB，只有虚构记录，可以断网做完。
+
 已有 uv 和 Git，可在任意目录运行这一条命令。uv 会联网下载并缓存 v2.3.0 的源码和运行环境。演示只用虚构的订单服务记录，不读取你的会话。
 
 ```bash

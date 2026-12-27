@@ -30,6 +30,10 @@
 仓库地址：<https://github.com/The-garden-of-sinner/token-trace>（分支 `main`）。
 
 
+### 更新免安装练习
+
+`docs/demo-handoff.html` 和 `docs/demo-handoff.en.html` 必须来自固定的内存样本。改动交接判定、词表或模板后，在临时目录用 `tt demo --html FILE` 和 `tt demo --lang en --html FILE` 生成两份新文件。比较差异再更新文档目录。`scripts/test_agent.py` 会检查文件内容与运行时一致。不要用真实页面导出来替换练习。
+
 ## 路由声明与自检
 
 `server/routing.py` 定义并由 `trace_server.py` 重导出的 `ROUTE_SPEC` 是 **52 条**（21 HTML + 31 JSON）路由 / 端点的单一事实源。

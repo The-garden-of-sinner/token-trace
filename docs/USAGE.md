@@ -177,6 +177,8 @@ MCP 进程不新增监听端口，不提供全库发现、任意文件、原始�
 
 ### 不读取本机历史的离线演示
 
+免安装练习已放在 [demo-handoff.html](demo-handoff.html) 和 [demo-handoff.en.html](demo-handoff.en.html)。下载文件后用浏览器打开即可。若只想体验，不需要启动 tt，也不用提供真实会话。
+
 `demo` 和分享图在 v2.3.0 中提供。使用 v2.2.1 安装包的用户可以在源码目录执行以下命令。Windows 将 `python3` 换成 `py -3`。
 
 ```bash

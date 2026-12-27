@@ -131,6 +131,8 @@ class AgentTests(unittest.TestCase):
                 patch.object(T.STORE, "get", side_effect=AssertionError("unexpected history read")):
             for lang in ("en", "zh"):
                 page = demo_page.render(lang == "en")
+                filename = "demo-handoff.en.html" if lang == "en" else "demo-handoff.html"
+                self.assertEqual(page, (ROOT/"docs"/filename).read_text(encoding="utf-8"))
                 self.assertIn("Fictional exercise" if lang == "en" else "虚构演示", page)
                 self.assertNotRegex(page.lower(), r"<(?:script|link|iframe|form)\b|(?:src|href)=|url\(|javascript:")
                 self.assertNotIn(demo.sample()["s"]["id"], page)
