@@ -49,7 +49,12 @@ def check(sid, nonce, fetch, *, cursor=None, timeout):
     if d["status"] == "timeout":
         return 4, dict(status="timeout", wait_cursor=result["meta"]["wait_cursor"])
     if not matches(d, sid, "TT-ACK/1 " + nonce):
-        return 6, dict(status="stopped", reason="ack_unconfirmed", turn_status=d["status"])
+        stopped = dict(status="stopped", reason="ack_unconfirmed", turn_status=d["status"])
+        # 排队期间可能有用户插话。只给出本次目标的复核入口，不能自动跳到下一轮找 ACK。
+        boundary = result["meta"].get("next_cursor")
+        if boundary:
+            stopped["review_cursor"] = "turn:" + boundary.split(":", 1)[1]
+        return 6, stopped
     return 0, dict(status="confirmed", turn_id=d["turn_id"], ended_at=d["ended_at"],
                    reply_idx=d.get("reply_idx"), reply_ref=d.get("reply_ref"),
                    next_cursor=result["meta"]["next_cursor"])

@@ -73,7 +73,24 @@ class Relay(unittest.TestCase):
     def test_no_search_past_wrong_target(self):
         cursor = self.arm()
         append(self.proc.source, turn("X", 10, ">" + ACK)+turn("Y", 20, ACK))
-        self.assertEqual(self.run_check(6, cursor)["reason"], "ack_unconfirmed")
+        stopped = self.run_check(6, cursor)
+        self.assertEqual(stopped["reason"], "ack_unconfirmed")
+        self.assertNotIn("next_cursor", stopped)
+        self.assertNotIn("wait_cursor", stopped)
+        self.assertTrue(stopped["review_cursor"].startswith("turn:"))
+        code, actual = self.proc.launch("--cursor", stopped["review_cursor"], "--reply", "--timeout", "5")
+        self.assertEqual((code, actual["data"]["turn_id"]), (0, "X"))
+        self.assertEqual(actual["data"]["final_reply"], ">"+ACK)
+        code, later = self.proc.launch("--cursor", actual["meta"]["next_cursor"], "--timeout", "5")
+        self.assertEqual((code, later["data"]["turn_id"]), (0, "Y"))
+        self.assertNotIn("final_reply", later["data"])
+
+    def test_lost_history_cannot_issue_review_cursor(self):
+        cursor = self.arm()
+        self.proc.source.write_bytes(rollout(turn("different", 10, ACK)))
+        stopped = self.run_check(6, cursor)
+        self.assertEqual(stopped["turn_status"], "unknown")
+        self.assertNotIn("review_cursor", stopped)
 
     def test_revocation(self):
         cursor = self.arm()

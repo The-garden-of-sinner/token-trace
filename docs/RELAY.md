@@ -47,6 +47,8 @@ python3 -B scripts/check_relay.py verify "$SID" "$N" --cursor "$CURSOR" --timeou
 
 ## 验收后保持联系
 
+用户中途发来新任务时，优先处理最新用户要求。若首个新轮次已经结束却没有匹配的 ACK，`verify` 仍返回退出码 6 和 `stopped`。若带有 `review_cursor`，可用 `tt wait SID --cursor CURSOR --reply --json` 复核那一轮。确认内容并处理后，再取普通等待结果的 `meta.next_cursor` 接收后续消息。不要跳过插话搜索 ACK，也不要重发通知。目标历史消失或撤权时没有复核游标。
+
 单次确认结束一项验证。若用户要求保持双向联系，接收方可把 `confirmed` 输出中的 `next_cursor` 交给普通 `tt wait SID --cursor CURSOR --reply --json`，之后根据[连续接收说明](USAGE.md#连续接收后续轮次)逐轮接收。普通消息不要求重复运行这项实验。发起方只在有新的用户要求或需要交接的实质结果时触发一次通知。确认、静默或超时本身不产生新消息。用户明确结束协作后停止续等。
 
 ## 回归范围
