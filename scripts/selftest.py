@@ -3816,15 +3816,16 @@ def main():
               "架构图标题居中、带阴影与代码样式，标明页面与 API 两类入口")
         check(all("tt waste --here --priority" in body and "tt compare --here" in body
                   for body in readmes), "双语 README 说明如何定位开销和对照用量")
-        # 约束阅读路径和可见配图。具体标题、文案与选项在手册里可以自由调整。
-        def project_first(body):
+        # 允许先介绍网页或命令行。无需展开练习即可看到本机查询和两类配图。
+        def readme_examples(body):
             visible = re.sub(r"<details>.*?</details>", "", body, flags=re.S)
             illustrations = re.findall(r"!\[[^]]*\]\(([^)]+)\)", visible)
-            return (0 <= body.find("tt handoff --here") < body.find("tt commands --sid")
-                    < body.find("docs/demo-handoff")
+            demo = body.find("docs/demo-handoff")
+            return (all(query in visible and 0 <= body.find(query) < demo
+                        for query in ("tt handoff --here", "tt commands --sid"))
                     and "docs/architecture.svg" in illustrations
                     and any(path.endswith(".png") for path in illustrations))
-        check(all(project_first(body) for body in readmes) and "Claude Code" not in rd,
+        check(all(readme_examples(body) for body in readmes) and "Claude Code" not in rd,
               "双语 README 先查本地会话与工具，再给示例入口，正文展示界面和架构图")
         version = "v" + T.APP_VERSION
         releases = (Path(ddir) / "RELEASE.md").read_text(encoding="utf-8")
