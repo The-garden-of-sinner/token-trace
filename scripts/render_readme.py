@@ -7,6 +7,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from core import demo
+from scripts.readme_overview import overview
 
 
 def diagram(en=False):
@@ -76,5 +77,6 @@ text{{fill:#e6edf5;font:500 20px "DejaVu Sans",sans-serif}}
 
 
 if __name__ == "__main__":
-    for lang, name in ((False, "demo-trace.svg"), (True, "demo-trace.en.svg")):
-        (ROOT/"docs"/"figure"/name).write_bytes(diagram(lang).encode("utf-8"))
+    for name, draw in (("overview", overview), ("demo-trace", diagram)):
+        for en, suffix in ((False, ".svg"), (True, ".en.svg")):
+            (ROOT/"docs"/"figure"/(name + suffix)).write_bytes(draw(en).encode("utf-8"))

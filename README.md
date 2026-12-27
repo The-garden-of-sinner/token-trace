@@ -8,6 +8,8 @@
 
 支持 WorkBuddy、Codex、ZCode、DeepSeek Harness 和 Antigravity。只读本机记录，默认使用内存索引。零第三方 Python 依赖，零 JavaScript。
 
+![Token Trace 只读索引五个平台的本机会话。Codex 和 WorkBuddy 可相互核对改动与测试，开发者可查阅命令、原始输出和 Token 用量。](docs/figure/overview.svg)
+
 <a id="安装与启动"></a><a id="linux"></a><a id="windows"></a><a id="直接运行-python"></a>
 
 ## 快速开始
