@@ -45,4 +45,4 @@ body:
     attributes:
       label: "可选环境信息 / Optional environment"
       description: "只填版本、系统和入口。 Version, OS and entry point only."
-      placeholder: "v2.3.0 · Windows · BAT"
+      placeholder: "v2.3.1 · Windows · BAT"

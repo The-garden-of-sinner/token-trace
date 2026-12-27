@@ -2,7 +2,7 @@
 
 ## 发行产物
 
-Release 提供两个安装包（Linux deb 另有固定别名）和一份校验清单。更多细节参阅 [README](../README.md) 的「快速开始」。
+Release 提供两个安装包（Linux deb 另有固定别名）和一份校验清单。安装方法见[快速开始](../README.md#快速开始)。
 
 | 产物 | 平台 | 用法 |
 | --- | --- | --- |
@@ -24,7 +24,7 @@ TRACE_PORT=9000 token-trace  # 换端口
 装到 `/usr/share/token-trace/`（3 个顶层 `.py`、`core/`、`server/`、`sources/`、`scripts/` 下的演示生成器、`docs/`、`skills/`、双语 README 和 LICENSE）、`/usr/bin/token-trace`、`/usr/bin/tt`
 和 `/usr/share/applications/token-trace.desktop`。依赖只有 `python3 (>= 3.8)` ——
 探活与关停都走 Python 标准库，不依赖 `curl`；没有 `xdg-open` 时只打印 URL，不会失败。
-只读 `~/.workbuddy`，不写系统数据目录。
+只读[本机各平台的会话记录](reference/data.md#默认读取位置)。两个 deb 入口按 `scripts/docs.list` 保留离线文档目录结构。
 
 ### Windows：单文件 bat
 
@@ -44,7 +44,7 @@ TRACE_PORT=9000 token-trace  # 换端口
   Linux 侧同一份设计装进 hicolor 主题；`windows/install-shortcut.ps1` 也优先用它；
 - **图标与签名**。BAT 内嵌的 `.ico` 供快捷方式使用。批处理文件没有独立的程序图标，也不支持 Authenticode 签名。用 Release 附带的 `SHA256SUMS` 核对文件完整性。`windows/sign-release.ps1` 是给维护者用自有证书签 `.ps1`
   的可选入口，仓库不附带任何证书；更多细节参阅 [LIMITS.md](reference/limits.md)。
-- Windows 真机复测范围见 [LIMITS.md](reference/limits.md) 第 8 条。
+- Windows 真机复测范围见[部署与显示](reference/limits.md#部署与显示)。
 
 ### 从源码重建
 
@@ -57,7 +57,7 @@ cp dist/token-trace_<VERSION>_all.deb dist/token-trace_all.deb  # 固定别名
 python3 scripts/make_checksums.py    # -> dist/SHA256SUMS
 ```
 
-版本号统一放在 `scripts/VERSION`；`dist/` 与 `.build/` 不入库。
+版本号统一放在 `scripts/VERSION`。`dist/` 与 `.build/` 不入库。
 `build_deb.py` 直接读取 `build_deb.sh` 的 heredoc 作为唯一内容来源，再用标准库写出
 ar + `control.tar.gz` + `data.tar.gz` 容器，因此与 `dpkg-deb` 产物同构、不会两处维护漂移；
 它只用于「本机没有 `dpkg-deb`」的场景，Linux 发版仍以 `build_deb.sh` 为准。
@@ -72,7 +72,7 @@ tar 成员与 gzip 容器头的 `mtime` 都固定为 0（`GzipFile(..., mtime=0)
 
 ### 发布到 GitHub
 
-1. 同步 `scripts/VERSION`、README 和 API 文档，在下方新增本版更新说明。完成测试并确认提交后推送对应的 `v<版本>` 标签。
+1. 同步 `scripts/VERSION`、README 和 API 文档，在下方新增本版更新说明。运行 `python3 -B scripts/test_docs.py` 检查文档、相对链接与发行清单。完成测试并确认提交后推送对应的 `v<版本>` 标签。
 2. 在 Actions 的 `Release packages` 中确认标签试构建成功。此时只校验安装包和清单。
 3. 维护者在配置了 `gh-release` 的环境运行 `./scripts/release.sh`，也可在 GitHub 上从该标签发布 Release。带 `-` 后缀的版本由脚本标记为预发布。
 4. 发布触发同一个工作流，从标签重新构建并上传四个附件。核对 Actions 结果和附件清单后再分发链接。工作流不会覆盖已存在的同名附件。
@@ -82,19 +82,32 @@ tar 成员与 gzip 容器头的 `mtime` 都固定为 0（`GzipFile(..., mtime=0)
 
 仓库版本号保存在 `scripts/VERSION`。已发布版本和附件以 [GitHub Releases](https://github.com/The-garden-of-sinner/token-trace/releases) 为准。
 
-### v2.3.1 等待另一位 Agent 完成本轮工作
+### v2.3.1（2026-12-28）轮次等待、跨 Agent 接力与日期筛选
 
-- 交接单在 CI 日志后发现本地提交列表时，会给出回查块号，保留 CI 版本待核对的判断。
-- 新增中英文交接练习。在网页「帮助与工具」打开，或用 `tt demo --html handoff.html` 保存单个离线文件。练习只使用虚构记录，支持逐条看原文、核对 CI 范围和模拟用户插话。
-- `tt handoff --here --lang en`、`tt handoff SID --lang en` 和 `tt demo --handoff --lang en` 支持英文交接，保留相同的原文引用。没有匹配会话时显示离线体验入口。
-- 在接手方运行一次 `tt wait SID --reply --json`，获取本轮状态、结束时间和可核实的正式答复。只要状态可去掉 `--reply`。用 `--next` 等启动后出现的第一轮，`--timeout` 控制总等待秒数。
-- 跨文件核对 Codex 轮次，分开处理主线程和共享会话 ID 的子线程。主线程可以在连续追加记录时继续等待。尾部消息先到时保留已核实的起点，避免错报上一轮。超时后可用 `--cursor` 续等同一目标。给 `tt mcp --sid SID` 加 `--with-wait` 可启用只读短等待，不传输答复正文。
-- CLI 和只读 MCP 在轮次结束后给出 `meta.next_cursor`，可从该轮之后继续接收。超时则用 `meta.wait_cursor` 续等原目标。
-- `tt relay` 只读核对指定 Codex 线程的第一份新回执。`arm --from-ready` 复用 READY 所在轮次的 `meta.next_cursor`，投递前后遇到用户插话都会停止验收，保留可核实的首轮供复核。用 `tt demo --relay` 离线回放三个时机，可加 `--lang en` 或 `--json`。命令不投递消息、不唤醒模型。
-- 修复首页选择日期时另一端丢失的问题。默认按调用日切分跨天用量，支持按修改日查看整段会话。全局统计页与 JSON 共用会话筛选条件。
-- 首页支持「仅公开」范围，可直接与公开会话的逐日汇总核对，不改变本机隐私设置。
-- Codex 和 DeepSeek Harness 识别原生轮次事件。缺少终态时默认报告未知。仅在显式开启 `--allow-idle` 时给出静默候选，候选不带确认结束时间。
-- 新增只读 `GET /api/s/<sid>/turn-status`。会话设为私密后，新请求不再返回内容。升级后从新启动器打开一次应用，确保 CLI 和服务均支持等待。
+`tt wait` 可等待指定会话的一轮工作结束，返回状态、时间和可核实的正式答复。适合一个 Agent 执行任务、另一个 Agent 等待并复查结果的场景。
+
+```bash
+tt sessions --here
+tt wait SID --reply --json
+```
+
+将 `SID` 替换为目标会话的完整 ID。请求已经发出时等当前轮，投递前建立观察起点时加 `--next`。轮次结束后仍需核实测试与 CI 结果。
+
+#### 轮次与接力
+
+- **长会话**　按原生轮次合并 Codex 多文件记录，区分主线程与子线程。持续写入或尾部消息先到时保留已核实的观察起点，避免错取上轮答复。
+- **续等**　超时后用 `meta.wait_cursor` 继续等待原目标。确认终态后用 `meta.next_cursor` 顺序接收下一轮。两者均传给 `tt wait SID --cursor CURSOR --reply --json`。
+- **结束证据**　Codex 和 DeepSeek Harness 支持按原生事件确认终态。证据不足时返回 `unknown`。显式开启 `--allow-idle` 才允许静默候选，候选不附确认结束时间。
+- **接力核对**　`tt relay` 通过原始轮次与一次性编号核对 Codex 首轮回执。用户插话时停止验收并保留复核入口。消息投递和唤醒由宿主负责。
+- **只读接口**　新增 `GET /api/s/<sid>/turn-status`。MCP 通过 `--with-wait` 显式启用短等待，结果不含答复正文。会话转为私密后停止提供后续记录。
+
+#### 交接、界面与文档
+
+- 交接单在 CI 日志后发现本地提交列表时提供回查块号。`tt handoff --here --lang en` 支持英文交接，保留原文引用。
+- 首页选择起止日期时保留另一端。默认按调用日切分跨天用量，也可按修改日查看整段会话。「仅公开」范围便于与 API 对账。
+- 增加中英文离线示例。`tt demo --html handoff.html` 生成单文件练习，`tt demo --relay` 回放不同消息顺序，均使用虚构记录。
+- 双语 README 恢复快速开始和常用提示词。使用指南、API 详情、技术参考、配图和示例分目录维护。两个 deb 构建入口共用文档清单。
+- Linux 启动器在替换常驻进程前核对 WorkBuddy 目录访问能力，避免因启动环境权限差异导致会话来源缺失。
 
 ### v2.3.0 跨 Agent 工作交接与开销对照
 
@@ -127,7 +140,7 @@ tar 成员与 gzip 容器头的 `mtime` 都固定为 0（`GzipFile(..., mtime=0)
   - **性能与并发**：`CallRows` 预计算逐调用 `cost` 列；`CALC_LOCK` 收窄为只包衍生缓存读写，快照与排序移到锁外；衍生缓存统一为 `OrderedDict` LRU（溢出逐出最旧条目）；`/api/sessions` 缓存改为 LRU + 8 MB 预算。
   - **口径与修复**：统一 `cost` 口径（`/api/sessions[].cost` 与 `/api/stats`、逐调用 `pricing.cost_cny` 一致）；Antigravity 推理档位后缀归一；价目表与汇率复核；页眉设置菜单、极速启动 / 切平台视觉与解析缓存提速。
   - **许可证**：由 MIT 改为 MITNC-1.0（MIT + NO CLAUDE，source-available，非 OSI 开源）。
-  - 隔离语料自检 **578 项全过**；同步刷新 `docs/API.md` §9.1 / §9.2 本机实测数据。
+  - 隔离语料自检 **578 项全过**；同步刷新 `docs/API.md` `9.1 / `9.2 本机实测数据。
 - **v2.1.18（2026-12-17）检索与索引全面优化**：
   - **检索**：4 KB Bloom 预筛、行级分块早停、Codex/AGY 早停块检索、`/find` 行缓存透传；检索默认 80 条（`limit` 可调至 500）、单会话默认 4 条（`per` 可调，`0` 不限）与分页；冷启搜索 `trace` 4.2s→0.57s、`性能` 4.4s→0.93s、`token` 0.68s→0.39s；`/find` 首访约 5.6–5.8 s。
   - **静态资源与骨架**：CSS 拆分同源强缓存 `/static/*.css`，流式响应先出 60 fps 动效骨架再补正文；首页约 68 KB。
@@ -182,4 +195,3 @@ v1.4.0 及更早的变更（Antigravity 接入、月历热力图、环图闭合�
 - **版本号只有一个来源**：`scripts/VERSION`。deb 把它装到 `/usr/share/token-trace/VERSION`，
   单文件 bat 用 `set TRACE_VERSION=%VER%` 传入，源码运行直接读仓库里的那份；都没有时回落
   `dev`，开发快照不参与新旧比较（既不提示更新，也不会被当成「比线上新」）。更多细节参阅上一节「从源码重建」。
-

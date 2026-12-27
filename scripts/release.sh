@@ -51,9 +51,9 @@ print(f"""## 本次更新
 - **Windows** 下载并双击 `TokenTrace.bat`，首次安装或升级均无需管理员权限。新开终端即可运行 `tt`。
 - **Linux** 在 Debian、Ubuntu 等系统下载 `token-trace_{tag[1:]}_all.deb`，运行 `sudo dpkg -i ./token-trace_{tag[1:]}_all.deb`，然后执行 `token-trace`。`token-trace_all.deb` 是同一个安装包的固定别名。
 
-在项目目录试试 `tt handoff --here`，没有历史记录时可用 `tt demo --handoff`。已有服务时，查询会复用当前进程。升级后请先从新版启动器打开一次服务。
+升级后先从新版启动器打开一次应用，确保命令和服务均已更新。项目目录使用 `tt handoff --here`，没有历史记录时可用 `tt demo --handoff` 查看虚构样本。
 
-[常用查询]({base}/docs/USAGE.md#命令速查) · [API 文档]({base}/docs/API.md) · [已知限制]({base}/docs/reference/limits.md)
+[快速开始]({base}/README.md#快速开始) · [示例提示词]({base}/README.md#示例提示词) · [轮次等待]({base}/docs/USAGE.md#轮次等待) · [API 文档]({base}/docs/API.md) · [已知限制]({base}/docs/reference/limits.md)
 
 ## 校验下载文件
 
