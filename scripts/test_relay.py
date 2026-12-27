@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -36,11 +37,13 @@ class Relay(unittest.TestCase):
     def setUp(self):
         self.proc.source.write_bytes(rollout(turn("A", 0, "private\n" + READY)))
 
-    def run_check(self, expected, cursor=None, nonce=NONCE):
+    def run_check(self, expected, cursor=None, nonce=NONCE, *, legacy=False):
         args = ["arm" if cursor is None else "verify", SID, nonce, "--timeout", "0.6"]
         if cursor is not None:
             args += ["--cursor", cursor]
-        p = subprocess.run([sys.executable, "-B", str(ROOT/"scripts/check_relay.py"), *args],
+        command = ([str(ROOT/"scripts/check_relay.py")] if legacy else
+                   [str(ROOT/"core/cli.py"), "relay"])
+        p = subprocess.run([sys.executable, "-B", *command, *args, *([] if legacy else ["--json"])],
                            env=self.proc.env, cwd=self.proc.home, capture_output=True,
                            encoding="utf8", timeout=10)
         self.assertEqual(p.returncode, expected, p.stdout+p.stderr)
@@ -53,6 +56,23 @@ class Relay(unittest.TestCase):
         self.assertEqual((d["status"], d["turn_id"]), ("ready", "A"))
         self.assertTrue(d["wait_cursor"].startswith("after:"))
         return d["wait_cursor"]
+
+    def test_cli_and_script_share_cursors(self):
+        current = self.arm()
+        self.assertEqual(self.run_check(0, legacy=True)["wait_cursor"], current)
+        append(self.proc.source, turn("B", 10, "private\n" + ACK))
+        self.assertEqual(self.run_check(0, current), self.run_check(0, current, legacy=True))
+
+    def test_local_nonce_and_no_autostart(self):
+        command = [sys.executable, "-B", str(ROOT/"core/cli.py"), "relay", "new"]
+        nonce = subprocess.check_output(command, cwd=self.proc.home,
+                                        env=dict(self.proc.env, TRACE_PORT="disabled"), text=True).strip()
+        self.assertRegex(nonce, r"^[0-9a-f]{24}$")
+        with patch.object(cli, "ready", side_effect=AssertionError("unexpected service startup")), \
+                patch.object(cli, "fetch", side_effect=ConnectionRefusedError) as fetch:
+            with self.assertRaises(ConnectionRefusedError):
+                cli._wait_reader(8765, "", start=False)("/api/s/demo/turn-status", {}, 1)
+            self.assertFalse(fetch.call_args.kwargs["start"])
 
     def test_resume_and_catch_first_turn(self):
         start = self.arm()

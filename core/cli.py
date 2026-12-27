@@ -62,12 +62,12 @@ def fetch(path, params, port, token, *, timeout=120, start=True):
         conn.close()
 
 
-def _wait_reader(port, token):
+def _wait_reader(port, token, *, start=True):
     import threading
     from concurrent.futures import Future, TimeoutError as Deadline
 
-    # 只在首次连接时探活并按需启动，等待期间掉线不能擅自重启服务。
-    connected = False
+    # 只在首次连接时按需启动。验收已有接力时始终只读，断线也不重启服务。
+    connected = not start
 
     def poll(path, params, remaining):
         nonlocal connected
@@ -123,6 +123,34 @@ def _wait(args):
     return waiting.exit_code(doc)
 
 
+def _relay(args):
+    if args.mode == "new":
+        import secrets
+        nonce = secrets.token_hex(12)
+        print(json.dumps({"nonce": nonce}) if args.json else nonce)
+        return 0
+
+    from core import relay
+    try:
+        port = int(os.getenv("TRACE_PORT") or 8765)
+        if not 1 <= port <= 65535:
+            raise ValueError("invalid port")
+        fetch = _wait_reader(port, os.getenv("TRACE_TOKEN", ""), start=False)
+        code, result = relay.check(args.sid, args.nonce, fetch, cursor=getattr(args, "cursor", None),
+                                   timeout=args.timeout)
+    except KeyboardInterrupt:
+        print("已停止本地核对。", file=sys.stderr)
+        return 130
+    except (ValueError, OSError, RuntimeError, http.client.HTTPException, KeyError,
+            TypeError, AttributeError, OverflowError):
+        code, result = 7, dict(status="stopped", reason="invalid_input_or_unavailable")
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        relay.render(result)
+    return code
+
+
 def _seconds(raw):
     import math
     n = float(raw)
@@ -145,6 +173,19 @@ def parser():
     wait.add_argument("--timeout", type=_seconds, default=1800, metavar="SEC", help="总等待上限，默认 1800 秒")
     wait.add_argument("--allow-idle", type=_seconds, metavar="SEC", help="允许连续静默后返回疑似结束，退出码 5")
     wait.add_argument("--json", action="store_true", help="只输出一次 JSON 结果")
+    relay = subs.add_parser("relay", help="只读核对 Codex 接力，不投递消息")
+    modes = relay.add_subparsers(dest="mode", required=True)
+    new = modes.add_parser("new", help="离线生成一次性接力编号")
+    new.add_argument("--json", action="store_true", help="只输出 JSON")
+    for mode, seconds, label in (("arm", 5, "确认 READY 并取得下一轮起点"),
+                                 ("verify", 120, "按原起点核对第一轮 ACK")):
+        p = modes.add_parser(mode, help=label)
+        p.add_argument("sid", metavar="SID", help="公开的 codex- 会话 ID")
+        p.add_argument("nonce", metavar="NONCE", help="tt relay new 生成的 24 位编号")
+        p.add_argument("--timeout", type=float, default=seconds, help="等待秒数，最多 600")
+        p.add_argument("--json", action="store_true", help="只输出 JSON，不包含答复正文")
+        if mode == "verify":
+            p.add_argument("--cursor", required=True, help="上一步返回的 wait_cursor")
     mcp = subs.add_parser("mcp", help="通过 MCP stdio 只读查询一个预先指定的会话")
     scope = mcp.add_mutually_exclusive_group(required=True)
     scope.add_argument("--sid", help="绑定一个公开会话的完整 ID")
@@ -452,6 +493,8 @@ def main(argv=None):
     try:
         if args.cmd == "wait":
             return _wait(args)
+        if args.cmd == "relay":
+            return _relay(args)
         if args.cmd == "mcp":
             from core.mcp import serve
             if args.demo:

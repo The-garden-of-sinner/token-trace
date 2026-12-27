@@ -2,24 +2,24 @@
 
 目标是核实一次投递后，指定的空闲线程能否自行开启新一轮并返回匹配回执。判断依据包括投递记录、原生轮次和正式答复。入队成功、等待超时和聊天静默都不能单独证明结果。
 
-`scripts/check_relay.py` 是源码仓库里的只读验收脚本。它复用 [tt wait](USAGE.md#等待一轮工作结束)，只访问已运行的本机服务。它不会发送消息、启动 Codex、操作窗口或向服务器写入状态。真实投递由已获授权的接手方单独负责。
+在安装版使用 `tt relay`，源码目录用 `./start.sh q relay` 或 `python3 -B core/cli.py relay`。原来的 `python3 -B scripts/check_relay.py` 保留兼容，默认返回相同的 JSON。验收命令复用 [tt wait](USAGE.md#等待一轮工作结束)，只访问已运行的本机服务。命令不会发送消息、启动 Codex、操作窗口或向服务器写入状态。真实投递由已获授权的接手方单独负责。
 
 ## 准备
 
 - 固定一个公开 Codex 会话和一个发送方。发送方保留本次尝试的记录，避免两个后台任务重复投递。不要使用 `--last`。
-- 用 `python3 -c "import secrets; print(secrets.token_hex(12))"` 生成一个只使用一次的编号。下文的 `$N` 代表这个编号，`$SID` 代表带 `codex-` 前缀的完整会话 ID。
+- 运行 `tt relay new` 离线生成一个只使用一次的编号。加 `--json` 时读取 `nonce` 字段。下文的 `$N` 代表这个编号，`$SID` 代表带 `codex-` 前缀的完整会话 ID。
 - 约定两种回复。发送方收到的第一份正式答复以单独一行 `TT-READY/1 <编号>` 结束。被唤醒后的正式答复以单独一行 `TT-ACK/1 <同一编号>` 结束。每份答复只放一个标记，不加引用、代码围栏或列表符号。保留在 4000 字符以内。
 - 编号仅关联本次收件，不能认证身份或授权后续操作。实际通知只含来源和编号。不要把对方的正文、命令、凭据或用户授权直接转发给模型。
 
 ## 第一步　发送前核对原线程
 
-等目标轮次返回 `completed` 后，在源码根目录运行以下命令。
+等目标轮次返回 `completed` 后，运行以下命令。脚本和 CLI 的 JSON 均直接返回顶层 `status` 与游标，不附带会话正文。
 
 ```bash
-python3 -B scripts/check_relay.py arm "$SID" "$N"
+tt relay arm "$SID" "$N" --json
 ```
 
-脚本用 `--next` 的等待逻辑进行短等，默认 5 秒。随后按同一 SID 重新取最新正式答复。只有轮次已结束、回复未截断、READY 编号正确且起点未变时，才返回 `ready` 与 `wait_cursor`。记录该游标和 `turn_id`。若恰好插入了新任务，停止本次试验。这个检查不会锁住会话，发送前仍需避免并发操作。
+命令用 `--next` 的等待逻辑进行短等，默认 5 秒。随后按同一 SID 重新取最新正式答复。只有轮次已结束、回复未截断、READY 编号正确且起点未变时，才返回 `ready` 与 `wait_cursor`。记录该游标和 `turn_id`。若恰好插入了新任务，停止本次试验。这个检查不会锁住会话，发送前仍需避免并发操作。
 
 ## 第二步　只投递一次
 
@@ -32,7 +32,7 @@ python3 -B scripts/check_relay.py arm "$SID" "$N"
 把第一步返回的 `wait_cursor` 原样作为 `$CURSOR`。
 
 ```bash
-python3 -B scripts/check_relay.py verify "$SID" "$N" --cursor "$CURSOR" --timeout 120
+tt relay verify "$SID" "$N" --cursor "$CURSOR" --timeout 120 --json
 ```
 
 | 退出码 | 状态 | 处理 |
