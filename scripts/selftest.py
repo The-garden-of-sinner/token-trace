@@ -3763,9 +3763,12 @@ def main():
         check(len(rd.encode()) < 40 * 1024,
               "README 保持入口页体量（< 40 KB，实际 %.1f KB）"
               % (len(rd.encode()) / 1024.0))
-        missing = [m for m in re.findall(r"\]\((docs/[\w./-]+\.md)\)", rd)
-                   if not os.path.exists(os.path.join(ROOT, m))]
-        check(not missing, "README 指向的文档都存在（%s）" % (missing or "无缺失"))
+        en = (Path(ROOT) / "README.en.md").read_text(encoding="utf-8")
+        readmes = (rd, en)
+        targets = {m.split("#", 1)[0] for body in readmes for m in re.findall(r"\]\(([^)\s]+)\)", body)
+                   if not m.startswith(("#", "http:", "https:"))}
+        missing = sorted(m for m in targets if not (Path(ROOT) / m).is_file())
+        check(not missing, "双语 README 的本地链接和配图都存在（%s）" % (missing or "无缺失"))
         skill_path = os.path.join(ROOT, "skills", "token-trace", "SKILL.md")
         skill = open(skill_path, encoding="utf-8").read() if os.path.isfile(skill_path) else ""
         api_routes = {r["route"].split("?")[0] for r in T.ROUTE_SPEC if r["kind"] == "api"}
@@ -3810,18 +3813,18 @@ def main():
               and 'id="sh"' in svg and 'class="code"' in svg
               and not any(x in svg for x in ("重活全在后端", "原文一字不丢", "照样能用", "提供供")),
               "架构图标题居中、带阴影与代码样式，标明页面与 API 两类入口")
-        check("提供供" not in rd and "供人" not in rd
-              and "分析一下哪些插件" in rd and "积分消耗" in rd,
-              "README 无重复「供」与「供人」表述，含分析类使用场景")
-        check(rd.index("## 快速开始") < rd.index("## 功能") < rd.index("## Agent 接入")
-              < rd.index("## 架构") < rd.index("## 数据源")
-              < rd.index("## 安装与启动") and "见[安装与启动](#安装与启动)" in rd
-              and rd.index("## 命令行") < rd.index("## 双模式") < rd.index("## 文档")
-              and all(link in rd.split("## ", 1)[0] for link in
-                      ("[快速开始](#快速开始)", "[功能](#功能)", "[English](README.en.md)"))
-              and "Claude Code" not in rd,
-              "README 快速开始、功能、Agent 接入与架构前置，模式后移，顶部带章节跳转且不含 Claude Code")
-        en = (Path(ROOT) / "README.en.md").read_text(encoding="utf-8")
+        check(all("tt waste --here --priority" in body and "tt compare --here" in body
+                  for body in readmes), "双语 README 说明如何定位开销和对照用量")
+        # 约束阅读路径和可见配图。具体标题、文案与选项在手册里可以自由调整。
+        def project_first(body):
+            visible = re.sub(r"<details>.*?</details>", "", body, flags=re.S)
+            illustrations = re.findall(r"!\[[^]]*\]\(([^)]+)\)", visible)
+            return (0 <= body.find("tt handoff --here") < body.find("tt commands --sid")
+                    < body.find("docs/demo-handoff")
+                    and "docs/architecture.svg" in illustrations
+                    and any(path.endswith(".png") for path in illustrations))
+        check(all(project_first(body) for body in readmes) and "Claude Code" not in rd,
+              "双语 README 先查本地会话与工具，再给示例入口，正文展示界面和架构图")
         version = "v" + T.APP_VERSION
         releases = (Path(ddir) / "RELEASE.md").read_text(encoding="utf-8")
         check(all(version in body for body in (rd, en, (Path(ddir) / "API.md").read_text(encoding="utf-8")))

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import socket
 import sqlite3
 import subprocess
@@ -135,6 +136,35 @@ class AgentTests(unittest.TestCase):
             for label in ("#54 → #55", "#57 → #58", "#62 → #63", "#72 → #73", "#79 → #80",
                           "go test ./...", "l.group.Do", "gh run view 18427", "TestBatchGetConcurrent"):
                 self.assertIn(label, content)
+
+    def test_readme_commands_find_the_illustrated_records(self):
+        """只把手册中的查询参数交给本地解析器和隔离 API，不启动 shell。"""
+        from core import cli
+
+        session = sid("workbuddy")
+        workspace = T.STORE.by_id(session)["ws"]
+        parser = cli.parser()
+        for filename in ("README.md", "README.en.md"):
+            with self.subTest(filename=filename):
+                md = (ROOT/filename).read_text(encoding="utf-8")
+                results = {}
+                for block in re.findall(r"```bash\n(.*?)\n```", md, re.S):
+                    for line in block.splitlines():
+                        if not line.startswith("tt "):
+                            continue
+                        tokens = shlex.split(line, comments=True)[1:]
+                        args = parser.parse_args([session if t == "SID" else t for t in tokens])
+                        if args.cmd not in ("handoff", "actions", "commands", "around", "block"):
+                            continue
+                        with patch.object(os, "getcwd", return_value=workspace):
+                            path, params = cli.build_request(args)
+                        results[args.cmd] = get(path, **params)
+                self.assertEqual(results["handoff"]["mode"], "candidates")
+                self.assertTrue(any(r["idx"] == 57 and r["result_idx"] == 58 for r in results["actions"]))
+                checks = {(r["idx"], r["result_idx"], r["status"]) for r in results["commands"]}
+                self.assertTrue({(54, 55, "failed"), (62, 63, "ok")} <= checks)
+                self.assertEqual([r["idx"] for r in results["around"]], [62, 63])
+                self.assertIn("FAIL: TestBatchGetConcurrent", results["block"]["text"])
 
     def test_demo_page_is_self_contained(self):
         from core import demo, demo_page
