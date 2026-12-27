@@ -66,6 +66,43 @@ def rendered(doc):
 
 
 class Targets(unittest.TestCase):
+    def test_sustained_growth_preserves_target_beyond_short_retries(self):
+        a, b = "a"*32, "b"*32
+        growing = snapshot("unknown", src="codex", reason="unstable_snapshot",
+                           cursor=a, anchor=None, turn=None, retryable=True)
+        growing["meta"]["growing"] = True
+        for next_turn in (False, True):
+            target = b if next_turn else a
+            feed = Feed(snapshot(anchor=a, cursor=a), *([growing]*4),
+                        snapshot("completed", anchor=target, turn=target[0], final_reply="done"))
+            doc = feed.wait(next_turn=next_turn, reply=True)
+            self.assertEqual(doc["data"]["final_reply"], "done")
+            self.assertEqual(feed.params[1:], [{"after" if next_turn else "turn": a, "reply": 1}] * 5)
+            short = Feed(snapshot(anchor=a, cursor=a), *([growing]*4))
+            limited = short.wait(next_turn=next_turn, timeout=16)
+            self.assertEqual(limited["data"]["status"], "timeout")
+            self.assertEqual(limited["meta"]["wait_cursor"], ("after:" if next_turn else "turn:")+a)
+        self.assertEqual(waiting.exit_code(Feed(growing).wait()), 6)
+
+    def test_pending_user_can_wait_but_unknown_end_cannot_select_another_task(self):
+        a, b = "a"*32, "b"*32
+        pending = snapshot("unknown", src="codex", reason="pending_start", cursor=a,
+                           anchor=None, turn=None, retryable=True)
+        pending["meta"].update(part_issue="unbound_user", parts=27)
+        done = snapshot("completed", anchor=b, turn="b", final_reply="answer")
+        feed = Feed(pending, done)
+        self.assertEqual(feed.wait(reply=True)["data"]["turn_id"], "b")
+        self.assertEqual(feed.params[-1], dict(after=a, reply=1))
+        pending["meta"]["part_issue"] = "unbound_end"
+        self.assertEqual(waiting.exit_code(Feed(pending).wait()), 6)
+        self.assertEqual(Feed(pending, done).wait(next_turn=True)["data"]["turn_id"], "b")
+        for reason in ("unverified_parts", "multiple_parts", "ambiguous_turn"):
+            unsafe = snapshot("unknown", src="codex", reason=reason, cursor=a, anchor=None, turn=None)
+            unsafe["meta"].update(part_issue="private/path", parts=27)
+            result = Feed(unsafe).wait(next_turn=True, reply=True)
+            self.assertEqual(waiting.exit_code(result), 6)
+            self.assertNotIn("private", str(result))
+
     def test_timeout_cursor_modes(self):
         a, b = "a"*32, "b"*32
         current = Feed(snapshot(anchor=a)).wait(timeout=.3)

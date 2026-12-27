@@ -137,7 +137,7 @@ def _candidate(d, row):
     return i
 
 
-def status(d, q, lineage="", unstable=False):
+def status(d, q, lineage="", unstable=False, growing=False):
     s, ctx = d["s"], d["ctx"]
     sid, src = s["id"], s["src"]
     joined = d.get("_joined")
@@ -166,6 +166,11 @@ def status(d, q, lineage="", unstable=False):
         data["reason"] = "unverified_parts"
         meta["part_issue"] = "target_missing"
         return doc
+    if joined:
+        meta["parts"] = len(joined["group"])
+        meta["thread_parts"] = joined["thread_parts"]
+        if joined["tail"]:
+            meta["part_issue"] = joined["tail"]
     if unstable or d["meta"].get("_skipped_lines"):
         meta["retryable"] = True
         data["reason"] = "unstable_snapshot"
@@ -177,17 +182,14 @@ def status(d, q, lineage="", unstable=False):
                     and not last["invalid"] and last["end"] is None):
                 data["turn_id"] = last["tid"]
                 meta["anchor"] = last["anchor"]
+        if growing and (turn or after or meta["anchor"]) in positions and turn != seed:
+            meta["growing"] = True
         return doc
     if s.get("_parts", 1) > 1 and not joined:
         data["reason"] = d.get("_reason", "unverified_parts")
         if d.get("_issue"):
             meta["part_issue"] = d["_issue"]
         return doc
-    if joined:
-        meta["parts"] = len(joined["group"])
-        meta["thread_parts"] = joined["thread_parts"]
-        if joined["tail"]:
-            meta["part_issue"] = joined["tail"]
     if turn or after:
         if (turn or after) not in positions or turn == seed:
             data["reason"] = "history_changed"
@@ -295,12 +297,13 @@ def _multipart(store, s, q):
     try:
         joined = codex_parts.collect(store, s)
         snapshot = dict(d, s=joined["target"], _joined=joined)
-        if not codex_parts.unchanged(joined):
-            return status(snapshot, q, unstable=True)
-        doc = status(snapshot, q)
-        if not codex_parts.unchanged(joined):
-            return status(snapshot, q, unstable=True)
-        return doc
+        change = codex_parts.snapshot_change(joined)
+        if not change:
+            doc = status(snapshot, q)
+            change = codex_parts.snapshot_change(joined)
+            if not change:
+                return doc
+        return status(snapshot, q, unstable=True, growing=change == "growing")
     except codex_parts.Incomplete as exc:
         reason = str(exc)
         d["_issue"] = exc.issue

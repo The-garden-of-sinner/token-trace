@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts import test_agent as agent
 from scripts.test_codex_turns import event, message, record, rollout
-from server import turn_status
+from server import codex_parts, turn_status
 from sources import codex
 
 
@@ -34,6 +34,38 @@ def done(tid):
 
 
 class Turns(unittest.TestCase):
+    def test_multipart_growth_requires_known_boundary_and_intact_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"part.jsonl"
+            path.write_bytes(rollout(begin("A")))
+            st = path.stat()
+            group = [(str(path), (st.st_mtime_ns, st.st_size))]
+            snap = dict(group=group, stamps=codex_parts.stamps(group), dirty=False)
+            self.assertIsNone(codex_parts.snapshot_change(snap))
+            with path.open("ab") as f:
+                f.write(json.dumps(message("progress", phase="commentary")).encode()+b"\n")
+            self.assertEqual(codex_parts.snapshot_change(snap), "growing")
+            self.assertEqual(codex_parts.snapshot_change(dict(snap, dirty=True)), "unstable")
+            ledger = codex.parse(str(path), turn_index=True)["meta"]["_turn_events"]
+            rows, tail = codex_parts.merge([ledger, ()], 0)
+            d = dict(s=dict(id="codex-sample", src="codex", _parts=2), ctx=(), calls=(), meta={},
+                     _joined=dict(group=[1, 2], rows=rows, tail=tail, thread_parts=2))
+            def check(**kwargs):
+                return turn_status.status(d, {k: [v] for k, v in kwargs.items()}, unstable=True, growing=True)
+            anchor = check()["meta"]["anchor"]
+            for doc in (check(turn=anchor, reply="1"), check(after=anchor)):
+                self.assertTrue(doc["meta"]["growing"])
+                self.assertEqual(doc["data"]["status"], "unknown")
+                self.assertIsNone(doc["data"]["ended_at"])
+                self.assertNotIn("final_reply", doc["data"])
+            self.assertNotIn("growing", check(turn="0"*32)["meta"])
+            other = path.with_name("new.jsonl")
+            other.write_bytes(path.read_bytes()+b"\n")
+            os.replace(other, path)
+            self.assertEqual(codex_parts.snapshot_change(snap), "unstable")
+            path.write_bytes(b"")
+            self.assertEqual(codex_parts.snapshot_change(snap), "unstable")
+
     def test_strict_terminal(self):
         rows = begin("A") + [message("not the answer", phase="commentary"), record("compacted"),
                              message("addendum", role="user"), event("error", "A")] + done("A")

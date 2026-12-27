@@ -34,7 +34,7 @@ def _snapshot(doc, sid):
             raise error
     if status in _TERMINAL + ("running",) and not (data.get("turn_id") and meta.get("anchor")):
         raise error
-    for key in ("idle_eligible", "retryable", "reply_pending"):
+    for key in ("idle_eligible", "retryable", "reply_pending", "growing"):
         if key in meta and not isinstance(meta[key], bool):
             raise error
     return data, meta
@@ -95,6 +95,10 @@ def wait(sid, fetch, *, timeout=1800, allow_idle=None, reply=False, next_turn=Fa
         for field in ("parts", "thread_parts"):
             if data and type(meta.get(field)) is int:
                 details[field] = meta[field]
+        if data and meta.get("part_issue") in ("membership", "session", "workspace", "parent",
+                                                "target_missing", "unbound_user", "unbound_end",
+                                                "incomplete_event"):
+            details["part_issue"] = meta["part_issue"]
         if terminal and meta.get("time_basis") in ("completed_at", "event"):
             details["time_basis"] = meta["time_basis"]
         return dict(ok=True, data=out, meta=details)
@@ -145,6 +149,7 @@ def wait(sid, fetch, *, timeout=1800, allow_idle=None, reply=False, next_turn=Fa
         # 首次只固定边界。后续查询和超时续等都用同一个 after，不能重选最新轮。
         if (not anchor and after is None and status == "unknown"
                 and data.get("reason") == "pending_start" and data.get("src") == "codex"
+                and (baseline or meta.get("part_issue") == "unbound_user")
                 and meta.get("retryable") and not (data.get("turn_id") or meta.get("anchor"))
                 and type(meta.get("parts")) is int and meta["parts"] > 1
                 and isinstance(meta.get("cursor"), str) and re.fullmatch("[0-9a-f]{32}", meta["cursor"])):
@@ -184,6 +189,15 @@ def wait(sid, fetch, *, timeout=1800, allow_idle=None, reply=False, next_turn=Fa
 
         if status == "unknown":
             if meta.get("retryable"):
+                # 持续追加并且每次都能核对原游标时，保留退避和总时限。
+                # 不把断线、残行、历史被替换或补取已结束轮次正文纳入此分支。
+                if (meta.get("growing") and data.get("src") == "codex"
+                        and data.get("reason") == "unstable_snapshot"
+                        and (anchor or after) and not pending_limit):
+                    errors = 0
+                    previous = quiet_until = None
+                    delay = min(10, max(2, delay * 2))
+                    continue
                 errors += 1
                 # 首次残行若连目标或起点都无法固定，重查最新轮次可能误选新任务。
                 if (anchor or after) and errors <= 2 and (not pending_limit or polls < pending_limit):

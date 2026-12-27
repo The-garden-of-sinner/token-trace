@@ -233,11 +233,22 @@ def collect(store, s):
                 target=s, thread_parts=count)
 
 
-def unchanged(joined):
+def snapshot_change(joined):
+    """增长只决定能否继续等。任何变化都不能作为确认终态的证据。"""
+    if joined["dirty"]:
+        return "unstable"
     try:
-        return not joined["dirty"] and stamps(joined["group"]) == joined["stamps"]
+        after = stamps(joined["group"], initial=True)
     except (Incomplete, OSError):
-        return False
+        return "unstable"
+    change = None
+    for (_, expected), before, current in zip(joined["group"], joined["stamps"], after):
+        if before != current:
+            if before[2:4] != current[2:4] or current[1][1] <= before[1][1]:
+                return "unstable"
+        if current[1] != expected:
+            change = "growing"
+    return change
 
 
 def read_reply(s, joined, reply):
