@@ -58,6 +58,8 @@ python3 -B core/cli.py demo --relay
 python3 -B core/cli.py demo --block 55
 ```
 
+**想在浏览器里自己接手一次？** 在当前源码目录运行 `python3 -B core/cli.py demo --html handoff.html`，双击生成的文件。可以展开四组原文、选择下一步、核对压缩前后的用户要求，再试试用户中途叫停。文件只含虚构记录，不依赖本机服务或网络。v2.3.0 安装包不含这项练习。
+
 **如果用户这时说「暂停上线」呢？** `demo --relay` 回放三个时机。投递前收到暂停要求，就不再投递。投递后用户先插话，就停下复核。若回执先到，下一次读取也能看到暂停要求。要判断 CI 是否通过，还得另查 `tt demo --block 73` 的失败日志。
 
 Windows 可用 `py -3 -B core/cli.py demo`。交接单从 v2.3.0 提供，接力回放需要 v2.3.1 构建或本仓库源码。下载版本以 [GitHub Releases](https://github.com/The-garden-of-sinner/token-trace/releases) 为准。

@@ -32,7 +32,7 @@
 
 ## 路由声明与自检
 
-`server/routing.py` 定义并由 `trace_server.py` 重导出的 `ROUTE_SPEC` 是 **51 条**（20 HTML + 31 JSON）路由 / 端点的单一事实源。
+`server/routing.py` 定义并由 `trace_server.py` 重导出的 `ROUTE_SPEC` 是 **52 条**（21 HTML + 31 JSON）路由 / 端点的单一事实源。
 每条声明带 `pattern`（HTML 正则）、`view`（处理函数）、`route`（文档路径）、
 `doc`（说明）与 `sample`（自检样例）；`HTML_ROUTES` 分发表和 `/api` 文档页的两张表
 都从它生成。新增 JSON 端点需要同步 `server/analytics.py` 的分发和路由声明，新增模块还需纳入 Windows 打包清单。
@@ -67,7 +67,7 @@ TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 `test_windows.py` 在临时目录验证安装和升级。Linux 下用打包后的 Python 入口检查旧版迁移、文件是否重写和查询前后的进程 ID。Windows 下另测桌面与开始菜单快捷方式、PATH 去重和 `tt --help`，测试用临时目录代替实际桌面和用户 PATH。
 
 `selftest.py` 起临时服务（默认 8899）后依次核对以下项目。声明无重复且与分发逐条一致、
-全部 view 可调用、20 个 HTML 路由的状态码 / 单页 ≤ 200 KB / 严格零脚本
+全部 view 可调用、21 个 HTML 路由的状态码 / 单页 ≤ 200 KB / 严格零脚本
 （`<script>`、内联事件、`javascript:`、外链资源与 `<link>` 全为 0）/ 页脚体积与
 实际响应一致、31 个 API 的 `{ok:true}` 信封、`/api` 文档覆盖全部声明、
 **压缩感知专项**（方向一致、旧块仍可打开、区间外返回 `None`、
@@ -77,7 +77,7 @@ TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 只读查询不写盘与 `write_files=false`。结束自动 `POST /shutdown` 退出，
 有失败返回 1。分页统一走 `clamp_p()`，与 `pager()` 同步夹取页码。
 
-v2.3.1 在 Linux 隔离演示库上通过 **667 项自检**。20 条 HTML 路由全部返回 200，页面不含脚本，单页均 ≤ 200 KB。
+v2.3.1 在 Linux 隔离演示库上通过 **670 项自检**。21 条 HTML 路由全部返回 200，页面不含脚本，单页均 ≤ 200 KB。`core/demo_page.py` 供 `/demo` 和 `tt demo --html` 共用，测试逐字节比较同一语言的网页和离线输出。
 Windows 上实跑 **595 项**（跳过 18 项 POSIX/Linux 专属用例：`start.sh` 启停探活、
 Linux 桌面启动器与 `--listen-fd` 接管），本机剩 3 项平台环境相关失败
 （`start.sh status` 的 `python3` 解析、Linux `malloc_trim`）。

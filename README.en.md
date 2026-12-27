@@ -58,6 +58,8 @@ python3 -B core/cli.py demo --relay --lang en
 python3 -B core/cli.py demo --block 55
 ```
 
+**Prefer a hands-on exercise?** Run `python3 -B core/cli.py demo --html handoff.html --lang en` from this checkout and open the file in a browser. Inspect the logs, pick your next check and see what happens when a user intervenes. The self-contained file uses fictional data and works offline. The v2.3.0 release predates this exercise.
+
 **What if the user asks to pause deployment?** Try three timings in the relay demo. An update before delivery stops the sender. After delivery, verification stops on the user's turn if it comes first. If the receipt comes first, the next read still picks up the pause request. You still need to check which commit CI tested.
 
 On Windows use `py -3 -B core/cli.py demo --lang en`. The handoff demo is available from v2.3.0. Use this checkout or a v2.3.1 build for the relay demo.

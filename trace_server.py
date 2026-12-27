@@ -881,6 +881,8 @@ def update_tools():
     tools_sec = (
         '<div class="cfg-sec">'
         '<div class="cfg-lab">帮助与工具</div>'
+        '<a class="cfg-link cfg-row" href="/demo" title="只使用虚构记录，可逐条查看证据">'
+        '<span class="cfg-name">交接练习</span><span class="cfg-tail">虚构记录 →</span></a>'
         '<a class="cfg-link cfg-row" href="%s" '
         'title="将当前页面打包为单文件离线 HTML 下载，不改动全局性能设置">'
         '%s<span class="cfg-name">导出当前页离线 HTML</span>'

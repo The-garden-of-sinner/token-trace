@@ -1069,6 +1069,13 @@ def main():
                   (path[:34], st, len(body) / 1024, sc, ev, ext,
                    "一致" if kb_ok else "偏差"))
 
+        from core.demo_page import render as demo_page
+        for lang in ("zh", "en"):
+            st, body = get("/demo?lang=" + lang + "&sid=" + sid + "&q=ignore-test-marker")
+            check(st == 200 and body == demo_page(lang == "en").encode("utf-8")
+                  and b"ignore-test-marker" not in body and sid.encode() not in body,
+                  "交接练习 %s 与离线文件相同，不混入实际会话或请求参数" % lang)
+
         print("== JSON API（统一信封）==")
         for r in api_items:
             path = r["sample"].replace("{sid}", sid)

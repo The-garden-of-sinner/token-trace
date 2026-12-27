@@ -24,11 +24,18 @@ def A(route, doc, sample):
     return dict(kind="api", route=route, doc=doc, sample=sample)
 
 
+def _demo(q, match):
+    # 固定样本不接收 SID、路径、正文或导出内容。独立于会话页渲染。
+    from core.demo_page import render
+    return render(en=_T.qstr(q, "lang") == "en")
+
+
 def _build_routes():
     # 单一事实源：HTML 分发、/api 文档页、scripts/selftest.py 三者都读这里。
     # 新增端点只需在此加一行；sample 里的 {sid} 由自检脚本替换成真实会话 id。
     ROUTE_SPEC = [
         H(r"^/$", lambda q, m: _T.v_index(q), "GET /", "会话索引，按工作区分组", "/"),
+        H(r"^/demo$", _demo, "GET /demo?lang=zh|en", "仅含虚构记录的交接练习", "/demo"),
         H(r"^/stats$", lambda q, m: _T.v_stats(q), "GET /stats", "跨会话全量聚合、最贵调用 / 最贵块与最大块", "/stats"),
         H(r"^/rank$", lambda q, m: _T.v_rank(q),
           "GET /rank?what=&sort=&k=&from=&to=&p=",

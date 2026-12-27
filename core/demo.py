@@ -184,6 +184,13 @@ def render_relay(data, en):
 
 
 def run(args):
+    if args.html:
+        from core import demo_page
+        page = demo_page.render(en=args.lang == "en")
+        with Path(args.html).open("x", encoding="utf-8", newline="\n") as out:
+            out.write(page)
+        print(args.html)
+        return 0
     d = sample()
     if args.relay:
         data = relay_walkthrough(d)

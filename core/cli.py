@@ -201,6 +201,7 @@ def parser():
     demo.add_argument("--relay", action="store_true", help="离线回放跨 Agent 接力和投递前后的用户插话")
     demo.add_argument("--json", action="store_true", help="输出演示数据")
     demo.add_argument("--svg", metavar="FILE", help="保存演示分享图，不覆盖已有文件")
+    demo.add_argument("--html", metavar="FILE", help="保存可离线展开证据的交接练习，不覆盖已有文件")
     for name, help_text in (
             ("sessions", "最近的会话"), ("search", "查找历史消息"), ("brief", "读取接续摘录"),
             ("handoff", "按证据交接开发进度"),
@@ -529,6 +530,9 @@ def main(argv=None):
             return serve(args.sid, lambda path, params: fetch(path, params, port, token),
                          wait_reader=_wait_reader(port, token) if args.with_wait else None)
         if args.cmd == "demo":
+            if args.html is not None and (not args.html or args.handoff or args.relay or args.json
+                                          or args.svg is not None or args.block is not None):
+                root.error("--html 需要文件名，且仅可与 --lang 组合")
             if args.relay and (args.handoff or args.svg or args.block is not None):
                 root.error("--relay 仅可与 --json 和 --lang 组合")
             if args.handoff and (args.svg or args.block is not None):

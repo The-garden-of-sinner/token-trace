@@ -108,13 +108,48 @@ class AgentTests(unittest.TestCase):
             self.assertIn("kubectl", json.loads(demo("--block", "3", "--json"))["data"]["text"])
             demo("--block", "-1", expected=1)
             demo("--svg", "unused.svg", "--json", expected=2)
+            for extra in (("--json",), ("--block", "0"), ("--handoff",), ("--relay",), ("--svg", "x.svg")):
+                demo("--html", "never.html", *extra, expected=2)
             self.assertEqual(list(dest.iterdir()), [dest/"invalid.json"])
+            demo("--html", "invalid.json", expected=1)
+            page = dest/"case.html"
+            demo("--html", page.name, "--lang", "en")
+            self.assertIn("Local tests passed", page.read_text(encoding="utf-8"))
+            demo("--html", page.name, expected=1)
+            self.assertIn('lang="en"', page.read_text(encoding="utf-8"))
             for lang, name in (("zh", "demo-carry.svg"), ("en", "demo-carry.en.svg")):
                 demo("--lang", lang, "--svg", name)
                 self.assertEqual((dest/name).read_text(encoding="utf-8"),
                                  (ROOT/"docs"/name).read_text(encoding="utf-8"))
             demo("--svg", "invalid.json", expected=1)
             self.assertEqual((dest/"invalid.json").read_text(), "not json")
+
+    def test_demo_page_is_self_contained(self):
+        from core import demo, demo_page
+
+        with patch.object(T.STORE, "sessions", side_effect=AssertionError("unexpected index read")), \
+                patch.object(T.STORE, "get", side_effect=AssertionError("unexpected history read")):
+            for lang in ("en", "zh"):
+                page = demo_page.render(lang == "en")
+                self.assertIn("Fictional exercise" if lang == "en" else "虚构演示", page)
+                self.assertNotRegex(page.lower(), r"<(?:script|link|iframe|form)\b|(?:src|href)=|url\(|javascript:")
+                self.assertNotIn(demo.sample()["s"]["id"], page)
+                self.assertNotIn(str(ROOT), page)
+                self.assertEqual(page.count("<details>"), 7)
+                choices = re.findall(r'<input [^>]*id="([^"]+)"', page)
+                self.assertEqual(len(choices), 5)
+                self.assertEqual(choices, re.findall(r'<label for="([^"]+)"', page))
+                for key in choices:
+                    self.assertIn("#"+key+":checked~."+key, page)
+                for label in ("#62 → #63", "#72 → #73", "TestBatchGetConcurrent", "18427", "55,040",
+                              "75.2%", "ready_not_current", "ack_unconfirmed", "timeout → confirmed"):
+                    self.assertIn(label, page)
+        fixture = demo.sample()
+        fixture["ctx"][53]["t"] += " <script>test</script>"
+        with patch.object(demo, "sample", return_value=fixture):
+            page = demo_page.render()
+            self.assertIn("&lt;script&gt;test&lt;/script&gt;", page)
+            self.assertNotIn("<script>", page)
 
     def test_share_card(self):
         from core.share import carry_svg

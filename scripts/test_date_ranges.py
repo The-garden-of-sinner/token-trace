@@ -42,6 +42,17 @@ def follow(page, field, which):
 
 
 class DateControls(unittest.TestCase):
+    def test_empty_state_preserves_public_scope_and_never_mixes_in_demo_sessions(self):
+        for q in ({}, {"public": "1"}):
+            page = render(q)
+            self.assertIn('href="/demo"', page)
+            self.assertIn('href="/demo?lang=en"', page)
+            self.assertNotIn("TestBatchGetConcurrent", page)
+            self.assertNotIn('class="session-list"', page)
+        narrowed = render({"public": "1", "ws": "/project", "src": "codex", "from": "2024-02-29"})
+        self.assertIn('href="/?public=1">清除平台、工作区和日期筛选', narrowed)
+        self.assertNotIn("打开交接练习", narrowed)
+
     def test_choose_both_in_either_order(self):
         base = dict(ws="/project & notes", src="codex", sort="calls", order="asc")
         for first, last in (("from", "to"), ("to", "from")):

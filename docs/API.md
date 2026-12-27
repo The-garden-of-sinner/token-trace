@@ -15,8 +15,10 @@
 
 ## 1 HTML 与 JSON 的关系
 
-项目是**零 JavaScript 的服务端渲染**：20 个 HTML 页面由服务端直接算好、拼成完整网页
+项目采用**零 JavaScript 的服务端渲染**。21 个 HTML 页面由服务端直接算好、拼成完整网页
 吐给浏览器，页面里所有 `/api` 链接都是给人点开核对的 `<a href>`，没有 `fetch` / AJAX。
+
+`GET /demo` 和 `GET /demo?lang=en` 展示虚构的交接练习。只按语言选择展示内容，不使用 SID 或工作区，不增加 JSON 端点。网页和 CLI 导出都使用固定样本。
 
 两者是同一份内存数据的两种导出（`df.to_html()` vs `df.to_json()`）
 - **JSON 不写盘**：每次请求现算 `json.dumps()` → 通过 socket 发出 → 用完回收。服务端

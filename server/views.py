@@ -208,6 +208,17 @@ def v_index(q, can_manage=True):
                                       ws=ws, by_mtime=by_mtime) + '</div>')
     if invalid_range:
         body = '<div class="warn">起始日期不能晚于结束日期，请调整起止日期或选择「全部」。</div>'
+    elif not total_shown:
+        if src or ws or dfrom or dto:
+            reset = "/?public=1" if public_only else "/"
+            body = ('<div class="note">当前筛选范围没有会话。'
+                    '<a href="%s">清除平台、工作区和日期筛选</a></div>' % reset) + body
+        else:
+            body = ('<div class="note"><b>当前范围还没有可展示的会话。</b>'
+                    '<p>完成一次受支持的 Agent 对话，等记录写入本机后点「刷新」。'
+                    '也可以先用虚构的订单服务试一试，核对本地测试和 CI 日志。</p>'
+                    '<a class="btn" href="/demo">打开交接练习</a>　'
+                    '<a href="/demo?lang=en">Try in English</a></div>')
     elif incomplete:
         body += '<div class="warn">部分会话缺少逐日明细，无法核实的输出、积分和成本显示为「—」。</div>'
     # 子代理关系基于全量公开索引算（父/子在筛选视图或其它页时也保留归属）；按索引对象缓存，
