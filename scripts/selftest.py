@@ -3776,11 +3776,10 @@ def main():
         unknown = sorted(p for p in skill_paths if p not in api_routes)
         check(skill.startswith("---\nname: token-trace\n")
               and "TRACE_PORT" in skill and "Server: TokenTrace/" in skill
-              and "TRACE_NO_BROWSER=1" in skill,
-              "agent 技能含 frontmatter，并写清探活依据（TRACE_PORT / Server 头）与无头启动")
-        check(len(skill_paths) >= 8 and not unknown,
-              "skill 引用的 %d 条 API 路径都在 ROUTE_SPEC 中%s"
-              % (len(skill_paths), "" if not unknown else "；未知：" + ", ".join(unknown)))
+              and "TRACE_NO_BROWSER=1" in (Path(ddir) / "INSTALL.md").read_text(encoding="utf-8"),
+              "技能包含探活依据，安装手册提供无头启动方式")
+        check({"/api/health", "/api/schema"} <= skill_paths and not unknown,
+              "技能的探活、能力发现与其他 API 引用均属于已注册端点")
         usg = open(os.path.join(ddir, "USAGE.md"), encoding="utf-8").read()
         quick_routes = set(re.findall(r"^\| `GET (/api/[^?` ]+)", usg, re.M))
         check(quick_routes == api_routes, "USAGE 速查与全部 JSON 路由逐一对应")

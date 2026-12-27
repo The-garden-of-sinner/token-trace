@@ -137,6 +137,25 @@ class AgentTests(unittest.TestCase):
                           "go test ./...", "l.group.Do", "gh run view 18427", "TestBatchGetConcurrent"):
                 self.assertIn(label, content)
 
+    def test_skill_examples_use_supported_query_interfaces(self):
+        """解析技能中的命令，不执行其内容，不向真实服务发请求。"""
+        from core import cli
+
+        skill = (ROOT / "skills/token-trace/SKILL.md").read_text(encoding="utf-8")
+        parser = cli.parser()
+        commands = set()
+        for example in re.findall(r"`(tt [^`\n]+)`", skill):
+            if example == "tt --help":
+                continue
+            with self.subTest(example=example):
+                argv = shlex.split(example)[1:]
+                args = parser.parse_args(["after:" + "a" * 32 if t == "CURSOR" else t for t in argv])
+                commands.add(args.cmd)
+                if args.cmd != "wait":
+                    path, _ = cli.build_request(args)
+                    self.assertTrue(path.startswith("/api/"))
+        self.assertTrue({"handoff", "actions", "wait"} <= commands)
+
     def test_readme_commands_find_the_illustrated_records(self):
         """只把手册中的查询参数交给本地解析器和隔离 API，不启动 shell。"""
         from core import cli
