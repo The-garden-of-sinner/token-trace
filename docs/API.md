@@ -566,6 +566,8 @@ by_model = df.groupby("model").agg(
 区间之外发生的调用只要属于命中会话也计入，`meta.scope` 回显 `session_filters`、
 `time_field`（`session mtime`）并明确 `call_time_filtered: false`。
 
+网页 `/stats` 使用相同的筛选条件，隐私会话汇总单列，公开 JSON 不包含它们。首页的日期筛选默认按调用日分配用量。需要按会话修改日对照时，在首页切到「修改日」。单日用量与跨日会话总量的区别见[首页时间范围](DATA.md#首页时间范围)。
+
 `meta.units` 给出各字段量纲（`tokens` / `chars` / `count` / `ratio 0-1` /
 `points (WorkBuddy only)` / `CNY (list-price estimate)`）；嵌套字段用 `tools.*.cost`、
 `cold[].ts`、`costly_blocks[].cost` 这类路径表示（其中 `costly_blocks[].cost` 是

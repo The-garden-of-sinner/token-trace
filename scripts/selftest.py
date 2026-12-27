@@ -1115,6 +1115,19 @@ def main():
               and j_day["meta"]["scope"]["call_time_filtered"] is False,
               "/api/stats?from/to= 按会话 mtime 筛选整段会话（%s，%d 会话）"
               % (_day, len(exp_day)))
+        # 同一索引先后切换筛选口径，防止复用上一个范围的统计缓存。
+        def stats_html_matches(params, expected):
+            query = urlencode(params)
+            status, body = get("/stats?" + query)
+            values = re.findall(r'<b class="kpi-value"[^>]*>([^<]+)</b>', body.decode())
+            return (status == 200 and len(values) >= 9 and values[0] == T.nfmt(expected["sessions"])
+                    and values[2] == T.nfmt(expected["calls"]) and values[8] == T.nfmt(expected["pin"])
+                    and ('href="/api/stats?' + html.escape(query) + '"') in body.decode()
+                    and 'name="stats-cal"' in body.decode())
+        check(stats_html_matches({"from": _day, "to": _day}, j_day["data"])
+              and stats_html_matches({"ws": "__no_such_ws__"}, j_none["data"])
+              and stats_html_matches({"from": _day, "to": _day}, j_day["data"]),
+              "全局统计网页与 JSON 按同一日期和工作区计算，切换范围不会串用缓存")
         st_bd1, _ = get("/api/stats?from=not-a-date")
         st_bd2, _ = get("/api/stats?from=2026-12-02&to=2026-12-01")
         check(st_bd1 == 400 and st_bd2 == 400,
@@ -1411,7 +1424,7 @@ def main():
             future = T.v_index({"from": ["2099-01-01"], "to": ["2099-12-31"]})
             check("0 个会话 · 点击会话进入完整调用轨迹" in future
                   and 'class="session-list"' not in future,
-                  "首页自定义范围按会话 mtime 筛选，范围外无会话时 KPI 归零")
+                  "首页自定义范围按调用日筛选，范围外无会话时 KPI 归零")
             kept = T.v_index({"from": [_mon0], "to": [_td.isoformat()]})
             check("from=" + _mon0 in kept and "to=" + _td.isoformat() in kept,
                   "首页时间范围在排序 / 平台 / 清除链接中保留")
@@ -1894,12 +1907,12 @@ def main():
              "day_models": {d4: {"m1": 600, "m2": 500, "m3": 400, "m4": 300, "m5": 200, "m6": 100}}},
         ]
         ov_cx = T.index_overview(codex_mix, focus="codex")
-        check('data-tip="%s&#10;1.0k token&#10;　gpt-6.2-sol 600&#10;　gpt-6.2-astra 400"' % today in ov_cx,
+        check('data-tip="%s&#10;1,000 token&#10;　gpt-6.2-sol 600&#10;　gpt-6.2-astra 400"' % today in ov_cx,
               "单平台热力图多模型日：气泡显示当日合计并按模型降序拆分")
         check('data-tip="%s&#10;gpt-6.2-sol 700 token"' % d1 in ov_cx
               and 'data-tip="%s&#10;codex-auto-review 300 token"' % d2 in ov_cx,
               "单平台热力图单模型日与跨天换模型：各归真实日期与模型，不串桶")
-        check('data-tip="%s&#10;2.1k token&#10;　m1 600&#10;　m2 500&#10;　m3 400&#10;　m4 300&#10;　其余 2 个模型"' % d4 in ov_cx,
+        check('data-tip="%s&#10;2,100 token&#10;　m1 600&#10;　m2 500&#10;　m3 400&#10;　m4 300&#10;　其余 2 个模型"' % d4 in ov_cx,
               "单平台热力图超 4 模型日：列出前 4 个并折叠「其余 N 个模型」")
         # 模型名变体合并与 HTML 转义
         cx_var = [

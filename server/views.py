@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 from core.events import raw_workspace, workspace_matches
 from core.share import carry_svg
 from core import cost_text, handoff_text
-from . import actions, comparison, handoff, retrieval
+from . import actions, analytics, comparison, handoff, retrieval
 
 _T = None
 
@@ -294,6 +294,8 @@ def v_index(q, can_manage=True):
                 'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
                 'stroke-linejoin="round" aria-hidden="true">%s</svg>%s</a>' %
                 (_T.esc(href), icon_path, _T.esc(label)))
+    stats_q = {k: v for k, v in (("src", src), ("ws", ws), ("from", dfrom), ("to", dto)) if v}
+    stats_href = "/stats" + ("?" + urlencode(stats_q) if stats_q else "")
     nav_links = (
         # 工具 / 刷新图标的弧段预采样为高密度折线（误差 <0.02px），
         # 避开 Chromium/Skia 在工具条 hover 过渡重光栅化时把 A/C 弧线短时退化成粗折线。
@@ -305,7 +307,7 @@ def v_index(q, can_manage=True):
                 'L3.62 20.38L3.23 19.84L3.02 19.21L3.02 18.55L3.23 17.92L3.62 17.38L10.53 10.47'
                 'L10.15 9.32L10.00 8.13L10.09 6.92L10.43 5.76L10.99 4.69L11.75 3.75L12.69 2.99'
                 'L13.76 2.43L14.92 2.09L16.13 2.00L17.32 2.15L18.47 2.53L14.71 6.29Z"/>') +
-        nav_btn("/stats", "全局统计",
+        nav_btn(stats_href, "全局统计 · 修改日" if dfrom or dto else "全局统计",
                 '<line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/>'
                 '<line x1="6" y1="20" x2="6" y2="14"/>') +
         nav_btn("/rank", "筛选与排序",
@@ -1209,7 +1211,8 @@ def _search_time_controls(q, base_path, base_params, dfrom, dto, group_name="sea
     def _cal_href(ym, field):
         return _href({"cal": ym, "calfield": field})
 
-    label = '<b class="sb-lab" title="按会话最近修改时间（mtime）筛选">时间</b>'
+    label = ('<b class="sb-lab" title="按会话最近修改时间（mtime）筛选">%s</b>' %
+             ("修改日" if base_path == "/stats" else "时间"))
     if index:
         by_mtime = current.get("time_by") == "mtime"
         label = ('<span class="tquick" aria-label="日期口径">'
@@ -1800,11 +1803,25 @@ def v_compact(q, sid):
 
 def v_stats(q):
     t0 = _T.time.time()
-    src = _T.qstr(q, "src")
+    src, ws = _T.qstr(q, "src").strip(), _T.qstr(q, "ws").strip()
+    dfrom, dto, error = analytics._parse_date_filter(q)
+    base = {k: v for k, v in (("src", src), ("ws", ws)) if v}
+    if error:
+        dfrom = _T._norm_date(_T.qstr(q, "from"))
+        dto = _T._norm_date(_T.qstr(q, "to"))
+    bar = '<div class="timebar">%s</div>' % _search_time_controls(
+        q, "/stats", base, dfrom, dto, group_name="stats-cal")
+    if error:
+        msg = "起始日期不能晚于结束日期" if dfrom and dto else "日期格式应为 YYYY-MM-DD"
+        return _T.page("全局统计", [("索引", "/"), ("全局统计", "")],
+                       '<div class="warn">%s，请重新选择日期。</div>' % msg, timebar=bar)
+    keep = (("ws", ws), ("from", dfrom), ("to", dto))
+    selected = {k: v for k, v in (("src", src), *keep) if v}
+    query = "?" + urlencode(selected) if selected else ""
+    back = "/" + (query + "&time_by=mtime" if dfrom or dto else query)
     ss_all = _T.STORE.sessions()
-    ss = ss_all if not src else [s for s in ss_all
-                                 if (s.get("src") or "workbuddy") == src]
-    st = _T.global_stats(ss, tag=src or "", base=ss_all)
+    ss, tag = analytics.stats_scope(ss_all, src, ws, dfrom, dto)
+    st = _T.global_stats(ss, tag=tag, base=ss_all)
     # 找一个「有压缩事件」的会话做示例链接。这里必须只看摘要：以前是
     # STORE.get(s["id"])["compacts"] —— 预热改成只产摘要后，那等于把全库
     # 逐个现解析（实测 /stats 首刷因此从 30 ms 涨到 2.46 s）。
@@ -1837,15 +1854,15 @@ def v_stats(q):
     scope = _T.PUBLIC_VIEW.get()
     if scope is not None:
         full = _T.STORE.sessions(all_sessions=True)
-        private = [s for s in full if scope["rules"].enabled(s)
-                   and (not src or (s.get("src") or "workbuddy") == src)]
+        selected_full, _ = analytics.stats_scope(full, src, ws, dfrom, dto)
+        private = [s for s in selected_full if scope["rules"].enabled(s)]
         if private:
             body += ('<h2>隐私会话统计</h2>' +
                      _T.kpi([("隐私会话", _T.nfmt(len(private)))] + privacy_stats(private)))
         ss_all = full
     # 两张卡片内容都偏窄，各占整行时右边大片留白；并排成左右两栏（窄屏回落单列）。
     body += ('<div class="viz2">' + _T.compose_bar(st["compose"]) +
-             _T._activity_heatmap_cached(ss_pub, ss, src=src) + '</div>')
+             _T._activity_heatmap_cached(ss_pub, ss, src=tag) + '</div>')
     body += ('<div class="note"><b>统计说明</b>：耗时 %d ms，覆盖 %d 个会话。'
              '<b>归档原文</b>为全量上下文块字符数汇总（包含保留供检索的历史块）；'
              '<b>可见峰值合计</b>为各会话单次请求可见上下文峰值之和%s。</div>' %
@@ -1888,11 +1905,13 @@ def v_stats(q):
                   (_T.esc(x["sid"]), x["seq"], x["seq"], _T.esc(x["ws"]), _T.esc(x["sid"][:8]),
                    _T.nfmt(x["pin"]), x["rate"] * 100,
                    _T.money_label(x["credit"], x.get("cost")), ts))
-    body += ('<div class="tabs"><a class="btn" href="/api/stats">同一份数据的 JSON</a>'
-             '<a class="btn" href="/">← 回索引</a></div>')
-    return _T.page("全局统计", [("索引", "/"), ("全局统计", "")], body,
-                sub="跨会话全量聚合 · 实时计算",
-                topbar=_T.plat_switch(ss_all, src, "/stats"))
+    body += ('<div class="tabs"><a class="btn" href="/api/stats%s">同一份数据的 JSON</a>'
+             '<a class="btn" href="%s">← 回索引</a></div>' % (_T.esc(query), _T.esc(back)))
+    label = "按修改日筛选整段会话 · 活动日历按所选会话的实际调用日显示"
+    if ws:
+        label += " · 工作区 " + ws
+    return _T.page("全局统计", [("索引", back), ("全局统计", "")], body,
+                sub=label, timebar=bar, topbar=_T.plat_switch(ss_all, src, "/stats", keep=keep))
 
 
 def v_rank(q):

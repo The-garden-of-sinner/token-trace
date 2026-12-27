@@ -1516,6 +1516,16 @@ def _parse_date_filter(q):
     return dfrom, dto, ""
 
 
+def stats_scope(sessions, src, ws, dfrom, dto):
+    """全局统计的网页和 JSON 按同一批会话汇总，缓存键必须包含全部筛选维度。"""
+    tag = (src, ws, dfrom, dto) if ws or dfrom or dto else src
+    if src:
+        sessions = [s for s in sessions if (s.get("src") or "workbuddy") == src]
+    if ws:
+        sessions = [s for s in sessions if _T.G.events.workspace_matches(s, ws)]
+    return _T._filter_sessions_mtime(sessions, dfrom, dto), tag
+
+
 _FILTERED_CACHE = OrderedDict()
 
 
@@ -1687,16 +1697,8 @@ def _route(path, q):
         dfrom, dto, err = _parse_date_filter(q)
         if err:
             return json_bytes({"ok": False, "error": err}, 400)
-        # 无筛选或仅 src 时沿用 HTML /stats 的 tag；带会话级筛选时用完整维度做键。
-        tag = src if not (ws_f or dfrom or dto) else (src, ws_f, dfrom, dto)
         ss_all = _T.STORE.sessions()
-        ss = ss_all
-        if src:
-            ss = [s for s in ss if (s.get("src") or "workbuddy") == src]
-        if ws_f:
-            ss = [s for s in ss if _T.G.events.workspace_matches(s, ws_f)]
-        if dfrom or dto:
-            ss = _T._filter_sessions_mtime(ss, dfrom, dto)
+        ss, tag = stats_scope(ss_all, src, ws_f, dfrom, dto)
         st = _T.global_stats(ss, tag=tag, base=ss_all)
         key = id(st)
         with _API_CACHE_LOCK:

@@ -54,6 +54,7 @@ python3 -B scripts/test_waiting.py                # 假时钟、断线、截止�
 python3 -B scripts/test_wait_e2e.py               # 临时 HTTP 服务、独立 CLI 和动态追加的虚构事件
 python3 -B scripts/test_wait_multipart.py         # Codex 跨文件、父子线程隔离、尾部未配对、重放、权限、CLI 和 MCP 续等
 python3 -B scripts/test_relay.py                  # 只读接力验收、错误编号、并发插入和撤权，不投递消息
+python3 -B scripts/test_date_ranges.py            # 双向选日、跨日会话、时间边界和工作区统计口径
 python3 -B scripts/benchmark_handoff.py            # 三种 CLI 的固定任务对照，--json 展开逐例结果
 python3 -B scripts/selftest.py                    # 全站检查
 TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
