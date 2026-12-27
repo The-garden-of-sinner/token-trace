@@ -9,8 +9,7 @@
 - **Codex** 的 `token_usage_record.usage` **就是本次调用增量**，累计值在 `turn_token_usage` /
   `thread_token_usage`；对 usage 再差分会重复计数。老版本只有 `event_msg/token_count`
   时才回退差分，且两者不混用。
-- **Codex 的 resume 分片**：同一会话每次 resume 会新开一个 rollout 并重放历史，`scan()`
-  按 `session_id` 分组、按 `(ts, pin, pout, model)` 去重后合并，否则同一次调用会被重复计入。
+- **Codex 的会话和线程**。恢复时可能在新 rollout 中重放历史。用量索引按 `session_id` 分组，按 `(ts, pin, pout, model)` 去重，避免重复计入同一次调用。根据 [SessionMeta](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/protocol.rs#L3418-L3420)，同一根会话下可以有多个不同 `id` 的线程。守候会先识别具体线程，再合并目标线程的原生轮次。旧记录缺少 `session_id` 时沿用 `id`。
 - **压缩文件**：Codex 的 `.jsonl.zst` 与 DSH 的 `.jsonl.zstd` 都走 `sources/_zstd.py` ——
   ctypes 直连系统 libzstd（Linux `libzstd.so.1` / macOS `.dylib` / Windows `libzstd.dll`、
   `zstd.dll`，含 PATH 与常见安装位置），找不到再退 `zstd` 命令行，最后才可选尝试

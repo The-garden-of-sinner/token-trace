@@ -52,7 +52,7 @@ python3 -B scripts/test_turn_status.py            # 轮次关联、游标、权�
 python3 -B scripts/test_wait_sources.py           # 三种弱信号来源的候选与阻断条件
 python3 -B scripts/test_waiting.py                # 假时钟、断线、截止时间与退出码
 python3 -B scripts/test_wait_e2e.py               # 临时 HTTP 服务、独立 CLI 和动态追加的虚构事件
-python3 -B scripts/test_wait_multipart.py         # Codex 跨文件、回放、权限、CLI 和 MCP 断点续等
+python3 -B scripts/test_wait_multipart.py         # Codex 跨文件、父子线程隔离、尾部未配对、重放、权限、CLI 和 MCP 续等
 python3 -B scripts/benchmark_handoff.py            # 三种 CLI 的固定任务对照，--json 展开逐例结果
 python3 -B scripts/selftest.py                    # 全站检查
 TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py

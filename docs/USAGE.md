@@ -215,7 +215,7 @@ tt wait SID --next --timeout 3600 --json
 tt wait SID --allow-idle 120 --reply --json
 ```
 
-第一条等待当前轮，最近一轮有明确终态时立即返回。第二条只等开始观察后的第一个新轮次，最长一小时。第三条额外接受连续静默 120 秒的候选结果。三条是独立用法。源码入口为 `./start.sh q wait SID --reply --json`，跨平台可用 `python3 -B core/cli.py wait SID --reply --json`。
+消息已经发给目标 Agent 时，用第一条等当前轮。最近一轮有明确终态时立即返回。第二条适合先建立等待、再发消息，只跟踪首次读取之后新出现的第一轮。若当时 Agent 已在处理请求，`--next` 会跳过它。第三条额外接受连续静默 120 秒的候选结果。三条是独立用法。源码入口为 `./start.sh q wait SID --reply --json`，跨平台可用 `python3 -B core/cli.py wait SID --reply --json`。
 
 需要 v2.3.1 命令和服务。升级后使用新启动器打开一次应用。可用 `tt wait --help` 和 `GET /api/schema` 核对能力。旧进程可能读到新版 Skill，但仍不提供新端点。
 
@@ -234,7 +234,7 @@ tt wait SID --allow-idle 120 --reply --json
 让命令的 `--timeout` 略短于宿主的超时，给它留出输出结果的时间。举例，先执行第一条命令，若退出码为 4 且 JSON 中含 `meta.wait_cursor`，将它原样替换到第二条命令的 `CURSOR`。
 
 ```bash
-tt wait SID --next --timeout 15 --json
+tt wait SID --timeout 15 --reply --json
 tt wait SID --cursor CURSOR --timeout 15 --reply --json
 ```
 
@@ -243,6 +243,8 @@ tt wait SID --cursor CURSOR --timeout 15 --reply --json
 #### 同一个 Codex 会话跨了多个文件
 
 恢复会话可能重放历史，也可能只追加很短的尾部。压缩标记只描述上下文变化。等待按同一公开 SID、工作区和原生轮次核对开始与终态，重复记录只算一次。文件名、大小、调用次数和最近修改时间都不能单独证明哪一轮已经结束。多分片时禁用静默推断。冲突、缺失或无法确定顺序时保留 `unknown`。
+
+同一 SID 也可能包含许多子线程。状态接口的 `meta.parts` 是候选文件数，`meta.thread_parts` 是参与主线程核对的文件数。子线程完成不会结束主线程的等待。新请求早于原生起点出现时，命令保留已验证的边界，不回传上一轮的答复。若出现 `unverified_parts`，先按 [API 中的归属分类](API.md#跨分片核查与续等) 核对 `meta.part_issue`。超时后拿到游标就用 `--cursor`，重复运行 `--next` 可能错过两次等待之间开始的任务。
 
 若 `reply_idx` 有值，可用 `tt around SID 块号` 查证。若只有 `reply_ref`，其中的 `idx` 属于当前快照的指定分片，不能直接交给 `around`。用 `reply_ref.turn` 作为状态接口的 `turn`，或用 `tt wait SID --cursor turn:轮次定位值 --reply --json` 复核同轮。详情页和原先块号保持不变。
 

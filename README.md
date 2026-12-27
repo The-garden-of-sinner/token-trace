@@ -69,9 +69,9 @@ Windows 可用 `py -3 -B core/cli.py demo`。本仓库的 **v2.3.0** 构建支�
 tt wait SID --reply --json
 ```
 
-命令只输出一次结果。核对 `data.status`、结束时间 `ended_at` 和 `final_reply`。若要等下一轮，加 `--next`。默认不把静默当成完成，也不会中断目标 Agent。v2.3.0 安装包不含此命令。[查看来源支持、退出码和示例](docs/USAGE.md#等待一轮工作结束)
+消息已经发出，运行上面的命令等当前轮。打算先开始守候、再发新消息时，加 `--next`。它会跳过首次读取时已经开始的轮次。命令只输出一次结果。核对 `data.status`、结束时间 `ended_at` 和 `final_reply`。默认不把静默当成完成，也不会中断目标 Agent。v2.3.0 安装包不含此命令。[查看来源支持、退出码和示例](docs/USAGE.md#等待一轮工作结束)
 
-Codex 在恢复或压缩后仍可按原生轮次核对多个文件。宿主执行时间有限时，可先用 `tt wait SID --next --timeout 15 --json`。超时拿到 `meta.wait_cursor` 后，用 `tt wait SID --cursor CURSOR --reply --json` 继续等原来的目标。希望通过 MCP 等待时，可在绑定会话的启动参数中显式加 `--with-wait`，通过 `tt_wait` 分次等待，不返回答复原文。
+Codex 在恢复或压缩后仍可按原生轮次核对多个文件。子线程先结束不会让主任务提前报完成。宿主执行时间有限时，可先用 `tt wait SID --timeout 15 --reply --json`。超时拿到 `meta.wait_cursor` 后，用 `tt wait SID --cursor CURSOR --reply --json` 继续等原来的目标。希望通过 MCP 等待时，可在绑定会话的启动参数中显式加 `--with-wait`，通过 `tt_wait` 分次等待，不返回答复原文。
 
 ## 快速开始
 
