@@ -217,6 +217,23 @@ def cmd_status(port, token):
     return 1
 
 
+def _check_replacement_access():
+    """受限客户端可查询现有服务，但不能用缺少目录权限的进程替换它。"""
+    home = os.environ.get("WORKBUDDY_HOME") or (Path.home() / ".workbuddy")
+    projects = Path(home) / "projects"
+    try:
+        projects.stat()
+    except FileNotFoundError:
+        return  # 未安装 WorkBuddy 的机器仍可正常升级。
+    except PermissionError:
+        pass
+    else:
+        if projects.is_dir() and os.access(projects, os.R_OK | os.X_OK):
+            return
+    raise RuntimeError("当前启动环境不能读取 WorkBuddy 项目目录，已保留运行中的服务。"
+                       "请从原来可读取该目录的桌面环境打开新版启动器。")
+
+
 def ensure_service(port, token, open_early=False, reuse_running=False):
     # 在同一 checkout 同时双击只会重启一次。锁随启动器退出释放，无需写 PID 文件。
     import fcntl
@@ -235,6 +252,7 @@ def ensure_service(port, token, open_early=False, reuse_running=False):
             wanted = source_digest()
             if running == wanted:
                 return False
+            _check_replacement_access()
             for path in runtime_files():
                 if path.suffix == ".py":
                     compile(path.read_bytes(), str(path), "exec", dont_inherit=True)

@@ -658,6 +658,23 @@ def test_desktop_launcher():
     if not sys.platform.startswith("linux"):
         return
     from core import desktop
+    with tempfile.TemporaryDirectory(prefix="tt-source-access-") as home:
+        with patch.dict(os.environ, WORKBUDDY_HOME=home):
+            desktop._check_replacement_access()
+            (Path(home) / "projects").mkdir()
+            desktop._check_replacement_access()
+            with patch.object(desktop, "probe", return_value="old"), \
+                    patch.object(desktop, "source_digest", return_value="new"), \
+                    patch.object(desktop.os, "access", return_value=False), \
+                    patch.object(desktop, "stop_previous") as stop:
+                blocked = False
+                try:
+                    desktop.ensure_service(1, "fixture")
+                except RuntimeError as ex:
+                    blocked = "WorkBuddy" in str(ex)
+                reused = desktop.ensure_service(1, "fixture", reuse_running=True)
+                check(blocked and not stop.called and not reused,
+                      "受限环境可复用旧服务，但无权读取 WorkBuddy 时不能停掉原进程")
     with patch.object(desktop, "request") as http, patch.object(socket, "create_connection",
             side_effect=[socket.socket(), ConnectionResetError(), ConnectionRefusedError()]) as tcp:
         desktop.stop_previous(1, "fixture")

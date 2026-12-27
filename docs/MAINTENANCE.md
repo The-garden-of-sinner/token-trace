@@ -62,6 +62,8 @@ TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 
 手动核对真实接力时，按[一次 Codex 自动接力的验收](RELAY.md)运行 `scripts/check_relay.py`。脚本只检查观察边界与正式回执，不会投递消息。
 
+切换常驻进程前，核对当前启动环境与原服务能看到相同的数据源。受限的 Agent 可能可以调用 tt，却不能读取 WorkBuddy 项目目录。Linux 启动器检测到该目录存在但不可读时，会保留已有进程。应在原来有权读取数据的桌面环境运行启动器，切换后用 `tt sessions --here` 核对双方会话可见性。无须修改源目录权限。
+
 `test_windows.py` 在临时目录验证安装和升级。Linux 下用打包后的 Python 入口检查旧版迁移、文件是否重写和查询前后的进程 ID。Windows 下另测桌面与开始菜单快捷方式、PATH 去重和 `tt --help`，测试用临时目录代替实际桌面和用户 PATH。
 
 `selftest.py` 起临时服务（默认 8899）后依次核对以下项目。声明无重复且与分发逐条一致、
