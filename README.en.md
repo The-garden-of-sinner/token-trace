@@ -53,6 +53,7 @@ On [15 fixed tasks](scripts/benchmark_handoff.py), `handoff` cited every require
 
 ```bash
 python3 -B core/cli.py demo --lang en
+python3 -B core/cli.py demo --handoff --lang en
 python3 -B core/cli.py demo --relay --lang en
 python3 -B core/cli.py demo --block 55
 ```
@@ -61,11 +62,18 @@ python3 -B core/cli.py demo --block 55
 
 On Windows use `py -3 -B core/cli.py demo --lang en`. The handoff demo is available from v2.3.0. Use this checkout or a v2.3.1 build for the relay demo.
 
-To inspect the same synthetic case as a handoff, run `python3 -B core/cli.py demo --handoff --json`. Follow the block numbers with `demo --block 73`.
+The English handoff identifies the open check at blocks 72 and 73. To read the original log, run `python3 -B core/cli.py demo --block 73`.
 
 ### Hand off a task
 
-The **v2.3.0** build supports `tt handoff --here` in your project directory. If several sessions match, choose one and run `tt handoff SID --json`. Each finding links back to the original block numbers. The report separates completed work, past failures and open checks. Its human-readable labels are in Chinese. For v2.2.1 use `sessions` and `brief` below.
+Run these commands from your project with the CLI installed from **this checkout**. Replace `SID` with an ID from the candidate list. With one match you get the handoff immediately.
+
+```bash
+tt handoff --here --lang en
+tt handoff SID --lang en
+```
+
+The report separates completed work, past failures and open checks. Use `tt around SID BLOCK` to verify a citation. English labels are generated locally. The original messages, JSON and HTTP API stay unchanged. The **v2.3.0 release** supports `tt handoff --here` without the language option. Its labels are in Chinese.
 
 Open **工作交接** on a session page to preview the handoff, follow the original block links, and copy the text manually. Check the session ID and file names before sharing.
 

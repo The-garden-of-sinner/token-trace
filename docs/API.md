@@ -123,6 +123,8 @@ HTTP 404。工作区默认规则覆盖该组的现有及后续会话。关闭会
 
 v2.3.0 提供 `GET /api/s/<sid>/handoff?budget_chars=900&fresh=1`。与 `brief` 同一公开会话范围，使用同一个快照的原始块。隐藏或不存在的 SID 返回 404。结果只描述可见历史，未访问当前仓库和远端 CI。
 
+v2.3.1 CLI 的 `handoff --lang en` 只在本地显示阶段使用英文标签。HTTP 不需要传入 `lang`，JSON 字段、证据选取、`refs` 和 `budget_chars` 口径均不变。英文渲染后的总长度不受该正文预算限制。
+
 返回的 `data.mode=handoff`。用 `data.sid` 与每条记录的 `refs` 组合定位原文，块号从 0 起。每条记录的 `text` 为固定规则生成的说明，`basis` 标明依据，工具记录保留 `link_basis`、`status_basis` 和可用的异步 `execution`。不会附加原始命令、对话全文或日志。普通相对路径可显示源码文件名，含 SID 的结果仅供本机使用。
 
 | 字段 | 阅读方法 |

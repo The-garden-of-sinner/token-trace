@@ -197,7 +197,7 @@ def parser():
     demo = subs.add_parser("demo", help="离线体验虚构会话，不读取本机历史")
     demo.add_argument("--lang", choices=("zh", "en"), default="zh", help="演示说明和分享图语言")
     demo.add_argument("--block", type=int, help="查看演示块原文")
-    demo.add_argument("--handoff", action="store_true", help="查看虚构会话的中文交接单")
+    demo.add_argument("--handoff", action="store_true", help="查看虚构会话的交接单")
     demo.add_argument("--relay", action="store_true", help="离线回放跨 Agent 接力和投递前后的用户插话")
     demo.add_argument("--json", action="store_true", help="输出演示数据")
     demo.add_argument("--svg", metavar="FILE", help="保存演示分享图，不覆盖已有文件")
@@ -213,6 +213,8 @@ def parser():
         p.add_argument("--json", action="store_true", help="输出 API 原始 JSON")
         p.add_argument("--fresh", action="store_true", help="立即核对源记录是否有更新")
         if name == "handoff":
+            p.add_argument("--lang", choices=("zh", "en"), default="zh",
+                           help="交接单和候选列表的显示语言，JSON 不变")
             g = p.add_mutually_exclusive_group(required=True)
             g.add_argument("sid", nargs="?", metavar="SID", help="已选定的会话 ID")
             g.add_argument("--here", action="store_true", help="查当前工作区，有多个候选时先列出")
@@ -280,7 +282,7 @@ def parser():
 
 
 def build_request(args):
-    params = {k: v for k, v in vars(args).items() if v is not None and k not in ("cmd", "json")}
+    params = {k: v for k, v in vars(args).items() if v is not None and k not in ("cmd", "json", "lang")}
     cmd = args.cmd
     if "sid" in params and not re.fullmatch(r"[0-9A-Za-z_-]+", params["sid"]):
         raise ValueError("会话 ID 格式不正确")
@@ -338,10 +340,10 @@ def build_request(args):
     return "/api/" + cmd, params
 
 
-def render(doc, cmd):
+def render(doc, cmd, lang="zh"):
     data, meta = doc["data"], doc["meta"]
     if cmd == "handoff":
-        return print_handoff(data, meta)
+        return print_handoff(data, meta, lang)
     scope = meta.get("scope", {})
     if scope.get("partial"):
         print("仅查了最近 %d / %d 个匹配会话。用 --max-sessions 0 查全部。" %
@@ -435,26 +437,39 @@ def print_priority(rows, meta):
     print(limits(meta))
 
 
-def print_handoff(data, meta):
+def print_handoff(data, meta, lang="zh"):
+    en = lang == "en"
     if data["mode"] == "empty":
-        print("当前工作区没有匹配的公开会话。")
+        print("No matching public session in this workspace." if en else "当前工作区没有匹配的公开会话。")
+        print("Check the project directory and filters, or try the offline example." if en else
+              "请核对当前项目目录与筛选条件。也可以先体验离线示例。")
+        print("  tt demo --handoff" + (" --lang en" if en else ""))
         return
     if data["mode"] == "candidates":
-        print("工作区有 %d 个候选，本页列出 %d 个。选定后用 tt handoff SID 查看。" %
-              (meta["matched_sessions"], len(data["candidates"])))
+        if en:
+            from core.handoff_en import ACTIONS, REASONS
+        heading = ("Workspace matches %d · showing %d. Choose one with tt handoff SID --lang en" if en else
+                   "工作区有 %d 个候选，本页列出 %d 个。选定后用 tt handoff SID 查看。")
+        print(heading % (meta["matched_sessions"], len(data["candidates"])))
         for row in data["candidates"]:
             try:
                 stamp = datetime.fromtimestamp(row["mtime"]).strftime("%Y-%m-%d %H:%M")
             except (TypeError, ValueError, OverflowError, OSError):
-                stamp = "时间未知"
+                stamp = "Unknown time" if en else "时间未知"
             last = row["last"]
-            detail = "最近 %s #%d" % (last["label"], last["idx"]) if last else "无工具记录"
-            print("%s · %s · %s · %s\n  %s" % (stamp, row["src"], detail, row["reason"], row["sid"]))
+            if en:
+                detail = ("Latest %s #%d" % (ACTIONS.get(last["label"], "tool"), last["idx"])
+                          if last else "No tool record")
+                reason = REASONS.get(row["reason"], "Review this candidate")
+            else:
+                detail = "最近 %s #%d" % (last["label"], last["idx"]) if last else "无工具记录"
+                reason = row["reason"]
+            print("%s · %s · %s · %s\n  %s" % (stamp, row["src"], detail, reason, row["sid"]))
         if meta["next_offset"] is not None:
-            print("下一页在原命令中使用 --offset %d" % meta["next_offset"])
+            print(("For the next page, add --offset %d" if en else "下一页在原命令中使用 --offset %d") % meta["next_offset"])
         return
     from core.handoff_text import sheet
-    print(sheet(data, meta))
+    print(sheet(data, meta, en=en))
 
 
 def execution_label(item):
@@ -516,8 +531,8 @@ def main(argv=None):
         if args.cmd == "demo":
             if args.relay and (args.handoff or args.svg or args.block is not None):
                 root.error("--relay 仅可与 --json 和 --lang 组合")
-            if args.handoff and (args.svg or args.block is not None or args.lang != "zh"):
-                root.error("--handoff 仅用于中文交接演示，可与 --json 组合")
+            if args.handoff and (args.svg or args.block is not None):
+                root.error("--handoff 仅可与 --json 和 --lang 组合")
             if args.svg and (args.json or args.block is not None):
                 root.error("--svg cannot be combined with --block or --json")
             from core import demo
@@ -540,7 +555,7 @@ def main(argv=None):
         if args.json:
             print(json.dumps(doc, ensure_ascii=False, separators=(",", ":")))
         else:
-            render(doc, args.cmd)
+            render(doc, args.cmd, getattr(args, "lang", "zh"))
         return 0
     except (OSError, http.client.HTTPException, RuntimeError, ValueError, KeyError) as exc:
         print("tt 查询失败，%s" % exc, file=sys.stderr)

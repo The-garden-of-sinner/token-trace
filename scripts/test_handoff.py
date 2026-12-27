@@ -20,10 +20,10 @@ from core import cli, demo
 from server import analytics, handoff
 
 
-def text(doc):
+def text(doc, lang="zh"):
     output = io.StringIO()
     with redirect_stdout(output):
-        cli.render(doc, "handoff")
+        cli.render(doc, "handoff", lang)
     return output.getvalue()
 
 
@@ -32,6 +32,44 @@ def report(d, budget=900):
 
 
 class Evidence(unittest.TestCase):
+    def test_english_preserves_evidence_without_another_query(self):
+        from core import handoff_en
+        from scripts.benchmark_handoff import cases
+        self.assertTrue(set(handoff._NEXT) <= set(handoff_en.NEXT))
+        self.assertTrue({label for _, label in handoff._GOALS} <= set(handoff_en.GOALS))
+        for name, d, *_ in cases():
+            with self.subTest(name=name), patch.object(cli, "fetch", side_effect=AssertionError):
+                doc = report(d)
+                original = deepcopy(doc)
+                zh, en = text(doc), text(doc, "en")
+                self.assertEqual(doc, original)
+                self.assertEqual(re.findall(r"#\d+", zh), re.findall(r"#\d+", en))
+                self.assertNotRegex(en, r"[\u4e00-\u9fff]|Review the cited evidence")
+                for label in ("Completed", "Past failures", "Needs verification"):
+                    self.assertIn(label, en)
+
+    def test_english_does_not_reveal_hidden_text_or_promote_a_claim(self):
+        d = sample(("user", "fix secretPrompt"), edit("/home/person/secret.py"),
+                   shell("pytest secret", "7 failed", 1),
+                   shell("pytest secret", "7 passed", 0), ("assistant", "CI passed"))
+        doc = report(d)
+        en = text(doc, "en")
+        self.assertNotRegex(en, r"secret|person|pytest|CI passed")
+        self.assertIn("same command later passed", en)
+        self.assertIn("assistant claim", en)
+        self.assertIn("exit code 1", en)
+        doc["data"]["failed"][0]["text"] = "unknown secret label"
+        self.assertNotIn("secret", text(doc, "en"))
+
+    def test_language_is_local_and_empty_results_suggest_an_offline_sample(self):
+        for target in ("--here", "codex-demo"):
+            base = ["handoff", target, "--json"]
+            self.assertEqual(cli.build_request(cli.parser().parse_args(base)),
+                             cli.build_request(cli.parser().parse_args(base+["--lang", "en"])))
+        doc = dict(data=dict(mode="empty"), meta={})
+        self.assertIn("tt demo --handoff --lang en", text(doc, "en"))
+        self.assertIn("先体验离线示例", text(doc))
+
     def test_checkout(self):
         d = demo.sample()
         original = deepcopy(d["ctx"])
@@ -207,6 +245,7 @@ class PublicAPI(unittest.TestCase):
             doc = agent.query(path + "/handoff")
             self.assertEqual(doc["data"]["sid"], sid)
             self.assertIn("回查", text(doc))
+            self.assertIn("Inspect  tt around " + sid, text(doc, "en"))
             for key in ("completed", "failed", "pending"):
                 for row in doc["data"][key]:
                     for idx in row["refs"]:
@@ -264,6 +303,11 @@ class PublicAPI(unittest.TestCase):
         self.assertEqual(len(first["data"]["candidates"]), 3)
         self.assertNotIn(ws, str(first))
         self.assertIn("--offset 3", text(first))
+        en = text(first, "en")
+        self.assertNotIn(ws, en)
+        self.assertNotRegex(en, r"[\u4e00-\u9fff]")
+        self.assertIn("tt handoff SID --lang en", en)
+        self.assertIn("--offset 3", en)
         with patch.object(handoff, "report", side_effect=AssertionError("candidate preview leaked")), \
                 patch.object(handoff.retrieval, "content", wraps=handoff.retrieval.content) as content:
             one = agent.query("/api/handoff", ws=ws, limit=1)

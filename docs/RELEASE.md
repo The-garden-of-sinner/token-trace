@@ -84,6 +84,7 @@ tar 成员与 gzip 容器头的 `mtime` 都固定为 0（`GzipFile(..., mtime=0)
 
 ### v2.3.1 等待另一位 Agent 完成本轮工作
 
+- `tt handoff --here --lang en`、`tt handoff SID --lang en` 和 `tt demo --handoff --lang en` 支持英文交接，保留相同的原文引用。没有匹配会话时显示离线体验入口。
 - 在接手方运行一次 `tt wait SID --reply --json`，获取本轮状态、结束时间和可核实的正式答复。只要状态可去掉 `--reply`。用 `--next` 等启动后出现的第一轮，`--timeout` 控制总等待秒数。
 - 跨文件核对 Codex 轮次，分开处理主线程和共享会话 ID 的子线程。主线程可以在连续追加记录时继续等待。尾部消息先到时保留已核实的起点，避免错报上一轮。超时后可用 `--cursor` 续等同一目标。给 `tt mcp --sid SID` 加 `--with-wait` 可启用只读短等待，不传输答复正文。
 - CLI 和只读 MCP 在轮次结束后给出 `meta.next_cursor`，可从该轮之后继续接收。超时则用 `meta.wait_cursor` 续等原目标。

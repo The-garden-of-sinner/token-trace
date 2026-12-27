@@ -74,6 +74,11 @@ class AgentTests(unittest.TestCase):
             sheet = json.loads(demo("--handoff", "--json"))
             self.assertTrue(sheet["meta"]["demo"])
             self.assertEqual(sheet["data"]["next"]["refs"], [72, 73])
+            self.assertEqual(json.loads(demo("--handoff", "--lang", "en", "--json")), sheet)
+            translated = demo("--handoff", "--lang", "en")
+            for label in ("Fictional session", "CI run 18427", "lru.go", "before #53 · after #61",
+                          "inferred from output", "Needs verification", "tt demo --block 73"):
+                self.assertIn(label, translated)
             replay = json.loads(demo("--relay", "--json"))
             self.assertEqual(replay, dict(ok=True, meta=dict(demo=True, offline=True), data=dict(
                 workbuddy=dict(local_test=[62, 63], pending=sheet["data"]["next"]["refs"],

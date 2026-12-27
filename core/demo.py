@@ -200,7 +200,7 @@ def run(args):
         if args.json:
             print(json.dumps(doc, ensure_ascii=False, separators=(",", ":")))
         else:
-            print_handoff(doc["data"], doc["meta"])
+            print_handoff(doc["data"], doc["meta"], args.lang)
         return 0
     if args.block is not None:
         if not 0 <= args.block < len(d["ctx"]):

@@ -66,7 +66,7 @@ Windows 可用 `py -3 -B core/cli.py demo`。交接单从 v2.3.0 提供，接力
 
 ### 交接自己的任务
 
-在项目目录运行 `tt handoff --here`。有多个会话时，先根据最后的操作和修改、验证记录选出 SID，再用 `tt handoff SID` 查看已完成、曾失败和待验证事项。每条附块号，便于核对原文。
+在项目目录运行 `tt handoff --here`。有多个会话时，先根据最后的操作和修改、验证记录选出 SID，再用 `tt handoff SID` 查看已完成、曾失败和待验证事项。每条附块号，便于核对原文。当前源码还支持 `--lang en`，可用英文查看候选列表和交接单。
 
 源码入口为 `./start.sh q handoff --here` 或 `python3 -B core/cli.py handoff --here`。升级后先从新启动器打开一次应用。若仍在使用 v2.2.1，可用下方的 `sessions` 和 `brief` 组合。
 

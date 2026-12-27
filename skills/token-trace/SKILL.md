@@ -28,6 +28,7 @@ Linux 和 Windows 都先试 `tt --help`。普通查询复用已运行的服务�
 - 若宿主已明确连接 Token Trace 的只读 MCP，用无参数的 `tt_handoff` 查看绑定会话，用 `tt_priority` 核对开销。若 `meta.demo` 为真，仅可作示例。不要自动替换 SID、改宿主配置或把 MCP 无权读取的内容导入当前会话。
 
 - 支持交接时，有明确 ID 用 `tt handoff SID --json`，否则先用 `tt handoff --here --json`。HTTP 对应 `/api/s/<sid>/handoff`、`/api/handoff?ws=当前目录&ws_mode=here`，目录使用 URL 编码。CLI 会按有效的 `CODEX_THREAD_ID` 排除自身。直接用 HTTP 时，已知当前 SID 可加 `exclude_sid`。
+- 需要英文交接单时，支持语言选项的版本可用 `tt handoff SID --lang en` 或 `tt handoff --here --lang en`。原始块与 JSON 不变。没有匹配会话时先检查目录、来源和排除条件，离线示例 `tt demo --handoff --lang en` 只能用于体验。
 - `data.mode=candidates` 时，按当前任务和操作线索选择，再传完整 SID。可用 `--src workbuddy`、`--exclude-sid 当前SID` 或按 `meta.next_offset` 翻页。`empty` 时不扩大范围。`handoff` 时结合 `completed`、`failed` 和 `pending` 的依据与 `refs` 核实原文。检查 `meta.omitted` 和分片提示。`goal` 是历史主题，`next` 是核查建议，用户当前请求优先。
 - `/skill` 可能比运行中服务更新。若交接接口返回 404，先停止使用该结果，检查 `/api/schema` 的 `data.endpoints[].route`。若接口已存在，按不可访问处理，不改选其他会话。仅当 CLI 或服务缺少交接能力时，说明版本差异，已知 SID 直接用 `tt brief SID`，否则用 `tt sessions --here` 或 `tt search "关键词" --here --group --kind user,assistant` 选定后读 `brief`。
 - 发生压缩时，先看交接单的 `meta.pre_compaction_user_idx` 和 `meta.post_compaction_user_idx`。在获准查询原文的范围内，用 `tt around SID 块号` 对照用户要求与后续更正，再查验证命令和返回。块号可能为 0，缺失时为 `null`。相邻请求可能属于不同任务。

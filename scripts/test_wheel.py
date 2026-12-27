@@ -80,6 +80,10 @@ class WheelTests(unittest.TestCase):
         env["TRACE_PORT"] = "no-service"
         sample = query("demo", "--handoff", "--json")
         self.assertEqual(sample["data"]["next"]["refs"], [72, 73])
+        en = subprocess.check_output([sys.executable, "-I", "-B", "-c", launcher, str(self.dest),
+                                      "demo", "--handoff", "--lang", "en"], cwd=self.home, env=env,
+                                     timeout=15, encoding="utf-8")
+        self.assertIn("CI run 18427", en)
         self.assertRegex(query("relay", "new", "--json")["nonce"], r"^[0-9a-f]{24}$")
         replay = query("demo", "--relay", "--json")
         self.assertEqual(replay["data"]["receipt_first"]["following"], "user-update")

@@ -43,6 +43,11 @@ class Deployment(unittest.TestCase):
                                    env=dict(os.environ, TRACE_PORT="invalid", LOCALAPPDATA=folder),
                                    capture_output=True, encoding="utf-8", check=True)
             self.assertEqual(json.loads(sheet.stdout)["data"]["next"]["refs"], [72, 73])
+            en = subprocess.check_output([sys.executable, "-I", "-X", "utf8", "-B", "-c", builder.BOOTSTRAP,
+                                          str(bat), "q", "demo", "--handoff", "--lang", "en"],
+                                         cwd=folder, timeout=15, encoding="utf-8",
+                                         env=dict(os.environ, TRACE_PORT="invalid", LOCALAPPDATA=folder))
+            self.assertIn("CI run 18427", en)
             replay = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c", builder.BOOTSTRAP,
                                      str(bat), "q", "demo", "--relay", "--json"], cwd=folder, timeout=15,
                                     env=dict(os.environ, TRACE_PORT="invalid", LOCALAPPDATA=folder),

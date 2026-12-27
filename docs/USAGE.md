@@ -187,7 +187,9 @@ python3 -B core/cli.py demo --lang en --svg example.svg
 
 演示调用与日常查询相同的解析器，显示一次虚构的 WorkBuddy 排障过程。可以核对第 55 块的失败输出与第 73 块的 CI 日志，或用 `--block 3` 查看压缩前的完整日志。演示不会拉起服务，也不会运行样本里的命令。`--json` 输出结构化结果。只有显式使用 `--svg 文件名` 才会写入样本图，遇到同名文件会停止。
 
-`demo --handoff` 在内存中展示同一批虚构记录的中文交接单，支持 `--json`。用 `demo --block 73` 核对 CI 失败日志，再看 `demo --block 74` 的助手判断。不能与 `--block`、`--svg` 或 `--lang en` 同用。
+`demo --handoff` 在内存中展示同一批虚构记录的交接单，支持 `--json`。用 `demo --block 73` 核对 CI 失败日志，再看 `demo --block 74` 的助手判断。不能与 `--block`、`--svg` 同用。
+
+在 v2.3.1 源码中给 `tt demo --handoff`、`tt handoff --here` 或 `tt handoff SID` 加 `--lang en`，即可用英文查看交接单和候选列表。默认中文。语言选项只控制终端显示，使用本地固定词表，不调用模型，不额外查询会话。原始块及 `--json` 内容保持不变。没有匹配的公开会话时，先检查当前目录和筛选条件，或按提示单独运行离线演示。
 
 `demo --relay` 从 v2.3.1 构建起提供。在订单服务交接时改变用户要求暂停的时机，验证消息是否会漏掉。可加 `--lang en` 或 `--json`，不能与 `--block`、`--svg` 或 `--handoff` 同用。JSON 的 `meta.demo` 和 `meta.offline` 均为真。投递前的 `data.before_send.review`、回执先到时的 `data.receipt_first.following`、用户先插话时的 `data.user_first.review` 应当同为 `user-update`。这些是演示轮次名称，无法用于真实接力。
 
