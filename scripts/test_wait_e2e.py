@@ -74,8 +74,11 @@ class WaitProcess(unittest.TestCase):
                               encoding="utf8", stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
             try:
                 if on_read:
+                    # 只认本次响应头之前的访问日志。上一请求的耗时日志可能在
+                    # 客户端收到正文后才出现，同样含 /turn-status，不能据此追加下一轮。
+                    marker = ('"GET /api/s/%s/turn-status" 200 ' % SID).encode()
                     for _ in range(400):
-                        if b"/turn-status" in self.log.read_bytes()[start:]:
+                        if marker in self.log.read_bytes()[start:]:
                             on_read()
                             break
                         if p.poll() is not None:

@@ -193,7 +193,11 @@ def merge(parts, main):
     orphan.extend((e["ts"], "unbound_end") for tid, e in ends.items() if tid not in starts)
     # 归属核验已通过。未配对的尾部只能阻止把上一轮当最新结果，
     # 不能抹掉已有的起点链，否则 --next 和已经锁定的 turn 都无法恢复。
-    tail = next((issue for ts, issue in orphan if not ts or ts >= lower), None)
+    # 同时看见未配对请求和终态，不能按「请求先到」去等另一轮。
+    # 取决于全部证据，不能由分片遍历先后决定。缺时间也不能推断新请求。
+    issues = {issue if ts else "incomplete_event" for ts, issue in orphan if not ts or ts >= lower}
+    tail = next((issue for issue in ("incomplete_event", "unbound_end", "unbound_user")
+                 if issue in issues), None)
     rows = []
     for i, tid in enumerate(order):
         start, end = starts[tid], ends.get(tid)

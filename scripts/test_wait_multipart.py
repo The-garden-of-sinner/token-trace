@@ -121,6 +121,19 @@ class MultipartWait(unittest.TestCase):
         third.write_bytes(rollout(b[2:]))
         self.completed(self.status(turn=anchor, reply=1), "B", None)
 
+    def test_unbound_request_and_end_never_select_later_task_by_default(self):
+        self.old.write_bytes(rollout(turn("A", 0, calls=3)))
+        b = turn("B", 10)
+        self.new.write_bytes(rollout(b[1:]))
+        before = self.status(reply=1)
+        self.assertEqual(before["meta"]["part_issue"], "unbound_end")
+        code, doc = self.proc.launch("--reply", "--timeout", "6", on_read=lambda:
+                                     append(self.new, turn("C", 20)))
+        self.assertEqual((code, doc["data"]["status"]), (6, "unknown"), doc)
+        self.assertNotIn("answer-", str(doc))
+        self.new.write_bytes(rollout([dict(b[1], timestamp=None)]))
+        self.assertEqual(self.status()["meta"]["part_issue"], "incomplete_event")
+
     def test_next_excludes_other_threads_under_same_session_id(self):
         self.old.write_bytes(thread(turn("A", 0, calls=3)))
         for i in range(26):
