@@ -5157,7 +5157,7 @@ def _cal_block(per_day, months, today, color, short=None, unit=None,
                 cells.append('<div class="cal-c" data-tip="%s&#10;无记录">'
                              '<i></i></div>' % k)
                 continue
-            tip = [k, "%s token" % kh(v)]
+            tip = [k, "%s token" % nfmt(v)]
             if short is not None or unit:
                 u = unit or "平台"
                 hits = [(pk, pv) for pk, pv in
@@ -5170,7 +5170,7 @@ def _cal_block(per_day, months, today, color, short=None, unit=None,
                 elif len(hits) > 1:
                     for pk, pv in hits[:4]:
                         lbl = short.get(pk, pk) if short else pk
-                        tip.append("　%s %s" % (esc(cut(lbl, 26)), kh(pv)))
+                        tip.append("　%s %s" % (esc(cut(lbl, 26)), nfmt(pv)))
                     if len(hits) > 4:
                         tip.append("　其余 %d 个%s" % (len(hits) - 4, u))
             cells.append('<div class="cal-c" data-tip="%s">'
@@ -5540,22 +5540,21 @@ def _overview_shell(cell, ovt1, ovt2, line, axis, ws_cell, note):
 _OVERVIEW_CACHE = OrderedDict()
 
 
-def _index_overview_cached(ss_all, ss, focus="", dfrom="", dto=""):
-    """首页全库画像按 (索引对象身份, 平台筛选, 时间范围, 本地日期) 缓存。
+def _index_overview_cached(ss_all, ss, focus="", dfrom="", dto="", ws="", by_mtime=False):
+    """用原始索引身份和完整筛选条件缓存画像，始终绘制已筛选的 ss。
 
     索引刷新 / 后台全量 swap / 隐私规则变更都会产生新的 ss_all 对象，
     不会出现陈旧内容；命中时省去 3 个月 126 格日历 strftime 与 SVG 拼接。
     LRU 上限 16，超出逐出最旧条目而不是整表清空。
     """
     today = time.strftime("%Y-%m-%d")
-    key = (id(ss_all), focus, dfrom, dto, today)
+    key = (id(ss_all), focus, ws, dfrom, dto, by_mtime, today)
     with CALC_LOCK:
         hit = _OVERVIEW_CACHE.get(key)
         if hit is not None and hit[0] is ss_all:
             _OVERVIEW_CACHE.move_to_end(key)
             return hit[1]
-    html_out = index_overview(ss_all if not focus else ss, focus=focus,
-                              dfrom=dfrom, dto=dto)
+    html_out = index_overview(ss, focus=focus, dfrom=dfrom, dto=dto)
     with CALC_LOCK:
         cur = _OVERVIEW_CACHE.get(key)
         if cur is not None and cur[0] is ss_all:

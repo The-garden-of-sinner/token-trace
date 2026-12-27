@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import trace_server as T
+from server import views
 from sources import codex
 
 
@@ -63,6 +64,107 @@ class DateControls(unittest.TestCase):
         self.assertIn("起始日期不能晚于结束日期", page)
         self.assertIn('href="/?src=codex">全部</a>', page)
         self.assertNotIn("<script", page.lower())
+
+
+def session(sid, ws, days, src="workbuddy"):
+    """每天一条计费调用，用不同模型、命中、输出和积分检测跨日污染。"""
+    last = max(days)
+    pin = sum(days.values())
+    return dict(id=sid, src=src, ws=ws, title="title-"+sid, agent="test", is_sub=False,
+                root="", first_ts=0, agent_calls=[], agent_reqs=[], credit=pin/10,
+                model="m"+last, models={"m"+k: n for k, n in days.items()},
+                days={k: [n, 1] for k, n in days.items()},
+                day_models={k: {"m"+k: n} for k, n in days.items()},
+                _day_usage={k: [n//2, n//5, n/10] for k, n in days.items()},
+                mtime=datetime.datetime.fromisoformat(last+"T20:00:00").timestamp(),
+                calls=len(days), pin=pin, hit=pin//2, pout=pin//5, turns=3)
+
+
+class IndexScope(unittest.TestCase):
+    day = "2024-02-29"
+    bounds = {"from": day, "to": day}
+
+    def setUp(self):
+        self.items = [session("A", "/w", {self.day: 100, "2024-03-01": 300}),
+                      session("B", "/w", {"2024-02-28": 40, self.day: 50}),
+                      session("C", "/other", {self.day: 10}, "codex")]
+
+    def display(self, filters):
+        with patch.object(T, "kpi", wraps=T.kpi) as capture:
+            page = render(filters, self.items)
+            return page, dict(capture.call_args.args[0])
+
+    def test_full_calendar_and_single_day_agree(self):
+        full, total = self.display({})
+        current, kpi = self.display(self.bounds)
+        self.assertEqual(total["累计输入 token"], "500")
+        self.assertEqual((kpi["会话"], kpi["模型调用"]), ("3", "3"))
+        self.assertEqual((kpi["累计输入 token"], kpi["累计输出 token"]), ("160", "32"))
+        for page in (full, current):
+            self.assertIn(self.day+"&#10;160 token", page)
+        self.assertIn("输入 100</span>", current)
+        self.assertNotIn("输入 400</span>", current)
+        self.assertIn("输出 20</span>", current)
+        self.assertIn("15.0 分", current)
+        self.assertEqual(self.items[0]["pin"], 400)
+        self.assertEqual(self.items[0]["days"]["2024-03-01"], [300, 1])
+
+    def test_workspace_platform_and_cache(self):
+        for ws, pin in (("/w", "150"), ("/other", "10"), ("/w", "150")):
+            page, kpi = self.display(dict(self.bounds, ws=ws))
+            self.assertEqual(kpi["累计输入 token"], pin)
+            self.assertIn(" "+pin+" token", page)
+        page, kpi = self.display(dict(self.bounds, src="workbuddy"))
+        self.assertEqual(kpi["累计输入 token"], "150")
+        self.assertIn("m"+self.day, page)
+        self.assertNotIn("m2024-03-01", page)
+        self.assertIn("m"+self.day+" 150 token", page)
+
+    def test_mtime_option_keeps_whole_session_and_own_calendar(self):
+        page, kpi = self.display(dict(self.bounds, time_by="mtime"))
+        self.assertEqual((kpi["会话"], kpi["累计输入 token"]), ("2", "100"))
+        self.assertIn(self.day+"&#10;100 token", page)
+        self.assertNotIn("title-A", page)
+        self.assertEqual(follow(page, "to", "清除"), {"from": self.day, "time_by": "mtime"})
+        self.assertIn("修改日", page)
+        self.assertIn(self.day+"&#10;160 token", self.display(self.bounds)[0])
+
+    def test_open_bounds_across_month_and_empty(self):
+        for lo, hi, expected in (("", self.day, 200), (self.day, "", 460),
+                                 ("2024-02-28", "2024-03-01", 500),
+                                 ("2024-03-02", "", 0), ("2024-03-01", self.day, 0)):
+            rows = views._index_period(self.items, lo, hi)
+            self.assertEqual(sum(r["pin"] for r in rows), expected)
+            self.assertEqual(sum(r["hit"] for r in rows), expected//2)
+            self.assertEqual(sum(r["pout"] for r in rows), expected//5)
+
+    def test_nested_rows_keep_filtered_amounts(self):
+        self.items[0]["is_sub"] = True
+        with patch.object(T, "_subagent_relations_cached", return_value=({"B": [self.items[0]]}, [])):
+            page = render(self.bounds, self.items)
+        self.assertIn('class="row subagent child"', page)
+        self.assertIn("输入 100</span>", page)
+        self.assertNotIn("输入 400</span>", page)
+
+    def test_partial_usage_and_exact_calendar_tip(self):
+        self.items[0].pop("_day_usage")
+        page, kpi = self.display(self.bounds)
+        self.assertEqual(kpi["累计输入 token"], "160")
+        self.assertEqual(kpi["累计输出 token"], "—")
+        self.assertIn("缺少逐日明细", page)
+        self.items = [session("long", "/w", {self.day: 110045})]
+        page, kpi = self.display(self.bounds)
+        self.assertEqual(kpi["累计输入 token"], "110,045")
+        self.assertIn("110,045 token", page)
+
+    def test_scope_is_preserved_when_navigating(self):
+        q = dict(self.bounds, ws="/w", time_by="mtime", sort="calls")
+        page = render(q, self.items)
+        urls = [parse_qs(urlsplit(html.unescape(href)).query)
+                for href in re.findall(r'href="(/\?[^"]+)"', page)]
+        for params in ({"refresh": "1"}, {"src": "workbuddy"}, {"order": "asc"}):
+            self.assertTrue(any(all(link.get(k) == [v] for k, v in dict(q, **params).items())
+                                for link in urls), params)
 
 
 class DailyUsage(unittest.TestCase):

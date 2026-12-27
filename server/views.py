@@ -29,7 +29,7 @@ def human_size(n):
     return "%.0f KB" % (n / 1024.0)
 
 
-INDEX_FILTERS = ("src", "ws", "sort", "order", "from", "to", "p")
+INDEX_FILTERS = ("src", "ws", "sort", "order", "from", "to", "time_by", "p")
 
 
 def index_query(q):
@@ -78,18 +78,67 @@ def privacy_password_page(target, key, filters, message, prompt):
     return _T.page(title, [("索引", "/" + query), (title, "")], body)
 
 
+def _index_period(sessions, dfrom, dto, by_mtime=False):
+    """首页专用的统计切片。只读轻索引，不覆盖缓存中的完整会话或详情块号。"""
+    if dfrom and dto and dfrom > dto:
+        return []
+    if by_mtime:
+        # 选择修改日时，月历也要将整段用量归到修改日，不能再按调用日切一次。
+        out = []
+        for s in _T._filter_sessions_mtime(sessions, dfrom, dto):
+            day = _T.fmt_ts(s["mtime"], "%Y-%m-%d", "")
+            out.append(dict(s, days={day: [s["pin"], s["calls"]]},
+                            day_models={day: s.get("models") or {}}))
+        return out
+    if not (dfrom or dto):
+        return sessions
+    out = []
+    for s in sessions:
+        bins = s.get("days") or {}
+        if not bins:
+            # 与完整月历相同，缺全部调用日期的旧记录退回修改日。
+            day = _T.fmt_ts(s["mtime"], "%Y-%m-%d", "")
+            if s["pin"] and day and _T._in_range_day(day, dfrom, dto):
+                out.append(dict(s, _date_fallback=True))
+            continue
+        days = {k: v for k, v in bins.items() if _T._in_range_day(k, dfrom, dto)}
+        if not days:
+            continue
+        calls = sum(pair[1] for pair in days.values())
+        if calls == s["calls"] and len(days) == len(bins):
+            out.append(s)
+            continue
+        pin = sum(pair[0] for pair in days.values())
+        models, day_models = {}, {}
+        # v5 索引具备逐日明细。手工构造或不完整的摘要仍可核对输入与次数，
+        # 不用整段的输出和积分填补缺口。
+        daily = s.get("_day_usage") or {}
+        partial = not days.keys() <= daily.keys()
+        hit = pout = credit = 0
+        for day in days:
+            h, o, c = daily.get(day, (0, 0, 0))
+            hit += h
+            pout += o
+            credit += c
+            mm = (s.get("day_models") or {}).get(day, {})
+            day_models[day] = mm
+            for model, n in mm.items():
+                models[model] = models.get(model, 0) + n
+        out.append(dict(s, days=days, day_models=day_models, models=models,
+                        model=max(models, key=models.get) if models else "",
+                        pin=pin, calls=calls, hit=hit, miss=pin-hit, rate=hit/pin if pin else 0,
+                        pout=pout, credit=credit, _partial_usage=partial))
+    return out
+
+
 def v_index(q, can_manage=True):
     want_refresh = _T.qstr(q, "refresh") == "1"
     ss_all = _T.STORE.sessions(refresh=want_refresh, light_ok=True, stale_ok=not want_refresh)
     dfrom = _T._norm_date(_T.qstr(q, "from"))
     dto = _T._norm_date(_T.qstr(q, "to"))
-    # 按会话 mtime 筛整段会话（与 /stats?from/to 同口径，call_time_filtered=false），
-    # KPI / 会话列表 / 环图 / 月历热力图全部跟随同一筛选，避免各区块口径分叉。
+    by_mtime = _T.qstr(q, "time_by") == "mtime"
     invalid_range = bool(dfrom and dto and dfrom > dto)
-    if invalid_range:
-        ss_all = []
-    elif dfrom or dto:
-        ss_all = _T._filter_sessions_mtime(ss_all, dfrom, dto)
+    period = _index_period(ss_all, dfrom, dto, by_mtime)
     rules = _T.STORE.privacy
     filter_query = index_query(q)
     privacy_action = "/session-privacy" + ("?" + filter_query if filter_query else "")
@@ -99,8 +148,10 @@ def v_index(q, can_manage=True):
     order = _T.qstr(q, "order", "desc")
     asc = order == "asc"
     # 平台筛选：不传 = 全部（WorkBuddy 与 Codex/ZCode 合并视图）
-    ss = [s for s in ss_all if not src or (s.get("src") or "workbuddy") == src]
-    shown = [s for s in ss if workspace_matches(s, ws)]
+    if ws:
+        period = [s for s in period if workspace_matches(s, ws)]
+    ss = [s for s in period if not src or (s.get("src") or "workbuddy") == src]
+    shown = ss
     if sort == "credit":
         shown = sorted(shown, key=lambda s: s["credit"], reverse=not asc)
     elif sort == "calls":
@@ -117,6 +168,7 @@ def v_index(q, can_manage=True):
 
     total_cr = sum(s["credit"] for s in ss)
     total_calls = sum(s["calls"] for s in ss)
+    incomplete = {s["ws"] for s in ss if s.get("_partial_usage")}
     has_ext = any((s.get("src") or "workbuddy") != "workbuddy" for s in ss_all)
     # 首页金额一律走 sc 快速扫口径（G.session_cost 按模型 token 占比分摊），
     # 与上面的 calls/pin/pout/credit 同源于 _scan_acc，避免一排 KPI 混两本账：
@@ -141,30 +193,34 @@ def v_index(q, can_manage=True):
         # 积分只有 WorkBuddy 有；外部平台按刊例价估算，两套账并列但各自标清口径。
         # 切到没有积分的平台时，这一项直接不出现——显示 0 会被读成「用了但没扣钱」。
         if total_cr > 0:
-            kpis.append(("WB 积分" if not src else "累计积分", "%.1f" % total_cr))
-        kpis.append(("估算成本", "¥%.2f" % total_cost))
+            kpis.append(("WB 积分" if not src else "累计积分", "—" if incomplete else "%.1f" % total_cr))
+        kpis.append(("估算成本", "—" if incomplete else "¥%.2f" % total_cost))
     else:
-        kpis.append(("累计积分", "%.1f" % total_cr))
+        kpis.append(("累计积分", "—" if incomplete else "%.1f" % total_cr))
     kpis += [("累计输入 token", _T.nfmt(sum(s["pin"] for s in ss))),
-             ("累计输出 token", _T.nfmt(sum(s["pout"] for s in ss)))]
+             ("累计输出 token", "—" if incomplete else _T.nfmt(sum(s["pout"] for s in ss)))]
     # 「全部」用全量会话画平台拼接环 + 三色线；切到单个平台则回到该平台
     # 自己的按模型环 + 单条按天折线。KPI 与会话列表始终跟随筛选。
     body = ('<div class="hero">' +
             _T.kpi(kpis, fs=21, pad=46, animate_values=True, icons=True) +
-            _T._index_overview_cached(ss_all, ss, focus=src, dfrom=dfrom, dto=dto) + '</div>')
+            _T._index_overview_cached(ss_all, ss, focus=src, dfrom=dfrom, dto=dto,
+                                      ws=ws, by_mtime=by_mtime) + '</div>')
     if invalid_range:
         body = '<div class="warn">起始日期不能晚于结束日期，请调整起止日期或选择「全部」。</div>'
+    elif incomplete:
+        body += '<div class="warn">部分会话缺少逐日明细，无法核实的输出、积分和成本显示为「—」。</div>'
     # 子代理关系基于全量公开索引算（父/子在筛选视图或其它页时也保留归属）；按索引对象缓存，
     # 切平台 / 工作区 / 排序不再重扫数百会话与子代理时间窗。
     rel, _unmatched = _T._subagent_relations_cached(ss_all)
     sub_count = {k: len(v) for k, v in rel.items()}
-    page_ids = set(s["id"] for s in page_items)
+    page_by_id = {s["id"]: s for s in page_items}
+    page_ids = set(page_by_id)
     parent_of, children_of, nested_ids = {}, {}, set()
     for p, kids in rel.items():
         for k in kids:
             parent_of[k["id"]] = p
             if p in page_ids and k["id"] in page_ids:
-                children_of.setdefault(p, []).append(k)
+                children_of.setdefault(p, []).append(page_by_id[k["id"]])
                 nested_ids.add(k["id"])
     need_titles = page_ids | {parent_of[sid] for sid in page_ids if sid in parent_of}
     ptitle = {s["id"]: "隐私会话" if rules.enabled(s) else s["title"]
@@ -195,6 +251,8 @@ def v_index(q, can_manage=True):
             qs.append(("from", dfrom))
         if dto:
             qs.append(("to", dto))
+        if by_mtime:
+            qs.append(("time_by", "mtime"))
         arrow = (" ↑" if asc else " ↓") if cur else ""
         return ('<a class="%s" href="/?%s" title="%s（点击切换正序 / 倒序）">%s%s</a>' %
                 ("on" if cur else "", _T.esc(urlencode(qs)),
@@ -209,6 +267,8 @@ def v_index(q, can_manage=True):
         clear_q.append(("from", dfrom))
     if dto:
         clear_q.append(("to", dto))
+    if by_mtime:
+        clear_q.append(("time_by", "mtime"))
     clear_href = "/?" + urlencode(clear_q) if clear_q else "/"
     clear_ws = (('<a class="tb-clear" href="%s">清除工作区筛选：%s ✕</a>' %
                  (_T.esc(clear_href), _T.esc(ws))) if ws else "")
@@ -216,15 +276,18 @@ def v_index(q, can_manage=True):
     # 链接保留当前平台 / 工作区 / 排序，切日期不丢其它筛选；翻月状态 cal/calfield 一并透传。
     time_base = dict((k, _T.qstr(q, k)) for k in ("src", "ws", "sort", "order")
                      if _T.qstr(q, k))
+    if by_mtime:
+        time_base["time_by"] = "mtime"
     time_ctrl = _search_time_controls(q, "/", time_base, dfrom, dto,
-                                      group_name="index-cal")
+                                      group_name="index-cal", index=True)
     # 平台切换挂到大标题同一栏（header 里的 .platbar）；只在检测到外部源时出现。
     # 本机没有某个平台的会话时（没装、或还没写过记录），那一项不再可点：
     # 渲染成置灰的 span 并挂 title 说明，避免点进去看到一页空白。
     plat = _T.plat_switch(ss_all, src, "/",
                        keep=(("sort", "" if sort == "mtime" else sort),
                              ("order", "asc" if asc else ""),
-                             ("from", dfrom), ("to", dto)))
+                             ("ws", ws), ("from", dfrom), ("to", dto),
+                             ("time_by", "mtime" if by_mtime else "")))
     src_bytes = sum(s.get("source_bytes", 0) for s in ss)
     def nav_btn(href, label, icon_path):
         return ('<a href="%s"><svg viewBox="0 0 24 24" fill="none" '
@@ -254,7 +317,7 @@ def v_index(q, can_manage=True):
         nav_btn("/api", "API 文档",
                 '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>'
                 '<path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>') +
-        nav_btn("/?refresh=1", "刷新",
+        nav_btn("/?" + (filter_query + "&" if filter_query else "") + "refresh=1", "刷新",
                 '<polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/>'
                 '<path d="M3.51 9L4.08 7.73L4.83 6.55L5.76 5.51L6.84 4.63L8.04 3.92L9.33 3.40L10.69 3.10'
                 'L12.09 3.00L13.47 3.12L14.83 3.46L16.11 4.00L17.30 4.73L18.36 5.64L23 10"/>'
@@ -305,6 +368,8 @@ def v_index(q, can_manage=True):
             money = "%.1f 分" % s["credit"]
             if has_multi_plat:
                 tag = _T.plat_badge("workbuddy") + tag
+        if s.get("_partial_usage"):
+            money = "—"
         control = (privacy_toggle(privacy_action, "session", s["id"], rules.enabled(s),
                                   inherits=s["id"] not in rules.sessions and raw_workspace(s) in rules.workspaces)
                    if can_manage else "")
@@ -318,7 +383,7 @@ def v_index(q, can_manage=True):
                 (_T.esc_attr(plat_key), rowcls, _T.esc(s["id"]), br, tag, _T.esc(label[:70]),
                  _T.esc(s["id"][:8]), _T.esc(s["model"] or "?"), note,
                  s["turns"], s["calls"], _T.kh(s["pin"]),
-                 _T.kh(s["pout"]), money, t, control))
+                 "—" if s.get("_partial_usage") else _T.kh(s["pout"]), money, t, control))
 
     def sub_row(k, parent, nested):
         tag = '<span class="chip ks">子代理</span>' if rules.enabled(k) else (
@@ -365,7 +430,9 @@ def v_index(q, can_manage=True):
         part = "" if len(items) >= n_all else " · 本页 %d" % len(items)
         n_kids = sum(len(children_of.get(s["id"]) or []) for s in items)
         kid_note = " · 含 %d 个子代理" % n_kids if n_kids else ""
-        if cr_all > 0:
+        if name in incomplete:
+            money_note = ""
+        elif cr_all > 0:
             money_note = " · %.1f 分" % cr_all
         elif cost_all > 0:
             money_note = " · ≈¥%.2f" % cost_all
@@ -409,6 +476,13 @@ def v_index(q, can_manage=True):
     # 元数据降级提示放在列表之后：它不影响会话列表本身，不该抢占首屏
     body += meta_warn
     rng_sub = ("%s ~ %s · " % (dfrom or "最早", dto or "今天")) if (dfrom or dto) else ""
+    if by_mtime:
+        rng_sub += "按修改日统计整段会话 · "
+    elif dfrom or dto:
+        rng_sub += "按调用日统计用量，轮次与修改时间为整段会话信息 · "
+        fallback = sum(1 for s in ss if s.get("_date_fallback"))
+        if fallback:
+            rng_sub += "%d 个会话缺调用日期，按修改日计 · " % fallback
     return _T.page("会话索引", [("索引", "")], body,
                 sub="%s%d 个会话 · 点击会话进入完整调用轨迹" % (rng_sub, total_shown),
                 need=("index",), topbar=plat,
@@ -1076,7 +1150,7 @@ def _date_pick_widget(q, field, label, cur, date_href_fn, cal_href_fn,
     week = "".join('<span class="calw">%s</span>' % w for w in "一二三四五六日")
     opened = " open" if (cal_field == field and cal_raw) else ""
     dcls = "datepick on" if cur else "datepick"
-    return ('<details name="%s" class="%s"%s><summary>%s</summary>'
+    return ('<details name="%s" class="%s"%s><summary title="%s">%s</summary>'
             '<div class="calpop">'
             '<div class="calhd"><a href="%s" aria-label="上一年">«</a>'
             '<a href="%s" aria-label="上个月">‹</a>'
@@ -1085,7 +1159,7 @@ def _date_pick_widget(q, field, label, cur, date_href_fn, cal_href_fn,
             '<div class="calgrid">%s%s</div>'
             '<div class="calft"><a href="%s">今天</a><a href="%s">清除</a></div>'
             '</div></details>' %
-            (_T.esc(group_name), dcls, opened, _T.esc(cur or label),
+            (_T.esc(group_name), dcls, opened, _T.esc(label), _T.esc(cur or label),
              cal_href_fn(prev_y, field), cal_href_fn(prev_ym, field),
              cy, cm,
              cal_href_fn(next_ym, field), cal_href_fn(next_y, field),
@@ -1093,7 +1167,7 @@ def _date_pick_widget(q, field, label, cur, date_href_fn, cal_href_fn,
              date_href_fn(field, today.isoformat()), date_href_fn(field, "")))
 
 
-def _search_time_controls(q, base_path, base_params, dfrom, dto, group_name="search-cal"):
+def _search_time_controls(q, base_path, base_params, dfrom, dto, group_name="search-cal", index=False):
     """渲染时间快捷预设（全部/今天/近7天/近30天）+ 自绘起止日历。"""
     today = datetime.date.today()
     iso_today = today.isoformat()
@@ -1135,10 +1209,18 @@ def _search_time_controls(q, base_path, base_params, dfrom, dto, group_name="sea
     def _cal_href(ym, field):
         return _href({"cal": ym, "calfield": field})
 
-    return ('<span class="sfilt-g">'
-            '<b class="sb-lab" title="按会话最近修改时间（mtime）筛选">时间</b>'
-            '<span class="tquick">%s</span>%s<span class="sb-sep">至</span>%s</span>' %
-            ("".join(qlinks),
+    label = '<b class="sb-lab" title="按会话最近修改时间（mtime）筛选">时间</b>'
+    if index:
+        by_mtime = current.get("time_by") == "mtime"
+        label = ('<span class="tquick" aria-label="日期口径">'
+                 '<a class="%s" href="%s" title="只计所选日期内的模型调用">调用日</a>'
+                 '<a class="%s" href="%s" title="按最后修改日计入整段会话">修改日</a></span>' %
+                 ("" if by_mtime else "on", _href({"time_by": ""}),
+                  "on" if by_mtime else "", _href({"time_by": "mtime"})))
+    return ('<span class="sfilt-g">%s'
+            '<span class="tquick">%s</span><span class="datepair">%s'
+            '<span class="sb-sep">至</span>%s</span></span>' %
+            (label, "".join(qlinks),
              _date_pick_widget(q, "from", "起始日期", dfrom, _date_href, _cal_href, group_name),
              _date_pick_widget(q, "to", "结束日期", dto, _date_href, _cal_href, group_name)))
 

@@ -360,6 +360,11 @@ form.searchbox button:hover{background:var(--link-h);border-color:var(--link-h);
    那圈直角黑边是浏览器 UI 层，color-scheme 只能改配色、改不掉边框。
    改成 details + 链接日历：零脚本，圆角 / 阴影 / 选中态完全可控。 */
 .datepick{position:relative;display:inline-block}
+.datepair{display:inline-flex;align-items:center;gap:6px;position:relative}
+@media(max-width:720px){
+ .datepair .datepick{position:static}
+ .datepair:has(.datepick[open]){z-index:40}
+}
 .datepick[open]{z-index:40}
 .datepick>summary{list-style:none;cursor:pointer;padding:6px 12px;
  border:1px solid transparent;border-radius:999px;background:var(--track);
