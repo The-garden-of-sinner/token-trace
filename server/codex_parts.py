@@ -9,13 +9,17 @@ from core.events import session_workspace_key, workspace_key
 class Incomplete(Exception):
     """无法确定分片边界时，不返回部分答案或内部路径。"""
 
+    def __init__(self, reason, issue=None):
+        super().__init__(reason)
+        self.issue = issue
+
 
 def members(s):
     # gen_trace._assemble_codex 按 session_meta.sid 分组，文件名可以完全不同。
     rev = s.get("_rev") or ()
     group = rev[3] if len(rev) >= 4 and rev[0] == "codex" else None
     if not group or len(group) != s["_parts"] or s["file"] not in dict(group):
-        raise Incomplete("unverified_parts")
+        raise Incomplete("unverified_parts", "membership")
     return group
 
 
@@ -34,10 +38,12 @@ def stamps(group, *, initial=False):
 
 def _verify(s, r):
     meta = r["meta"]
-    if ("codex-" + meta.get("sid", "") != s["id"] or not r["cwd"]
-            or workspace_key(r["cwd"], "codex") != session_workspace_key(s)
-            or (meta.get("parent") or "") != (s.get("root") or "")):
-        raise Incomplete("unverified_parts")
+    if meta.get("sid") != s["id"][len("codex-"):]:
+        raise Incomplete("unverified_parts", "session")
+    if not r["cwd"] or workspace_key(r["cwd"], "codex") != session_workspace_key(s):
+        raise Incomplete("unverified_parts", "workspace")
+    if (meta.get("parent") or "") != (s.get("root") or ""):
+        raise Incomplete("unverified_parts", "parent")
 
 
 def _index(store, s, stamp):
@@ -97,6 +103,7 @@ def merge(parts, main):
     users, answers, activity = {}, defaultdict(list), defaultdict(int)
     prompts, unbound = {}, defaultdict(list)
     sequences, orphan, suffixes = [], [], []
+    observed_users = set()
     for part, ledger in enumerate(parts):
         active, detached, seq = None, None, []
         prefix = []
@@ -109,6 +116,7 @@ def merge(parts, main):
                 if not active:
                     prefix.append(e)
                 else:
+                    observed_users.add((ts, e["digest"]))
                     if active not in seen_users:
                         seen_users.add(active)
                         if prompts.setdefault(active, e["digest"]) != e["digest"]:
@@ -130,11 +138,11 @@ def merge(parts, main):
                         unbound[e["digest"]].append((part, e))
                 continue
             if not tid or not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,160}", tid) or not ts:
-                orphan.append(ts)
+                orphan.append((ts, "incomplete_event"))
                 continue
             if kind == "start":
-                orphan.extend(u["ts"] for u in prefix)
-                prefix.clear()
+                suffixes.append((part, None, prefix))
+                prefix = []
                 active, detached = tid, None
                 seq.append(tid)
                 if tid in starts and starts[tid]["ts"] != ts:
@@ -159,22 +167,27 @@ def merge(parts, main):
     if not starts:
         raise Incomplete("no_turn")
     order = _order(starts, sequences)
-    # 新文件可能从追加要求开始。只在同片后续终态能核验原生起点时绑定；
-    # 没有终态时允许继续等已开始的轮次，不拿片内文字推断完成。
+    # 只在同片后续终态能核验原生起点时绑定块号。单独重放的请求以及
+    # 落在已知轮次内的补充要求不等于下一轮，也不能凭文字生成终态。
     latest = order[-1]
+    lower = starts[latest]["ts"]
+    upper = ends[latest]["ts"] if latest in ends else None
     for part, tid, pending in suffixes:
         for user in pending:
             ts = user["ts"]
             if tid in starts and starts[tid]["ts"] <= ts <= ends[tid]["ts"]:
                 if part == main:
                     users.setdefault(tid, user["at"])
-            elif tid is None and latest not in ends and ts >= starts[latest]["ts"]:
+            elif ts and (ts, user["digest"]) in observed_users:
+                continue
+            elif tid is None and ts >= lower and (upper is None or ts < upper):
                 activity[latest] = max(activity[latest], ts)
             else:
-                orphan.append(ts)
-    orphan.extend(e["ts"] for tid, e in ends.items() if tid not in starts)
-    if any(not ts or ts >= starts[order[-1]]["ts"] for ts in orphan):
-        raise Incomplete("unverified_parts")
+                orphan.append((ts, "unbound_user"))
+    orphan.extend((e["ts"], "unbound_end") for tid, e in ends.items() if tid not in starts)
+    # 归属核验已通过。未配对的尾部只能阻止把上一轮当最新结果，
+    # 不能抹掉已有的起点链，否则 --next 和已经锁定的 turn 都无法恢复。
+    tail = next((issue for ts, issue in orphan if not ts or ts >= lower), None)
     rows = []
     for i, tid in enumerate(order):
         start, end = starts[tid], ends.get(tid)
@@ -189,7 +202,7 @@ def merge(parts, main):
         reply = _answer(matches, end, main) if end else None
         rows.append(dict(start=start, end=end, tid=tid, invalid=tid in invalid,
                          user_idx=users.get(tid), reply=reply, activity=activity[tid]))
-    return rows
+    return rows, tail
 
 
 def collect(store, s):
@@ -198,8 +211,8 @@ def collect(store, s):
     main = next(i for i, (p, _) in enumerate(group) if p == s["file"])
     pieces = [_index(store, s, stamp) for stamp in before]
     dirty = any(piece[1] for piece in pieces)
-    rows = merge([piece[0] for piece in pieces], main)
-    return dict(rows=rows, group=group, stamps=before, main=main, dirty=dirty)
+    rows, tail = merge([piece[0] for piece in pieces], main)
+    return dict(rows=rows, tail=tail, group=group, stamps=before, main=main, dirty=dirty)
 
 
 def unchanged(joined):

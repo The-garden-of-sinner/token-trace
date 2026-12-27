@@ -140,6 +140,18 @@ def wait(sid, fetch, *, timeout=1800, allow_idle=None, reply=False, next_turn=Fa
             return expired()
         status = data["status"]
 
+        # 文件归属与起点链均已核实，尾部请求先于可定位的原生起点可见。
+        # 首次只固定边界。后续查询和超时续等都用同一个 after，不能重选最新轮。
+        if (not anchor and after is None and status == "unknown"
+                and data.get("reason") == "pending_start" and data.get("src") == "codex"
+                and meta.get("retryable") and not (data.get("turn_id") or meta.get("anchor"))
+                and type(meta.get("parts")) is int and meta["parts"] > 1
+                and isinstance(meta.get("cursor"), str) and re.fullmatch("[0-9a-f]{32}", meta["cursor"])):
+            after = initial_anchor = meta["cursor"]
+            errors = 0
+            delay = 2
+            continue
+
         # --next 只取启动快照的游标。等待中即使游标推进，也不改变查询边界。
         if baseline:
             pinned = bool(data.get("turn_id") and meta.get("anchor") == meta.get("cursor")

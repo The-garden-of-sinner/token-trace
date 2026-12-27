@@ -55,6 +55,63 @@ class MultipartWait(unittest.TestCase):
         self.assertEqual(data["final_reply"], "answer-" + tid)
         self.assertEqual(data["reply_idx"], idx)
 
+    def replays(self, rows, count):
+        self.old.write_bytes(rollout(rows))
+        for i in range(count-1):
+            p = self.old.with_name("rollout-copy-%d.jsonl" % i)
+            self.addCleanup(p.unlink, missing_ok=True)
+            p.write_bytes(rollout(rows))
+
+    def test_next_with_tail_before_start_and_fast_followup(self):
+        a = turn("A", 0, calls=3, extra=[record("compacted")])
+        self.replays(a, 26)
+        self.new.write_bytes(rollout(at(9, message("new task", role="user"))))
+        code, doc = self.proc.launch("--next", "--reply", "--timeout", "15", on_read=lambda:
+                                     append(self.new, turn("B", 10)+turn("C", 20)))
+        self.assertEqual(code, 0, doc)
+        self.assertEqual(doc["meta"]["parts"], 27)
+        self.completed(doc, "B", None)
+        self.assertGreaterEqual(doc["meta"]["polls"], 2)
+        self.assertNotIn("answer-C", str(doc))
+
+    def test_unsourced_tail_does_not_erase_pinned_turn_or_return_it_as_latest(self):
+        a = turn("A", 0, calls=3)
+        self.replays(a, 31)
+        anchor = self.status()["meta"]["anchor"]
+        self.new.write_bytes(rollout(at(9, message("new task", role="user"))))
+        current = self.status(reply=1)
+        self.assertEqual(current["meta"]["cursor"], anchor)
+        self.assertEqual(current["meta"]["parts"], 32)
+        self.assertEqual(current["data"]["status"], "unknown")
+        self.assertTrue(current["meta"]["retryable"])
+        self.assertIsNone(current["meta"]["anchor"])
+        self.assertNotIn("answer-A", str(current))
+        self.assertEqual(self.status(after=anchor)["data"]["status"], "waiting")
+        self.completed(self.status(turn=anchor, reply=1), "A", 1)
+        code, doc = self.proc.launch("--next", "--reply", "--timeout", "1")
+        self.assertEqual(code, 4, doc)
+        self.assertEqual(doc["meta"]["wait_cursor"], "after:" + anchor)
+        self.assertNotIn("answer-A", str(doc))
+        append(self.new, turn("B", 10))
+        code, doc = self.proc.launch("--cursor", doc["meta"]["wait_cursor"], "--reply", "--timeout", "5")
+        self.assertEqual(code, 0, doc)
+        self.completed(doc, "B", None)
+
+    def test_replayed_user_and_independent_end(self):
+        a = turn("A", 0, calls=3)
+        self.old.write_bytes(rollout(a))
+        self.new.write_bytes(rollout([a[1]]))
+        self.completed(self.status(reply=1), "A", 1)
+        # 起点、追加要求和终态散落在三片，终态到达后仍应能拿回锁定的答复。
+        b = turn("B", 10)
+        append(self.old, b[:1])
+        append(self.new, b[1:2])
+        anchor = self.status()["meta"]["anchor"]
+        third = self.old.with_name("rollout-end.jsonl")
+        self.addCleanup(third.unlink, missing_ok=True)
+        third.write_bytes(rollout(b[2:]))
+        self.completed(self.status(turn=anchor, reply=1), "B", None)
+
     def test_replayed_history_append_after_compaction(self):
         a = turn("A", 0, calls=1)
         b = turn("B", 10, calls=1, extra=[message("checking", phase="commentary"),
@@ -112,11 +169,7 @@ class MultipartWait(unittest.TestCase):
     def test_many_replays_and_fragment_only_reply(self):
         # 26 份历史和一个新文件。相同原生起点只能算一轮。
         a = turn("A", 0, calls=3)
-        self.old.write_bytes(rollout(a))
-        for i in range(25):
-            p = self.old.with_name("rollout-copy-%d.jsonl" % i)
-            self.addCleanup(p.unlink, missing_ok=True)
-            p.write_bytes(rollout(a))
+        self.replays(a, 26)
         self.new.write_bytes(rollout(turn("B", 10, extra=(record("compacted"),))))
         doc = self.status(reply=1)
         self.completed(doc, "B", None)

@@ -175,9 +175,13 @@ def status(d, q, lineage="", unstable=False):
         return doc
     if s.get("_parts", 1) > 1 and not joined:
         data["reason"] = d.get("_reason", "unverified_parts")
+        if d.get("_issue"):
+            meta["part_issue"] = d["_issue"]
         return doc
     if joined:
         meta["parts"] = len(joined["group"])
+        if joined["tail"]:
+            meta["part_issue"] = joined["tail"]
     if turn or after:
         if (turn or after) not in positions or turn == seed:
             data["reason"] = "history_changed"
@@ -193,6 +197,12 @@ def status(d, q, lineage="", unstable=False):
         return doc
     row = rows[index]
     start, end = row["start"], row["end"]
+    if joined and joined["tail"] and end and not (turn or after or row["invalid"]):
+        # 已核实的最后一个起点可作 after 边界，不把旧终态或正文冒充最新。
+        # 指定 turn/after 时仍按原生起点核对，不能因后续残缺记录丢掉目标。
+        data["reason"] = "pending_start"
+        meta["retryable"] = True
+        return doc
     meta["anchor"], data["turn_id"] = row["anchor"], row["tid"]
     if row["invalid"]:
         data["reason"] = "ambiguous_turn"
@@ -287,6 +297,7 @@ def _multipart(store, s, q):
         return doc
     except codex_parts.Incomplete as exc:
         reason = str(exc)
+        d["_issue"] = exc.issue
     except (OSError, ValueError, UnicodeError, RuntimeError):
         reason = "unstable_snapshot"
     return status(dict(d, _reason=reason), q, unstable=reason == "unstable_snapshot")
