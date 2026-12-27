@@ -80,6 +80,9 @@ class WheelTests(unittest.TestCase):
         env["TRACE_PORT"] = "no-service"
         sample = query("demo", "--handoff", "--json")
         self.assertEqual(sample["data"]["next"]["refs"], [72, 73])
+        self.assertRegex(query("relay", "new", "--json")["nonce"], r"^[0-9a-f]{24}$")
+        replay = query("demo", "--relay", "--json")
+        self.assertEqual(replay["data"]["receipt_first"]["following"], "user-update")
         from scripts.test_codex_turns import rollout
         from scripts.test_turn_status import begin, done
         source = Path(env["CODEX_HOME"])/"sessions"/"2026"/"12"/"27"/"rollout-sample.jsonl"

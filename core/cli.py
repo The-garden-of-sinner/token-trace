@@ -195,6 +195,7 @@ def parser():
     demo.add_argument("--lang", choices=("zh", "en"), default="zh", help="演示说明和分享图语言")
     demo.add_argument("--block", type=int, help="查看演示块原文")
     demo.add_argument("--handoff", action="store_true", help="查看虚构会话的中文交接单")
+    demo.add_argument("--relay", action="store_true", help="离线回放跨 Agent 接力和用户插话两种顺序")
     demo.add_argument("--json", action="store_true", help="输出演示数据")
     demo.add_argument("--svg", metavar="FILE", help="保存演示分享图，不覆盖已有文件")
     for name, help_text in (
@@ -510,6 +511,8 @@ def main(argv=None):
             return serve(args.sid, lambda path, params: fetch(path, params, port, token),
                          wait_reader=_wait_reader(port, token) if args.with_wait else None)
         if args.cmd == "demo":
+            if args.relay and (args.handoff or args.svg or args.block is not None):
+                root.error("--relay 仅可与 --json 和 --lang 组合")
             if args.handoff and (args.svg or args.block is not None or args.lang != "zh"):
                 root.error("--handoff 仅用于中文交接演示，可与 --json 组合")
             if args.svg and (args.json or args.block is not None):

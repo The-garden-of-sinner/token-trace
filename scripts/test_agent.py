@@ -74,6 +74,20 @@ class AgentTests(unittest.TestCase):
             sheet = json.loads(demo("--handoff", "--json"))
             self.assertTrue(sheet["meta"]["demo"])
             self.assertEqual(sheet["data"]["next"]["refs"], [72, 73])
+            replay = json.loads(demo("--relay", "--json"))
+            self.assertEqual(replay, dict(ok=True, meta=dict(demo=True, offline=True), data=dict(
+                workbuddy=dict(local_test=[62, 63], pending=sheet["data"]["next"]["refs"],
+                               next_kind="ci_log"),
+                boundary="ready",
+                receipt_first=dict(during="timeout", status="confirmed", turn="receipt",
+                                   following="user-update"),
+                user_first=dict(status="stopped", reason="ack_unconfirmed", review="user-update"))))
+            self.assertIn("tt demo --block 73", demo("--relay"))
+            english_relay = demo("--relay", "--lang", "en")
+            for label in ("fictional", "timeout → confirmed", "next_cursor", "stopped", "review_cursor"):
+                self.assertIn(label, english_relay)
+            for extra in (("--block", "0"), ("--handoff",), ("--svg", "never.svg")):
+                demo("--relay", *extra, expected=2)
             demo("--handoff", "--block", "73", expected=2)
             demo("--handoff", "--svg", str(dest/"never.svg"), expected=2)
             self.assertEqual([(r["idx"], r["result_idx"], r["status"]) for r in doc["data"]["steps"]],

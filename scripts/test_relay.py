@@ -27,6 +27,18 @@ def turn(tid, second, answer):
               event("task_complete", tid, last_agent_message=answer))
 
 
+class Replay(unittest.TestCase):
+    def test_demo_uses_real_checks_and_stops_on_mismatch(self):
+        from core import demo, relay
+
+        # 让真实判定拒收第二个标记。演示不能在实际未收件时仍打印成功。
+        with patch.object(cli, "fetch", side_effect=AssertionError("unexpected service call")), \
+                patch.object(relay, "matches", side_effect=[True, False]) as matches:
+            with self.assertRaisesRegex(ValueError, "confirmed"):
+                demo.relay_walkthrough(demo.sample())
+        self.assertEqual([c.args[2].split()[0] for c in matches.call_args_list], ["TT-READY/1", "TT-ACK/1"])
+
+
 class Relay(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

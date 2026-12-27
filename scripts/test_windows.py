@@ -43,6 +43,11 @@ class Deployment(unittest.TestCase):
                                    env=dict(os.environ, TRACE_PORT="invalid", LOCALAPPDATA=folder),
                                    capture_output=True, encoding="utf-8", check=True)
             self.assertEqual(json.loads(sheet.stdout)["data"]["next"]["refs"], [72, 73])
+            replay = subprocess.run([sys.executable, "-I", "-X", "utf8", "-B", "-c", builder.BOOTSTRAP,
+                                     str(bat), "q", "demo", "--relay", "--json"], cwd=folder, timeout=15,
+                                    env=dict(os.environ, TRACE_PORT="invalid", LOCALAPPDATA=folder),
+                                    capture_output=True, encoding="utf-8", check=True)
+            self.assertEqual(json.loads(replay.stdout)["data"]["user_first"]["review"], "user-update")
             from scripts.test_mcp import handshake, message
             lines = handshake()+[message("tools/call", 2, name="tt_handoff")]
             wire = "".join(json.dumps(r)+"\n" for r in lines)

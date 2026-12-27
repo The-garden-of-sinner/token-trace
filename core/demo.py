@@ -65,8 +65,121 @@ def render(report, en):
           + f' --block {p["idx"]}')
 
 
+def _codex_snapshot(sid, turns):
+    """构造虚拟 Codex 详情，按原生开始事件、正式消息和终态生成可核对的轮次。"""
+    from sources.codex import _turn_event
+
+    ctx, events, messages = [], [], {}
+    for i, (tid, prompt, answer) in enumerate(turns):
+        ts = 1700000000000 + i * 10000
+        events.append(_turn_event(dict(type="task_started", turn_id=tid), ts, len(ctx)))
+        ctx.append(dict(k="user", t=prompt, ts=ts+1))
+        if answer is not None:
+            messages[len(ctx)] = ("final_answer", tid)
+            ctx.append(dict(k="assistant", t=answer, ts=ts+1000))
+            end = dict(type="task_complete", turn_id=tid, last_agent_message=answer)
+            events.append(_turn_event(end, ts+1001, len(ctx)))
+    return dict(s=dict(id=sid, src="codex", ws="/demo"), ctx=ctx, calls=[],
+                meta=dict(_turn_events=events, _turn_messages=messages))
+
+
+def relay_walkthrough(d):
+    """同一交接，交换回执和插话的顺序。时钟与数据源在内存中，使用实际判定逻辑。"""
+    from functools import partial
+    from core import relay, waiting
+    from server import turn_status
+
+    hand = handoff.report(analytics, d, {})["data"]
+    local = next((item for item in hand["completed"] if item["kind"] == "test"), None)
+    pending = hand["next"]
+    if not local or not pending or pending["kind"] != "ci_log":
+        raise ValueError("演示未找到本地测试和待核对的 CI 日志")
+    sid, nonce = "codex-demo", "0"*24
+    ready = ("ready", pending["text"], "TT-READY/1 " + nonce)
+    receipt = ("receipt", "WorkBuddy 已交接 CI 日志", "日志已收到，提交关联仍待核实。\nTT-ACK/1 " + nonce)
+    update = ("user-update", "暂停上线，先核对 CI 提交。", "已暂停上线。")
+    snapshot = _codex_snapshot(sid, [ready])
+    now = 0
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    def fetch(path, params, remaining):
+        return turn_status.status(snapshot, {k: [str(v)] for k, v in params.items()})
+
+    wait = partial(waiting.wait, clock=lambda: now, sleep=sleep)
+
+    def check(expected, cursor=None):
+        _, result = relay.check(sid, nonce, fetch, wait=wait, timeout=1, cursor=cursor)
+        if result["status"] != expected:
+            raise ValueError("接力演示未得到预期状态 " + expected)
+        return result
+
+    def read_update(cursor):
+        data = wait(sid, fetch, cursor=cursor, timeout=1)["data"]
+        if data["status"] != "completed" or data["turn_id"] != update[0]:
+            raise ValueError("接力演示未能定位用户插话")
+        return data["turn_id"]
+
+    armed = check("ready")
+    boundary = armed["wait_cursor"]
+
+    # 先看到一轮正在执行。处理方回来时，原回执与用户的下一轮都已落盘。
+    snapshot = _codex_snapshot(sid, [ready, (receipt[0], receipt[1], None)])
+    active = check("timeout", boundary)
+    snapshot = _codex_snapshot(sid, [ready, receipt, update])
+    confirmed = check("confirmed", active["wait_cursor"])
+    later = read_update(confirmed["next_cursor"])
+
+    # 反例：用户先插话。即使历史末尾也有完全匹配的 ACK，必须先停下核查。
+    snapshot = _codex_snapshot(sid, [ready, update, receipt])
+    stopped = check("stopped", boundary)
+    review = read_update(stopped["review_cursor"])
+    return dict(workbuddy=dict(local_test=local["refs"], pending=pending["refs"],
+                               next_kind=pending["kind"]),
+                boundary=armed["status"],
+                receipt_first=dict(during=active["status"], status=confirmed["status"],
+                                   turn=confirmed["turn_id"], following=later),
+                user_first=dict(status=stopped["status"], reason=stopped["reason"],
+                                review=review))
+
+
+def render_relay(data, en):
+    def refs(key):
+        return " → ".join("#%d" % i for i in data["workbuddy"][key])
+
+    first, other = data["receipt_first"], data["user_first"]
+    print("WorkBuddy → Codex  /  Offline replay with fictional records" if en else
+          "WorkBuddy → Codex  /  离线回放 · 虚构记录")
+    print("  %s  %s" % (refs("local_test"), "Local test output shows a pass." if en else "本地测试输出显示通过。"))
+    print("  %s  %s" % (refs("pending"), "CI log shows a failure. Which commit ran?" if en else
+                        "CI 日志仍有失败。它测的是哪个提交？"))
+    print("\n[%s] %s" % (data["boundary"], "Watch the first new turn." if en else "锁定接下来出现的第一轮。"))
+    print("\n1. Receipt arrives first" if en else "\n1. 回执先到")
+    print("  [%s → %s] %s" % (first["during"], first["status"],
+          "Resume the original turn. Receipt verified." if en else "短等超时，续等原目标后核实了回执。"))
+    print("  [next_cursor] " + ("The user asked to pause deployment." if en else
+                               "接着读到用户的新要求「暂停上线」。"))
+    print("\n2. User intervenes first" if en else "\n2. 用户先插话")
+    print("  [%s] %s" % (other["status"], "The first reply lacks the receipt. Stop here." if en else
+                        "首轮没有对应回执，验收停止。"))
+    print("  [review_cursor] " + ("Review the pause request before the later receipt." if en else
+                                 "先核对暂停要求，不能跳到后来的回执。"))
+    tip = "An ACK confirms delivery. Check CI separately." if en else "回执只确认收件。CI 仍待核对，查看原文"
+    print("\n%s  tt demo --block %d" % (tip, data["workbuddy"]["pending"][-1]))
+
+
 def run(args):
     d = sample()
+    if args.relay:
+        data = relay_walkthrough(d)
+        if args.json:
+            print(json.dumps(dict(ok=True, data=data, meta=dict(demo=True, offline=True)),
+                             ensure_ascii=False, separators=(",", ":")))
+        else:
+            render_relay(data, args.lang == "en")
+        return 0
     if args.handoff:
         from core.cli import print_handoff
         doc = handoff.report(analytics, d, {})
