@@ -85,7 +85,10 @@ def v_index(q, can_manage=True):
     dto = _T._norm_date(_T.qstr(q, "to"))
     # 按会话 mtime 筛整段会话（与 /stats?from/to 同口径，call_time_filtered=false），
     # KPI / 会话列表 / 环图 / 月历热力图全部跟随同一筛选，避免各区块口径分叉。
-    if dfrom or dto:
+    invalid_range = bool(dfrom and dto and dfrom > dto)
+    if invalid_range:
+        ss_all = []
+    elif dfrom or dto:
         ss_all = _T._filter_sessions_mtime(ss_all, dfrom, dto)
     rules = _T.STORE.privacy
     filter_query = index_query(q)
@@ -149,6 +152,8 @@ def v_index(q, can_manage=True):
     body = ('<div class="hero">' +
             _T.kpi(kpis, fs=21, pad=46, animate_values=True, icons=True) +
             _T._index_overview_cached(ss_all, ss, focus=src, dfrom=dfrom, dto=dto) + '</div>')
+    if invalid_range:
+        body = '<div class="warn">起始日期不能晚于结束日期，请调整起止日期或选择「全部」。</div>'
     # 子代理关系基于全量公开索引算（父/子在筛选视图或其它页时也保留归属）；按索引对象缓存，
     # 切平台 / 工作区 / 排序不再重扫数百会话与子代理时间窗。
     rel, _unmatched = _T._subagent_relations_cached(ss_all)
@@ -1026,15 +1031,19 @@ def _date_pick_widget(q, field, label, cur, date_href_fn, cal_href_fn,
     cal_field = _T.qstr(q, "calfield", "")
     if cal_field not in ("from", "to"):
         cal_field = ""
+    # 只移动当前弹层。另一端没选时从已选月份打开，便于选择同日或相邻日。
+    if cal_field and cal_field != field:
+        cal_raw = ""
+    initial = cur or _T._norm_date(_T.qstr(q, "to" if field == "from" else "from"))
     try:
         cy, cm = (int(x) for x in cal_raw.split("-")[:2])
         if not 1970 <= cy <= 2999:
             raise ValueError
         datetime.date(cy, cm, 1)
     except (ValueError, TypeError):
-        if cur:
+        if initial:
             try:
-                cy, cm = (int(x) for x in cur.split("-")[:2])
+                cy, cm = (int(x) for x in initial.split("-")[:2])
                 if not 1970 <= cy <= 2999:
                     raise ValueError
                 datetime.date(cy, cm, 1)
@@ -1091,8 +1100,16 @@ def _search_time_controls(q, base_path, base_params, dfrom, dto, group_name="sea
     iso_7d = (today - datetime.timedelta(days=6)).isoformat()
     iso_30d = (today - datetime.timedelta(days=29)).isoformat()
 
+    # 首页只传平台、工作区和排序。日期由控件统一维护，选日、清除一端和翻月
+    # 都从同一个完整范围出发，不依赖调用方恰好在 base_params 里重复传日期。
+    current = {k: v for k, v in base_params.items() if k not in ("from", "to", "cal", "calfield", "p")}
+    if dfrom:
+        current["from"] = dfrom
+    if dto:
+        current["to"] = dto
+
     def _href(extra):
-        d = dict(base_params)
+        d = dict(current)
         for k, v in extra.items():
             if v is None or v == "":
                 d.pop(k, None)
