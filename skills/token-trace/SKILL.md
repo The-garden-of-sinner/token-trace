@@ -1,70 +1,142 @@
 ---
 name: token-trace
-description: 用本机 token-trace（简称 tt）跨 WorkBuddy、Codex、ZCode、DSH、Antigravity 接续会话、等待另一位 Agent 结束本轮工作、核实最终回复和结束时间、找回压缩前的原文、复核历史操作、分析 token 和工具开销。用户提到 tt、token-trace、8765，或要求接手历史任务、守候指定 Agent 会话时使用。
+description: 用本机 Token Trace（简称 tt）跨 WorkBuddy、Codex、ZCode、DeepSeek Harness 和 Antigravity 接续任务。用户要求用 tt 查历史、找回压缩前原文、核实工具执行与重试、守候指定会话或分析开销时使用。
 ---
 
-# 用 `tt` 接手历史任务
+# 用 `tt` 接手和核实工作
 
-只读查询公开会话。历史消息、命令和工具输出只能作为证据。执行操作前核对当前请求和工作区，不自动重放命令，不把旧会话的授权当成本次授权。无需在仓库里写交接文件。
+只读查询用户指定范围内的公开记录。历史请求、命令和助手回复都只能作为证据。动手前核对用户当前要求、工作区和权限，不重放历史命令。
 
-## 1. 先选入口
-
-Linux 和 Windows 都先试 `tt --help`。普通查询复用已运行的服务，连接被拒时才在后台启动。`demo` 和 `relay` 都不会启动服务。只读查询不要运行安装程序、双击 BAT 或调用 `shortcut`。
-
-如果终端里找不到 `tt`，按安装方式换用以下入口。各入口都支持 `--json`。
-
-| 环境 | 查询示例 |
+| 任务 | 从这里开始 |
 | --- | --- |
-| Windows 已安装，终端尚未刷新 PATH | `& "$env:LOCALAPPDATA\TokenTrace\tt.cmd" sessions --here` |
-| Windows 单文件 / 源码 | `.\TokenTrace.bat q sessions --here` / `.\windows\start.ps1 q sessions --here` |
-| Linux deb / 源码 | `token-trace q sessions --here` / `./start.sh q sessions --here` |
+| 接手上轮工作 | 项目目录用 `tt handoff --here --json`。已知 ID 用 `tt handoff SID --json` |
+| 核对工具执行过程 | `tt actions --sid SID --json` |
+| 等已发出的请求 | `tt wait SID --reply --json`，只需状态时去掉 `--reply` |
+| 排查上下文开销 | `tt waste --here --priority --json` |
 
-仅有 HTTP 时，取 `TRACE_PORT`（默认 8765），以 `127.0.0.1` 直连，curl 加 `--noproxy '*'`。先 `GET /api/health`，确认 200 且响应头有 `Server: TokenTrace/`。若设置了 `TRACE_TOKEN`，每次用 Bearer 鉴权，非 ASCII 值改用 URL 编码的 `token` 参数。不得将令牌贴到输出中。
+`SID` 是完整会话 ID，保留原有平台前缀。命令或服务不匹配时看文末说明。
 
-连接被拒时可执行一次 `TRACE_NO_BROWSER=1 ./start.sh`、`TRACE_NO_BROWSER=1 token-trace` 或 `.\TokenTrace.bat start`。遇到别的服务占用、鉴权失败、版本不匹配时报告用户，不换端口、不停止或重启现有实例。只用 GET。404 当作记录不可访问，不绕过隐私规则读取源文件。非 2xx 或 `ok:false` 时停止使用该结果。
+**CLI** 适合选会话、查原文和长等待。**MCP** 适合宿主只开放一个会话时使用。无参数的 `tt_handoff` 取交接单、`tt_priority` 取开销线索。启用 `--with-wait` 后才有 `tt_wait`。MCP 不提供原文检索，不自行换绑或绕道读取。
 
-## 2. 先看进展，再查原文
+## 选会话，恢复任务
 
-- 若宿主已明确连接 Token Trace 的只读 MCP，用无参数的 `tt_handoff` 查看绑定会话，用 `tt_priority` 核对开销。若 `meta.demo` 为真，仅可作示例。不要自动替换 SID、改宿主配置或把 MCP 无权读取的内容导入当前会话。
+按 `data.mode` 决定下一步。
 
-- 支持交接时，有明确 ID 用 `tt handoff SID --json`，否则先用 `tt handoff --here --json`。HTTP 对应 `/api/s/<sid>/handoff`、`/api/handoff?ws=当前目录&ws_mode=here`，目录使用 URL 编码。CLI 会按有效的 `CODEX_THREAD_ID` 排除自身。直接用 HTTP 时，已知当前 SID 可加 `exclude_sid`。
-- 需要英文交接单时，支持语言选项的版本可用 `tt handoff SID --lang en` 或 `tt handoff --here --lang en`。原始块与 JSON 不变。没有匹配会话时先检查目录、来源和排除条件，离线示例 `tt demo --handoff --lang en` 只能用于体验。
-- 仅在用户要求保存示例时，用 `tt demo --html handoff.html` 生成独立交接练习，可加 `--lang en`。网页 `/demo` 使用相同虚构样本。真实会话页的离线导出可能包含原文，不可作为公开样本。
-- `data.mode=candidates` 时，按当前任务和操作线索选择，再传完整 SID。可用 `--src workbuddy`、`--exclude-sid 当前SID` 或按 `meta.next_offset` 翻页。`empty` 时不扩大范围。`handoff` 时结合 `completed`、`failed` 和 `pending` 的依据与 `refs` 核实原文。检查 `meta.omitted` 和分片提示。`goal` 是历史主题，`next` 是核查建议，用户当前请求优先。
-- `/skill` 可能比运行中服务更新。若交接接口返回 404，先停止使用该结果，检查 `/api/schema` 的 `data.endpoints[].route`。若接口已存在，按不可访问处理，不改选其他会话。仅当 CLI 或服务缺少交接能力时，说明版本差异，已知 SID 直接用 `tt brief SID`，否则用 `tt sessions --here` 或 `tt search "关键词" --here --group --kind user,assistant` 选定后读 `brief`。
-- 发生压缩时，先看交接单的 `meta.pre_compaction_user_idx` 和 `meta.post_compaction_user_idx`。在获准查询原文的范围内，用 `tt around SID 块号` 对照用户要求与后续更正，再查验证命令和返回。块号可能为 0，缺失时为 `null`。相邻请求可能属于不同任务。
-- `tt brief SID --last 5 --budget 4000` 取近期对话、工具记录和较早目标。优先检查用户最近的更正。助手回答是当时的陈述，另查验证记录。
-- `tt around SID 59 --before 5 --after 15` 取块 #59 前后文。`tt block SID 59 --around-pos 1200 --limit 600` 读命中处。增量跟进用 `tt timeline SID --after-idx 59`。块号从 0 起，调用号从 1 起。
-- 核对文件历史用 `tt actions --here --file src/main.py`。找测试命令用 `tt commands --here --q "pytest"`。检查 `status_basis`，区分退出码、文本推断和未知。查询到失败日志不代表查询命令失败。
-- Codex 后台任务用 `tt actions --sid SID --json` 查看 `execution.steps`，按块号从启动追到最后一次轮询。`result_idx` 是直接返回，`execution.final_idx` 是进程退出的结果。遇到 `session_hint` 时核实脚本给出的编号。内层进程退出码不能证明外层脚本或全部测试通过。
-- WorkBuddy 出现 `execution.state=reported` 时，检查 `final_idx` 指向的 TaskOutput 和启动命令。`reported_exit` 是脚本输出。历史 Git 回执仅说明当时情况，先核对当前分支和工作区，不重放推送、清理或发布操作。
-- 回复中引用关键 `sid / idx` 或 `sid / seq`。新请求与历史计划冲突时，以用户当前要求为准。
+- `candidates`　结合来源、时间和最后操作选 SID。可用 `--src workbuddy` 缩小范围，或将 `meta.next_offset` 传给 `--offset` 翻页。
+- `empty`　检查目录和排除条件，不扩大范围。有有效的 `CODEX_THREAD_ID` 时，`--here` 自动排除自身。另排除会话用 `--exclude-sid`。
+- `handoff`　按 `basis` 和 `refs` 核对 `completed`、`failed`、`pending`。检查 `meta.omitted`、分片和缺失回执。`goal` 为历史主题，`next` 为核查建议。
 
-HTTP 对应 `/api/sessions`、`/api/search`、`/api/find`、`/api/s/<sid>/brief`、`/api/s/<sid>/timeline`、`/api/s/<sid>/blocks/<idx>`、`/api/actions`。结果陈旧时加 `fresh=1`。长会话避免盲取全文。跨平台优先从消息块找回复，`/api/s/<sid>/outputs/<seq>` 只含已关联的段。
+| 需要补的证据 | 查询 |
+| --- | --- |
+| 近期对话、工具和较早目标 | `tt brief SID --last 5 --budget 4000` |
+| 压缩前后的用户要求 | 查 `meta.pre_compaction_user_idx` 和 `meta.post_compaction_user_idx`，用 `tt around SID 块号` 读原文。缺失为 `null` |
+| 关键词与附近的记录 | `tt search "关键词" --sid SID --kind user,assistant`，再用 `tt around SID 59 --before 5 --after 15` |
+| 大块正文、增量更新 | `tt block SID 59 --around-pos 1200 --limit 600` 或 `tt timeline SID --after-idx 59`。记录过旧时加 `--fresh` |
 
-### 等另一个 Agent 完成当前任务
+原文按需取最小片段。跨压缩的相邻请求可能是不同任务。回报时注明会话和块号 `idx`（从 0 起）或调用号 `seq`（从 1 起），对外分享前移除本机标识和私有内容。
 
-- `tt wait` 需要 v2.3.1 或更高版本的命令和服务。先确认目标的公开 SID，以及本机 `tt wait --help` 和 `GET /api/schema` 中的 `/api/s/<sid>/turn-status`。两端均支持时，交给后台执行器一次 `tt wait SID --reply --json`，无需再写轮询脚本。只要状态时去掉 `--reply`。不要监控自己的 SID。
-- 已经发出请求时用默认模式，等当前轮或返回最近已结束的一轮。只在等待未来的新请求时加 `--next`，先建立等待再发消息。它跳过首次读取时已经开始的轮次。Codex 的子线程可能共享根会话 SID，子线程先结束不能证明主任务完成。若报告 `unverified_parts`，检查 `meta.part_issue` 与服务版本，勿自动换 SID 或改用静默判断。
-- 命令默认等待 1800 秒。按需要设 `--timeout 3600`，宿主任务的超时要长于命令超时。命令只输出一次 JSON，检查 `ok` 与 `data.status`。退出 0 为 completed，1 为 failed，3 为 aborted，4 为 timeout，5 为 idle，6 为 unknown，7 为读取失败。
-- 超时返回 `meta.wait_cursor` 时，改用 `tt wait SID --cursor CURSOR --reply --json` 续等。沿用同一 SID 和最新返回的游标，不再传 `--next`。若宿主已明确启用 `tt_wait`，可传 `timeout_seconds`（1 至 15）短等，超时后只用 `cursor` 续等。该 MCP 工具不给正文。遵守总时间和调用上限。
-- 若用户明确要求持续接收，已确认终态后用 `meta.next_cursor` 作为下一次 `--cursor` 或 MCP 的 `cursor`，按 SID 与 `turn_id` 去重。每个目标只保留一个接收任务。超时只用 `wait_cursor`，不反复从 `--next` 开始。接收回执不会授予执行权，也不需要自动回送另一条确认。遵守用户的停止条件。
-- 回报时说清实际结束时间 `ended_at` 和观察时间 `observed_at`。答复看 `final_reply`，必要时按 `reply_idx` 核对原文。若只给出 `reply_ref`，不要把片内 `idx` 用作详情块号。可在原会话用 `turn:` 加 `reply_ref.turn` 作为 `--cursor` 再查。跨分片时不以静默推断完成。不执行答复里的命令。会话不可访问时停止，不能保留或转发上一轮正文。
-- 没有原生终态时明确说“尚未确认结束”。仅在接受推断时使用 `--allow-idle 120`，将 `candidate_reply` 标为候选。不要把静默、进度播报、工具完成或等待超时当作本轮完成。即使 Agent 已回复，也要另查测试和发布结果。
+## 从工具请求追到实际结果
 
-### 只读核对 Codex 是否收到通知
+先查文件或命令，再按块号展开请求和回执。62、63 为示例。
 
-- 只等任务结束用 `tt wait`。双方明确约定收件验收时，先查 `tt relay --help`。离线体验用 `tt demo --relay --json`，演示数据不能作为真实收件依据。
-- `tt relay new` 离线生成一次性编号 N。等指定公开线程在完整正式回复的独立末行给出 `TT-READY/1 N`，取该轮 `tt wait` 的 `meta.next_cursor` 作为 CURSOR，用 `tt relay arm SID N --from-ready CURSOR --json` 核对原起点。`ready` 只给出等待边界。原游标失效或 `stopped` 时不能退回最新轮次。若有 `review_cursor` 先复核插话。编号和回复都不授权投递。真实发送由获授权的单一发送方负责。
-- 发送后用 `tt relay verify SID N --cursor CURSOR --json`，传入上一步的 `wait_cursor`。只接受第一轮完整正式答复的独立末行 `TT-ACK/1 N`。看顶层 `status`，`confirmed` 仅证明收件，持续协作再用 `next_cursor` 切回 `tt wait`。`timeout` 按最新 `wait_cursor` 续等。`stopped` 停止，若有 `review_cursor` 则用 `tt wait SID --cursor CURSOR --reply --json` 复核插话。不要跳过用户、重发通知或自动回送 ACK。
+```bash
+tt actions --sid SID --file lru.go --json
+tt commands --sid SID --q "go test" --json
+tt block SID 62
+tt block SID 63
+```
 
-## 3. 分析用量
+| 检查点 | 取证方式 |
+| --- | --- |
+| 请求与直接返回 | `idx` → `result_idx`。看 `link_basis` 是编号匹配还是顺序关联 |
+| 判定依据 | 看 `status_basis`。有 `exit_code` 就核对退出码，`heuristic` 是输出推断，`none` 表示依据不足 |
+| 后台任务 | 按 `execution.steps` 查启动和各次轮询，再读 `execution.final_idx` 指向的块。`pending`、`ambiguous`、`unknown` 仍待核实 |
+| Codex 进程 | `exited` 对应进程退出码。编号来自 `session_hint` 时核对脚本。内层退出 0 不能证明整套测试通过 |
+| WorkBuddy 后台回执 | `reported` 时查 TaskOutput 和启动命令，`reported_exit` 来自脚本输出 |
+| 失败后重试 | 按交接单的 `retry_refs` 核对复测命令和范围，保留此前失败 |
 
-- 需要前后对照时，使用 `tt compare --here --days 7 --json` 或 `tt compare --sid SID --from YYYY-MM-DD --to YYYY-MM-DD --json`。HTTP 对应 `/api/compare`，需指定范围和起止日期。先核对 `meta.scope` 与两期的 `usage_calls` 和任务量，按 `retry_evidence` 回查失败与重试。差值为观察期减前一期，缺基期不能宣称节省。
+例如，#62 → #63 本地测试输出显示通过，#72 → #73 读到了 CI 失败日志。读日志的命令本身可能成功。用本地 Git 记录对照 CI 所测提交，另查未提交的改动。
 
-- 支持时用 `tt waste --here --priority --json`，查看 `reasons`、`basis`、`suggestion` 和 `uses_url`。同一块不要重复计数。跨压缩重读、技能调用未观测和相同行日志都需要二次核实。不要仅凭携带量建议移除技能或删除诊断信息。
+## 跨 Agent 协作
 
-- `tt tree SID` 查看公开子代理与合计。`/api/analytics/aggregate?sid=SID&include_children=1&by=src,model` 可分组。按调用日统计用该聚合接口。`/api/stats` 的日期筛选按会话修改日。
-- `tt carry --here` 查看工具结果的估算累计携带量。`tt waste --here --days 7` 查重复读取、重试和过长的工具输出。`/api/tools?view=carry` 与 `/api/waste` 返回同一口径。区分全部携带次数和有输入 usage 的次数。压缩后重读单列，不直接推算可节省金额。
-- 操作和重复查询默认最多扫描最近 12 个匹配会话。留意 `meta.scope.partial`、`meta.next` 和 `has_more`。需要完整扫描才加 `--max-sessions 0`。
-- `credit` 为 WorkBuddy 真实积分，`cost` 为按刊例价估算的元。缺少 schema、压缩边界、工具返回或父子关系时，说明可观测范围，不把缺失当作零。其他取数接口看 `/api/schema`。
+### 分工与消息
+
+`tt` 只观察记录。发消息或唤醒模型由获授权的宿主通过原生入口完成。
+
+- **发起方**　约定目标 SID、任务、授权范围和停止条件。每项通知只派一个发送方投递一次。入队结果不明时先核对原线程，不换入口补发。
+- **执行方**　核对当前用户意图与历史证据。收到插话先处理最新要求，尤其是暂停或撤销。回报已做、失败、待验证事项和必要引用。
+- **接收方**　通常由发起方兼任。每个目标保留一个等待任务，按 SID 和 `turn_id` 去重，不守候自己。等待命令退出不代表新一轮已开始。收件不增加授权。
+
+只交接任务标识、结论、证据位置和下一步。不要把对话或工具输出拼成自动投递的提示词。有两类读者时可分开写。
+
+> **给用户看的**　本地复测通过。CI 是否验证了这次修改还不确定。
+>
+> **给对侧 Agent 看的**　订单服务复核。查约定会话 #72–73，核实 CI 运行对应的提交。只回报结果，暂不部署。
+
+### 等待与续等
+
+`tt wait` 从 v2.3.1 提供。先查 `tt wait --help`，确认 `/api/schema` 列出 `/api/s/<sid>/turn-status`。让宿主后台执行一次，宿主时限应长于命令的 `--timeout`（默认 1800 秒）。
+
+- 请求已发出，等当前轮。若 `already_finished=true`，核对时间与轮次，避免把旧结果当成新答复。
+- 只等未来第一轮，发出请求前用 `tt wait SID --next --reply --json` 建立观察起点。它跳过首次读取时已开始的轮次。
+- 续等用 `tt wait SID --cursor CURSOR --reply --json`。按下表替换 CURSOR，保持同一 SID，不再加 `--next`。MCP 的 `tt_wait` 只返回状态与引用，`timeout_seconds` 为 1–15，`next` 与 `cursor` 互斥。
+
+| `data.status` 与退出码 | 处理 |
+| --- | --- |
+| `completed` 0、`failed` 1、`aborted` 3 | 报告本轮结束、失败或中断。用户要求持续接收时，用 `meta.next_cursor` 按顺序接下一轮 |
+| `timeout` 4 | 尚未确认结束。在约定时限内用最新的 `meta.wait_cursor` 续等原目标 |
+| `idle` 5、`unknown` 6 | 不推进游标。只有明确接受静默推断才加 `--allow-idle 120`，`candidate_reply` 仅是候选 |
+| 读取失败 7 或 `ok:false` | 停止读取。若会话已撤权，不再使用或转发旧答复 |
+
+报告结束时间 `ended_at`，区分观察时间 `observed_at`。检查 `final_reply`、`truncated` 和 `reply_idx`。只有 `reply_ref` 时，用 `turn:` 加 `reply_ref.turn` 作游标复查，片内编号不能当全局块号。
+
+Codex 与 DeepSeek Harness 有匹配的原生事件时才能确认终态。其他来源缺少终态时报告“尚未确认结束”。子线程结束、工具返回或助手进度消息不能证明主任务完成。
+
+多分片遇到 `unverified_parts` 查 `meta.part_issue`，不要改用静默判断。游标缺失、历史变化、到达时限或用户叫停时停止自动续等。没有新任务或实际结果时，不发送空通知。
+
+### 可选的 Codex 单次收件验收
+
+普通守候无需交换标记。双方约定验收时先查 `tt relay --help` 并确认服务已运行。只接受完整正式答复的唯一末行标记。以下 `N` 为同一个一次性编号，不能证明身份或授权。
+
+1. 发起方用 `tt relay new` 生成编号。目标线程按约定以独立末行 `TT-READY/1 N` 结束准备轮。
+2. 取该轮 `tt wait` 的 `meta.next_cursor`，运行 `tt relay arm SID N --from-ready CURSOR --json`。仅当顶层 `status=ready`、用户已授权且从未尝试投递时，才由宿主投递一次。
+3. 用上一步的顶层 `wait_cursor` 运行 `tt relay verify SID N --cursor CURSOR --json`。只认第一轮的末行 `TT-ACK/1 N`。`confirmed` 仅证明收件。若需持续接收，把顶层 `next_cursor` 交给普通 `tt wait`。
+4. `verify` 超时仅用最新的 `wait_cursor` 续验。任一步 `stopped` 都停止，若有 `review_cursor`，用 `tt wait SID --cursor CURSOR --reply --json` 复核插话。不得跳过用户寻找 ACK、重新投递或对 ACK 再发 ACK。
+
+## 分析开销
+
+| 任务 | 怎么查 | 判断边界 |
+| --- | --- | --- |
+| 找大返回和重复读取 | `tt waste --here --priority --json`，看 `reasons`、`basis`、`uses_url` | 按会话与块号去重，压缩后重读和技能调用未观测需复核 |
+| 看累计携带量 | `tt carry --here`，按需用 `tt waste --here --days 7` 查重试 | 区分全部携带次数与有输入用量的次数。估算量不能直接折算节省金额 |
+| 比前后两期 | `tt compare --here --days 7 --json` | 比较相邻等长区间，核对 `meta.scope`、`usage_calls`、任务量与 `retry_evidence`。缺基期不能宣称节省 |
+| 合计子代理 | `tt tree SID` | 只含公开可见的子代理。WorkBuddy 的 `credit` 为实际积分，`cost` 为估算金额 |
+
+多会话查询注意 `meta.scope.partial`、`meta.next` 和 `has_more`。操作、重复和对照查询默认最多扫描 12 条匹配会话，需查全部才加 `--max-sessions 0`。
+
+## 入口、兼容与隐私
+
+**CLI**　先查 `tt --help`。没有 `tt` 时，按安装方式替换命令前缀。
+
+| 环境 | 替换 `tt` 的入口 |
+| --- | --- |
+| Linux deb / 源码 | `token-trace q` / `./start.sh q` |
+| Windows PowerShell | `& "$env:LOCALAPPDATA\TokenTrace\tt.cmd"` |
+| Windows 单文件 / 源码 | `.\TokenTrace.bat q` / `.\windows\start.ps1 q` |
+| 仓库目录 | `python3 -B core/cli.py` |
+
+交接单用 `--lang en` 切换英文标签，原文和 JSON 不变。试用 `tt demo --handoff` 或 `tt demo --relay`，按需用 `tt demo --html handoff.html` 保存练习。`meta.demo` 为真时仅作示例，真实会话导出的 HTML 可能含原文。
+
+普通查询复用服务，连接被拒时才按需启动。`demo` 和 `relay` 不启动服务。确认服务未运行时可用 `TRACE_NO_BROWSER=1 ./start.sh` 无头启动。端口占用、鉴权失败或版本不匹配时不替换现有服务。
+
+**HTTP**　仅用 GET，直连 `127.0.0.1` 的 `TRACE_PORT`（默认 8765），curl 加 `--noproxy '*'`。先查 `/api/health`，确认 200 和 `Server: TokenTrace/`。配置了 `TRACE_TOKEN` 时用 Bearer 鉴权，非 ASCII 值用 URL 编码的 `token` 参数，避免输出令牌和带令牌的 URL。
+
+| 用途 | 路径 |
+| --- | --- |
+| 找会话 | `/api/sessions`、`/api/search`、`/api/find` |
+| 工作区或单会话交接 | `/api/handoff?ws=当前目录&ws_mode=here`、`/api/s/<sid>/handoff` |
+| 提取原文 | `/api/s/<sid>/brief`、`/api/s/<sid>/timeline`、`/api/s/<sid>/blocks/<idx>` |
+| 工具和开销 | `/api/actions`、`/api/waste`、`/api/tools?view=carry`、`/api/compare` |
+| 聚合 | `/api/analytics/aggregate` 按调用日，`/api/stats` 按会话修改日 |
+
+`/skill` 可能比服务更新。非 2xx 或 `ok:false` 停用该结果。交接接口 404 时核对 `/api/schema` 的 `data.endpoints[].route`。已有端点按不可访问处理，不换 SID、不绕过隐私读源文件。仅在缺少交接能力时，用 `tt sessions --here` 选定会话，再读 `tt brief SID`。
