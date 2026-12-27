@@ -3801,8 +3801,11 @@ def main():
               "GET /skill 可离线下载 SKILL.md，设置菜单提供导出链接且 README/USAGE 已同步")
         svg = open(os.path.join(ROOT, "docs", "architecture.svg"),
                    encoding="utf-8").read()
-        check("Antigravity" in svg and "四个只读数据源" not in svg,
-              "架构图包含 Antigravity（五源）")
+        mmd = (Path(ddir) / "architecture.mmd").read_text(encoding="utf-8")
+        check(all(all(name in diagram for name in ("WorkBuddy", "Codex", "ZCode", "DSH", "Antigravity"))
+                  and "%d 个端点" % _api_n in diagram for diagram in (svg, mmd))
+              and "四个只读数据源" not in svg,
+              "架构图和图源均包含五个来源与当前 %d 个 JSON 端点" % _api_n)
         check("可视化页面" in svg and "只读 JSON API" in svg
               and 'id="sh"' in svg and 'class="code"' in svg
               and not any(x in svg for x in ("重活全在后端", "原文一字不丢", "照样能用", "提供供")),

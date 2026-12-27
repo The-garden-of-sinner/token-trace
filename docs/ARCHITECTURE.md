@@ -1,6 +1,6 @@
 # 架构与实现
 
-四层职责与「刻意不做」的边界，以及各层的实现要点。
+以回查一条测试命令为例，`tt` 先从会话索引定位项目，再按块号取得工具请求和返回。命令行可以请求结构化字段，浏览器只加载当前页。两者使用相同的记录编号。
 
 ## 架构一览
 
@@ -26,7 +26,7 @@
 
 架构图的源文件是 `docs/architecture.mmd`，改完导出 `docs/architecture.svg`（README 引用的是 SVG）。
 
-**数据层：一次解析，全文常驻。** `Store.sessions()` 常驻会话索引（60 秒或
+**索引和全文缓存。** `Store.sessions()` 常驻会话索引（60 秒或
 `/?refresh=1` 失效），从 `workbuddy.db` 补 `cwd` / 标题，从 jsonl 补统计与按模型拆分的输入
 token（按 `providerData.model` 分组，展示名取全库得票最多的写法）。索引按**文件 / 源**做增量缓存：本地 WorkBuddy 每个 jsonl 以 `(mtime_ns, size)` 为签名，外部源（Codex / Antigravity / DSH 逐文件、ZCode 逐源、并附外部会话级 digest 缓存）同样只重扫变动的那一两个文件与对应会话，未变历史直接复用，活跃会话持续追加写入在 60 秒 TTL 到期后也不再触发整库重扫；
 全库签名未变时返回同一个索引列表对象，`rank_rows` / `rank_sorted` 等下游缓存继续命中。

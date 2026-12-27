@@ -206,6 +206,8 @@ tt relay verify SID N --cursor CURSOR --timeout 120 --json
 
 在会话概览顶部选择「工作交接」。先看下一步建议，再点已完成、曾失败或待验证旁的块号核实原文。复制框和 `tt handoff SID` 使用同一规则。点击框内后按 Ctrl+A、Ctrl+C，macOS 用 Command+A、Command+C，手机可长按全选。页面不会自动操作剪贴板。
 
+![虚构订单服务的工作交接页，左侧按结果分类并提供块号，右侧是可手动复制的交接单](demo-work-handoff.png)
+
 交接单不含原始对话、完整命令或工作区路径，仍含本机会话 ID 和部分文件名。粘贴前检查内容与目标 Agent 的可见范围。公开分享统计请使用下方的脱敏分享图。
 
 ### 分享真实会话的携带量

@@ -17,7 +17,7 @@
 | `scripts/` | 发行构建（`build_win_bat.py`、`build_deb.sh`、`build_deb.py`、`release.sh`、`VERSION`）、回归自检（`selftest.py`）、独立压缩校验（`verify_compact.py`）、演示数据生成（`make_demo.py`，虚构排查会话）、图标生成（`make_icon.py`）、校验清单（`make_checksums.py`） |
 | `assets/` | `TokenTrace.ico`（内嵌进单 bat、供快捷方式用）与 `token-trace.png`（Linux hicolor 图标） |
 | `skills/` | `skills/token-trace/SKILL.md` 提供 Agent 接入技能（探活、无头拉起、31 个只读端点与故障处置） |
-| `docs/` | `API.md`（程序接入指南：字段字典、量纲、pandas 示例与扩展性评估）；`architecture.svg` / `architecture.mmd` 架构图与图源；`demo.png`（会话索引）、`demo-session.png`（会话概览）与 `demo-stats.png`（全局统计）界面截图，均由 `scripts/make_demo.py` 的虚构数据渲染 |
+| `docs/` | `API.md` 记录字段与用量口径。`architecture.svg` 和 `architecture.mmd` 是架构图及图源。`demo.png`、`demo-session.png`、`demo-work-handoff.png` 和 `demo-stats.png` 分别展示会话索引、会话概览、工作交接和全局统计，均来自 `scripts/make_demo.py` 的虚构数据 |
 | `REVIEW_CHANGES.md` | 安全与跨平台改造的分阶段变更记录 |
 | `.gitignore` | 排除含会话原文的静态页与运行时产物 |
 | `trace/` | 静态模式产物（不入库），随时可由 `gen_trace.py` 重建 |
@@ -31,6 +31,8 @@
 
 
 ### 更新免安装练习
+
+更新界面截图时，先用 `scripts/make_demo.py` 在临时目录生成五源数据。按脚本说明将五个数据目录都指向样本，同时隔离 HOME、隐私规则与索引缓存。确认索引中只有虚构订单服务后再截图。交接页使用该项目的 WorkBuddy 主会话和 `?view=handoff`。不要截取日常使用的实例。
 
 用 `python3 -B scripts/render_readme.py` 从同一虚构样本生成双语首页轨迹图。脚本只写 `docs/demo-trace.svg` 和 `docs/demo-trace.en.svg`。工具请求、返回、编辑差异和引用编号须与当前样本一致。
 
