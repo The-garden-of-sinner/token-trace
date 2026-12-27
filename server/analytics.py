@@ -1,5 +1,6 @@
 """只读 JSON API、分析宽表、分组聚合、排行导出与字段字典模块。"""
 from . import actions, comparison, handoff, history, retrieval, turn_status
+from core.text import local_midnight
 
 import csv
 import datetime
@@ -71,10 +72,10 @@ def _parse_bound(raw, end=False):
         return None
     if re.match(r"^\d{4}-\d{2}-\d{2}$", raw):
         try:
-            t = time.mktime(time.strptime(raw, "%Y-%m-%d"))
+            t = local_midnight(raw, following=end)
         except (ValueError, OverflowError, OSError):
             raise ValueError("invalid date: " + raw)
-        return (t + 86400) * 1000.0 - 1 if end else t * 1000.0
+        return t * 1000.0 - (1 if end else 0)
     try:
         n = float(raw)
     except ValueError:

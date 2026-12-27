@@ -23,14 +23,14 @@ import sqlite3
 import time
 
 try:
-    from core.text import _ms, est_tokens as _est, day_key
+    from core.text import add_day_usage, _ms, est_tokens as _est, day_key
 except ImportError:
     try:
-        from ..core.text import _ms, est_tokens as _est, day_key
+        from ..core.text import add_day_usage, _ms, est_tokens as _est, day_key
     except ImportError:
         import sys
         sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        from core.text import _ms, est_tokens as _est, day_key
+        from core.text import add_day_usage, _ms, est_tokens as _est, day_key
 
 ZCODE_HOME = os.environ.get("ZCODE_HOME", os.path.expanduser("~/.zcode"))
 
@@ -296,7 +296,7 @@ def scan(con, home=None):
         sid = s["id"]
         cs = by_sid.get(sid) or ()
         pin = hit = pout = billed_cnt = max_ts = 0
-        models, days, day_models, turns = {}, {}, {}, set()
+        models, days, day_models, daily, turns = {}, {}, {}, {}, set()
         for ts, m, c_pin, c_pout, c_hit, turn in cs:
             if ts > max_ts:
                 max_ts = ts
@@ -308,14 +308,7 @@ def scan(con, home=None):
             pout += c_pout
             if m:
                 models[m] = models.get(m, 0) + c_pin
-            d = _day(ts)
-            if d:
-                b = days.setdefault(d, [0, 0])
-                b[0] += c_pin
-                b[1] += 1
-                if m:
-                    dm = day_models.setdefault(d, {})
-                    dm[m] = dm.get(m, 0) + c_pin
+            add_day_usage(days, day_models, daily, _day(ts), m, c_pin, c_hit, c_pout)
             if turn:
                 turns.add(turn)
         rec = {
@@ -324,7 +317,7 @@ def scan(con, home=None):
             "credit": 0, "pin": pin, "pout": pout, "hit": hit,
             "miss": pin - hit, "rate": (hit / pin) if pin else 0,
             "models": models, "votes": {k: {k: v} for k, v in models.items()},
-            "days": days, "day_models": day_models, "agent": "zcode",
+            "days": days, "day_models": day_models, "_day_usage": daily, "agent": "zcode",
             "is_sub": 1 if s["parent_id"] else 0, "root": s["parent_id"] or "",
             "first_ts": cs[0][0] if cs else 0,
             "agent_calls": [], "agent_reqs": [sid] if sid else [], "skipped": 0, "meta_ok": True,

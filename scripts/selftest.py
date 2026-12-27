@@ -2060,6 +2060,11 @@ def main():
             check(not bad_dm,
                   "scan_all 每个会话 day_models 与 days / models 自洽（%d 会话，%d 异常）"
                   % (len(idx), len(bad_dm)))
+            bad_usage = [s["id"] for s in idx
+                         if set(s.get("_day_usage", {})) != set(s["days"])
+                         or any(abs(sum(row[i] for row in s["_day_usage"].values()) - s[key]) > 1e-6
+                                for i, key in enumerate(("hit", "pout", "credit")))]
+            check(not bad_usage, "五源逐日命中、输出和积分与整段用量一致（%d 异常）" % len(bad_usage))
             spanning = [s for s in idx if len(s.get("days") or {}) > 1]
             check(bool(spanning),
                   "真实库存在跨天会话，days 确实把调用分散到多天（%d 个）" % len(spanning))

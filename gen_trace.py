@@ -24,13 +24,13 @@ import pricing      # 刊例价估算：会话级成本按各模型输入占比�
 try:
     from core.bloom import BloomBuilder, bloom_from_raw_bytes
     from core import index_cache as _IC
-    from core.text import _ms, est_tokens, day_key, _CJK_RE
+    from core.text import _ms, est_tokens, day_key, add_day_usage, _CJK_RE
 except ImportError:
     import sys
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from core.bloom import BloomBuilder, bloom_from_raw_bytes
     from core import index_cache as _IC
-    from core.text import _ms, est_tokens, day_key, _CJK_RE
+    from core.text import _ms, est_tokens, day_key, add_day_usage, _CJK_RE
 
 SR = re.compile(r"<system-reminder[^>]*>(.*?)</system-reminder>", re.S)
 MAX_TEXT = 3000      # 块字典里存的上限（全文）
@@ -386,15 +386,10 @@ def _scan_acc(sc, d):
             sc["hit"] += h or 0
             sc["pout"] += ru2.get("completion_tokens", 0)
             sc["credit"] += ru2.get("credit") or 0
-            dk = day_key(d.get("timestamp"))
+            dk = day_key(_ms(d.get("timestamp")))
             key, label = model_bucket(pu)
-            if dk:
-                b2 = sc["days"].setdefault(dk, [0, 0])
-                b2[0] += pt
-                b2[1] += 1
-                if key:
-                    dm = sc["day_models"].setdefault(dk, {})
-                    dm[key] = dm.get(key, 0) + pt
+            add_day_usage(sc["days"], sc["day_models"], sc["_day_usage"], dk, key, pt, h,
+                          ru2.get("completion_tokens"), ru2.get("credit"))
             if key:
                 sc["models"][key] = sc["models"].get(key, 0) + pt
                 if label:
@@ -405,7 +400,7 @@ def _scan_acc(sc, d):
 def _scan_new(path):
     """索引摘要的初始结构（build 与 scan_light 共用）。"""
     sc = {"turns": 0, "calls": 0, "credit": 0, "pin": 0, "pout": 0, "hit": 0,
-          "models": {}, "votes": {}, "days": {}, "day_models": {},
+          "models": {}, "votes": {}, "days": {}, "day_models": {}, "_day_usage": {},
           "agent_votes": {}, "is_sub": False, "root": "", "first_ts": 0,
           "agent_calls": [], "agent_reqs": [], "ai": "",
           "skipped": 0, "miss": 0, "rate": 0.0, "agent": "cli"}
@@ -3507,6 +3502,7 @@ def summarize_sessions(stats, meta, meta_ok):
             "source_bytes": s.get("source_bytes", 0),
             "days": dict(s["days"]),            # YYYY-MM-DD -> [输入 token, 调用数]
             "day_models": dm_named,
+            "_day_usage": s.get("_day_usage", {}),
             "turns": s["turns"], "calls": s["calls"], "credit": s["credit"],
             "pin": s["pin"], "pout": s["pout"],
             "hit": s["hit"], "miss": s["miss"], "rate": s["rate"],

@@ -1,15 +1,18 @@
 """首页和统计的本地日期回归。只使用临时构造的会话与 HTML。"""
 import datetime
 import html
+import os
 from pathlib import Path
 import re
 import sys
+import time
 import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import trace_server as T
+from sources import codex
 
 
 class Index:
@@ -60,6 +63,52 @@ class DateControls(unittest.TestCase):
         self.assertIn("起始日期不能晚于结束日期", page)
         self.assertIn('href="/?src=codex">全部</a>', page)
         self.assertNotIn("<script", page.lower())
+
+
+class DailyUsage(unittest.TestCase):
+    def test_workbuddy_iso_and_milliseconds(self):
+        day = datetime.date(2026, 12, 26)
+        dt = datetime.datetime.combine(day, datetime.time(23, 59, 59, 999000))
+        sc = T.G._scan_new("fixture.jsonl")
+        for ts in (dt.astimezone(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
+                   round(dt.timestamp()*1000)):
+            usage = dict(prompt_tokens=41, completion_tokens=7, credit=0.25)
+            T.G._scan_acc(sc, dict(type="function_call", timestamp=ts,
+                                   providerData=dict(rawUsage=usage, model="fixture"),
+                                   message=dict(usage=dict(cache_read_input_tokens=13))))
+        self.assertEqual(sc["days"], {day.isoformat(): [82, 2]})
+        self.assertEqual(sc["_day_usage"], {day.isoformat(): [26, 14, 0.5]})
+        self.assertNotIn("_day_usage", T._public_session_view(sc))
+        self.assertNotIn("_day_usage", T._PUBLIC_SESSION_FIELDS)
+
+    def test_codex_merge_deduplicates_before_daily_totals(self):
+        def call(n):
+            dt = datetime.datetime(2026, 12, n, 10)
+            return dict(ts=int(dt.timestamp()*1000), turn=str(n), model="fixture",
+                        pin=n, hit=4, pout=3)
+
+        def part(*days):
+            return dict(sid="mock", calls=[call(n) for n in days], meta={},
+                        title="demo", cwd="/mock", bad=0)
+
+        rows = codex.merge_parsed([("a", part(25, 26)), ("b", part(26, 27))],
+                                  mtime_map={"a": 1, "b": 2})
+        self.assertEqual(rows[0]["calls"], 3)
+        self.assertEqual(rows[0]["_day_usage"], {"2026-12-%d" % n: [4, 3, 0] for n in (25, 26, 27)})
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "tzset unavailable")
+    def test_day_boundaries_follow_clock_changes(self):
+        try:
+            with patch.dict(os.environ, TZ="EST5EDT,M3.2.0/2,M11.1.0/2"):
+                time.tzset()
+                for day, hours in (("2026-03-08", 23), ("2026-11-01", 25), ("2026-12-31", 24)):
+                    lo, hi = T._date_bounds_sec(day, day)
+                    self.assertEqual(hi-lo, hours*3600)
+                    self.assertEqual(T._parse_bound(day, end=True), hi*1000-1)
+                    items = [dict(mtime=t) for t in (lo-.001, lo, hi-.001, hi)]
+                    self.assertEqual(T._filter_sessions_mtime(items, day, day), items[1:3])
+        finally:
+            time.tzset()
 
 
 if __name__ == "__main__":

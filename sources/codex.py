@@ -32,14 +32,14 @@ except ImportError:                   # 直接运行本文件自测
     from _zstd import decompress as _zdec
 
 try:
-    from core.text import est_tokens as _est, _ms, day_key as _day_key
+    from core.text import add_day_usage, est_tokens as _est, _ms, day_key as _day_key
 except ImportError:
     try:
-        from ..core.text import est_tokens as _est, _ms, day_key as _day_key
+        from ..core.text import add_day_usage, est_tokens as _est, _ms, day_key as _day_key
     except ImportError:
         import sys
         sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        from core.text import est_tokens as _est, _ms, day_key as _day_key
+        from core.text import add_day_usage, est_tokens as _est, _ms, day_key as _day_key
 
 _CODEX_SYS_TAGS = (
     "environment_context",
@@ -730,20 +730,13 @@ def merge_parsed(items, mtime_map=None):
         pin = sum(c["pin"] for c in billed)
         hit = sum(c["hit"] for c in billed)
         pout = sum(c["pout"] for c in billed)
-        models, days, day_models = {}, {}, {}
+        models, days, day_models, daily = {}, {}, {}, {}
         turns = set()
         for c in billed:      # days 与 calls/pin 同口径
             m = c["model"]
             if m and c["pin"]:
                 models[m] = models.get(m, 0) + c["pin"]
-            d = _day(c["ts"])
-            if d:
-                b = days.setdefault(d, [0, 0])
-                b[0] += c["pin"]
-                b[1] += 1
-                if m and c["pin"]:
-                    dm = day_models.setdefault(d, {})
-                    dm[m] = dm.get(m, 0) + c["pin"]
+            add_day_usage(days, day_models, daily, _day(c["ts"]), m, c["pin"], c["hit"], c["pout"])
             if c["turn"]:
                 turns.add(c["turn"])
         out.append({
@@ -752,7 +745,7 @@ def merge_parsed(items, mtime_map=None):
             "credit": 0, "pin": pin, "pout": pout, "hit": hit,
             "miss": pin - hit, "rate": (hit / pin) if pin else 0,
             "models": models, "votes": {k: {k: v} for k, v in models.items()},
-            "days": days, "day_models": day_models, "agent": "codex",
+            "days": days, "day_models": day_models, "_day_usage": daily, "agent": "codex",
             "is_sub": int(bool(r["meta"].get("parent"))), "root": r["meta"].get("parent") or "",
             "first_ts": cs[0]["ts"] if cs else 0,
             "agent_calls": [], "agent_reqs": [sid], "skipped": r["bad"], "meta_ok": True,

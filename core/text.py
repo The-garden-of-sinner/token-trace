@@ -113,6 +113,30 @@ def est_tokens(s):
     return cjk + (n - cjk + 3) // 4
 
 
+def local_midnight(day, *, following=False):
+    """本地自然日边界。次日零时要重新解释时区，夏令时切换日可能只有 23 或 25 小时。"""
+    value = datetime.date.fromisoformat(day)
+    if following:
+        value += datetime.timedelta(days=1)
+    return time.mktime(value.timetuple())
+
+
+def add_day_usage(days, day_models, extra, day, model, pin, hit, pout, credit=0):
+    """公开 days 仍为 [输入, 次数]。其余数值只供本机按日切分会话摘要。"""
+    if not day or not pin:
+        return
+    counts = days.setdefault(day, [0, 0])
+    counts[0] += pin
+    counts[1] += 1
+    if model:
+        by_model = day_models.setdefault(day, {})
+        by_model[model] = by_model.get(model, 0) + pin
+    usage = extra.setdefault(day, [0, 0, 0])
+    usage[0] += hit or 0
+    usage[1] += pout or 0
+    usage[2] += credit or 0
+
+
 def day_key(v):
     """把时间戳换成本地日期 YYYY-MM-DD，无效值返回空串。
 

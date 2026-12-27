@@ -45,6 +45,7 @@ sys.dont_write_bytecode = True
 os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from core.desktop import SOURCE_HEADER, source_digest, version_key as _ver_key
+from core.text import local_midnight
 from core import bloom as bloom_mod
 from core import index_cache as _IC
 from core import memory as mem
@@ -93,7 +94,7 @@ API_MAX_LIMIT = 500    # /api/ 单次返回条数上限
 # /api/sessions 与 /api/s/<sid> 共用：索引里挂的 digest / rows_b / rows_c / uses
 # 都是进程内对象（BlockRows/CallRows），json_bytes 的 default=str 会把它们序列化成
 # "<gen_trace.BlockRows object at 0x...>"，既污染 JSON 契约又泄露内存地址。
-_PUBLIC_SESSION_SKIP = frozenset(("path", "_raw_ws", "digest", "rows_b", "rows_c", "uses",
+_PUBLIC_SESSION_SKIP = frozenset(("path", "_raw_ws", "_day_usage", "digest", "rows_b", "rows_c", "uses",
                                     "file", "_rev", "_parts", "bloom", "bloom_scope"))
 # /api/sessions 的公开字段白名单：与上面跳过集合互斥，供 fields 投影做 400 校验。
 _PUBLIC_SESSION_FIELDS = ("id", "ws", "src", "title", "model", "models", "agent",
@@ -2878,12 +2879,12 @@ def _date_bounds_sec(dfrom, dto):
     hi = None
     if dfrom:
         try:
-            lo = time.mktime(time.strptime(dfrom, "%Y-%m-%d"))
+            lo = local_midnight(dfrom)
         except (ValueError, OverflowError, OSError):
             lo = None
     if dto:
         try:
-            hi = time.mktime(time.strptime(dto, "%Y-%m-%d")) + 86400.0
+            hi = local_midnight(dto, following=True)
         except (ValueError, OverflowError, OSError):
             hi = None
     return lo, hi

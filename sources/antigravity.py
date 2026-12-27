@@ -36,14 +36,14 @@ import sqlite3
 import time
 
 try:
-    from core.text import est_tokens as _est, _ms, day_key as _day_key
+    from core.text import add_day_usage, est_tokens as _est, _ms, day_key as _day_key
 except ImportError:
     try:
-        from ..core.text import est_tokens as _est, _ms, day_key as _day_key
+        from ..core.text import add_day_usage, est_tokens as _est, _ms, day_key as _day_key
     except ImportError:
         import sys
         sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        from core.text import est_tokens as _est, _ms, day_key as _day_key
+        from core.text import add_day_usage, est_tokens as _est, _ms, day_key as _day_key
 
 AG_HOME = os.environ.get("AG_HOME", os.path.expanduser("~/.gemini/antigravity"))
 _PREFIX = "antigravity://"
@@ -744,20 +744,12 @@ def _summary(path, r, mtime):
     pin = sum(c["pin"] for c in billed)
     hit = sum(c["hit"] for c in billed)
     pout = sum(c["pout"] for c in billed)
-    models, days, day_models, turns = {}, {}, {}, set()
+    models, days, day_models, daily, turns = {}, {}, {}, {}, set()
     for c in billed:
         m = c["model"]
         if m:
             models[m] = models.get(m, 0) + c["pin"]
-        if c["ts"]:
-            d = _day_key(c["ts"])
-            if d:
-                b = days.setdefault(d, [0, 0])
-                b[0] += c["pin"]
-                b[1] += 1
-                if m:
-                    dm = day_models.setdefault(d, {})
-                    dm[m] = dm.get(m, 0) + c["pin"]
+        add_day_usage(days, day_models, daily, _day_key(c["ts"]), m, c["pin"], c["hit"], c["pout"])
         turns.add(c["turn"])
     return {
         "path": _PREFIX + r["sid"], "id": "antigravity-" + r["sid"],
@@ -765,7 +757,7 @@ def _summary(path, r, mtime):
         "credit": 0, "pin": pin, "pout": pout, "hit": hit,
         "miss": pin - hit, "rate": (hit / pin) if pin else 0,
         "models": models, "votes": {k: {k: v} for k, v in models.items()},
-        "days": days, "day_models": day_models, "agent": "Antigravity", "is_sub": 0, "root": "",
+        "days": days, "day_models": day_models, "_day_usage": daily, "agent": "Antigravity", "is_sub": 0, "root": "",
         "first_ts": cs[0]["ts"] if cs else 0,
         "agent_calls": [], "agent_reqs": [], "skipped": r["bad"], "meta_ok": True,
         "ws": r["cwd"] or "(未知工作区)", "src": "antigravity",
