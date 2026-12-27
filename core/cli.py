@@ -137,7 +137,7 @@ def _relay(args):
             raise ValueError("invalid port")
         fetch = _wait_reader(port, os.getenv("TRACE_TOKEN", ""), start=False)
         code, result = relay.check(args.sid, args.nonce, fetch, cursor=getattr(args, "cursor", None),
-                                   timeout=args.timeout)
+                                   from_ready=getattr(args, "from_ready", None), timeout=args.timeout)
     except KeyboardInterrupt:
         print("已停止本地核对。", file=sys.stderr)
         return 130
@@ -184,7 +184,10 @@ def parser():
         p.add_argument("nonce", metavar="NONCE", help="tt relay new 生成的 24 位编号")
         p.add_argument("--timeout", type=float, default=seconds, help="等待秒数，最多 600")
         p.add_argument("--json", action="store_true", help="只输出 JSON，不包含答复正文")
-        if mode == "verify":
+        if mode == "arm":
+            p.add_argument("--from-ready", metavar="CURSOR",
+                           help="已收到 READY 时，按该轮的 meta.next_cursor 核对原起点")
+        else:
             p.add_argument("--cursor", required=True, help="上一步返回的 wait_cursor")
     mcp = subs.add_parser("mcp", help="通过 MCP stdio 只读查询一个预先指定的会话")
     scope = mcp.add_mutually_exclusive_group(required=True)

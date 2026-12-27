@@ -44,13 +44,21 @@ v2.3.1 构建使用 `tt relay`，源码目录用 `./start.sh q relay` 或 `pytho
 
 ### 第一步　发送前核对原线程
 
-等目标轮次返回 `completed` 后，运行以下命令。脚本和 CLI 的 JSON 均直接返回顶层 `status` 与游标，不附带会话正文。
+优先使用收到 READY 时 `tt wait` 返回的 `meta.next_cursor`。确认该轮为 `completed` 且答复完整，把游标原样填入 `$READY_CURSOR`。脚本和 CLI 的 JSON 均直接返回顶层 `status` 与游标，不附带会话正文。
+
+```bash
+tt relay arm "$SID" "$N" --from-ready "$READY_CURSOR" --json
+```
+
+命令在同一份新快照里核对原轮次的 READY、最新起点和未配对的尾部事件。目标没变时只需一次读取。若用户已先发话，即使更晚的答复重复了相同编号，也会停止投递。能核实插话所属轮次时，`review_cursor` 会指向原起点之后的第一轮。曾经可见的会话一旦撤权，也不能凭旧游标继续读取。
+
+旧版等待器没有给出 `next_cursor` 时，确认 READY 仍是当前答复，才可用下面的兼容方式。两种方式只选一种。若原游标失效或已返回 `stopped`，不要改用兼容方式重试。
 
 ```bash
 tt relay arm "$SID" "$N" --json
 ```
 
-命令用 `--next` 的等待逻辑进行短等，默认 5 秒。随后按同一 SID 重新取最新正式答复。只有轮次已结束、回复未截断、READY 编号正确且起点未变时，才返回 `ready` 与 `wait_cursor`。记录该游标和 `turn_id`。若恰好插入了新任务，停止本次试验。这个检查不会锁住会话，发送前仍需避免并发操作。
+兼容方式用 `--next` 的等待逻辑短等，默认 5 秒，再用取得的起点复核 READY。它不能发现开始观察之前被相同编号覆盖的旧起点。只有轮次已结束、回复未截断、READY 编号正确且起点未变时，才返回 `ready` 与 `wait_cursor`。记录该游标和 `turn_id`。检查不会锁住会话，发送前仍需避免并发操作。
 
 ### 第二步　只投递一次
 
@@ -78,7 +86,7 @@ tt relay verify "$SID" "$N" --cursor "$CURSOR" --timeout 120 --json
 
 ## 验收后保持联系
 
-用户中途发来新任务时，优先处理最新用户要求。若首个新轮次已经结束却没有匹配的 ACK，`verify` 仍返回退出码 6 和 `stopped`。若带有 `review_cursor`，可用 `tt wait SID --cursor CURSOR --reply --json` 复核那一轮。确认内容并处理后，再取普通等待结果的 `meta.next_cursor` 接收后续消息。不要跳过插话搜索 ACK，也不要重发通知。目标历史消失或撤权时没有复核游标。
+用户中途发来新任务时，优先处理最新用户要求。若投递前已有新轮次，或投递后的首轮已经结束却没有匹配的 ACK，验收返回退出码 6 和 `stopped`。`arm` 和 `verify` 若带有 `review_cursor`，可用 `tt wait SID --cursor CURSOR --reply --json` 复核那一轮。确认内容并处理后，再取普通等待结果的 `meta.next_cursor` 接收后续消息。不要跳过插话搜索 ACK，也不要重发通知。目标历史消失或撤权时没有复核游标。
 
 单次确认结束一项验证。若用户要求保持双向联系，接收方可把 `confirmed` 输出中的 `next_cursor` 交给普通 `tt wait SID --cursor CURSOR --reply --json`，之后根据[连续接收说明](USAGE.md#连续接收后续轮次)逐轮接收。普通消息不要求重复运行这项实验。发起方只在有新的用户要求或需要交接的实质结果时触发一次通知。确认、静默或超时本身不产生新消息。用户明确结束协作后停止续等。
 

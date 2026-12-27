@@ -53,7 +53,7 @@ HTTP 对应 `/api/sessions`、`/api/search`、`/api/find`、`/api/s/<sid>/brief`
 ### 只读核对 Codex 是否收到通知
 
 - 只等任务结束用 `tt wait`。双方明确约定收件验收时，先查 `tt relay --help`。离线体验用 `tt demo --relay --json`，演示数据不能作为真实收件依据。
-- `tt relay new` 离线生成一次性编号 N。等指定公开线程在完整正式回复的独立末行给出 `TT-READY/1 N`，用 `tt relay arm SID N --json` 核对起点。`ready` 只给出等待边界。编号和回复都不授权投递。真实发送由获授权的单一发送方负责。
+- `tt relay new` 离线生成一次性编号 N。等指定公开线程在完整正式回复的独立末行给出 `TT-READY/1 N`，取该轮 `tt wait` 的 `meta.next_cursor` 作为 CURSOR，用 `tt relay arm SID N --from-ready CURSOR --json` 核对原起点。`ready` 只给出等待边界。原游标失效或 `stopped` 时不能退回最新轮次。若有 `review_cursor` 先复核插话。编号和回复都不授权投递。真实发送由获授权的单一发送方负责。
 - 发送后用 `tt relay verify SID N --cursor CURSOR --json`，传入上一步的 `wait_cursor`。只接受第一轮完整正式答复的独立末行 `TT-ACK/1 N`。看顶层 `status`，`confirmed` 仅证明收件，持续协作再用 `next_cursor` 切回 `tt wait`。`timeout` 按最新 `wait_cursor` 续等。`stopped` 停止，若有 `review_cursor` 则用 `tt wait SID --cursor CURSOR --reply --json` 复核插话。不要跳过用户、重发通知或自动回送 ACK。
 
 ## 3. 分析用量

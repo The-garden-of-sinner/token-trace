@@ -1,5 +1,6 @@
 """只读验收一次 Codex 接力。观察者不发送消息，游标由调用方保管。"""
 import re
+import time
 
 from core import waiting
 
@@ -15,25 +16,50 @@ def matches(data, sid, marker):
             sum(line.startswith(("TT-READY/1 ", "TT-ACK/1 ")) for line in lines) == 1)
 
 
-def check(sid, nonce, fetch, *, cursor=None, timeout, wait=waiting.wait):
+def _arm(sid, nonce, fetch, token, timeout):
+    """同一份新快照既核对 READY 原文，又确认这是否仍是最新轮次。"""
+    if not waiting.check_cursor(token).startswith("after:"):
+        raise ValueError("expected next_cursor")
+    anchor = token[6:]
+    path = "/api/s/%s/turn-status" % sid
+    deadline = time.monotonic() + timeout
+    doc = fetch(path, {"turn": anchor, "reply": 1, "fresh": 1}, timeout)
+    d, m = waiting._snapshot(doc, sid)
+    stopped = dict(status="stopped", reason="ready_not_current")
+    if (d.get("src") != "codex" or m.get("anchor") != anchor or m.get("part_issue")
+            or m.get("retryable") or not matches(d, sid, "TT-READY/1 " + nonce)):
+        return 6, stopped
+    if m.get("cursor") == anchor:
+        return 0, dict(status="ready", wait_cursor=token, turn_id=d["turn_id"])
+
+    # 两轮以上可能已经到达。只核对原起点之后的第一轮，不能直接拿最新游标。
+    remaining = deadline - time.monotonic()
+    if remaining > 0 and m.get("cursor"):
+        first, meta = waiting._snapshot(fetch(path, {"after": anchor}, remaining), sid)
+        target = meta.get("anchor")
+        if (first.get("src") == "codex" and first["status"] in ("running", "completed", "failed", "aborted")
+                and first.get("turn_id") != d["turn_id"] and target != anchor and not meta.get("retryable")
+                and re.fullmatch("[0-9a-f]{32}", target or "")):
+            stopped.update(review_cursor="turn:" + target, turn_status=first["status"])
+    return 6, stopped
+
+
+def check(sid, nonce, fetch, *, cursor=None, from_ready=None, timeout, wait=waiting.wait):
     if not re.fullmatch(r"codex-[A-Za-z0-9_-]+", sid) or not re.fullmatch(r"[a-f0-9]{24}", nonce):
         raise ValueError("invalid target")
     if not 0 < timeout <= 600:
         raise ValueError("invalid timeout")
+    if from_ready is not None:
+        if cursor is not None:
+            raise ValueError("incompatible cursors")
+        return _arm(sid, nonce, fetch, from_ready, timeout)
     if cursor is None:
         # 与 tt wait --next 使用同一等待器。若观察期间已有新轮次，不能继续投递。
         result = wait(sid, fetch, next_turn=True, timeout=timeout)
         token = result["meta"].get("wait_cursor", "")
         if result["data"]["status"] != "timeout" or not token.startswith("after:"):
             return 6, dict(status="stopped", reason="no_waiting_boundary")
-        # 取游标后再次确认目标仍停在发出 READY 的那一轮。
-        doc = fetch("/api/s/%s/turn-status" % sid, {"reply": 1}, 20)
-        d, m = doc["data"], doc["meta"]
-        if (not doc.get("ok") or d.get("src") != "codex"
-                or not matches(d, sid, "TT-READY/1 " + nonce)
-                or m.get("anchor") != token[6:] or m.get("cursor") != token[6:]):
-            return 6, dict(status="stopped", reason="ready_not_current")
-        return 0, dict(status="ready", wait_cursor=token, turn_id=d["turn_id"])
+        return _arm(sid, nonce, fetch, token, 20)
 
     # 续等从不退回最新轮次。任何失败都不能用作自动重发的依据。
     result = wait(sid, fetch, cursor=cursor, reply=True, timeout=timeout)

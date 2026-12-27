@@ -49,10 +49,12 @@ class Relay(unittest.TestCase):
     def setUp(self):
         self.proc.source.write_bytes(rollout(turn("A", 0, "private\n" + READY)))
 
-    def run_check(self, expected, cursor=None, nonce=NONCE, *, legacy=False):
-        args = ["arm" if cursor is None else "verify", SID, nonce, "--timeout", "0.6"]
+    def run_check(self, expected, cursor=None, nonce=NONCE, *, legacy=False, from_ready=None):
+        args = ["arm" if cursor is None else "verify", SID, nonce, "--timeout", "5" if from_ready else "0.6"]
         if cursor is not None:
             args += ["--cursor", cursor]
+        if from_ready is not None:
+            args += ["--from-ready", from_ready]
         command = ([str(ROOT/"scripts/check_relay.py")] if legacy else
                    [str(ROOT/"core/cli.py"), "relay"])
         p = subprocess.run([sys.executable, "-B", *command, *args, *([] if legacy else ["--json"])],
@@ -74,6 +76,52 @@ class Relay(unittest.TestCase):
         self.assertEqual(self.run_check(0, legacy=True)["wait_cursor"], current)
         append(self.proc.source, turn("B", 10, "private\n" + ACK))
         self.assertEqual(self.run_check(0, current), self.run_check(0, current, legacy=True))
+
+    def test_arm_from_receipt_uses_one_read(self):
+        code, ready = self.proc.launch("--reply", "--timeout", "5")
+        self.assertEqual(code, 0)
+        cursor = ready["meta"]["next_cursor"]
+        with patch.object(cli, "fetch", wraps=cli.fetch) as fetch:
+            code, arm = check_relay.check(SID, NONCE, cli._wait_reader(
+                self.proc.port, self.proc.env["TRACE_TOKEN"], start=False), timeout=5, from_ready=cursor)
+        self.assertEqual(fetch.call_count, 1)
+        self.assertEqual((code, arm), (0, dict(status="ready", wait_cursor=cursor, turn_id="A")))
+        self.assertEqual(self.run_check(0, from_ready=cursor), arm)
+        self.assertEqual(self.run_check(0, legacy=True, from_ready=cursor), arm)
+        self.assertNotIn("review_cursor", self.run_check(6, nonce="0"*24, from_ready=cursor))
+        self.assertEqual(self.run_check(7, from_ready="turn:"+cursor[6:])["status"], "stopped")
+
+    def test_pinned_ready_cannot_hide_unbound_user(self):
+        for i in range(26):
+            path = self.proc.source.with_name("rollout-copy-%d.jsonl" % i)
+            self.addCleanup(path.unlink, missing_ok=True)
+            path.write_bytes(self.proc.source.read_bytes())
+        code, ready = self.proc.launch("--reply", "--timeout", "5")
+        self.assertEqual((code, ready["meta"]["parts"]), (0, 27))
+        cursor = ready["meta"]["next_cursor"]
+        self.assertEqual(self.run_check(0, from_ready=cursor)["turn_id"], "A")
+        append(path, at(9, message("pause", role="user")))
+        # 按 turn 仍能回查上一轮正式回执，但已有新请求等待原生起点。
+        code, old = self.proc.launch("--cursor", "turn:"+cursor[6:], "--reply", "--timeout", "5")
+        self.assertEqual((code, old["data"]["turn_id"]), (0, "A"))
+        self.assertEqual(self.run_check(6, from_ready=cursor), dict(status="stopped", reason="ready_not_current"))
+
+    def test_user_speaks_before_arm(self):
+        cursor = self.arm()
+        update = turn("pause", 10, "private pause")
+        append(self.proc.source, update[:2])
+        running = self.run_check(6, from_ready=cursor)
+        self.assertEqual(running["turn_status"], "running")
+        # 最新轮就算再次出现相同 READY，也不能覆盖用户的暂停要求。
+        append(self.proc.source, update[2:]+turn("later", 20, READY))
+        stopped = self.run_check(6, from_ready=cursor)
+        self.assertEqual((stopped["reason"], stopped["turn_status"]), ("ready_not_current", "completed"))
+        self.assertNotIn("wait_cursor", stopped)
+        self.assertEqual(stopped["review_cursor"], running["review_cursor"])
+        code, first = self.proc.launch("--cursor", stopped["review_cursor"], "--reply", "--timeout", "5")
+        self.assertEqual((code, first["data"]["turn_id"]), (0, "pause"))
+        self.proc.source.write_bytes(rollout(turn("replacement", 30, READY)))
+        self.assertNotIn("review_cursor", self.run_check(6, from_ready=cursor))
 
     def test_local_nonce_and_no_autostart(self):
         command = [sys.executable, "-B", str(ROOT/"core/cli.py"), "relay", "new"]
@@ -130,6 +178,7 @@ class Relay(unittest.TestCase):
         try:
             append(self.proc.source, turn("B", 10, ACK))
             self.assertEqual(self.run_check(7, cursor)["status"], "stopped")
+            self.assertNotIn("review_cursor", self.run_check(7, from_ready=cursor))
         finally:
             PrivacyRules().save(self.proc.privacy)
 
@@ -141,6 +190,7 @@ class Relay(unittest.TestCase):
                              start=False, timeout=remaining)
         code, doc = check_relay.check(SID, NONCE, fetch, timeout=.6)
         self.assertEqual((code, doc["reason"]), (6, "ready_not_current"))
+        self.assertTrue(doc["review_cursor"].startswith("turn:"))
 
     def test_incomplete_or_quoted_markers(self):
         data = dict(sid=SID, status="completed", turn_id="a", basis="task_complete",

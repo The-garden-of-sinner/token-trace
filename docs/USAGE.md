@@ -262,8 +262,8 @@ tt wait SID --cursor CURSOR --timeout 15 --reply --json
 
 ```bash
 tt relay new
-# 约定好编号，等目标线程发出 READY
-tt relay arm SID N --json
+# 等目标线程发出 READY，使用该轮 tt wait 的 meta.next_cursor
+tt relay arm SID N --from-ready READY_CURSOR --json
 # 记录起点后，由获授权的发送方投递一次
 tt relay verify SID N --cursor CURSOR --timeout 120 --json
 ```
