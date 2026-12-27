@@ -1,6 +1,6 @@
 # Token Trace JSON API
 
-[使用手册](USAGE.md) · [会话与工具](API-SESSIONS.md) · [轮次状态](API-TURNS.md) · [用量分析](API-ANALYTICS.md) · [MCP](INTEGRATIONS.md#什么情况下需要-mcp)
+[使用手册](USAGE.md) · [会话与工具](API-SESSIONS.md) · [轮次状态](API-TURNS.md) · [用量分析](API-ANALYTICS.md) · [MCP](INTEGRATIONS.md#只读-mcp)
 
 <a id="2-快速开始"></a>
 
@@ -61,7 +61,7 @@ curl --noproxy '*' "$BASE/api/sessions?sort=latest&fields=id,src,mtime&limit=3"
 | `GET /api/actions` | 按文件、工具或命令关联请求和结果 |
 | `GET /api/handoff` | 用 `ws` 和 `ws_mode=here` 找候选，唯一匹配时给交接单 |
 | `GET /api/s/<sid>/handoff` | 列出已完成、曾失败和待验证的记录，附原文块号 |
-| `GET /api/s/<sid>/turn-status` | 单次状态快照，持续等待用 [`tt wait`](USAGE.md#等待一轮工作结束) |
+| `GET /api/s/<sid>/turn-status` | 单次状态快照，持续等待用 [`tt wait`](USAGE.md#轮次等待) |
 | `GET /api/s/<sid>/tree` | 父子会话、关联依据和公开后代用量 |
 
 <a id="开销核查优先级"></a><a id="用量前后对照"></a>

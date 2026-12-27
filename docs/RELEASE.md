@@ -38,7 +38,7 @@ TRACE_PORT=9000 token-trace  # 换端口
 | 双击启动 | 通过 `/health` 核对服务标识、版本和 `X-Token-Trace-Source`。相同构建直接复用。旧版没有指纹时，核对服务身份和版本后再切换，不覆盖更高版本 |
 | 查询与后台启动 | `tt`、`q` 和 `start` 都复用已有服务。未安装的 BAT 需要启动服务时，按需写入 `portable\launcher.py`，不改已安装的程序 |
 
-安装、升级和修复命令见 [Windows 安装与迁移](USAGE.md#windows-安装与迁移)。
+安装、升级和修复命令见 [Windows 安装与迁移](INSTALL.md#windows-安装与迁移)。
 
 - 图标源是 `scripts/make_icon.py`（Pillow 生成 16–256 七档 ico），
   Linux 侧同一份设计装进 hicolor 主题；`windows/install-shortcut.ps1` 也优先用它；

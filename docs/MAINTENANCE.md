@@ -17,7 +17,7 @@
 | `scripts/` | 发行构建（`build_win_bat.py`、`build_deb.sh`、`build_deb.py`、`release.sh`、`VERSION`）、回归自检（`selftest.py`）、独立压缩校验（`verify_compact.py`）、演示数据生成（`make_demo.py`，虚构排查会话）、图标生成（`make_icon.py`）、校验清单（`make_checksums.py`） |
 | `assets/` | `TokenTrace.ico`（内嵌进单 bat、供快捷方式用）与 `token-trace.png`（Linux hicolor 图标） |
 | `skills/` | `skills/token-trace/SKILL.md` 是独立分发的通用查询与协作指引。平台差异和完整接口表留在手册。 |
-| `docs/` | `API.md` 记录字段与用量口径。`architecture.svg` 和 `architecture.mmd` 是架构图及图源。`demo.png`、`demo-session.png`、`demo-work-handoff.png` 和 `demo-stats.png` 分别展示会话索引、会话概览、工作交接和全局统计，均来自 `scripts/make_demo.py` 的虚构数据 |
+| `docs/` | [文档目录](README.md)按任务导航。[API 总表](API.md)只维护一份路由清单，字段分别放在会话、轮次和用量参考页。`architecture.svg` 和 `architecture.mmd` 是架构图及图源。`demo.png`、`demo-session.png`、`demo-work-handoff.png` 和 `demo-stats.png` 分别展示会话索引、会话概览、工作交接和全局统计，均来自 `scripts/make_demo.py` 的虚构数据 |
 | `REVIEW_CHANGES.md` | 安全与跨平台改造的分阶段变更记录 |
 | `.gitignore` | 排除含会话原文的静态页与运行时产物 |
 | `trace/` | 静态模式产物（不入库），随时可由 `gen_trace.py` 重建 |

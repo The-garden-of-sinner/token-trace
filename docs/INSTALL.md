@@ -1,8 +1,8 @@
 # 安装与启动
 
-[返回首页](../README.md) · [Linux](#linux) · [Windows](#windows) · [配置](USAGE.md#配置) · [Agent 技能](USAGE.md#agent-接入skill)
+[文档目录](README.md) · [Linux](#linux) · [Windows](#windows) · [命令行](#命令入口) · [服务参数](CONFIG.md) · [安装 Skill](INTEGRATIONS.md#安装-skill)
 
-会话数据全程只读，首次运行无需配置，只需 Python 3.8+ 与浏览器。
+运行需要 Python 3.8+。浏览网页还需要本机浏览器，命令行可独立使用。读取压缩记录时需要 [zstd 支持](DATA.md#各平台的统计口径)。
 
 ## Linux
 
@@ -20,7 +20,7 @@ token-trace
 
 ```bash
 ./start.sh                     # 启动并打开浏览器
-./start.sh status              # 探活：0 运行中，1 未运行或端口异常
+./start.sh status              # 探活，0 运行中，1 未运行或端口异常
 ./start.sh stop                # 停止
 ./start.sh privacy-password    # 设置或更改隐私密码
 ./start.sh help                # 查看用法（未知参数返回退出码 2）
@@ -43,8 +43,6 @@ Invoke-WebRequest "https://github.com/The-garden-of-sinner/token-trace/releases/
 
 **从旧版升级**，直接双击新版文件即可。即使下载时改了文件名或换了目录，原来的桌面图标也会指向新版。已有配置保留，安装成功后可以删掉下载的副本。
 
-双击新版时会检查并切换旧服务。**用 `tt` 查询不会重启服务**。找不到命令或快捷方式失效时，见 [Windows 安装与迁移](USAGE.md#windows-安装与迁移)。
-
 ```powershell
 .\TokenTrace.bat start         # 后台启动，不开浏览器
 .\TokenTrace.bat status        # 查看运行状态
@@ -56,7 +54,7 @@ Invoke-WebRequest "https://github.com/The-garden-of-sinner/token-trace/releases/
 
 ```powershell
 .\windows\start.cmd                    # 启动并打开浏览器
-.\windows\start.ps1 status             # 探活：0 运行中，1 未运行
+.\windows\start.ps1 status             # 探活，0 运行中，1 未运行
 .\windows\start.ps1 stop               # 停止
 .\windows\start.ps1 restart            # 重启
 .\windows\start.ps1 -Port 9000         # 换端口
@@ -65,6 +63,45 @@ Invoke-WebRequest "https://github.com/The-garden-of-sinner/token-trace/releases/
 ```
 
 数据目录默认 `%USERPROFILE%\.workbuddy`，可由 `-WorkBuddyHome` 或 `WORKBUDDY_HOME` 覆盖。
+
+### Windows 安装与迁移
+
+网页上的「下载到本地」只下载并校验附件。双击新版时先核实已有服务的身份与令牌，再切换旧版本。`tt` 查询复用已有服务，不更改安装目录或 PATH。
+
+**找不到 `tt` 时**，先重开终端或 Agent 客户端，再用 `where.exe tt` 查看命令位置。若已有同名命令，PowerShell 可以按完整路径调用。
+
+```powershell
+& "$env:LOCALAPPDATA\TokenTrace\tt.cmd" sessions --here
+```
+
+若旧版因 `TRACE_TOKEN` 含中文而无法响应探活，启动器会保留原进程。手动退出旧服务后，再双击桌面图标。
+
+**源码版**运行 `.\windows\install-shortcut.ps1` 后，`tt` 指向仓库的 `windows\bin\tt.cmd`。移除源码版快捷方式和对应的 PATH 项用 `.\windows\install-shortcut.ps1 -Remove`。
+
+## 命令入口
+
+| 运行方式 | 查看帮助 |
+| --- | --- |
+| Linux deb | `tt --help` 或 `token-trace q --help` |
+| Windows 单文件版 | `tt --help` 或 `.\TokenTrace.bat q --help` |
+| Linux 源码 | `./start.sh q --help` |
+| Windows 源码 | `.\windows\start.ps1 q --help`，运行 `.\windows\install-shortcut.ps1` 后也可用 `tt --help` |
+| 直接运行 Python | `python3 -B core/cli.py --help` |
+
+`tt` 从执行目录匹配工作区。找不到命令时可使用表中同一行的替代入口。升级后服务可能仍运行旧代码，用 `status` 核对进程，用 [`/api/schema`](API.md) 确认支持的接口。端口被占用或令牌不匹配时先查明原因，避免重复启动。
+
+### 用 uv 或 pipx 安装 CLI
+
+已具备 Python 3.8+ 和 uv 或 pipx 时，在本仓库根目录选择一种用法。`.` 指当前源码目录。deb、BAT 或源码快捷方式已经提供 `tt` 时，继续用原入口即可。
+
+| 目的 | 命令 |
+| --- | --- |
+| 从本地源码安装到 uv 独立环境 | `uv tool install --offline .` |
+| 从本地源码安装到 pipx 独立环境 | `pipx install .` |
+
+这两种安装方式都只注册 `tt`，不创建桌面快捷方式。安装后切换到真实项目目录运行 `tt handoff --here`。长期查询请使用已安装的工具，避免从临时环境启动后台服务后环境被回收。本机已有服务时查询会复用它。
+
+如需卸载，按所选工具运行 `uv tool uninstall token-trace-local` 或 `pipx uninstall token-trace-local`。pipx 首次配置共享 pip 时可能需要下载，完全离线时优先使用已具备本地解释器的 uv。已在 uv 0.12.12 与 pipx 1.7.1 验证，早期 pipx 可能无法识别目录参数。不要省略本地路径或按同名公开包猜测安装来源。
 
 ## 核对附件
 
@@ -86,12 +123,12 @@ python3 trace_server.py                       # 启动服务，默认 http://127
 python3 trace_server.py --port 9000 --warm    # 换端口并预解析会话
 python3 trace_server.py --cache 4             # 限制已解析会话缓存数
 
-python3 gen_trace.py                          # 静态模式：全部会话 → trace/
+python3 gen_trace.py                          # 静态模式，全部会话 → trace/
 python3 gen_trace.py path/to/x.jsonl -o out.html
 python3 gen_trace.py --all                    # 取消 150 次调用上限，正文仍截 3000 字
 ```
 
-`Ctrl+C` 停止服务。端口、访问令牌、缓存、隐私等配置项与 JSON API 速查见 [USAGE.md](USAGE.md)。
+`Ctrl+C` 停止前台服务。另见[配置与隐私](CONFIG.md)和 [JSON API](API.md)。
 
 ## 双模式
 

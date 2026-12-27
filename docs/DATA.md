@@ -12,7 +12,7 @@
 | DeepSeek Harness | `~/.dsh/` | `sessions/` 下的压缩事件流，含消息、轮次和用量 | `DSH_HOME` |
 | Antigravity | `~/.gemini/antigravity/` | `conversations/` 和 `brain/` 下的会话数据库及可用的对话记录 | `AG_HOME` |
 
-源文件只读。磁盘索引默认关闭，开启 `--cache-db` 时使用独立的 SQLite 文件。自动更新检查可在[设置](USAGE.md#配置)中关闭。[API 字段字典](API.md)
+源文件只读。磁盘索引默认关闭，开启 `--cache-db` 时使用独立的 SQLite 文件。自动更新检查参见[服务参数](CONFIG.md#服务参数)。[API 字段字典](API-ANALYTICS.md#字段元数据)
 
 ## 各平台的统计口径
 

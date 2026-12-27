@@ -1,6 +1,6 @@
 # 轮次状态
 
-[API 总表](API.md) · [命令行等待与退出码](USAGE.md#等待一轮工作结束) · [核对一次接力](RELAY.md)
+[API 总表](API.md) · [命令行等待与退出码](USAGE.md#轮次等待) · [核对一次接力](RELAY.md)
 
 `GET /api/s/<sid>/turn-status` 在 v2.3.1 中提供。每次请求重新核对可见性并立即返回快照。要持续守候，优先用 `tt wait`，它会处理退避、超时和续等。
 
