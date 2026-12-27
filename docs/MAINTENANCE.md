@@ -32,6 +32,8 @@
 
 ### 更新免安装练习
 
+用 `python3 -B scripts/render_readme.py` 从同一虚构样本生成双语首页轨迹图。脚本只写 `docs/demo-trace.svg` 和 `docs/demo-trace.en.svg`。工具请求、返回、编辑差异和引用编号须与当前样本一致。
+
 `docs/demo-handoff.html` 和 `docs/demo-handoff.en.html` 必须来自固定的内存样本。改动交接判定、词表或模板后，在临时目录用 `tt demo --html FILE` 和 `tt demo --lang en --html FILE` 生成两份新文件。比较差异再更新文档目录。`scripts/test_agent.py` 会检查文件内容与运行时一致。不要用真实页面导出来替换练习。
 
 ## 路由声明与自检

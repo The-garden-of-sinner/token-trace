@@ -131,6 +131,8 @@ curl --noproxy '*' -sS "http://127.0.0.1:8765/api/s/<sid>/compact"
 
 ## Agent CLI
 
+选择接口前，先看[如何追查具体工具调用，以及 CLI、MCP 和宿主的分工](INTEGRATIONS.md)。安装包和源码启动参数见[安装与启动](INSTALL.md)。
+
 Linux 和 Windows 都用 `tt` 查询。服务已经在跑就直接复用，没启动时自动在后台启动。**查询不会重启服务，也不会打开浏览器。**
 
 `tt --help` 列出全部命令。常规查询支持 `--help`、`--json` 和 `--fresh`，分别用于查看参数、获取原始 JSON 和检查最新记录。`demo` 只读取内存里的虚构记录。`wait` 和 `relay` 按需核对轮次，均无需 `--fresh`。

@@ -125,6 +125,17 @@ class AgentTests(unittest.TestCase):
             demo("--svg", "invalid.json", expected=1)
             self.assertEqual((dest/"invalid.json").read_text(), "not json")
 
+    def test_readme_trace_matches_the_sample(self):
+        from scripts.render_readme import diagram
+        for en, path in ((False, "demo-trace.svg"), (True, "demo-trace.en.svg")):
+            svg = diagram(en)
+            self.assertEqual(svg, (ROOT/"docs"/path).read_text(encoding="utf-8"))
+            self.assertIn("docs/"+path, (ROOT/("README.en.md" if en else "README.md")).read_text(encoding="utf-8"))
+            content = " ".join(ET.fromstring(svg).itertext())
+            for label in ("#54 → #55", "#57 → #58", "#62 → #63", "#72 → #73", "#79 → #80",
+                          "go test ./...", "l.group.Do", "gh run view 18427", "TestBatchGetConcurrent"):
+                self.assertIn(label, content)
+
     def test_demo_page_is_self_contained(self):
         from core import demo, demo_page
 
