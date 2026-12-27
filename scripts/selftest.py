@@ -3781,8 +3781,10 @@ def main():
         check({"/api/health", "/api/schema"} <= skill_paths and not unknown,
               "技能的探活、能力发现与其他 API 引用均属于已注册端点")
         usg = open(os.path.join(ddir, "USAGE.md"), encoding="utf-8").read()
-        quick_routes = set(re.findall(r"^\| `GET (/api/[^?` ]+)", usg, re.M))
-        check(quick_routes == api_routes, "USAGE 速查与全部 JSON 路由逐一对应")
+        api_doc = (Path(ddir) / "API.md").read_text(encoding="utf-8")
+        quick_routes = re.findall(r"^\| `GET (/api/[^?` ]+)", api_doc, re.M)
+        check(sorted(quick_routes) == sorted(api_routes),
+              "API 速查与全部 JSON 路由逐一对应且无重复")
         check("skills/token-trace/SKILL.md" in rd and "skills/token-trace/SKILL.md" in usg
               and all(os.path.exists(os.path.join(ROOT, p))
                       for p in re.findall(r"\]\((skills/[\w./-]+)\)", rd)),
@@ -3826,7 +3828,7 @@ def main():
               "双语 README 先查本地会话与工具，再给示例入口，正文展示界面和架构图")
         version = "v" + T.APP_VERSION
         releases = (Path(ddir) / "RELEASE.md").read_text(encoding="utf-8")
-        check(all(version in body for body in (rd, en, (Path(ddir) / "API.md").read_text(encoding="utf-8")))
+        check(all(version in body for body in (rd, en, api_doc))
               and re.search(r"^### " + re.escape(version) + r"(?![\w.-])", releases, re.M),
               "当前版本在双语 README、API 和发布说明中均可定位")
         check("[简体中文](README.md)" in en and

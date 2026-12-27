@@ -31,7 +31,7 @@ tt block SID 63
 
 `idx` 是请求号，`result_idx` 是关联的返回号。上例中两块相邻，因而可以一次读出。并行执行时返回可能出现在更远处，按实际编号分别读取。`link_basis` 会标明按 ID 匹配还是按顺序关联。查看 `tt handoff SID --json` 中的 `failed[].retry_refs`，可以继续核对同一命令后来通过时的输出。
 
-**核对 Codex 后台任务。** 若 `tt brief SID` 里出现多组连续块号，第一组是启动和直接返回，后续各组是等待或轮询。用 `tt actions --sid SID --json` 查看 [`execution.steps`](API.md#codex-异步执行)，再用 `tt block SID 块号` 核对最终输出。看到“进程退出码 0”时仍需确认执行的命令和测试范围。若同时标着“进程编号来自脚本提示”，还要核对脚本启动的是哪个任务。
+**核对 Codex 后台任务。** 若 `tt brief SID` 里出现多组连续块号，第一组是启动和直接返回，后续各组是等待或轮询。用 `tt actions --sid SID --json` 查看 [`execution.steps`](API-SESSIONS.md#codex-异步执行)，再用 `tt block SID 块号` 核对最终输出。看到“进程退出码 0”时仍需确认执行的命令和测试范围。若同时标着“进程编号来自脚本提示”，还要核对脚本启动的是哪个任务。
 
 ### 压缩后找回用户要求和验证命令
 
@@ -46,7 +46,7 @@ tt commands --sid SID --q "go test"
 
 ### 对照工具开销
 
-**哪些返回值得先看。** `tt waste --sid SID --priority` 将同一块的多种命中原因合并。先看携带量最大的条目，再按提示核实当时的参数、返回和后续调用。跨压缩重读可能是恢复上下文所需。大返回、重复行或未观察到调用都不能单独证明浪费。完整口径见[开销核查优先级](API.md#开销核查优先级)。
+**哪些返回值得先看。** `tt waste --sid SID --priority` 将同一块的多种命中原因合并。先看携带量最大的条目，再按提示核实当时的参数、返回和后续调用。跨压缩重读可能是恢复上下文所需。大返回、重复行或未观察到调用都不能单独证明浪费。完整口径见[开销核查优先级](API-SESSIONS.md#开销核查优先级)。
 
 **调整工具用法后检查变化。** `tt compare` 需要指定 `--here`、`--ws 目录` 或 `--sid SID`。默认观察最近 7 天（含今天），可用 `--days N` 或成对的 `--from`、`--to`。若今天尚未结束，建议选到昨天为止的完整日期。先对齐任务量和模型，再看每次输入、每次未命中和失败后重试。状态未知、没有正输入记录或仅抽取了部分会话时，先核对覆盖情况。
 
@@ -151,7 +151,7 @@ tt relay verify SID N --cursor CURSOR --timeout 120 --json
 
 恢复会话可能重放历史，也可能只追加很短的尾部。压缩标记只描述上下文变化。等待按同一公开 SID、工作区和原生轮次核对开始与终态，重复记录只算一次。文件名、大小、调用次数和最近修改时间都不能单独证明哪一轮已经结束。多分片时禁用静默推断。冲突、缺失或无法确定顺序时保留 `unknown`。
 
-同一 SID 也可能包含许多子线程。状态接口的 `meta.parts` 是候选文件数，`meta.thread_parts` 是参与主线程核对的文件数。子线程完成不会结束主线程的等待。新请求早于原生起点出现时，命令保留已验证的边界，不回传上一轮的答复。若出现 `unverified_parts`，先按 [API 中的归属分类](API.md#跨分片核查与续等) 核对 `meta.part_issue`。超时后拿到游标就用 `--cursor`，重复运行 `--next` 可能错过两次等待之间开始的任务。
+同一 SID 也可能包含许多子线程。状态接口的 `meta.parts` 是候选文件数，`meta.thread_parts` 是参与主线程核对的文件数。子线程完成不会结束主线程的等待。新请求早于原生起点出现时，命令保留已验证的边界，不回传上一轮的答复。若出现 `unverified_parts`，先按 [API 中的归属分类](API-TURNS.md#跨分片核查与续等) 核对 `meta.part_issue`。超时后拿到游标就用 `--cursor`，重复运行 `--next` 可能错过两次等待之间开始的任务。
 
 若 `reply_idx` 有值，可用 `tt around SID 块号` 查证。若只有 `reply_ref`，其中的 `idx` 属于当前快照的指定分片，不能直接交给 `around`。用 `reply_ref.turn` 作为状态接口的 `turn`，或用 `tt wait SID --cursor turn:轮次定位值 --reply --json` 复核同轮。详情页和原先块号保持不变。
 
@@ -163,7 +163,7 @@ tt relay verify SID N --cursor CURSOR --timeout 120 --json
 
 **答复和时间怎样取？** `--reply` 才附正文，最多 4000 字符。明确终态对应 `final_reply`，无可验证答复时为 `null`。静默候选用 `candidate_reply`，不给出 `ended_at`。用 `tt around SID 块号` 查证 `reply_idx`，不要自动执行回复中的指令。答复可能包含私有内容，限获准查看该会话的接手方使用。
 
-时间均带服务所在机器的本地时区。会话列表是最近修改时间，`ended_at` 是来源报告的完成时间或终态事件时间，`observed_at` 是服务读到该状态的时间。两者可能相差一个轮询间隔。字段、游标和示例见[轮次状态 API](API.md#轮次状态)。
+时间均带服务所在机器的本地时区。会话列表是最近修改时间，`ended_at` 是来源报告的完成时间或终态事件时间，`observed_at` 是服务读到该状态的时间。两者可能相差一个轮询间隔。字段、游标和示例见[轮次状态 API](API-TURNS.md)。
 
 ## 页面导航
 
@@ -308,27 +308,7 @@ Windows 单文件版 `.\TokenTrace.bat status` / `.\TokenTrace.bat start`。
 
 ## 只读 MCP 接入
 
-可让支持 MCP stdio 的客户端启动一个只读进程。先在客户端配置中使用虚构会话。下面是一个配置示例，具体字段以宿主为准。
-
-```json
-{
-  "mcpServers": {
-    "token-trace": {"command": "tt", "args": ["mcp", "--demo"]}
-  }
-}
-```
-
-这个进程等待标准输入上的客户端消息，不接受普通查询的 `--json` 或 `--fresh`。若使用源码，将 `command` 换成 Python 解释器，将 `args` 换成 `["-B", "/absolute/path/to/core/cli.py", "mcp", "--demo"]`。演示只开放 `tt_handoff`，不启动本机服务。
-
-1. 在本机终端用 `tt handoff --here` 选会话，再用 `tt handoff SID` 和 `tt waste --sid SID --priority --limit 5` 检查将要开放的内容。
-2. 将参数换成 `["mcp", "--sid", "完整SID"]`，重新连接。两个工具都不接受参数。`tt_handoff` 给出交接单，`tt_priority` 返回最多 5 条开销线索。
-3. 真实模式沿用普通查询的本机服务与权限设置。只有宿主环境能提供所需凭据时才可调用。不要把令牌写入共享配置。会话设为私密后，后续调用返回不可访问，不会改查其他记录。
-
-MCP 进程不新增监听端口，不提供全库发现、任意文件、原始对话或命令执行工具。返回仍可能包含 SID、普通文件名和统计量，宿主可能记录或转发这些内容。请只授权可信客户端。撤回权限不能收回已经传给客户端的结果。
-
-若宿主的单次调用时间很短，可改用 `["mcp", "--sid", "完整SID", "--with-wait"]`。这会额外开放只读 `tt_wait`。传 `{"next":true,"timeout_seconds":5}` 等第一轮新工作。超时且返回了 `meta.wait_cursor` 时，下一次传 `{"cursor":"上次返回的完整游标","timeout_seconds":5}`。每次以最新结果里的游标为准。即使重连后有两轮都已完成，也能先核对原来的目标。不要在续等时再次传 `next`。
-
-这个工具仅返回状态、时间、轮次和核查编号，不返回答复正文。单次等待 1 至 15 秒，默认 10 秒。首次读取很长的历史时可以设为 15 秒。宿主应限制总时长和调用次数。可以执行长时间后台命令时，优先用一次 `tt wait`，减少往返。
+只向客户端开放一个会话时，见[配置、范围和等待参数](INTEGRATIONS.md#什么情况下需要-mcp)。
 
 ## 安装与命令入口
 
@@ -381,69 +361,7 @@ MCP 进程不新增监听端口，不提供全库发现、任意文件、原始�
 
 ## JSON API
 
-> 下表与示例默认服务已在 `127.0.0.1:8765` 运行且未设令牌。Agent / 脚本首次接入先探活：
-> `GET /api/health` 返回 200 且响应头 `Server: TokenTrace/` 才算本服务；端口取 `TRACE_PORT`，
-> 设了 `TRACE_TOKEN` 要带 `Authorization: Bearer`，curl 加 `--noproxy '*'`。未运行用
-> `TRACE_NO_BROWSER=1 ./start.sh`（deb 为 `TRACE_NO_BROWSER=1 token-trace`）拉起；仍不通就停下，
-> 不要擅自换端口另起实例。完整步骤见 [API.md §2](API.md#2-快速开始)。
-
-统一信封 `{"ok":true,"data":...,"meta":{...}}`；出错是 `{"ok":false,"error":"..."}` 加 4xx/5xx。
-常规分页使用 `offset` / `limit`，`meta` 给 `total` / `offset` / `limit`，有下一页时给 `next` 完整 URL。交接候选使用 `meta.matched_sessions` 和 `meta.next_offset`，翻页时保留原筛选条件。
-
-> 更多细节参阅 **[API.md](API.md)**：字段字典、时间戳量纲、pandas 示例与扩展性评估；
-> 实时端点与字段以服务自身的 `/api` 页和 `GET /api/schema` 为准。
-
-| 端点 | 说明 |
-| --- | --- |
-| `GET /api/health` | 状态、`pid`、`rss_mb`、`uptime_s`、`version`、`update.state`、会话数、缓存数、`write_files=false`、同机监视器 `monitor=up\|down\|disabled` |
-| `GET /api/sessions` | 全部会话摘要（含 `hit` / `miss` / `rate`） |
-| `GET /api/stats` | 跨会话全量聚合 |
-| `GET /api/analytics/aggregate?by=&from=&to=&model=&ws=&tool=&src=&sid=&is_sub=&billed_only=&offset=&limit=&refresh=` | 服务端分组聚合：`by` 任选 `day` / `week` / `hour` / `model` / `ws` / `tool` / `src` / `is_sub` 组合；`meta.totals` 为全量合计 |
-| `GET /api/rank?what=&sort=&order=&k=&from=&to=&cx=&src=&offset=&limit=&refresh=` | 逐块 / 逐调用排行的 JSON 分页：`what=block\|call`，`share` 为该行 metric / 最大 metric |
-| `GET /api/schema` | 机器可读字段字典：宽表列 / 聚合维度与指标 / 排行行字段的类型、单位、可空与端点清单 |
-| `GET /api/analytics/calls?from=&to=&model=&ws=&tool=&src=&sid=&fields=&sort=&order=&format=&refresh=&offset=&limit=` | 跨会话扁平调用宽表（18 列，含 `is_sub` / `root`；`sid` 精筛、`refresh=1` 强制重扫并给出数据新鲜度；支持 `sort`/`order` 排序与 `format=csv\|jsonl` 流式导出；字段与量纲见 [API.md](API.md)） |
-| `GET /api/s/<sid>/brief` | 按字符预算摘录需求、回答和操作证据 |
-| `GET /api/handoff?ws=<当前目录>&ws_mode=here&fresh=1` | v2.3.0 按工作区列候选，唯一匹配时直接返回交接单 |
-| `GET /api/s/<sid>/handoff?budget_chars=900&fresh=1` | v2.3.0 查看指定会话的[完成项、失败记录与待验证事项](API.md#按证据交接) |
-| `GET /api/s/<sid>/timeline` | 读取消息窗口或新增块 |
-| `GET /api/s/<sid>/turn-status?turn=&after=&reply=&candidate=` | v2.3.1 单次核对轮次状态，默认不带答复正文。持续等待用 `tt wait` |
-| `GET /api/s/<sid>/tree` | 主会话与公开子代理的关系和合计 |
-| `GET /api/s/<sid>/diagnose?detail=0` | 查看命中率、冷启动和数据质量。需要压缩校验及骤降点详情时用 `detail=1` |
-| `GET /api/actions` | 工具操作、命令及结果关联 |
-| `GET /api/waste` | 重复操作、大返回和压缩后的重读 |
-| `GET /api/compare?ws=<当前目录>&ws_mode=here&from=YYYY-MM-DD&to=YYYY-MM-DD` | [等长区间用量对照](API.md#用量前后对照)，也可用 `sid` 指定单个会话 |
-| `GET /api/s/<sid>` | 会话统计 + 每轮摘要 + 冷启动调用号 |
-| `GET /api/s/<sid>/calls?offset=&limit=&turn=&after_seq=` | 调用列表（不含正文） |
-| `GET /api/s/<sid>/calls/<seq>` | 单次调用：usage、缓存边界、块总数、输出段索引 |
-| `GET /api/s/<sid>/calls/<seq>/context?offset=&limit=&state=` | 块清单（不含正文，可按状态筛选） |
-| `GET /api/s/<sid>/blocks/<idx>?offset=&limit=&full=1` | 块全文，Range 语义（`limit` 按字符）；`full=1` 一次取完 |
-| `GET /api/s/<sid>/blocks/<idx>/users` | 哪些调用带上了这个块 |
-| `GET /api/s/<sid>/outputs/<seq>?seg=&offset=&limit=` | 输出全文，分段 + 分片 |
-| `GET /api/s/<sid>/turns/<n>` | 某一轮的全部调用 |
-| `GET /api/search?q=&sid=&scope=&limit=` | 全文搜索，返回命中位置、片段与跳转链接（块结果带 `part`） |
-| `GET /api/find?q=&sid=&offset=&limit=` | 按块聚合检索：命中块、块内命中数、命中分片与直跳链接 |
-| `GET /api/s/<sid>/blocks/<idx>/find?q=&offset=&limit=` | 单块内全部命中位置与所在分片（分页） |
-| `GET /api/tools?sid=&src=&view=&tool=&offset=&limit=&refresh=` | 工具 usage 聚合、Shell 程序频次、`view=carry` 累计携带量。带 `tool` 时下钻到该工具的全部调用 |
-| `GET /api/s/<sid>/trend?g=&offset=&limit=` | 逐调用上下文演化：按类型组成、字数、命中率、积分与相邻 delta；每行带 `compact` |
-| `GET /api/s/<sid>/compact` | 压缩事件：真实 `pin`/`hit`/`credit` 与修正前后可见字数对照、`consistent` 计数 |
-| `POST /shutdown` | 停止服务，供 `start.sh stop` 调用；校验 Host / Origin / Sec-Fetch-Site（其余状态变更操作 `/perf-toggle`、`/update-toggle`、`/check`、`/download` 同样只接受 `POST`） |
-
-### 请求示例
-
-```bash
-curl --noproxy '*' -sS "http://127.0.0.1:8765/api/analytics/calls?limit=3" | python3 -m json.tool
-curl --noproxy '*' -sS "http://127.0.0.1:8765/api/analytics/calls?sid=<sid>&refresh=1&limit=500" | python3 -m json.tool
-curl --noproxy '*' -sS "http://127.0.0.1:8765/api/sessions" | python3 -m json.tool
-curl --noproxy '*' -sS "http://127.0.0.1:8765/api/s/<sid>/calls?limit=5"
-curl --noproxy '*' -sS "http://127.0.0.1:8765/api/s/<sid>/blocks/42?offset=0&limit=1000"
-curl --noproxy '*' -sS "http://127.0.0.1:8765/api/search?q=缓存冷启动"
-curl --noproxy '*' -sS "http://127.0.0.1:8765/api/find?q=缓存冷启动&limit=5"
-curl --noproxy '*' -sS "http://127.0.0.1:8765/api/s/<sid>/blocks/42/find?q=缓存"
-curl --noproxy '*' -sS "http://127.0.0.1:8765/api/s/<sid>/compact"
-```
-
-`/health`（纯文本 `ok`）、`HEAD`、404 / 500 都按 HTTP 语义处理；响应带
-`Cache-Control: no-store`，源文件改了刷新即可看到新数据，不会拿到陈旧页。
+[首个请求和接口表](API.md) · [会话与工具](API-SESSIONS.md) · [轮次状态](API-TURNS.md) · [用量分析](API-ANALYTICS.md)
 
 ## 配置
 
