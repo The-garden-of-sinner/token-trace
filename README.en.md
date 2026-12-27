@@ -123,7 +123,7 @@ python3 -B core/cli.py demo --block 63
 python3 -B core/cli.py demo --block 73
 ```
 
-[Other ways to run the example](docs/USAGE.md#不读取本机历史的离线演示)
+[Other ways to run the example](docs/USAGE.md#离线演示)
 
 </details>
 

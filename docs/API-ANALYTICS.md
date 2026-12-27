@@ -2,11 +2,11 @@
 
 [API 入口](API.md) · [使用手册](USAGE.md)
 
-查某天用了多少 token，直接读[分组聚合](#分组聚合)的 `meta.totals`。想找出哪次调用、哪块上下文占得最多，先看[排行](#排行导出)，再用 `sid` 和 `seq` 或 `idx` 回查。
+[分组聚合](#分组聚合)的 `meta.totals` 提供指定日期的用量合计。[排行导出](#排行导出)按调用或上下文块列出主要开销，使用 `sid` 与 `seq` 或 `idx` 回查原文。
 
 ## 逐调用宽表
 
-`GET /api/analytics/calls` 每次模型调用一行。下面取输入 token 最多的 5 次，只返回定位和对账需要的列。
+`GET /api/analytics/calls` 每次模型调用一行。示例选取输入 token 最多的 5 次调用，仅返回定位和对账字段。
 
 ```http
 GET /api/analytics/calls?sort=pin&limit=5&fields=sid,seq,model,tool,pin,hit,pout
@@ -61,7 +61,7 @@ GET /api/analytics/calls?format=csv&fields=date,model,pin,hit,pout&limit=1000
 
 ## 分组聚合
 
-`GET /api/analytics/aggregate` 直接汇总调用。查一天内各模型的用量，起止日期填同一天。
+`GET /api/analytics/aggregate` 按指定维度聚合调用。示例按模型汇总单日用量，起止日期相同。
 
 ```http
 GET /api/analytics/aggregate?by=model&from=2026-12-26&to=2026-12-26
@@ -91,7 +91,7 @@ GET /api/analytics/aggregate?by=model&from=2026-12-26&to=2026-12-26
 
 ## 排行导出
 
-`GET /api/rank` 与网页 `/rank` 使用同一排行。默认 `what=block&sort=token&order=desc`。要找被反复带入上下文、累计占用最多的工具结果，可以按 `product` 排序。
+`GET /api/rank` 与网页 `/rank` 使用同一排行。默认 `what=block&sort=token&order=desc`。按 `product` 排序可定位累计携带量最大的工具结果。
 
 ```http
 GET /api/rank?what=block&sort=product&k=tool_result&limit=5
@@ -126,7 +126,7 @@ GET /api/rank?what=block&sort=product&k=tool_result&limit=5
 ## 会话统计
 
 `GET /api/stats` 按 `src` 和完整工作区路径 `ws` 精确匹配。`from`、`to` 只收本地日期 `YYYY-MM-DD`，范围非法返回 400。
-这里按**会话修改日**筛选整段会话。假设一个会话跨了两天，最后一天修改，查最后一天会计入两天的调用。只算当天调用请用[分组聚合](#分组聚合)。
+接口按**会话修改日**筛选整段会话。跨两天的会话若在第二天结束，查询第二天会计入两天的调用。仅统计当天调用时使用[分组聚合](#分组聚合)。
 
 `meta.scope.session_filters` 回显条件，`time_field` 指向会话 `mtime`，`call_time_filtered=false`。
 `meta.units` 用路径标明量纲，例如 `cold[].ts` 是 Unix 毫秒，`tools.*.cost` 是元，`costly_blocks[].cost` 是估算 token 数乘以携带次数。

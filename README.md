@@ -12,7 +12,7 @@ Token Trace（`tt`）把不同编程助手留在本机的会话按项目整理�
 
 ![订单服务的会话概览，包含 23 次模型调用、82 个上下文块和一次压缩](docs/demo-session.png)
 
-这是一段虚构的订单服务会话。曲线下降处发生了一次上下文压缩。被替换的 29,640 个字符仍可检索。
+图中的订单服务会话来自虚构样本。曲线下降处对应一次上下文压缩，被替换的 29,640 个字符仍可检索。
 
 <details>
 <summary>会话索引、工作交接与全局统计截图</summary>
@@ -41,7 +41,7 @@ Token Trace（`tt`）把不同编程助手留在本机的会话按项目整理�
 
 ## 工具调用与测试结果
 
-这次排查中，本地测试通过，CI 日志里却有 `TestBatchGetConcurrent` 的失败记录。按测试名找到失败位置，再沿时间线核对补丁和复测结果。图中每对编号分别指向工具请求和返回。
+订单服务的 `TestBatchGetConcurrent` 在本地复测通过，CI 日志中仍有同名失败记录。按测试名检索后，可以沿时间线核对补丁和复测结果。图中每对编号分别指向工具请求和返回。
 
 ![首次并发测试失败，修改 lru.go 后本地测试通过，读取 CI 日志时发现同名失败](docs/demo-trace.svg)
 
@@ -62,7 +62,7 @@ tt block SID 73                          # CI 日志原文
 
 ## 跨 Agent 接续
 
-如果这次修改是在 WorkBuddy 中完成的，接下来用 Codex 排查 CI 时，可以在项目目录生成交接单。
+从 WorkBuddy 转到 Codex 排查 CI 时，可在项目目录查询上次修改的记录。
 
 ```bash
 tt handoff --here
@@ -123,7 +123,7 @@ python3 -B core/cli.py demo --block 63
 python3 -B core/cli.py demo --block 73
 ```
 
-[其他运行方式](docs/USAGE.md#不读取本机历史的离线演示)
+[其他运行方式](docs/USAGE.md#离线演示)
 
 </details>
 

@@ -28,7 +28,7 @@
 
 **工作区**　`sessions`、`search`、`find`、`actions`、`waste` 和 `tools?view=carry` 支持 `ws`、`ws_mode` 与 `exclude_sid`（多个用逗号）。默认 `exact` 精确匹配，`tree` 含子目录，`contains` 忽略大小写匹配子串，`here` 选择 `ws` 最近的上级工作区。Windows 盘符和 UNC 统一斜杠、忽略大小写，POSIX 精确匹配区分大小写。同一 Windows 目录的多种写法可以合并显示，隐私规则仍按来源原路径生效。
 
-**找片段**　`/api/search?q=singleflight&kind=user,assistant&sort=latest&group=session&per=2` 按会话分组。`limit` 限制组数，`per` 限制每组命中数，分组时须为正。会话按 `mtime` 倒序，`latest` 优先取后期记录。`meta.capped_sessions` 统计达到上限的会话。指定 `sid` 且未分组时默认 `per=0`，仍受 `limit` 限制。要逐块查全用 `/api/find`。
+**片段检索**　`/api/search?q=singleflight&kind=user,assistant&sort=latest&group=session&per=2` 按会话分组。`limit` 限制组数，`per` 限制每组命中数，分组时须为正。会话按 `mtime` 倒序，`latest` 优先取后期记录。`meta.capped_sessions` 统计达到上限的会话。指定 `sid` 且未分组时默认 `per=0`，仍受 `limit` 限制。要逐块查全用 `/api/find`。
 
 - 两个检索接口支持 `sort=latest`、`kind=user,assistant,tool_call,tool_result,injected` 的任意子集、`snippet_chars` 和 `time_by=event`。日期用 `from` / `to`，默认按会话最近修改日筛，`event` 按消息本地日期筛，缺时间的消息不参与日期区间。`kind` 只筛块。`scope=turns` 查原提问，`idx` 是轮号，`block_idx` 才是块号。`scope=all` 中同一块兼作输出时去重。
 - `fresh=1` 用于上述列表、单会话端点和工具查询，跳过索引 TTL 核对来源变动。单文件未变时可复用详情，多分片或共享库按增量签名检查。`/api/find?refresh=1` 还跳过结果缓存。宽表、排行和分组统计的 `refresh=1` 保留强制重扫行为。
