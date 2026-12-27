@@ -2,7 +2,7 @@
 
 <a id="token-trace--cross-agent-session-history"></a>
 
-[简体中文](README.md) · [Download v2.3.1](https://github.com/The-garden-of-sinner/token-trace/releases/tag/v2.3.1) · [Quick start](#quick-start) · [Handoffs](#cross-agent-handoffs) · [Example prompts](#example-prompts) · [Docs](docs/README.md)
+[简体中文](README.md) · [Download v2.3.1](https://github.com/The-garden-of-sinner/token-trace/releases/tag/v2.3.1) · [Quick start](#quick-start) · [Handoffs](#cross-agent-handoffs) · [Prompts by task](#prompts-by-task) · [Docs](docs/README.md)
 
 **Token Trace (`tt`) is a local session index for sharing context across AI coding agents.** Search conversations, tool calls and raw output by project, resume earlier work and inspect token usage.
 
@@ -41,27 +41,9 @@ For example, WorkBuddy edited the order service cache. To investigate a CI failu
 
 In this fictional session, `#62 → #63` confirms that the local tests passed. The CI log in `#72 → #73` still shows the same failure. Compare the commit tested by run 18427 with the local history in `#79 → #80` before concluding that CI tested the fix.
 
-### Example prompts
-
-[Install the skill](docs/guide/integrations.md#安装-skill) to help an agent choose the right query. The [standalone SKILL.md](skills/token-trace/SKILL.md) is also available at `/skill` on the local service.
-
-| Task | Prompt |
-| --- | --- |
-| Reuse a workflow | Use tt to find the session where we wrote last month's project report. Draft this quarter's report from the current records using the same sources, structure and tone. |
-| Recover earlier text | Use tt to find the text and diff from before the last rewrite of this report. Flag any gaps and leave the current file untouched. |
-| Recover requirements after compaction | Use tt to compare my messages on either side of the last compaction. List additions, corrections and outstanding work with block numbers. |
-| Reproduce a passing test | Use tt to find the first passing run of this test. Compare its command, working directory and output with the latest failure. Identify differences in flags and environment. |
-| Wait for an agent | Use tt to wait for the current turn in session `SID`. Report its end time and final reply, then check the test results. Keep the cursor if the wait times out. |
-| Inspect repeated instructions | Use tt to rank repeated plugin descriptions and skill lists in this project by context usage. Distinguish recorded invocations from uncertain usage. |
-| Analyze tool costs | Use tt to compare Bash calls in the last seven days with the previous seven. Identify repeated commands, large outputs and retries. Check recorded credits where available. |
-
-<a id="wait-for-another-agents-turn"></a>
-
-Replace `SID` with the full session ID. `tt wait SID --reply --json` observes the turn. The host handles message delivery and wake-up. [Waiting](docs/USAGE.md#轮次等待) · [Relay verification](docs/guide/relay.md) · [Read-only MCP for one session](docs/guide/integrations.md#只读-mcp)
-
 <a id="query-your-sessions"></a><a id="trace-a-tool-call"></a>
 
-## Test commands and results
+### Test commands and results
 
 Open a block number in the web handoff to read the original record. In a terminal, run `tt sessions --here` to pick a session. The following examples use the filename and block numbers from the diagram.
 
@@ -73,6 +55,50 @@ tt block SID 73                          # Original CI log
 ```
 
 For a background job, the first result may contain only a process ID. Follow the [polling records](docs/api-detail/sessions.md#工具执行) to the final output and exit code when available.
+
+<a id="example-prompts"></a>
+
+## Prompts by task
+
+Send these prompts to an agent that can run `tt`. [Skill setup](docs/guide/integrations.md#安装-skill) · [SKILL.md](skills/token-trace/SKILL.md) · Local download at `/skill`
+
+### Handoffs and verification
+
+- **Recover requirements after compaction**
+
+  > Use tt to compare my requests before and after compaction. List additions, corrections and open tasks with block numbers.
+
+- **Reproduce the first passing test**
+
+  > Use tt to compare the first passing run with the latest failure. Check the commands, directories and outputs. Flag gaps.
+
+- **Wait for another agent**
+
+  > Use tt to wait for the current turn in `SID`. Report the end time and reply, then verify the test output. Keep the cursor on timeout.
+
+<a id="wait-for-another-agents-turn"></a>
+
+[`tt wait SID --reply --json`](docs/USAGE.md#轮次等待) reads the status and reply. Replace `SID` with the full session ID. The host handles [delivery and wake-up](docs/guide/relay.md).
+
+### Document history and reuse
+
+- **Recover an earlier draft**
+
+  > Use tt to recover the previous draft of this report. List changes by section and flag missing text. Keep the current file intact.
+
+- **Reuse a workflow**
+
+  > Use tt to find last month's report session. Draft a report for this quarter using the same sources, structure and tone.
+
+### Context and tool costs
+
+- **Inspect repeated instructions**
+
+  > Use tt to rank repeated plugin descriptions and skill lists by context usage. Show which have recorded calls and where usage is unknown.
+
+- **Compare tool costs**
+
+  > Use tt to compare Bash calls over two weeks. List repeated commands, large outputs, retries and any recorded credits.
 
 <a id="inspect-the-session-in-a-browser"></a>
 
@@ -123,7 +149,7 @@ The disk index is opt-in. Some compressed records require zstd. Private sessions
 
 ## Documentation
 
-[Documentation index](docs/README.md) · [JSON API](docs/API.md) · [Limitations](docs/reference/limits.md) · [Release notes](docs/RELEASE.md#版本与更新) (in Chinese)
+[Documentation index](docs/README.md) · [Read-only MCP](docs/guide/integrations.md#只读-mcp) · [JSON API](docs/API.md) · [Limitations](docs/reference/limits.md) · [Release notes](docs/RELEASE.md#版本与更新) (in Chinese)
 
 <a id="try-the-demo"></a>
 

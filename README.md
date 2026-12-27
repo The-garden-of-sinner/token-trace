@@ -2,7 +2,7 @@
 
 <a id="token-trace--跨-agent-会话接续"></a>
 
-[English](README.en.md) · [下载 v2.3.1](https://github.com/The-garden-of-sinner/token-trace/releases/tag/v2.3.1) · [快速开始](#快速开始) · [跨 Agent 接续](#跨-agent-接续) · [示例提示词](#示例提示词) · [文档](docs/README.md)
+[English](README.en.md) · [下载 v2.3.1](https://github.com/The-garden-of-sinner/token-trace/releases/tag/v2.3.1) · [快速开始](#快速开始) · [跨 Agent 接续](#跨-agent-接续) · [典型场景](#典型场景与提示词) · [文档](docs/README.md)
 
 **Token Trace（`tt`）是跨会话、跨平台的本地 AI Agent 上下文传递器与详情索引。** 按项目检索对话、工具调用和原始输出，接续开发任务，分析 Token 开销。
 
@@ -41,25 +41,9 @@ tt handoff --here
 
 这段虚构记录中，`#62 → #63` 确认本地测试通过，`#72 → #73` 的 CI 日志仍有同名失败。要判断修复是否生效，还需核对 CI 运行 18427 的提交号与 `#79 → #80` 中的本地提交列表。
 
-### 示例提示词
-
-[安装 Skill](docs/guide/integrations.md#安装-skill) 后，Agent 可按任务选择查询命令。[SKILL.md](skills/token-trace/SKILL.md) 也可从本机 `/skill` 下载。
-
-| 场景 | 提示词 |
-| --- | --- |
-| 沿用工作流程 | 用 tt 找到上月编写项目月报的会话。沿用当时的资料来源、结构和文风，根据本季度的记录起草季报。 |
-| 恢复修改前的内容 | 用 tt 查找这份报告最后一次改写前的原文和修改差异。标出记录缺失的部分，不要覆盖现有文件。 |
-| 找回压缩前的要求 | 用 tt 对照本会话最近一次压缩前后的用户原话。列出新增、更正和仍未完成的要求，附块号。 |
-| 复现通过的测试 | 用 tt 找到这个测试第一次通过时的命令、工作目录和输出。与最近一次失败对照，列出参数和环境差异。 |
-| 等待另一位 Agent | 用 tt 等待会话 `SID` 的当前轮结束。返回结束时间和正式答复，再核对测试结果。超时请保留续等游标。 |
-| 分析重复注入 | 用 tt 检查本项目反复注入的插件说明和技能目录。按占用量排序，区分有调用记录和无法确认使用情况的项目。 |
-| 评估工具开销 | 用 tt 对比最近七天与前七天的 Bash 调用。列出重复命令、大段输出和失败重试，并核对有记录的积分消耗。 |
-
-`SID` 为完整会话 ID。`tt wait SID --reply --json` 根据会话记录判断本轮状态，消息投递和唤醒由宿主负责。[等待规则](docs/USAGE.md#轮次等待) · [接力验收](docs/guide/relay.md) · [单会话只读 MCP](docs/guide/integrations.md#只读-mcp)
-
 <a id="功能"></a><a id="命令行"></a><a id="用-tt-查会话"></a><a id="从一句回复查到执行过程"></a><a id="回查工具执行过程"></a>
 
-## 工具调用与测试结果
+### 工具调用与测试结果
 
 网页中点击交接单的块号即可查看原文。在终端用 `tt sessions --here` 选会话，再按文件、命令或块号查询。以下编号对应上图。
 
@@ -71,6 +55,48 @@ tt block SID 73                          # CI 日志原文
 ```
 
 后台任务的首次返回可能只有进程编号。若记录完整，可沿[轮询记录](docs/api-detail/sessions.md#工具执行)核对最终输出和退出码。
+
+<a id="示例提示词"></a>
+
+## 典型场景与提示词
+
+以下提示词可直接发给能调用 `tt` 的 Agent。[安装指引](docs/guide/integrations.md#安装-skill) · [SKILL.md](skills/token-trace/SKILL.md) · 本机下载 `/skill`
+
+### 开发接续与验证
+
+- **找回压缩前的要求**
+
+  > 用 tt 对照最近一次压缩前后的用户原话，列出新增、更正和未完成的要求，附原文块号。
+
+- **复现首次通过的测试**
+
+  > 用 tt 找到这个测试首次通过时的命令、目录和输出，与最近一次失败对照，标明差异和未知项。
+
+- **等待另一位 Agent**
+
+  > 用 tt 等待会话 `SID` 本轮结束，返回结束时间和答复，再核对测试输出。超时请保留续等游标。
+
+[`tt wait SID --reply --json`](docs/USAGE.md#轮次等待) 只读查询状态和答复，`SID` 为完整会话 ID。[投递与唤醒](docs/guide/relay.md)由宿主负责。
+
+### 文档回溯与复用
+
+- **恢复修改前的原文**
+
+  > 用 tt 找回报告上次改写前的原文。逐段列出差异，标注缺失内容，不要覆盖现有文件。
+
+- **沿用历史工作流程**
+
+  > 用 tt 找到上月写月报的会话，沿用当时的资料来源、结构和文风，按本季度记录起草季报。
+
+### 上下文与工具开销
+
+- **排查重复注入**
+
+  > 用 tt 按占用量列出反复注入的插件说明和技能目录，区分有调用记录和无法确认使用的条目。
+
+- **对比工具开销**
+
+  > 用 tt 对比最近七天与前七天的 Bash 调用，列出重复命令、大段输出、失败重试及可查的积分消耗。
 
 <a id="在网页里看同一段会话"></a>
 
@@ -121,7 +147,7 @@ tt compare --here --days 7    # 对照最近两周的输入量、缓存未命中
 
 ## 文档
 
-[文档目录](docs/README.md) · [JSON API](docs/API.md) · [已知限制](docs/reference/limits.md) · [版本记录](docs/RELEASE.md#版本与更新)
+[文档目录](docs/README.md) · [单会话只读 MCP](docs/guide/integrations.md#只读-mcp) · [JSON API](docs/API.md) · [已知限制](docs/reference/limits.md) · [版本记录](docs/RELEASE.md#版本与更新)
 
 <a id="一分钟体验"></a>
 
