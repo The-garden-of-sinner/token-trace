@@ -81,10 +81,11 @@ class AgentTests(unittest.TestCase):
                 boundary="ready",
                 receipt_first=dict(during="timeout", status="confirmed", turn="receipt",
                                    following="user-update"),
-                user_first=dict(status="stopped", reason="ack_unconfirmed", review="user-update"))))
+                user_first=dict(status="stopped", reason="ack_unconfirmed", review="user-update"),
+                before_send=dict(status="stopped", reason="ready_not_current", review="user-update"))))
             self.assertIn("tt demo --block 73", demo("--relay"))
             english_relay = demo("--relay", "--lang", "en")
-            for label in ("fictional", "timeout → confirmed", "next_cursor", "stopped", "review_cursor"):
+            for label in ("fictional", "Do not send", "timeout → confirmed", "next_cursor", "stopped", "review_cursor"):
                 self.assertIn(label, english_relay)
             for extra in (("--block", "0"), ("--handoff",), ("--svg", "never.svg")):
                 demo("--relay", *extra, expected=2)

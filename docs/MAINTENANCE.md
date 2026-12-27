@@ -60,7 +60,7 @@ python3 -B scripts/selftest.py                    # 全站检查
 TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 ```
 
-先用 `tt demo --relay --json` 离线验证先收到回执与先收到插话两条路径。手动核对真实接力时，按[接力指南](RELAY.md)运行 `tt relay`。`core/relay.py` 复用 `core/waiting.py` 的游标和等待逻辑，`scripts/check_relay.py` 兼容原有 JSON 入口。两者都不投递消息。
+先用 `tt demo --relay --json` 离线验证投递前插话、投递后先收到回执与先收到插话三条路径。手动核对真实接力时，按[接力指南](RELAY.md)运行 `tt relay`。`core/relay.py` 复用 `core/waiting.py` 的游标和等待逻辑，`scripts/check_relay.py` 兼容原有 JSON 入口。两者都不投递消息。
 
 切换常驻进程前，核对当前启动环境与原服务能看到相同的数据源。受限的 Agent 可能可以调用 tt，却不能读取 WorkBuddy 项目目录。Linux 启动器检测到该目录存在但不可读时，会保留已有进程。应在原来有权读取数据的桌面环境运行启动器，切换后用 `tt sessions --here` 核对双方会话可见性。无须修改源目录权限。
 

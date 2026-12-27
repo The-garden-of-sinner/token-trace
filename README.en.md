@@ -47,7 +47,7 @@ python3 -B core/cli.py demo --relay --lang en
 python3 -B core/cli.py demo --block 55
 ```
 
-**What if the user asks to pause deployment?** The relay demo runs the same handoff twice. If the receipt comes first, the next read picks up the pause request. If the user speaks first, verification stops on that turn, even when a matching receipt is already waiting behind it. Neither outcome settles which commit CI tested.
+**What if the user asks to pause deployment?** Try three timings in the relay demo. An update before delivery stops the sender. After delivery, verification stops on the user's turn if it comes first. If the receipt comes first, the next read still picks up the pause request. You still need to check which commit CI tested.
 
 On Windows use `py -3 -B core/cli.py demo --lang en`. The handoff demo is available from v2.3.0. Use this checkout or a v2.3.1 build for the relay demo.
 

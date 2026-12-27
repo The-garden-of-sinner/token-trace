@@ -187,7 +187,7 @@ python3 -B core/cli.py demo --lang en --svg example.svg
 
 `demo --handoff` 在内存中展示同一批虚构记录的中文交接单，支持 `--json`。用 `demo --block 73` 核对 CI 失败日志，再看 `demo --block 74` 的助手判断。不能与 `--block`、`--svg` 或 `--lang en` 同用。
 
-`demo --relay` 从 v2.3.1 构建起提供。在订单服务交接时交换回执和插话的顺序，验证暂停要求是否会漏掉。可加 `--lang en` 或 `--json`，不能与 `--block`、`--svg` 或 `--handoff` 同用。JSON 的 `meta.demo` 和 `meta.offline` 均为真。`data.receipt_first.following` 与 `data.user_first.review` 应当同为 `user-update`。这些是演示轮次名称，无法用于真实接力。
+`demo --relay` 从 v2.3.1 构建起提供。在订单服务交接时改变用户要求暂停的时机，验证消息是否会漏掉。可加 `--lang en` 或 `--json`，不能与 `--block`、`--svg` 或 `--handoff` 同用。JSON 的 `meta.demo` 和 `meta.offline` 均为真。投递前的 `data.before_send.review`、回执先到时的 `data.receipt_first.following`、用户先插话时的 `data.user_first.review` 应当同为 `user-update`。这些是演示轮次名称，无法用于真实接力。
 
 ### 压缩后找回用户要求和验证命令
 

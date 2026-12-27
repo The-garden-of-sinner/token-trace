@@ -198,7 +198,7 @@ def parser():
     demo.add_argument("--lang", choices=("zh", "en"), default="zh", help="演示说明和分享图语言")
     demo.add_argument("--block", type=int, help="查看演示块原文")
     demo.add_argument("--handoff", action="store_true", help="查看虚构会话的中文交接单")
-    demo.add_argument("--relay", action="store_true", help="离线回放跨 Agent 接力和用户插话两种顺序")
+    demo.add_argument("--relay", action="store_true", help="离线回放跨 Agent 接力和投递前后的用户插话")
     demo.add_argument("--json", action="store_true", help="输出演示数据")
     demo.add_argument("--svg", metavar="FILE", help="保存演示分享图，不覆盖已有文件")
     for name, help_text in (

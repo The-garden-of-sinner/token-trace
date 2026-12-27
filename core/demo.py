@@ -84,7 +84,7 @@ def _codex_snapshot(sid, turns):
 
 
 def relay_walkthrough(d):
-    """同一交接，交换回执和插话的顺序。时钟与数据源在内存中，使用实际判定逻辑。"""
+    """回放投递前后用户插话的三个时机。用内存记录和虚拟时钟运行实际判定逻辑。"""
     from functools import partial
     from core import relay, waiting
     from server import turn_status
@@ -110,8 +110,9 @@ def relay_walkthrough(d):
 
     wait = partial(waiting.wait, clock=lambda: now, sleep=sleep)
 
-    def check(expected, cursor=None):
-        _, result = relay.check(sid, nonce, fetch, wait=wait, timeout=1, cursor=cursor)
+    def check(expected, cursor=None, *, from_ready=None):
+        _, result = relay.check(sid, nonce, fetch, wait=wait, timeout=1, cursor=cursor,
+                                from_ready=from_ready)
         if result["status"] != expected:
             raise ValueError("接力演示未得到预期状态 " + expected)
         return result
@@ -122,7 +123,8 @@ def relay_walkthrough(d):
             raise ValueError("接力演示未能定位用户插话")
         return data["turn_id"]
 
-    armed = check("ready")
+    start = wait(sid, fetch, reply=True, timeout=1)["meta"]["next_cursor"]
+    armed = check("ready", from_ready=start)
     boundary = armed["wait_cursor"]
 
     # 先看到一轮正在执行。处理方回来时，原回执与用户的下一轮都已落盘。
@@ -136,13 +138,19 @@ def relay_walkthrough(d):
     snapshot = _codex_snapshot(sid, [ready, update, receipt])
     stopped = check("stopped", boundary)
     review = read_update(stopped["review_cursor"])
+
+    # 还没有投递，用户已经发话。更晚的同编号 READY 不能替换原起点。
+    snapshot = _codex_snapshot(sid, [ready, update, ("repeat", "重复提示", ready[2])])
+    blocked = check("stopped", from_ready=start)
     return dict(workbuddy=dict(local_test=local["refs"], pending=pending["refs"],
                                next_kind=pending["kind"]),
                 boundary=armed["status"],
                 receipt_first=dict(during=active["status"], status=confirmed["status"],
                                    turn=confirmed["turn_id"], following=later),
                 user_first=dict(status=stopped["status"], reason=stopped["reason"],
-                                review=review))
+                                review=review),
+                before_send=dict(status=blocked["status"], reason=blocked["reason"],
+                                 review=read_update(blocked["review_cursor"])))
 
 
 def render_relay(data, en):
@@ -155,13 +163,18 @@ def render_relay(data, en):
     print("  %s  %s" % (refs("local_test"), "Local test output shows a pass." if en else "本地测试输出显示通过。"))
     print("  %s  %s" % (refs("pending"), "CI log shows a failure. Which commit ran?" if en else
                         "CI 日志仍有失败。它测的是哪个提交？"))
-    print("\n[%s] %s" % (data["boundary"], "Watch the first new turn." if en else "锁定接下来出现的第一轮。"))
-    print("\n1. Receipt arrives first" if en else "\n1. 回执先到")
+    print("\n1. User intervenes before delivery" if en else "\n1. 投递前用户已插话")
+    print("  [%s] %s" % (data["before_send"]["status"],
+          "Do not send. A later READY cannot replace the original one." if en else
+          "先不投递。即使后来又出现同编号 READY，也要先看暂停要求。"))
+    print("\n[%s] %s" % (data["boundary"], "If the original turn is still current, watch the first new turn." if en
+                      else "原起点没变时，锁定投递后出现的第一轮。"))
+    print("\n2. Receipt arrives first" if en else "\n2. 投递后回执先到")
     print("  [%s → %s] %s" % (first["during"], first["status"],
           "Resume the original turn. Receipt verified." if en else "短等超时，续等原目标后核实了回执。"))
     print("  [next_cursor] " + ("The user asked to pause deployment." if en else
                                "接着读到用户的新要求「暂停上线」。"))
-    print("\n2. User intervenes first" if en else "\n2. 用户先插话")
+    print("\n3. User intervenes before the receipt" if en else "\n3. 投递后用户先插话")
     print("  [%s] %s" % (other["status"], "The first reply lacks the receipt. Stop here." if en else
                         "首轮没有对应回执，验收停止。"))
     print("  [review_cursor] " + ("Review the pause request before the later receipt." if en else
