@@ -53,10 +53,13 @@ python3 -B scripts/test_wait_sources.py           # 三种弱信号来源的候�
 python3 -B scripts/test_waiting.py                # 假时钟、断线、截止时间与退出码
 python3 -B scripts/test_wait_e2e.py               # 临时 HTTP 服务、独立 CLI 和动态追加的虚构事件
 python3 -B scripts/test_wait_multipart.py         # Codex 跨文件、父子线程隔离、尾部未配对、重放、权限、CLI 和 MCP 续等
+python3 -B scripts/test_relay.py                  # 只读接力验收、错误编号、并发插入和撤权，不投递消息
 python3 -B scripts/benchmark_handoff.py            # 三种 CLI 的固定任务对照，--json 展开逐例结果
 python3 -B scripts/selftest.py                    # 全站检查
 TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 ```
+
+手动核对真实接力时，按[一次 Codex 自动接力的验收](RELAY.md)运行 `scripts/check_relay.py`。脚本只检查观察边界与正式回执，不会投递消息。
 
 `test_windows.py` 在临时目录验证安装和升级。Linux 下用打包后的 Python 入口检查旧版迁移、文件是否重写和查询前后的进程 ID。Windows 下另测桌面与开始菜单快捷方式、PATH 去重和 `tt --help`，测试用临时目录代替实际桌面和用户 PATH。
 
