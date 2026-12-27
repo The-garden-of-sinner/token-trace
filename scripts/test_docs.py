@@ -7,8 +7,7 @@ from urllib.parse import unquote, urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[1]
-ENTRIES = {"README.md", "README.en.md", "LICENSE", "token-trace-accelerate.md",
-           "skills/token-trace/SKILL.md"}
+ENTRIES = {"README.md", "README.en.md", "LICENSE", "skills/token-trace/SKILL.md"}
 
 
 def anchors(text):
@@ -38,7 +37,7 @@ class DocumentationTests(unittest.TestCase):
     def test_relative_links(self):
         included = {"docs/" + name for name in self.files} | ENTRIES
         pages = {name: (ROOT / name).read_text(encoding="utf-8")
-                 for name in included if name.endswith(".md") and name != "token-trace-accelerate.md"}
+                 for name in included if name.endswith(".md")}
         fragments = {name: anchors(text) for name, text in pages.items()}
         for name, text in pages.items():
             for link in re.findall(r"\]\(([^)\s]+)\)", text):

@@ -19,6 +19,6 @@
 
 ## 开发与验证
 
-[架构与实现](reference/architecture.md) · [实测数据](reference/benchmarks.md) · [目录与自检](reference/maintenance.md) · [发行产物](RELEASE.md)
+[架构与实现](reference/architecture.md) · [实测数据](reference/benchmarks.md) · [目录与自检](reference/maintenance.md) · [工程归档](archive/README.md) · [发行产物](RELEASE.md)
 
 [离线示例](USAGE.md#离线演示)使用虚构记录，可在没有本机会话的环境中复查命令和输出。

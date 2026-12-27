@@ -35,7 +35,7 @@ mkdir -p "$STAGE/DEBIAN" \
 
 # ---- 程序文件（只放运行必需的，不含 trace/ 页面与开发期产物）
 install -m 644 "$ROOT/trace_server.py" "$ROOT/gen_trace.py" "$ROOT/pricing.py" "$STAGE/usr/share/$PKG/"
-install -m 644 "$ROOT/README.md" "$ROOT/README.en.md" "$ROOT/token-trace-accelerate.md" "$ROOT/LICENSE" "$STAGE/usr/share/$PKG/"
+install -m 644 "$ROOT/README.md" "$ROOT/README.en.md" "$ROOT/LICENSE" "$STAGE/usr/share/$PKG/"
 # 版本号：trace_server 优先读程序目录的 VERSION，源码运行读 scripts/VERSION。
 # 显式传参构建时写入目标版本号，与 DEBIAN/control 保持同一事实源。
 printf '%s\n' "$VERSION" > "$STAGE/usr/share/$PKG/VERSION"

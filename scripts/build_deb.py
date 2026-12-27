@@ -85,7 +85,7 @@ def main():
     data_files = [("usr/bin/token-trace", launcher.encode("utf-8"), 0o755)]
     data_files.append(("usr/bin/tt", heredoc("QUERY").encode("utf-8"), 0o755))
     for name in ("trace_server.py", "gen_trace.py", "pricing.py",
-                 "README.md", "README.en.md", "token-trace-accelerate.md", "LICENSE",
+                 "README.md", "README.en.md", "LICENSE",
                  "scripts/__init__.py", "scripts/make_demo.py"):
         data_files.append(("usr/share/token-trace/" + name, read(name), 0o644))
     # 版本号单独放一份文件：trace_server 优先读程序目录，源码运行读 scripts/VERSION。

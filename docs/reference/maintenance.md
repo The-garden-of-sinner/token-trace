@@ -30,7 +30,7 @@
 | `docs/reference/` | 架构、统计口径、实测、限制与维护说明 |
 | `docs/figure/` | 架构图与图源、界面截图、执行记录与分享图 |
 | `docs/demo/` | 虚构样本的中英文单文件 HTML |
-| `REVIEW_CHANGES.md` | 安全与跨平台改造的分阶段变更记录 |
+| `docs/archive/` | [工程归档](../archive/README.md)，保留历史实验条件、验证结论与原始提交 |
 | `.gitignore` | 排除含会话原文的静态页与运行时产物 |
 | `trace/` | 静态模式产物（不入库），随时可由 `gen_trace.py` 重建 |
 
