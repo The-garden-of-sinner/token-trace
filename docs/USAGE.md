@@ -13,7 +13,7 @@
 
 | 路由 | 内容 |
 | --- | --- |
-| `/` | 会话索引。支持 `sort=mtime\|credit\|calls`、`ws`、`src`、`refresh=1`。用 `from` 与 `to` 筛选实际调用日，加 `time_by=mtime` 按修改日计入整段会话。[两种日期口径](DATA.md#首页时间范围) |
+| `/` | 会话索引。支持 `sort=mtime\|credit\|calls`、`ws`、`src`、`refresh=1`。用 `from` 与 `to` 筛选实际调用日，加 `time_by=mtime` 按修改日计入整段会话。`public=1` 只汇总公开会话。[核对范围与日期](DATA.md#首页范围与对账) |
 | `/stats` | 跨会话聚合、最贵 20 次调用、最大 20 个块、成本最高的 20 个块和冷启动断点。支持 `src`、`ws`、`from`、`to`，与同页 JSON 都按修改日选择整段会话 |
 | `/rank?what=&sort=&order=&k=&cx=&from=&to=&p=&cal=&calfield=` | **筛选与排序**：逐块 / 逐调用排行，每一行就是一个上下文块或一次调用本身，不做会话 / 日期聚合；`what=block\|call`，块按 `sort=token\|count\|product`（块 token / 被携带次数 / 乘积），调用按 `sort=token\|in\|out`（合计 / 输入 / 输出）；`order=asc` 切正序（缺省即降序，非法值回落降序），正序时用量为 0 的对象排在末尾；`k=` 按种类（块类型 / 模型）筛选，**支持逗号分隔多选**（如 `k=tool_result,user`，下拉里逐项点选 / 取消，是并集不是交集）；`from=`/`to=` 按本地日期闭区间筛选，可任意组合。`what=block` 时默认排除「压缩摘要」块，`cx=1` 才纳入。`cal=YYYY-MM` / `calfield=from\|to` 只控制自绘日历显示哪个月、哪个弹层保持展开，**不参与筛选** |
 | `/search?q=&scope=&mode=&src=&limit=&per=&from=&to=` | 全文搜索；`scope=blocks\|outputs\|turns\|all`；`mode=blocks` 由服务端转交按块检索；`limit` 默认 80（上限 500）、`per` 单会话默认 4（`0` 不限）、`from`/`to` 按会话 `mtime` 日期闭区间；会话内为 `/s/<sid>/search` |

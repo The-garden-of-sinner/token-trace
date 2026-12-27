@@ -29,7 +29,7 @@ def human_size(n):
     return "%.0f KB" % (n / 1024.0)
 
 
-INDEX_FILTERS = ("src", "ws", "sort", "order", "from", "to", "time_by", "p")
+INDEX_FILTERS = ("src", "ws", "sort", "order", "from", "to", "time_by", "public", "p")
 
 
 def index_query(q):
@@ -137,6 +137,7 @@ def v_index(q, can_manage=True):
     dfrom = _T._norm_date(_T.qstr(q, "from"))
     dto = _T._norm_date(_T.qstr(q, "to"))
     by_mtime = _T.qstr(q, "time_by") == "mtime"
+    public_only = _T.qstr(q, "public") == "1"
     invalid_range = bool(dfrom and dto and dfrom > dto)
     period = _index_period(ss_all, dfrom, dto, by_mtime)
     rules = _T.STORE.privacy
@@ -253,6 +254,8 @@ def v_index(q, can_manage=True):
             qs.append(("to", dto))
         if by_mtime:
             qs.append(("time_by", "mtime"))
+        if public_only:
+            qs.append(("public", "1"))
         arrow = (" ↑" if asc else " ↓") if cur else ""
         return ('<a class="%s" href="/?%s" title="%s（点击切换正序 / 倒序）">%s%s</a>' %
                 ("on" if cur else "", _T.esc(urlencode(qs)),
@@ -269,6 +272,8 @@ def v_index(q, can_manage=True):
         clear_q.append(("to", dto))
     if by_mtime:
         clear_q.append(("time_by", "mtime"))
+    if public_only:
+        clear_q.append(("public", "1"))
     clear_href = "/?" + urlencode(clear_q) if clear_q else "/"
     clear_ws = (('<a class="tb-clear" href="%s">清除工作区筛选：%s ✕</a>' %
                  (_T.esc(clear_href), _T.esc(ws))) if ws else "")
@@ -278,8 +283,11 @@ def v_index(q, can_manage=True):
                      if _T.qstr(q, k))
     if by_mtime:
         time_base["time_by"] = "mtime"
+    if public_only:
+        time_base["public"] = "1"
     time_ctrl = _search_time_controls(q, "/", time_base, dfrom, dto,
-                                      group_name="index-cal", index=True)
+                                      group_name="index-cal", index=True,
+                                      visibility=bool(public_only or rules.sessions or rules.workspaces))
     # 平台切换挂到大标题同一栏（header 里的 .platbar）；只在检测到外部源时出现。
     # 本机没有某个平台的会话时（没装、或还没写过记录），那一项不再可点：
     # 渲染成置灰的 span 并挂 title 说明，避免点进去看到一页空白。
@@ -287,6 +295,7 @@ def v_index(q, can_manage=True):
                        keep=(("sort", "" if sort == "mtime" else sort),
                              ("order", "asc" if asc else ""),
                              ("ws", ws), ("from", dfrom), ("to", dto),
+                             ("public", "1" if public_only else ""),
                              ("time_by", "mtime" if by_mtime else "")))
     src_bytes = sum(s.get("source_bytes", 0) for s in ss)
     def nav_btn(href, label, icon_path):
@@ -295,6 +304,8 @@ def v_index(q, can_manage=True):
                 'stroke-linejoin="round" aria-hidden="true">%s</svg>%s</a>' %
                 (_T.esc(href), icon_path, _T.esc(label)))
     stats_q = {k: v for k, v in (("src", src), ("ws", ws), ("from", dfrom), ("to", dto)) if v}
+    if public_only:
+        stats_q["public"] = "1"
     stats_href = "/stats" + ("?" + urlencode(stats_q) if stats_q else "")
     nav_links = (
         # 工具 / 刷新图标的弧段预采样为高密度折线（误差 <0.02px），
@@ -478,6 +489,10 @@ def v_index(q, can_manage=True):
     # 元数据降级提示放在列表之后：它不影响会话列表本身，不该抢占首屏
     body += meta_warn
     rng_sub = ("%s ~ %s · " % (dfrom or "最早", dto or "今天")) if (dfrom or dto) else ""
+    if public_only:
+        rng_sub += "仅公开会话 · "
+    elif any(rules.enabled(s) for s in ss):
+        rng_sub += "含隐私会话统计 · "
     if by_mtime:
         rng_sub += "按修改日统计整段会话 · "
     elif dfrom or dto:
@@ -1169,7 +1184,8 @@ def _date_pick_widget(q, field, label, cur, date_href_fn, cal_href_fn,
              date_href_fn(field, today.isoformat()), date_href_fn(field, "")))
 
 
-def _search_time_controls(q, base_path, base_params, dfrom, dto, group_name="search-cal", index=False):
+def _search_time_controls(q, base_path, base_params, dfrom, dto, group_name="search-cal",
+                          index=False, visibility=False):
     """渲染时间快捷预设（全部/今天/近7天/近30天）+ 自绘起止日历。"""
     today = datetime.date.today()
     iso_today = today.isoformat()
@@ -1220,6 +1236,13 @@ def _search_time_controls(q, base_path, base_params, dfrom, dto, group_name="sea
                  '<a class="%s" href="%s" title="按最后修改日计入整段会话">修改日</a></span>' %
                  ("" if by_mtime else "on", _href({"time_by": ""}),
                   "on" if by_mtime else "", _href({"time_by": "mtime"})))
+    if visibility:
+        public = current.get("public") == "1"
+        label += ('<span class="tquick" aria-label="统计范围">'
+                  '<a class="%s" href="%s" title="包含隐私会话的汇总用量">含隐私统计</a>'
+                  '<a class="%s" href="%s" title="和公开 API 使用相同的会话范围">仅公开</a></span>' %
+                  ("" if public else "on", _href({"public": ""}),
+                   "on" if public else "", _href({"public": "1"})))
     return ('<span class="sfilt-g">%s'
             '<span class="tquick">%s</span><span class="datepair">%s'
             '<span class="sb-sep">至</span>%s</span></span>' %
@@ -1806,6 +1829,9 @@ def v_stats(q):
     src, ws = _T.qstr(q, "src").strip(), _T.qstr(q, "ws").strip()
     dfrom, dto, error = analytics._parse_date_filter(q)
     base = {k: v for k, v in (("src", src), ("ws", ws)) if v}
+    public_only = _T.qstr(q, "public") == "1"
+    if public_only:
+        base["public"] = "1"
     if error:
         dfrom = _T._norm_date(_T.qstr(q, "from"))
         dto = _T._norm_date(_T.qstr(q, "to"))
@@ -1818,7 +1844,12 @@ def v_stats(q):
     keep = (("ws", ws), ("from", dfrom), ("to", dto))
     selected = {k: v for k, v in (("src", src), *keep) if v}
     query = "?" + urlencode(selected) if selected else ""
-    back = "/" + (query + "&time_by=mtime" if dfrom or dto else query)
+    if public_only:
+        keep += (("public", "1"),)
+        selected["public"] = "1"
+    if dfrom or dto:
+        selected["time_by"] = "mtime"
+    back = "/?" + urlencode(selected) if selected else "/"
     ss_all = _T.STORE.sessions()
     ss, tag = analytics.stats_scope(ss_all, src, ws, dfrom, dto)
     st = _T.global_stats(ss, tag=tag, base=ss_all)
@@ -1852,7 +1883,7 @@ def v_stats(q):
                 ("成本构成", split_txt)], animate_values=True)
     ss_pub = ss_all
     scope = _T.PUBLIC_VIEW.get()
-    if scope is not None:
+    if scope is not None and not public_only:
         full = _T.STORE.sessions(all_sessions=True)
         selected_full, _ = analytics.stats_scope(full, src, ws, dfrom, dto)
         private = [s for s in selected_full if scope["rules"].enabled(s)]
@@ -1908,6 +1939,8 @@ def v_stats(q):
     body += ('<div class="tabs"><a class="btn" href="/api/stats%s">同一份数据的 JSON</a>'
              '<a class="btn" href="%s">← 回索引</a></div>' % (_T.esc(query), _T.esc(back)))
     label = "按修改日筛选整段会话 · 活动日历按所选会话的实际调用日显示"
+    if public_only:
+        label = "仅公开会话 · " + label
     if ws:
         label += " · 工作区 " + ws
     return _T.page("全局统计", [("索引", back), ("全局统计", "")], body,

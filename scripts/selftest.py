@@ -199,6 +199,26 @@ def test_session_privacy():
             health = json.loads(get("/api/health")[1])["data"]
             check(stats["sessions"] == tools["sessions"] == health["sessions"] == 2 and stats["pin"] == 84,
                   "JSON 聚合的计数和 token 总量也排除隐私会话")
+            # 同一日、同一份索引来回切换，只读公开视图不得沿用本机完整画像。
+            day = time.strftime("%Y-%m-%d", time.localtime(1780000000))
+            url = "/?from=%s&to=%s" % (day, day)
+            def index_totals(route):
+                status, raw = get(route)
+                assert status == 200
+                values = re.findall(rb'<b class="kpi-value"[^>]*>([^<]*)</b>', raw)
+                return values[0], values[-2], raw
+            count, pin, whole = index_totals(url)
+            pc, pp, public = index_totals(url + "&public=1")
+            check((count, pin, pc, pp) == (b"3", b"126", b"2", b"84")
+                  and index_totals(url)[:2] == (count, pin)
+                  and index_totals(url + "&public=1")[:2] == (pc, pp)
+                  and b"126 token" in whole and b"84 token" in public
+                  and b"126 token" not in public and sid.encode() not in public and marker not in public,
+                  "首页完整与仅公开的单日用量、月历和会话数分别对齐，切换范围不串缓存")
+            public_stats = get("/stats?public=1")[1]
+            check("隐私会话统计".encode() not in public_stats and b'href="/?public=1"' in public_stats
+                  and marker not in public_stats and sid.encode() not in public_stats,
+                  "公开统计页不带隐私汇总，回索引保留公开范围")
             for subpath in ("/calls", "/t/1", "/c/1", "/b/0?raw=1", "/o/2?raw=1", "/search?q=private-content"):
                 status, body = get("/s/" + sid + subpath)
                 check(status == 404 and marker not in body, "网页详情屏蔽 %s" % subpath.partition("?")[0])

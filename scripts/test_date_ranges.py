@@ -166,6 +166,21 @@ class IndexScope(unittest.TestCase):
             self.assertTrue(any(all(link.get(k) == [v] for k, v in dict(q, **params).items())
                                 for link in urls), params)
 
+    def test_public_scope_follows_navigation_and_clears_independently(self):
+        q = dict(self.bounds, public="1", time_by="mtime", ws="/w")
+        page = render(q, self.items)
+        self.assertIn("仅公开会话", page)
+        self.assertEqual(follow(page, "to", "28"), dict(q, to="2024-02-28"))
+        self.assertEqual(follow(page, "to", "下个月"), dict(q, cal="2024-03", calfield="to"))
+        links = [urlsplit(html.unescape(href)) for href in re.findall(r'href="(/[^"]+)"', page)]
+        for field in ("sort", "refresh", "src"):
+            self.assertTrue(any(field in parse_qs(u.query) and parse_qs(u.query).get("public") == ["1"]
+                                for u in links))
+        self.assertTrue(any(u.path == "/stats" and parse_qs(u.query).get("public") == ["1"]
+                            for u in links))
+        full = html.unescape(re.search(r'href="([^"]+)" title="包含隐私会话的汇总用量"', page)[1])
+        self.assertEqual(parse_qs(urlsplit(full).query), {k: [v] for k, v in q.items() if k != "public"})
+
 
 class DailyUsage(unittest.TestCase):
     def test_workbuddy_iso_and_milliseconds(self):

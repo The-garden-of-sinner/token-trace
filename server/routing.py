@@ -382,12 +382,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        rules = self._current_privacy(soft=(path in ("/", "/stats", "/rank", "/tools", "/search", "/find")
+        public_only = path in ("/", "/stats") and _T.qstr(q, "public") == "1"
+        rules = self._current_privacy(soft=not public_only and (path in ("/", "/stats", "/rank", "/tools", "/search", "/find")
                                             or path.startswith("/s/")))
         if rules is None:
             return
         scoped_detail = path.startswith("/s/") and bool(rules.workspaces or rules.sessions)
-        public_view = (scoped_detail or path.startswith("/api/")
+        public_view = (public_only or scoped_detail or path.startswith("/api/")
                        or path in ("/search", "/find", "/tools", "/rank", "/stats"))
         scope = _T.PUBLIC_VIEW.set({"rules": rules, "display": {}}) if public_view else None
         standalone = (not path.startswith("/api/")) and _T.qstr(q, "standalone") == "1"

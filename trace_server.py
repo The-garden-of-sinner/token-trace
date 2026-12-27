@@ -668,7 +668,7 @@ def stop_control():
 _EXPORT_KEYS = (
     "src", "ws", "sort", "order", "view", "p", "p1", "what", "k",
     "from", "to", "q", "scope", "limit", "per", "tool", "g", "mode",
-    "state", "part", "seg", "cx", "n", "model", "raw",
+    "state", "part", "seg", "cx", "n", "model", "raw", "public", "time_by",
 )
 
 
