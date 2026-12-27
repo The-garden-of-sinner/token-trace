@@ -2,17 +2,90 @@
 
 <a id="token-trace--cross-agent-session-history"></a>
 
-[简体中文](README.md) · [Install](#install) · [Usage](docs/USAGE.md) · [CLI reference](docs/USAGE.md#命令速查) · [Documentation](docs/README.md)
+[简体中文](README.md) · [Download v2.3.1](https://github.com/The-garden-of-sinner/token-trace/releases/tag/v2.3.1) · [Quick start](#quick-start) · [Handoffs](#cross-agent-handoffs) · [Example prompts](#example-prompts) · [Docs](docs/README.md)
 
-Token Trace (`tt`) groups local AI coding sessions by project. Search for an error message in your browser to find the command that produced it, the original output and the surrounding code changes. You can also inspect the context and token usage of each model call.
+**Token Trace (`tt`) is a local session index for sharing context across AI coding agents.** Search conversations, tool calls and raw output by project, resume earlier work and inspect token usage.
 
-It reads records from WorkBuddy, Codex, ZCode, DeepSeek Harness and Antigravity. It runs on Python 3.8+ with no third-party Python packages or frontend build step.
+Supports WorkBuddy, Codex, ZCode, DeepSeek Harness and Antigravity. Session files are read-only. The default index lives in memory. No third-party Python packages or JavaScript required.
+
+<a id="install"></a>
+
+## Quick start
+
+Requires Python 3.8+. Some compressed logs need [zstd](docs/reference/data.md#各平台的统计口径).
+
+- **Windows**　Download and double-click [TokenTrace.bat](https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/TokenTrace.bat).
+- **Linux**　Install the [deb package](https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/token-trace_all.deb) and run `token-trace`.
+
+Open the [local dashboard](http://127.0.0.1:8765/) or start a new terminal in your project to use `tt`. [Running from source and upgrading](docs/INSTALL.md)
+
+<a id="pick-up-a-task"></a><a id="hand-off-a-task"></a><a id="give-your-agent-access"></a>
+
+## Cross-agent handoffs
+
+From your project directory, look up earlier sessions in the same workspace.
+
+```bash
+tt handoff --here --lang en
+```
+
+A single match gives you a handoff with **completed work, failed attempts and open checks**, each linked to the original blocks. If several sessions match, choose by source, time and last action, then run `tt handoff SID --lang en`.
+
+For example, WorkBuddy edited the order service cache. To investigate a CI failure in Codex, give it this prompt.
+
+> Use tt to find the WorkBuddy session that changed this project's cache. Check the last edit, local tests and CI log. List what remains unverified and cite the original block numbers. Don't edit any files yet.
+
+![A failed race test, an edit to lru.go, a passing local run and a separate CI failure](docs/figure/demo-trace.en.svg)
+
+In this fictional session, `#62 → #63` confirms that the local tests passed. The CI log in `#72 → #73` still shows the same failure. Compare the commit tested by run 18427 with the local history in `#79 → #80` before concluding that CI tested the fix.
+
+### Example prompts
+
+[Install the skill](docs/guide/integrations.md#安装-skill) to help an agent choose the right query. The [standalone SKILL.md](skills/token-trace/SKILL.md) is also available at `/skill` on the local service.
+
+| Task | Prompt |
+| --- | --- |
+| Reuse a workflow | Use tt to find the session where we wrote last month's project report. Draft this quarter's report from the current records using the same sources, structure and tone. |
+| Recover earlier text | Use tt to find the text and diff from before the last rewrite of this report. Flag any gaps and leave the current file untouched. |
+| Recover requirements after compaction | Use tt to compare my messages on either side of the last compaction. List additions, corrections and outstanding work with block numbers. |
+| Reproduce a passing test | Use tt to find the first passing run of this test. Compare its command, working directory and output with the latest failure. Identify differences in flags and environment. |
+| Wait for an agent | Use tt to wait for the current turn in session `SID`. Report its end time and final reply, then check the test results. Keep the cursor if the wait times out. |
+| Inspect repeated instructions | Use tt to rank repeated plugin descriptions and skill lists in this project by context usage. Distinguish recorded invocations from uncertain usage. |
+| Analyze tool costs | Use tt to compare Bash calls in the last seven days with the previous seven. Identify repeated commands, large outputs and retries. Check recorded credits where available. |
+
+<a id="wait-for-another-agents-turn"></a>
+
+Replace `SID` with the full session ID. `tt wait SID --reply --json` observes the turn. The host handles message delivery and wake-up. [Waiting](docs/USAGE.md#轮次等待) · [Relay verification](docs/guide/relay.md) · [Read-only MCP for one session](docs/guide/integrations.md#只读-mcp)
+
+<a id="query-your-sessions"></a><a id="trace-a-tool-call"></a>
+
+## Test commands and results
+
+Open a block number in the web handoff to read the original record. In a terminal, run `tt sessions --here` to pick a session. The following examples use the filename and block numbers from the diagram.
+
+```bash
+tt actions --sid SID --file lru.go       # File operations and diffs
+tt commands --sid SID --q "go test"      # Test commands and results
+tt around SID 62 --before 0 --after 1    # Request and the next block
+tt block SID 73                          # Original CI log
+```
+
+For a background job, the first result may contain only a process ID. Follow the [polling records](docs/api-detail/sessions.md#工具执行) to the final output and exit code when available.
 
 <a id="inspect-the-session-in-a-browser"></a>
 
+## Sessions and token usage
+
 ![Session overview for a fictional order service with 23 model calls, 82 context blocks and one compaction](docs/figure/demo-session.png)
 
-The drop in the chart marks a context compaction. The 29,640 characters that left the active context are still searchable in the original session.
+The chart shows one context compaction. Browse a model call to inspect its context or search for text that predates compaction. Tool results account for **83.5%** of the archived characters. Open a log block to see which later calls included it.
+
+<a id="what-the-numbers-mean"></a><a id="investigate-context-usage"></a><a id="context-and-token-usage"></a>
+
+```bash
+tt waste --here --priority    # Rank large and repeated tool results
+tt compare --here --days 7    # Compare input, cache misses and retries across two weeks
+```
 
 <details>
 <summary>Session list, handoff and usage dashboard</summary>
@@ -25,62 +98,6 @@ The drop in the chart marks a context compaction. The 29,640 characters that lef
 
 </details>
 
-## Install
-
-| Environment | Getting started |
-| --- | --- |
-| Windows | Double-click [TokenTrace.bat](https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/TokenTrace.bat). Open a new terminal to use `tt`. |
-| Debian / Ubuntu | Download [token-trace_all.deb](https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/token-trace_all.deb), run `sudo dpkg -i ./token-trace_all.deb`, then `token-trace`. |
-| From source | Run `python3 -B trace_server.py` in the repository root and open [127.0.0.1:8765](http://127.0.0.1:8765/). On Windows use `py -3` in place of `python3`. |
-
-Select a workspace and session to browse turns or search for a filename, command or error. [CLI installation and upgrades](docs/INSTALL.md) · [Source directories](docs/reference/data.md#默认读取位置)
-
-<a id="query-your-sessions"></a><a id="trace-a-tool-call"></a>
-
-## Test commands and results
-
-In the order service above, a test passed locally but CI reported a failure in `TestBatchGetConcurrent`. The session contains both test runs, the patch between them and the command that fetched the CI log. Each pair of numbers identifies a tool request and its result.
-
-![A failed race test, an edit to lru.go, a passing local run and a separate CI failure](docs/figure/demo-trace.en.svg)
-
-`#62 → #63` confirms the local tests passed after the edit. `#72 → #73` shows the failure in CI run 18427. To check whether CI tested the same code, compare its commit with the local history in `#79 → #80`.
-
-Run `tt sessions --here` in your project to find the session ID. Replace `SID`, the filename and the block numbers below with values from that session.
-
-```bash
-tt actions --sid SID --file lru.go       # File operations and diffs
-tt commands --sid SID --q "go test"      # Test commands and results
-tt around SID 62 --before 0 --after 1    # Request and the next block
-tt block SID 73                          # Original CI log
-```
-
-For a background job, the first result may contain only a process ID. Follow the [polling records](docs/api-detail/sessions.md#工具执行) to the final output and exit code when available.
-
-<a id="pick-up-a-task"></a><a id="hand-off-a-task"></a><a id="give-your-agent-access"></a>
-
-## Cross-agent handoffs
-
-To continue in Codex after editing the project in WorkBuddy, run the following command from the project directory.
-
-```bash
-tt handoff --here
-```
-
-If several sessions match, choose by source, time and last action, then run `tt handoff SID`. The handoff separates **completed work, failed attempts and open checks**. Each entry refers back to the original blocks. In this example `#53` requests a race fix before compaction and `#61` adds a unit test requirement afterward. The next developer can check both.
-
-An agent with shell access can load [SKILL.md](skills/token-trace/SKILL.md), also available at `/skill` on the local service. For a client that only needs one session’s handoff and usage findings, use [read-only MCP](docs/guide/integrations.md#只读-mcp).
-
-<a id="what-the-numbers-mean"></a><a id="investigate-context-usage"></a>
-
-## Context and token usage
-
-In the session overview, tool results account for **83.5%** of the archived text by character count. To investigate the cost of a particular log, open its block and inspect the calls that included it.
-
-```bash
-tt waste --here --priority    # Rank large and repeated tool results
-tt compare --here --days 7    # Compare input, cache misses and retries across two weeks
-```
-
 <details>
 <summary>Repeated tool output and the redacted share card</summary>
 
@@ -92,7 +109,7 @@ This estimate multiplies the block’s estimated token count by the number of ca
 
 ## Architecture
 
-`tt` reads local records without modifying them and builds an in-memory index by default. **Blocks** store messages and tool activity. **Calls** link those blocks to the context and usage of a model request. The server renders HTML and JSON on demand. The browser loads long logs in sections and requires no JavaScript.
+`tt` parses **context blocks** and **model calls**. Block numbers connect messages and tool results to each call's context and usage. The server renders HTML and JSON on demand and serves long logs in sections.
 
 ![Five local adapters feed an index shared by the web UI, CLI and read-only API](docs/figure/architecture.svg)
 
@@ -102,13 +119,9 @@ This estimate multiplies the block’s estimated token count by the number of ca
 
 The disk index is opt-in. Some compressed records require zstd. Private sessions are excluded from public queries, though the dashboard includes their totals by default. Exported HTML may contain raw text. Check what your agent host forwards before granting access.
 
-<a id="wait-for-another-agents-turn"></a>
-
 ## Documentation
 
 [Documentation index](docs/README.md) · [JSON API](docs/API.md) · [Limitations](docs/reference/limits.md) · [Release notes](docs/RELEASE.md#版本与更新) (in Chinese)
-
-[Stable v2.3.0](https://github.com/The-garden-of-sinner/token-trace/releases/tag/v2.3.0) supports the queries above with Chinese handoff labels. The **v2.3.1 development build** on `main` adds `tt handoff --here --lang en`, [`tt wait`](docs/USAGE.md#轮次等待) and [`tt relay`](docs/guide/relay.md).
 
 <a id="try-the-demo"></a>
 
