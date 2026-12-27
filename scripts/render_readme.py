@@ -77,4 +77,4 @@ text{{fill:#e6edf5;font:500 20px "DejaVu Sans",sans-serif}}
 
 if __name__ == "__main__":
     for lang, name in ((False, "demo-trace.svg"), (True, "demo-trace.en.svg")):
-        (ROOT/"docs"/name).write_bytes(diagram(lang).encode("utf-8"))
+        (ROOT/"docs"/"figure"/name).write_bytes(diagram(lang).encode("utf-8"))

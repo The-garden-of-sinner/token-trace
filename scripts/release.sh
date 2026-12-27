@@ -53,7 +53,7 @@ print(f"""## 本次更新
 
 在项目目录试试 `tt handoff --here`，没有历史记录时可用 `tt demo --handoff`。已有服务时，查询会复用当前进程。升级后请先从新版启动器打开一次服务。
 
-[常用查询]({base}/docs/USAGE.md#agent-cli) · [API 文档]({base}/docs/API.md#agent-查询) · [已知限制]({base}/docs/LIMITS.md)
+[常用查询]({base}/docs/USAGE.md#命令速查) · [API 文档]({base}/docs/API.md) · [已知限制]({base}/docs/reference/limits.md)
 
 ## 校验下载文件
 

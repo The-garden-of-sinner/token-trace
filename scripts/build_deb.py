@@ -107,11 +107,8 @@ def main():
         if name.endswith(".py"):
             data_files.append(("usr/share/token-trace/server/" + name,
                                read("server/" + name), 0o644))
-    docs = os.path.join(BASE, "docs")
-    for name in sorted(os.listdir(docs)):
-        path = os.path.join(docs, name)
-        if os.path.isfile(path):
-            data_files.append(("usr/share/token-trace/docs/" + name, read("docs/" + name), 0o644))
+    for name in read("scripts/docs.list").decode("utf-8").splitlines():
+        data_files.append(("usr/share/token-trace/docs/" + name, read("docs/" + name), 0o644))
     skills = os.path.join(BASE, "skills", "token-trace")
     for name in sorted(os.listdir(skills)):
         path = os.path.join(skills, name)

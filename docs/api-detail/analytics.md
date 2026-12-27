@@ -1,6 +1,6 @@
 # 用量分析 API
 
-[API 入口](API.md) · [使用手册](USAGE.md)
+[API 入口](../API.md) · [使用手册](../USAGE.md)
 
 [分组聚合](#分组聚合)的 `meta.totals` 提供指定日期的用量合计。[排行导出](#排行导出)按调用或上下文块列出主要开销，使用 `sid` 与 `seq` 或 `idx` 回查原文。
 
@@ -132,11 +132,11 @@ GET /api/rank?what=block&sort=product&k=tool_result&limit=5
 `meta.units` 用路径标明量纲，例如 `cold[].ts` 是 Unix 毫秒，`tools.*.cost` 是元，`costly_blocks[].cost` 是估算 token 数乘以携带次数。
 
 - `cost` 为刊例价估算，拆作 `cost_fresh`（未命中输入）、`cost_cache`（缓存读取）和 `cost_out`（输出）。`tools` 按归一工具名汇总调用数、用量、未命中输入 `fresh = pin - hit` 和成本。
-- `costly_blocks` 最多列 20 条，`carry_tokens` 与该行的 `cost` 都是 `est × users`。`usage_uses` 和 `usage_carry_tokens` 只计 `pin > 0` 的调用。用 `sid` 和 `idx` 回查原文及携带该块的 [调用清单](API.md#会话与原文)。
+- `costly_blocks` 最多列 20 条，`carry_tokens` 与该行的 `cost` 都是 `est × users`。`usage_uses` 和 `usage_carry_tokens` 只计 `pin > 0` 的调用。用 `sid` 和 `idx` 回查原文及携带该块的 [调用清单](../API.md#会话与原文)。
 
 ## 取数示例
 
-先按 [API 入口](API.md) 确认本机服务和端口。下例只用 Python 标准库，逐页累加输入与命中量，适用于无令牌或 ASCII 令牌的本机服务。
+先按 [API 入口](../API.md) 确认本机服务和端口。下例只用 Python 标准库，逐页累加输入与命中量，适用于无令牌或 ASCII 令牌的本机服务。
 
 ```python
 import http.client
@@ -165,6 +165,6 @@ print("输入", pin, "命中率", hit / pin if pin else None)
 
 ## 统计口径
 
-- **公开 API 排除隐私会话**。用 `/stats?public=1` 对照会话统计，用 `/?public=1&time_by=mtime` 对照首页选中的会话。首页默认按调用日筛选，详见[首页范围与对账](DATA.md#首页范围与对账)。
+- **公开 API 排除隐私会话**。用 `/stats?public=1` 对照会话统计，用 `/?public=1&time_by=mtime` 对照首页选中的会话。首页默认按调用日筛选，详见[首页范围与对账](../reference/data.md#首页范围与对账)。
 - **宽表可能含最终回答和缺少独立用量的调用**。`/api/sessions` 的 `calls` 来自会话索引，求和可能与宽表 `meta.total` 不同。`pin=0` 时会话列表的 `rate` 为 0，宽表和聚合返回 `null`。
 - **活跃会话可能在翻页时继续写入**，对账时尽量用一次聚合请求。宽表、聚合、排行的 `meta.indexed_at` 和 `source_mtime_max` 分别为索引时间、最新源文件修改时间（Unix 秒）。`data_as_of` 是后者的本地时间，`refreshed` 标记是否强制刷新。

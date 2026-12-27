@@ -122,7 +122,7 @@ class AgentTests(unittest.TestCase):
             for lang, name in (("zh", "demo-carry.svg"), ("en", "demo-carry.en.svg")):
                 demo("--lang", lang, "--svg", name)
                 self.assertEqual((dest/name).read_text(encoding="utf-8"),
-                                 (ROOT/"docs"/name).read_text(encoding="utf-8"))
+                                 (ROOT/"docs"/"figure"/name).read_text(encoding="utf-8"))
             demo("--svg", "invalid.json", expected=1)
             self.assertEqual((dest/"invalid.json").read_text(), "not json")
 
@@ -130,8 +130,8 @@ class AgentTests(unittest.TestCase):
         from scripts.render_readme import diagram
         for en, path in ((False, "demo-trace.svg"), (True, "demo-trace.en.svg")):
             svg = diagram(en)
-            self.assertEqual(svg, (ROOT/"docs"/path).read_text(encoding="utf-8"))
-            self.assertIn("docs/"+path, (ROOT/("README.en.md" if en else "README.md")).read_text(encoding="utf-8"))
+            self.assertEqual(svg, (ROOT/"docs"/"figure"/path).read_text(encoding="utf-8"))
+            self.assertIn("docs/figure/"+path, (ROOT/("README.en.md" if en else "README.md")).read_text(encoding="utf-8"))
             content = " ".join(ET.fromstring(svg).itertext())
             for label in ("#54 → #55", "#57 → #58", "#62 → #63", "#72 → #73", "#79 → #80",
                           "go test ./...", "l.group.Do", "gh run view 18427", "TestBatchGetConcurrent"):
@@ -193,7 +193,7 @@ class AgentTests(unittest.TestCase):
             for lang in ("en", "zh"):
                 page = demo_page.render(lang == "en")
                 filename = "demo-handoff.en.html" if lang == "en" else "demo-handoff.html"
-                self.assertEqual(page, (ROOT/"docs"/filename).read_text(encoding="utf-8"))
+                self.assertEqual(page, (ROOT/"docs"/"demo"/filename).read_text(encoding="utf-8"))
                 self.assertIn("Fictional exercise" if lang == "en" else "虚构演示", page)
                 self.assertNotRegex(page.lower(), r"<(?:script|link|iframe|form)\b|(?:src|href)=|url\(|javascript:")
                 self.assertNotIn(demo.sample()["s"]["id"], page)

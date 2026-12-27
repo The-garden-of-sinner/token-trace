@@ -56,9 +56,10 @@ install -m 644 "$ROOT/scripts/__init__.py" "$ROOT/scripts/make_demo.py" "$STAGE/
 # 应用菜单图标：desktop 里写图标名 token-trace，由 hicolor 主题解析
 install -m 644 "$ROOT/assets/token-trace.png" \
          "$STAGE/usr/share/icons/hicolor/256x256/apps/token-trace.png"
-# README 用相对路径引用架构图，docs/ 必须一起打包，否则离线阅读会裂图
-mkdir -p "$STAGE/usr/share/$PKG/docs"
-install -m 644 "$ROOT/docs/"* "$STAGE/usr/share/$PKG/docs/"
+# 两个构建入口共用文档清单，保留相对路径，排除本地导出文件。
+while IFS= read -r doc; do
+    install -Dm644 "$ROOT/docs/$doc" "$STAGE/usr/share/$PKG/docs/$doc"
+done < "$DIR/docs.list"
 # Agent 技能随包携带，供支持 SKILL.md 约定的客户端读取（不写入用户目录）
 mkdir -p "$STAGE/usr/share/$PKG/skills/token-trace"
 install -m 644 "$ROOT/skills/token-trace/SKILL.md" \

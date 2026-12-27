@@ -6,15 +6,15 @@
 
 [启动服务](INSTALL.md)后，首页按工作区列出会话。选定会话可按轮次或调用查看上下文。下图及下文块号来自同一段[虚构记录](#离线演示)。
 
-![会话概览中的调用、上下文组成与工具入口](demo-session.png)
+![会话概览中的调用、上下文组成与工具入口](figure/demo-session.png)
 
 | 目标 | 页面与操作 |
 | --- | --- |
-| 查某天的用量 | 首页日期默认按调用日，起止均包含。选同一天可查当日，跨天会话只计范围内的调用。按会话修改日筛选则计入整段会话。[时间范围与对账](DATA.md#首页范围与对账) |
+| 查某天的用量 | 首页日期默认按调用日，起止均包含。选同一天可查当日，跨天会话只计范围内的调用。按会话修改日筛选则计入整段会话。[时间范围与对账](reference/data.md#首页范围与对账) |
 | 按关键字找原话 | 「全文搜索」查看片段，「按块检索」汇总同一块内的命中。点结果打开原文，切换分片查看其他命中 |
 | 复查工具返回 | 会话概览的「工具开销」默认列前 8 项。点「请求」「本次」「上次」查看参数和输出，跨压缩重读另列 |
 | 追踪上下文变化 | 从会话进入趋势、块地图或压缩事件。由单次调用的上下文清单打开原文，也可从块反查携带它的调用 |
-| 统计多个项目 | 「全局统计」查看用量和成本拆分。「排行」按块或调用排序，进一步[按天或模型取数](API-ANALYTICS.md#分组聚合) |
+| 统计多个项目 | 「全局统计」查看用量和成本拆分。「排行」按块或调用排序，进一步[按天或模型取数](api-detail/analytics.md#分组聚合) |
 
 <a id="在网页查看与复制交接单"></a>
 
@@ -22,7 +22,7 @@
 
 在会话概览选择「工作交接」。点已完成、曾失败和待验证旁的块号核实原文。右侧文本可手动全选复制，规则与 `tt handoff SID` 一致。交接单含会话 ID 和部分文件名，粘贴前请确认接收方有权查看。
 
-![工作交接页中的证据块号和复制框](demo-work-handoff.png)
+![工作交接页中的证据块号和复制框](figure/demo-work-handoff.png)
 
 <a id="分享真实会话的携带量"></a>
 
@@ -79,7 +79,7 @@ tt block SID 63
 
 `idx` 是请求号，`result_idx` 是关联的返回号。上例中两块相邻，因而可以一次读出。并行执行时返回可能出现在更远处，按实际编号分别读取。`link_basis` 会标明按 ID 匹配还是按顺序关联。查看 `tt handoff SID --json` 中的 `failed[].retry_refs`，可以继续核对同一命令后来通过时的输出。
 
-后台任务的首次返回可能只有进程编号。沿 [`execution.steps`](API-SESSIONS.md#工具执行) 查后续轮询，按 `final_idx` 定位最后一次返回。读取 CI 日志的进程退出码与日志里的测试结果要分开判断。
+后台任务的首次返回可能只有进程编号。沿 [`execution.steps`](api-detail/sessions.md#工具执行) 查后续轮询，按 `final_idx` 定位最后一次返回。读取 CI 日志的进程退出码与日志里的测试结果要分开判断。
 
 <a id="查询自己的会话"></a>
 
@@ -91,7 +91,7 @@ tt block SID 63
 | --- | --- |
 | 一份交接单 | 从待核对项旁的块号开始，用 `tt around SID 块号` 读原文，再核对当前工作树 |
 | 多个候选 | 按来源、修改时间和最后操作选定会话，用 `tt handoff SID` 打开。默认列出最近 3 个候选 |
-| 没有匹配 | 检查项目目录、筛选条件和[数据目录](DATA.md#默认读取位置)。命令不会自动扩大查询范围 |
+| 没有匹配 | 检查项目目录、筛选条件和[数据目录](reference/data.md#默认读取位置)。命令不会自动扩大查询范围 |
 
 `--here` 可加 `--src workbuddy`、`--exclude-sid SID1,SID2`、`--limit 3` 或 `--offset 3`。有效的 `CODEX_THREAD_ID` 会让 `handoff --here` 排除当前 Codex 会话。直接指定 SID 时不会自动排除。两种方式均支持 `--json` 和 `--budget 900`。
 
@@ -112,7 +112,7 @@ tt commands --sid SID --q "go test"
 
 ### 用量对照
 
-`tt waste --sid SID --priority` 合并同一返回块的多种命中原因，按累计携带量排查。跨压缩重读可能是恢复上下文所需。重复行和大返回的估算值不能直接折算为可节省费用。[计算规则](API-SESSIONS.md#开销核查优先级)
+`tt waste --sid SID --priority` 合并同一返回块的多种命中原因，按累计携带量排查。跨压缩重读可能是恢复上下文所需。重复行和大返回的估算值不能直接折算为可节省费用。[计算规则](api-detail/sessions.md#开销核查优先级)
 
 `tt compare` 需要 `--here`、`--ws 目录` 或 `--sid SID`。默认将最近 7 天（含今天）与前 7 天对照。用 `--days N` 或成对的 `--from`、`--to` 调整区间。核对任务量、模型和覆盖范围后，再比较每次输入、未命中和失败后重试。
 
@@ -159,23 +159,23 @@ tt commands --sid SID --q "go test"
 
 <a id="只读核对一次-codex-接力"></a><a id="同一个-codex-会话跨了多个文件"></a><a id="退出证据与时间"></a>
 
-[跨文件状态与时间字段](API-TURNS.md) · [投递与回执核对](RELAY.md)
+[跨文件状态与时间字段](api-detail/turns.md) · [投递与回执核对](guide/relay.md)
 
 ## 隐私模式
 
-在首页为会话或工作区启用隐私后，默认汇总仍包含其用量。选「仅公开」可与公开 API 对账。关闭隐私需要密码。[密码设置与保护范围](CONFIG.md#隐私模式)
+在首页为会话或工作区启用隐私后，默认汇总仍包含其用量。选「仅公开」可与公开 API 对账。关闭隐私需要密码。[密码设置与保护范围](guide/config.md#隐私模式)
 
 ## 配置
 
-[端口、访问令牌与缓存](CONFIG.md) · [数据目录](DATA.md#默认读取位置) · [Windows 安装与迁移](INSTALL.md#windows-安装与迁移)
+[端口、访问令牌与缓存](guide/config.md) · [数据目录](reference/data.md#默认读取位置) · [Windows 安装与迁移](INSTALL.md#windows-安装与迁移)
 
 <a id="agent-接入skill"></a><a id="只读-mcp-接入"></a><a id="json-api"></a><a id="请求示例"></a>
 
 ## 程序与 Agent 接入
 
 - [JSON API](API.md) 提供只读查询、原文和用量导出。
-- [`skills/token-trace/SKILL.md`](../skills/token-trace/SKILL.md) 是可独立加载的操作指南，也可从设置菜单或本机 `/skill` 下载。[安装路径](INTEGRATIONS.md#安装-skill)
-- [只读 MCP](INTEGRATIONS.md#只读-mcp) 可限制客户端只能查一个会话的摘要、开销线索和可选等待状态。
+- [`skills/token-trace/SKILL.md`](../skills/token-trace/SKILL.md) 是可独立加载的操作指南，也可从设置菜单或本机 `/skill` 下载。[安装路径](guide/integrations.md#安装-skill)
+- [只读 MCP](guide/integrations.md#只读-mcp) 可限制客户端只能查一个会话的摘要、开销线索和可选等待状态。
 
 <a id="不读取本机历史的离线演示"></a>
 
@@ -183,7 +183,7 @@ tt commands --sid SID --q "go test"
 
 | 从哪里开始 | 如何查看 |
 | --- | --- |
-| 浏览器 | 在 GitHub 文件页下载[中文 HTML](demo-handoff.html) 或[英文 HTML](demo-handoff.en.html)，用浏览器打开。展开 `#63` 和 `#73`，分别查看本地测试和 CI 日志 |
+| 浏览器 | 在 GitHub 文件页下载[中文 HTML](demo/demo-handoff.html) 或[英文 HTML](demo/demo-handoff.en.html)，用浏览器打开。展开 `#63` 和 `#73`，分别查看本地测试和 CI 日志 |
 | 本机已有 tt | `tt demo --handoff` 查看交接单。`tt demo --block 73` 查看失败日志，再读 `tt demo --block 74` 核对助手对失败的解释 |
 | 已有源码 | 在仓库目录用 `python3 -B core/cli.py` 替换 `tt`，Windows 用 `py -3 -B core/cli.py`。也可以用 `uvx --offline --no-cache --from . tt demo --handoff` |
 
@@ -203,4 +203,4 @@ uvx --from git+https://github.com/The-garden-of-sinner/token-trace@v2.3.0 tt dem
 
 `tt demo` 在内存中生成虚构记录，不启动本机服务，不执行记录里的命令。`--json` 输出结构化结果，`--svg example.svg` 导出分享图。`--handoff` 不能与 `--block` 或 `--svg` 同用。
 
-v2.3.1 增加 `--handoff --lang en`、`--html handoff.html` 和 [`--relay`](RELAY.md)。`--html` 仅可搭配 `--lang`，SVG 与 HTML 都只写新文件。`--relay` 用于复现用户在接力前后插话，不能与 `--handoff`、`--block` 或 `--svg` 同用。
+v2.3.1 增加 `--handoff --lang en`、`--html handoff.html` 和 [`--relay`](guide/relay.md)。`--html` 仅可搭配 `--lang`，SVG 与 HTML 都只写新文件。`--relay` 用于复现用户在接力前后插话，不能与 `--handoff`、`--block` 或 `--svg` 同用。

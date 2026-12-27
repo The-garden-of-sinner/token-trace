@@ -13,7 +13,7 @@
 
 ## 安装 Skill
 
-[`SKILL.md`](../skills/token-trace/SKILL.md) 可独立使用。将文件保存到宿主的技能目录后，在同一环境运行 `tt --help`，确认命令可用。
+[`SKILL.md`](../../skills/token-trace/SKILL.md) 可独立使用。将文件保存到宿主的技能目录后，在同一环境运行 `tt --help`，确认命令可用。
 
 - **已启动服务**　在「设置 → 导出 Agent 技能」下载，或访问本机 `/skill`。Windows 单文件包也内置了该文件。
 - **源码或 deb**　复制 `skills/token-trace` 目录，或把它软链到宿主的技能目录。deb 中的位置为 `/usr/share/token-trace/skills/token-trace`。
@@ -45,7 +45,7 @@ tt around SID 62 --before 1 --after 2
 tt block SID 73
 ```
 
-示例中的 `SID` 和块号应替换为实际查询结果。无本机记录时可用 `tt demo --block 73` 查看[虚构样本](demo-handoff.html)。
+示例中的 `SID` 和块号应替换为实际查询结果。无本机记录时可用 `tt demo --block 73` 查看[虚构样本](../demo/demo-handoff.html)。
 
 | 记录 | 字段与内容 | 判断依据 |
 | --- | --- | --- |
@@ -55,7 +55,7 @@ tt block SID 73
 | 再次执行 | `failed[].retry_refs` | 同一命令后续复测的结果。保留原失败记录 |
 | 远端结果 | CI 运行、实际提交与工作树 | 本地记录只能用于对照，远端结论需要相应的运行证据 |
 
-读取日志的进程正常退出只证明读取成功。测试结论仍需核对日志正文。平台未保存完整回执时，结果列为待验证。[字段与示例](API-SESSIONS.md#按证据交接)
+读取日志的进程正常退出只证明读取成功。测试结论仍需核对日志正文。平台未保存完整回执时，结果列为待验证。[字段与示例](../api-detail/sessions.md#按证据交接)
 
 <a id="什么情况下需要-mcp"></a>
 
@@ -88,13 +88,13 @@ MCP 进程从标准输入读取客户端消息，不接受普通查询的 `--jso
 
 ### MCP stdio 协议
 
-`tt mcp --sid SID` 或 `tt mcp --demo` 使用 [MCP 2025-11-25 的 stdio 传输](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)，采用 UTF-8 的逐行 JSON-RPC 2.0 消息。真实模式复用 [HTTP 查询](API.md)，不新增监听端口。
+`tt mcp --sid SID` 或 `tt mcp --demo` 使用 [MCP 2025-11-25 的 stdio 传输](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)，采用 UTF-8 的逐行 JSON-RPC 2.0 消息。真实模式复用 [HTTP 查询](../API.md)，不新增监听端口。
 
 客户端先发 `initialize`，核对响应版本后通知 `notifications/initialized`。随后可用 `tools/list`、`tools/call`，也支持 `ping`。工具仅返回文本块中的 JSON。协议或参数错误返回 JSON-RPC 错误。调用期间发生会话不可用、服务版本不匹配或结果超限时，按[工具协议](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)返回 `isError=true` 和简短提示。
 
 每行请求最多 64 KiB，工具 JSON 结果最多 192 KiB。`tt_handoff` 和 `tt_priority` 不接收参数。前者正文预算为 900 字符。输出按字段白名单筛选，不含任意原文。每次调用重新核对可见性，改为隐私后停止提供结果，已返回的内容无法收回。
 
-显式加 `--with-wait` 时，`tt_wait` 默认等当前轮。传 `{"next":true,"timeout_seconds":5}` 等第一轮新工作，或用 `{"cursor":"完整游标","timeout_seconds":5}` 续等。`next` 和 `cursor` 互斥，默认等 10 秒。超时属于可处理的结果，取 `meta.wait_cursor`，确认终态后取 `meta.next_cursor`。由宿主控制总时限。不能获取答复正文、按静默推断完成或更换 SID。[状态和游标](API-TURNS.md#cli-与-mcp-游标)
+显式加 `--with-wait` 时，`tt_wait` 默认等当前轮。传 `{"next":true,"timeout_seconds":5}` 等第一轮新工作，或用 `{"cursor":"完整游标","timeout_seconds":5}` 续等。`next` 和 `cursor` 互斥，默认等 10 秒。超时属于可处理的结果，取 `meta.wait_cursor`，确认终态后取 `meta.next_cursor`。由宿主控制总时限。不能获取答复正文、按静默推断完成或更换 SID。[状态和游标](../api-detail/turns.md#cli-与-mcp-游标)
 
 <a id="发起等待和继续"></a>
 
@@ -107,7 +107,7 @@ MCP 进程从标准输入读取客户端消息，不接受普通查询的 `--jso
 3. **等待和复核。** 如果事先已取得起点，用 `tt wait SID --cursor CURSOR --reply --json`。超时保留 `meta.wait_cursor`。终态后先核对轮次与执行证据，再决定是否继续。
 4. **回到原线程。** 后续需求由宿主按照新授权或仍有效的任务约定提交。用户中途插话时先处理那一轮。无新增任务、只有回执时无需发送消息。
 
-一次真实桌面试验中，后台观察进程读到了回信并退出，Codex 没有自行继续。在另一次试验中，宿主单次入队后出现了新轮次，再由 tt 核对正式回执。[实测过程和验收规则](RELAY.md)
+一次真实桌面试验中，后台观察进程读到了回信并退出，Codex 没有自行继续。在另一次试验中，宿主单次入队后出现了新轮次，再由 tt 核对正式回执。[实测过程和验收规则](relay.md)
 
 ### 宿主的投递权限
 

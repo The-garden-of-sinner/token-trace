@@ -25,6 +25,7 @@ jobs:
           test "$GITHUB_REF" = "refs/tags/v$version"
           grep -Fq "v$version" README.md
           grep -Fq "v$version" docs/API.md
+          python3 -B scripts/test_docs.py
           export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
           bash scripts/build_deb.sh "$version"
           python3 -B scripts/build_win_bat.py "$version"

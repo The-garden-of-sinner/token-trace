@@ -1,6 +1,6 @@
 # Token Trace JSON API
 
-[使用手册](USAGE.md) · [会话与工具](API-SESSIONS.md) · [轮次状态](API-TURNS.md) · [用量分析](API-ANALYTICS.md) · [MCP](INTEGRATIONS.md#只读-mcp)
+[使用手册](USAGE.md) · [会话与工具](api-detail/sessions.md) · [轮次状态](api-detail/turns.md) · [用量分析](api-detail/analytics.md) · [MCP](guide/integrations.md#只读-mcp)
 
 <a id="2-快速开始"></a>
 
@@ -26,11 +26,11 @@ curl --noproxy '*' "$BASE/api/sessions?sort=latest&fields=id,src,mtime&limit=3"
 
 使用 UTF-8。JSON 请求成功时读取 `data` 和 `meta`，失败时检查 HTTP 状态码与 `{"ok":false,"error":"..."}`。常见的 400 表示参数有误。隐藏和不存在的会话均返回 404。数据接口只读，结果可能含原文，请只向获授权的客户端提供。
 
-分页端点一般接受 `offset` 和 `limit`，有 `meta.next` 时按相对 URL 继续。交接候选、时间线和轮次各有自己的续读位置。日期按服务本地自然日，起止都包含。会话修改时间 `mtime` 是 Unix **秒**，首条记录 `first_ts` 和调用 `ts` 是**毫秒**。按天统计调用请用 [`analytics/calls` 的 `date`](API-ANALYTICS.md#逐调用宽表)。
+分页端点一般接受 `offset` 和 `limit`，有 `meta.next` 时按相对 URL 继续。交接候选、时间线和轮次各有自己的续读位置。日期按服务本地自然日，起止都包含。会话修改时间 `mtime` 是 Unix **秒**，首条记录 `first_ts` 和调用 `ts` 是**毫秒**。按天统计调用请用 [`analytics/calls` 的 `date`](api-detail/analytics.md#逐调用宽表)。
 
 ## 会话与原文
 
-[筛选与刷新](API-SESSIONS.md#会话筛选) · [检索范围](API-SESSIONS.md#检索与刷新) · [增量读取](API-SESSIONS.md#接续与增量读取)
+[筛选与刷新](api-detail/sessions.md#会话筛选) · [检索范围](api-detail/sessions.md#检索与刷新) · [增量读取](api-detail/sessions.md#接续与增量读取)
 
 | 请求 | 用途 |
 | --- | --- |
@@ -54,7 +54,7 @@ curl --noproxy '*' "$BASE/api/sessions?sort=latest&fields=id,src,mtime&limit=3"
 
 ## Agent 查询
 
-[交接依据](API-SESSIONS.md#按证据交接) · [工具执行与后台任务](API-SESSIONS.md#工具执行) · [轮次状态与跨分片核查](API-TURNS.md)
+[交接依据](api-detail/sessions.md#按证据交接) · [工具执行与后台任务](api-detail/sessions.md#工具执行) · [轮次状态与跨分片核查](api-detail/turns.md)
 
 | 请求 | 用途 |
 | --- | --- |
@@ -70,7 +70,7 @@ curl --noproxy '*' "$BASE/api/sessions?sort=latest&fields=id,src,mtime&limit=3"
 
 ## 用量与诊断
 
-[开销线索](API-SESSIONS.md#开销核查优先级) · [前后对照](API-SESSIONS.md#用量前后对照) · [诊断](API-SESSIONS.md#会话诊断) · [分析字段与取数示例](API-ANALYTICS.md)
+[开销线索](api-detail/sessions.md#开销核查优先级) · [前后对照](api-detail/sessions.md#用量前后对照) · [诊断](api-detail/sessions.md#会话诊断) · [分析字段与取数示例](api-detail/analytics.md)
 
 | 请求 | 用途 |
 | --- | --- |
@@ -87,4 +87,4 @@ curl --noproxy '*' "$BASE/api/sessions?sort=latest&fields=id,src,mtime&limit=3"
 
 <a id="mcp-stdio-协议"></a><a id="10-变更记录"></a>
 
-[MCP stdio 协议](INTEGRATIONS.md#mcp-stdio-协议) · [版本记录](RELEASE.md) · [历史 API 变更明细](https://github.com/The-garden-of-sinner/token-trace/blob/1fab86d2cdcae4f38e435269d4d8aa00704376d7/docs/API.md#10-变更记录) · [索引与缓存实测](BENCHMARKS.md#索引与缓存的取舍)
+[MCP stdio 协议](guide/integrations.md#mcp-stdio-协议) · [版本记录](RELEASE.md) · [历史 API 变更明细](https://github.com/The-garden-of-sinner/token-trace/blob/1fab86d2cdcae4f38e435269d4d8aa00704376d7/docs/API.md#10-变更记录) · [索引与缓存实测](reference/benchmarks.md#索引与缓存的取舍)

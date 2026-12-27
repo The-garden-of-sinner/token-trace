@@ -1,8 +1,8 @@
 # 安装与启动
 
-[文档目录](README.md) · [Linux](#linux) · [Windows](#windows) · [命令行](#命令入口) · [服务参数](CONFIG.md) · [安装 Skill](INTEGRATIONS.md#安装-skill)
+[文档目录](README.md) · [Linux](#linux) · [Windows](#windows) · [命令行](#命令入口) · [服务参数](guide/config.md) · [安装 Skill](guide/integrations.md#安装-skill)
 
-运行需要 Python 3.8+。浏览网页还需要本机浏览器，命令行可独立使用。读取压缩记录时需要 [zstd 支持](DATA.md#各平台的统计口径)。
+运行需要 Python 3.8+。浏览网页还需要本机浏览器，命令行可独立使用。读取压缩记录时需要 [zstd 支持](reference/data.md#各平台的统计口径)。
 
 ## Linux
 
@@ -128,7 +128,7 @@ python3 gen_trace.py path/to/x.jsonl -o out.html
 python3 gen_trace.py --all                    # 取消 150 次调用上限，正文仍截 3000 字
 ```
 
-`Ctrl+C` 停止前台服务。另见[配置与隐私](CONFIG.md)和 [JSON API](API.md)。
+`Ctrl+C` 停止前台服务。另见[配置与隐私](guide/config.md)和 [JSON API](API.md)。
 
 ## 双模式
 
@@ -143,4 +143,4 @@ python3 gen_trace.py --all                    # 取消 150 次调用上限，正
 
 双模式共用同一套解析原语，同一份数据的统计结果一致。
 
-静态页面可能含原始会话与路径。公开演示请使用 [虚构练习](demo-handoff.html)。
+静态页面可能含原始会话与路径。公开演示请使用 [虚构练习](demo/demo-handoff.html)。

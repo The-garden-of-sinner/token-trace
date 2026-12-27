@@ -12,7 +12,7 @@
 | DeepSeek Harness | `~/.dsh/` | `sessions/` 下的压缩事件流，含消息、轮次和用量 | `DSH_HOME` |
 | Antigravity | `~/.gemini/antigravity/` | `conversations/` 和 `brain/` 下的会话数据库及可用的对话记录 | `AG_HOME` |
 
-源文件只读。磁盘索引默认关闭，开启 `--cache-db` 时使用独立的 SQLite 文件。自动更新检查参见[服务参数](CONFIG.md#服务参数)。[API 字段字典](API-ANALYTICS.md#字段元数据)
+源文件只读。磁盘索引默认关闭，开启 `--cache-db` 时使用独立的 SQLite 文件。自动更新检查参见[服务参数](../guide/config.md#服务参数)。[API 字段字典](../api-detail/analytics.md#字段元数据)
 
 ## 各平台的统计口径
 
@@ -50,11 +50,11 @@ DSH 在每次写入时追加 zstd 帧。`ZSTD_decompressStream` 循环解码全�
 
 **调用与可见范围**　`rawUsage` 提供 `prompt_tokens`、`prompt_cache_hit_tokens`、`completion_tokens` 与 `credit`。并行工具调用中可能只有首条 `function_call` 包含独立用量。仍在写入的末尾半行会暂时跳过。
 
-压缩标记 `isCompacted`、`compactType`、`isSummary` 用于识别可见区间起点 `vf`。可见字数统计 `[vf, ctxN)` 内的文本。请求还可能包含源记录未提供的系统提示与工具定义，字符数不能直接换算成输入 token。可见范围修正不改变 `rawUsage`。未命中输入量为 `miss = pin − hit`。[压缩事件校验](FEATURES.md#压缩事件校验)
+压缩标记 `isCompacted`、`compactType`、`isSummary` 用于识别可见区间起点 `vf`。可见字数统计 `[vf, ctxN)` 内的文本。请求还可能包含源记录未提供的系统提示与工具定义，字符数不能直接换算成输入 token。可见范围修正不改变 `rawUsage`。未命中输入量为 `miss = pin − hit`。[压缩事件校验](../guide/features.md#压缩事件校验)
 
 ## 首页与统计页
 
-**调用数**　首页使用索引扫描统计，详情与 `/stats` 使用完整调用序列。并列调用与最终回答的计数可能不同。历史样本中同一会话的首页为 1026 次，详情为 1328 次。[实测数据](BENCHMARKS.md)采用后者。错误或取消的零输入记录保留在调用列表中，不增加命中率的输入分母。
+**调用数**　首页使用索引扫描统计，详情与 `/stats` 使用完整调用序列。并列调用与最终回答的计数可能不同。历史样本中同一会话的首页为 1026 次，详情为 1328 次。[实测数据](benchmarks.md)采用后者。错误或取消的零输入记录保留在调用列表中，不增加命中率的输入分母。
 
 **费用估算**　首页指标、工作区小计和会话列表共用轻索引。`session_cost()` 按模型输入量占比分摊命中量和输出量，首页不会把最终回答另计为独立计费调用。`/stats`、`/api/stats` 和 `/api/sessions` 的 `cost` 则按完整解析的摘要逐调用汇总 `pricing.cost_cny`。
 
@@ -84,7 +84,7 @@ DSH 在每次写入时追加 zstd 帧。`ZSTD_decompressStream` 循环解码全�
 
 首页的指标、环图、月历、工作区与列表使用同一组筛选。月历固定显示三个自然月，圈定范围外的格子显示斜纹。悬浮提示给出精确输入量。会话轮数、最后修改时间、源文件体积与详情仍描述完整会话。首页成本沿用模型输入占比分摊命中和输出的估算方式，筛选时仅用范围内用量。
 
-全局统计页、`/api/stats` 和 `/api/sessions` 仍按修改日选择整段会话。全局统计页的活动日历展示所选会话中调用实际发生的日期。核查逐次调用可使用 `/api/analytics/aggregate`。完整会话摘要、详情调用表和隐私可见范围存在差异，详见 [API 口径](API-ANALYTICS.md#统计口径)。内部逐日扩展数据不通过会话 API 返回。
+全局统计页、`/api/stats` 和 `/api/sessions` 仍按修改日选择整段会话。全局统计页的活动日历展示所选会话中调用实际发生的日期。核查逐次调用可使用 `/api/analytics/aggregate`。完整会话摘要、详情调用表和隐私可见范围存在差异，详见 [API 口径](../api-detail/analytics.md#统计口径)。内部逐日扩展数据不通过会话 API 返回。
 
 ## 积分与费用估算
 

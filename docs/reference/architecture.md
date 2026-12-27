@@ -6,18 +6,18 @@
 
 ## 架构一览
 
-![五种本地来源经统一解析、索引和计算，生成 HTML 与只读查询结果](architecture.svg)
+![五种本地来源经统一解析、索引和计算，生成 HTML 与只读查询结果](../figure/architecture.svg)
 
 | 模块 | 职责 |
 | --- | --- |
-| `gen_trace.py`、`sources/` | 只读解析[本机记录](DATA.md#默认读取位置)，生成上下文块 `ctx[]` 与模型调用 `calls[]` |
+| `gen_trace.py`、`sources/` | 只读解析[本机记录](data.md#默认读取位置)，生成上下文块 `ctx[]` 与模型调用 `calls[]` |
 | `trace_server.py` | 服务入口、会话索引、全文缓存、上下文计算与统计 |
 | `server/` | `routing` 分发请求，`views` 和 `theme` 生成页面与样式，`analytics` 提供统计查询。通过 `bind()` 绑定宿主模块 |
 | `core/` | 命令行、桌面启动、权限检查、缓存管理、等待与 MCP 接入 |
 
 WorkBuddy 直接读取 JSONL 与 `workbuddy.db`。其余来源由 `sources/bridge.py` 适配，使用 `codex-`、`zcode-`、`dsh-` 或 `antigravity-` 前缀标识会话。`build()` 根据 `<src>://<sid>` 分发到相应解析器。完整模式与静态生成器共用解析和统计函数。
 
-[架构图源文件](architecture.mmd)与 [SVG](architecture.svg) 同步维护，README 引用 SVG。各模块目录及测试入口见[维护说明](MAINTENANCE.md)。
+[架构图源文件](../figure/architecture.mmd)与 [SVG](../figure/architecture.svg) 同步维护，README 引用 SVG。各模块目录及测试入口见[维护说明](maintenance.md)。
 
 ## 实现要点
 
@@ -30,11 +30,11 @@ WorkBuddy 直接读取 JSONL 与 `workbuddy.db`。其余来源由 `sources/bridg
 
 默认预热只保留统计摘要。已有索引摘要可供 `global_stats()` 直接使用，缺失时再读取预热缓存或按需计算。外部源可在独立进程中解析，结果写入缓存前再次核对索引和隐私规则。
 
-`Store(0)` 的全文缓存容量按 `max(32, min(会话数 + 8, 内存预算 / 1.8 MB))` 估算。预算取可用内存扣除 512 MB 后的一半与物理内存 25% 的较小值，缩容保留 25% 滞回区间。Linux 在显式刷新、缩容或变更隐私规则后可调用 `malloc_trim(0)` 回收堆内存。[配置参数](CONFIG.md#索引缓存) · [并行预热实测](BENCHMARKS.md#外部源并行预热)
+`Store(0)` 的全文缓存容量按 `max(32, min(会话数 + 8, 内存预算 / 1.8 MB))` 估算。预算取可用内存扣除 512 MB 后的一半与物理内存 25% 的较小值，缩容保留 25% 滞回区间。Linux 在显式刷新、缩容或变更隐私规则后可调用 `malloc_trim(0)` 回收堆内存。[配置参数](../guide/config.md#索引缓存) · [并行预热实测](benchmarks.md#外部源并行预热)
 
 ### 上下文计算
 
-每次调用的可见范围为 `[vf, ctxN)`。压缩可能改变起点 `vf`，已归档的块仍可检索。缓存边界按来源提供的命中量和可见字符比例估算。[统计口径](FEATURES.md#压缩与可见范围)
+每次调用的可见范围为 `[vf, ctxN)`。压缩可能改变起点 `vf`，已归档的块仍可检索。缓存边界按来源提供的命中量和可见字符比例估算。[统计口径](../guide/features.md#压缩与可见范围)
 
 | 函数 | 结果 | 计算方法 |
 | --- | --- | --- |
@@ -50,14 +50,14 @@ WorkBuddy 直接读取 JSONL 与 `workbuddy.db`。其余来源由 `sources/bridg
 
 会话级 Bloom 过滤器用于排除不可能命中的文件。常规预筛上限为 50,000 个不同片段、400,000 次片段生成。构建倒排索引时上限分别为 120,000 和 2,000,000。超过限制的文件回退到扫描，避免遗漏结果。
 
-**可选磁盘索引**　`core/index_cache.py` 通过 `--cache-db` 或 `TRACE_INDEX_CACHE` 启用独立 SQLite 缓存，默认关闭。格式版本 5 使用受限标签 JSON 和二进制行前缀，限制解压体积。隐私会话仅保存脱敏数值摘要 `_priv_stub`，排除标题、工具明细、命令、行前缀及倒排记录。[缓存与隐私](CONFIG.md)
+**可选磁盘索引**　`core/index_cache.py` 通过 `--cache-db` 或 `TRACE_INDEX_CACHE` 启用独立 SQLite 缓存，默认关闭。格式版本 5 使用受限标签 JSON 和二进制行前缀，限制解压体积。隐私会话仅保存脱敏数值摘要 `_priv_stub`，排除标题、工具明细、命令、行前缀及倒排记录。[缓存与隐私](../guide/config.md)
 
 ### 交接与等待
 
 - **会话选择**　`core/cli.py` 发起查询。`server/handoff.py` 在公开会话中匹配工作区。多个候选时只返回选择所需的线索。
 - **操作证据**　`history.action_evidence` 从选定会话的快照提取工具请求和返回。`codex_runs.py`、`workbuddy_runs.py` 关联异步启动与后续轮询。交接单保留原文块号。`demo --handoff` 对虚构会话使用相同规则。
-- **轮次状态**　`server/turn_status.py` 返回[单次快照](API-TURNS.md)。`core/waiting.py` 处理等待时限、退避与游标。`core/relay.py` 核对原线程的接力回执，消息投递由获授权的宿主负责。
-- **可见范围**　`core/mcp.py` 将工具限定在启动时指定的会话。工具权限与字段范围见[只读 MCP](INTEGRATIONS.md#只读-mcp)。
+- **轮次状态**　`server/turn_status.py` 返回[单次快照](../api-detail/turns.md)。`core/waiting.py` 处理等待时限、退避与游标。`core/relay.py` 核对原线程的接力回执，消息投递由获授权的宿主负责。
+- **可见范围**　`core/mcp.py` 将工具限定在启动时指定的会话。工具权限与字段范围见[只读 MCP](../guide/integrations.md#只读-mcp)。
 
 ## 页面渲染
 
@@ -68,18 +68,18 @@ WorkBuddy 直接读取 JSONL 与 `workbuddy.db`。其余来源由 `sources/bridg
 | 首页 | `v_index()` 排序后按 `PAGE_SESSIONS=32` 分页。`clamp_p` 和 `pager` 保留筛选参数。`index_overview` 根据来源范围选择平台或模型视图 |
 | 工作区 | `_workspace_cell()` 用原生 `<details>` 显示父目录、工作区和会话数量。色带宽度按会话数分配，展开后最多显示 8 个父目录，每个最多 4 个子项 |
 | 指标与图表 | `kpi_cols()` 和 `kpi_weights()` 按内容估算列宽。`_donut_svg()` 使用 CSS 锥形渐变和径向遮罩。`gradient_segments()` 用 5 个累计百分比绘制趋势柱 |
-| 日期 | 月历固定显示 3 个自然月。全部来源按平台拆分输入，单一来源按模型拆分。筛选规则见[首页时间范围](DATA.md#首页时间范围) |
+| 日期 | 月历固定显示 3 个自然月。全部来源按平台拆分输入，单一来源按模型拆分。筛选规则见[首页时间范围](data.md#首页时间范围) |
 | 会话关系 | `subagent_relations()` 使用公开索引建立父子关系。`user_kind()` 和 `user_disp()` 提供轮次类型与摘要，原文保留供检索 |
 | 检索与导航 | `search_box()` 提交检索模式，`v_search()` 按需转入 `v_find()`。`back_link()` 从面包屑推导上级链接。`cache_hit_span()` 二分定位命中区间，`hit_fold_html()` 生成折叠清单 |
 | 页面样式 | `page(need=...)` 结合页面组件确定 CSS 模块。`prefers-color-scheme` 控制配色，`prefers-reduced-motion` 和打印模式关闭动画。静态模式使用内联样式 |
 
 **静态资源**　默认按页面组合 `/static/base-*.css` 与模块样式。启用 gzip 时采用独立的 `-gz` ETag 和 `Vary: Accept-Encoding`。`TRACE_NO_PERF_OPT=1`、`TRACE_NO_GZIP=1` 和 `/perf` 可调整相应选项。
 
-**流式响应**　首页等待索引时可先返回文档头与进度条。大文件详情页按 `<!--ttbody-->` 分隔页眉和正文，通过 HTTP/1.1 分块发送。加载提示延迟 140 ms 显示，`DETAIL_GATE` 限制并发解析。缓存命中和小文件可直接返回整页。[页面体积与渲染实测](BENCHMARKS.md)
+**流式响应**　首页等待索引时可先返回文档头与进度条。大文件详情页按 `<!--ttbody-->` 分隔页眉和正文，通过 HTTP/1.1 分块发送。加载提示延迟 140 ms 显示，`DETAIL_GATE` 限制并发解析。缓存命中和小文件可直接返回整页。[页面体积与渲染实测](benchmarks.md)
 
 ## 运行环境
 
-- **版本与更新**　`_read_version()` 按 `TRACE_VERSION`、程序目录 `VERSION`、源码 `scripts/VERSION`、`dev` 的顺序确定版本。自动检查默认关闭。`POST /update-toggle` 切换当前进程设置，`POST /check` 触发检查，`POST /download` 下载并校验附件。[安装与升级](INSTALL.md)
+- **版本与更新**　`_read_version()` 按 `TRACE_VERSION`、程序目录 `VERSION`、源码 `scripts/VERSION`、`dev` 的顺序确定版本。自动检查默认关闭。`POST /update-toggle` 切换当前进程设置，`POST /check` 触发检查，`POST /download` 下载并校验附件。[安装与升级](../INSTALL.md)
 - **同机监视器**　`monitor_url()` 通过本机 `/api/ping` 探测 Web 服务，超时 150 ms，结果缓存 15 秒。仅在探测通过时显示链接。
 - **跨平台路径**　`data_dir()` 优先使用 `WORKBUDDY_HOME`，其次为 `~/.workbuddy`，Windows 还会检查 `APPDATA` 和 `LOCALAPPDATA`。SQLite 以 `Path.as_uri()` 构造只读连接，`Path.rglob("*.jsonl")` 递归定位记录。
 - **Windows**　启动器隐藏 `python.exe` 窗口并保留标准输出，`PYTHONUTF8=1` 处理控制台编码。PowerShell 5.1 脚本使用 UTF-8 BOM。`/api/health` 通过 `ctypes` 读取进程内存。

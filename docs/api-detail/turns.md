@@ -1,6 +1,6 @@
 # 轮次状态
 
-[API 总表](API.md) · [命令行等待与退出码](USAGE.md#轮次等待) · [核对一次接力](RELAY.md)
+[API 总表](../API.md) · [命令行等待与退出码](../USAGE.md#轮次等待) · [核对一次接力](../guide/relay.md)
 
 `GET /api/s/<sid>/turn-status` 在 v2.3.1 中提供。每次请求重新核对可见性并立即返回快照。要持续守候，优先用 `tt wait`，它会处理退避、超时和续等。
 
@@ -72,4 +72,4 @@ HTTP 只接收裸 `after` 和 `turn`，下列游标供等待客户端原样续�
 
 - `tt wait` 的 `meta.wait_cursor` 采用 `after:` 或 `turn:` 前缀。前者记录尚未出现新轮次时的原始起点，后者表示已选定轮次。续等用 `--cursor` 原样传回，不能与 `--next` 同用。游标不授权访问，重新校验权限和历史，不继承上次连接的静默时长。HTTP 调用方仍使用本节原有的无前缀字段 `after` 和 `turn`。
 - CLI 和 MCP 返回 `completed`、`failed` 或 `aborted` 且目标起点有效时，`meta.next_cursor` 取值为 `after:` 加本次目标的定位值。需要连续观察时用它接收之后的第一轮。即使此时还有更新的轮次，也不会跳到历史末尾。`unknown` 和 `idle` 不推进边界。超时仍使用 `meta.wait_cursor`。重复使用同一游标可能再次读到同一轮，接收方按 SID 和 `turn_id` 去重。
-- [`tt relay`](RELAY.md) 是基于本节接口的本地 CLI，没有新增 HTTP 端点或 MCP 工具。`new --json` 只返回 `nonce`。`arm` 和 `verify` 的 JSON 直接使用顶层字段 `status` 及对应的 `wait_cursor`、`next_cursor` 或 `review_cursor`，不返回答复正文。`review_cursor` 可作为 `tt wait --cursor` 的参数复核首轮，不代表验收通过。
+- [`tt relay`](../guide/relay.md) 是基于本节接口的本地 CLI，没有新增 HTTP 端点或 MCP 工具。`new --json` 只返回 `nonce`。`arm` 和 `verify` 的 JSON 直接使用顶层字段 `status` 及对应的 `wait_cursor`、`next_cursor` 或 `review_cursor`，不返回答复正文。`review_cursor` 可作为 `tt wait --cursor` 的参数复核首轮，不代表验收通过。

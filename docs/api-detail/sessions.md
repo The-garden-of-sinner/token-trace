@@ -1,6 +1,6 @@
 # 会话、工具与交接
 
-[API 总表](API.md) · [检索](#检索与刷新) · [交接](#按证据交接) · [工具](#工具执行) · [开销](#开销核查优先级) · [诊断](#会话诊断) · [轮次等待](API-TURNS.md)
+[API 总表](../API.md) · [检索](#检索与刷新) · [交接](#按证据交接) · [工具](#工具执行) · [开销](#开销核查优先级) · [诊断](#会话诊断) · [轮次等待](turns.md)
 
 ## 会话筛选
 
@@ -22,7 +22,7 @@
 `first_ts`、`agent_calls`、`agent_reqs`、`mtime`、`source_bytes`、`days`、`day_models`、
 `turns`、`calls`、`credit`、`pin`、`pout`、`hit`、`miss`、`rate`、`skipped`、`meta_ok`、`cost`。
 
-`days` 按调用日给出 `[输入 token, 调用数]`，`day_models` 按同一天分模型统计输入。跨天会话的最后修改日只决定它能否进入会话列表。要按调用日筛选用量，见[逐调用宽表](API-ANALYTICS.md#逐调用宽表)。
+`days` 按调用日给出 `[输入 token, 调用数]`，`day_models` 按同一天分模型统计输入。跨天会话的最后修改日只决定它能否进入会话列表。要按调用日筛选用量，见[逐调用宽表](analytics.md#逐调用宽表)。
 
 ## 检索与刷新
 

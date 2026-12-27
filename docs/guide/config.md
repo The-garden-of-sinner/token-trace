@@ -1,6 +1,6 @@
 # 配置与隐私
 
-[安装与启动](INSTALL.md) · [数据目录](DATA.md#默认读取位置) · [隐私模式](#隐私模式) · [索引缓存](#索引缓存) · [性能选项](#性能选项)
+[安装与启动](../INSTALL.md) · [数据目录](../reference/data.md#默认读取位置) · [隐私模式](#隐私模式) · [索引缓存](#索引缓存) · [性能选项](#性能选项)
 
 ## 服务参数
 
@@ -17,7 +17,7 @@
 | — | `TRACE_PYTHON` | 为 Linux 启动器或 Windows 单文件版指定 Python 3.8+ 解释器 |
 | — | `TRACE_MONITOR_URL` | 同机监视器地址，默认 `http://127.0.0.1:8791/`。置空关闭探测 |
 
-Windows 源码启动器使用 `-Port`、`-NoBrowser`、`-Token`（别名 `-ShutdownToken`）和 `-WorkBuddyHome`。各平台的数据根目录可[单独指定](DATA.md#默认读取位置)。
+Windows 源码启动器使用 `-Port`、`-NoBrowser`、`-Token`（别名 `-ShutdownToken`）和 `-WorkBuddyHome`。各平台的数据根目录可[单独指定](../reference/data.md#默认读取位置)。
 
 ## 隐私模式
 
@@ -58,7 +58,7 @@ Windows 源码启动器使用 `-Port`、`-NoBrowser`、`-Token`（别名 `-Shutd
 
 ## 性能选项
 
-以下为对照排查用环境变量，设为 `1` 生效。性能影响取决于设备和数据量，参阅[实测数据](BENCHMARKS.md#索引与缓存的取舍)。
+以下为对照排查用环境变量，设为 `1` 生效。性能影响取决于设备和数据量，参阅[实测数据](../reference/benchmarks.md#索引与缓存的取舍)。
 
 | 变量 | 效果 |
 | --- | --- |

@@ -3746,8 +3746,8 @@ def main():
         ddir = os.path.join(ROOT, "docs")
         rd = open(os.path.join(ROOT, "README.md"), encoding="utf-8").read()
         docs = rd + "".join(
-            open(os.path.join(ddir, fn), encoding="utf-8").read()
-            for fn in sorted(os.listdir(ddir)) if fn.endswith(".md"))
+            path.read_text(encoding="utf-8")
+            for path in sorted(Path(ddir).rglob("*.md")))
         check("PAGE_SESSIONS=%d" % T.PAGE_SESSIONS in docs
               and "`PAGE_SESSIONS` | %d" % T.PAGE_SESSIONS in docs,
               "文档里的首页分页常量与代码一致（PAGE_SESSIONS=%d）" % T.PAGE_SESSIONS)
@@ -3803,9 +3803,9 @@ def main():
               and 'href="/skill"' in T.update_tools()
               and "/skill" in rd and "/skill" in usg,
               "GET /skill 可离线下载 SKILL.md，设置菜单提供导出链接且 README/USAGE 已同步")
-        svg = open(os.path.join(ROOT, "docs", "architecture.svg"),
-                   encoding="utf-8").read()
-        mmd = (Path(ddir) / "architecture.mmd").read_text(encoding="utf-8")
+        figure = Path(ddir) / "figure"
+        svg = (figure / "architecture.svg").read_text(encoding="utf-8")
+        mmd = (figure / "architecture.mmd").read_text(encoding="utf-8")
         check(all(all(name in diagram for name in ("WorkBuddy", "Codex", "ZCode", "DSH", "Antigravity"))
                   and "%d 个端点" % _api_n in diagram for diagram in (svg, mmd))
               and "四个只读数据源" not in svg,
@@ -3820,10 +3820,10 @@ def main():
         def readme_examples(body):
             visible = re.sub(r"<details>.*?</details>", "", body, flags=re.S)
             illustrations = re.findall(r"!\[[^]]*\]\(([^)]+)\)", visible)
-            demo = body.find("docs/demo-handoff")
+            demo = body.find("docs/demo/demo-handoff")
             return (all(query in visible and 0 <= body.find(query) < demo
                         for query in ("tt handoff --here", "tt commands --sid"))
-                    and "docs/architecture.svg" in illustrations
+                    and "docs/figure/architecture.svg" in illustrations
                     and any(path.endswith(".png") for path in illustrations))
         check(all(readme_examples(body) for body in readmes) and "Claude Code" not in rd,
               "双语 README 先查本地会话与工具，再给示例入口，正文展示界面和架构图")
@@ -3834,7 +3834,7 @@ def main():
               "当前版本在双语 README、API 和发布说明中均可定位")
         check("[简体中文](README.md)" in en and
               all("core/cli.py demo" in text and image in text and (Path(ROOT) / image).is_file()
-                  for text, image in ((rd, "docs/demo-carry.svg"), (en, "docs/demo-carry.en.svg"))),
+                  for text, image in ((rd, "docs/figure/demo-carry.svg"), (en, "docs/figure/demo-carry.en.svg"))),
               "双语 README 可互相跳转，包含离线演示命令和对应分享图")
 
         print("== 同源校验：远程部署（--host 0.0.0.0 + 令牌） ==")

@@ -43,8 +43,8 @@ TRACE_PORT=9000 token-trace  # 换端口
 - 图标源是 `scripts/make_icon.py`（Pillow 生成 16–256 七档 ico），
   Linux 侧同一份设计装进 hicolor 主题；`windows/install-shortcut.ps1` 也优先用它；
 - **图标与签名**。BAT 内嵌的 `.ico` 供快捷方式使用。批处理文件没有独立的程序图标，也不支持 Authenticode 签名。用 Release 附带的 `SHA256SUMS` 核对文件完整性。`windows/sign-release.ps1` 是给维护者用自有证书签 `.ps1`
-  的可选入口，仓库不附带任何证书；更多细节参阅 [LIMITS.md](LIMITS.md)。
-- Windows 真机复测范围见 [LIMITS.md](LIMITS.md) 第 8 条。
+  的可选入口，仓库不附带任何证书；更多细节参阅 [LIMITS.md](reference/limits.md)。
+- Windows 真机复测范围见 [LIMITS.md](reference/limits.md) 第 8 条。
 
 ### 从源码重建
 
@@ -139,7 +139,7 @@ tar 成员与 gzip 容器头的 `mtime` 都固定为 0（`GzipFile(..., mtime=0)
   - **全链路性能重构与即时加载**：索引与摘要/排行行合并单趟扫描、两段式冷启动 + 零拷贝 `mmap` 轻索引（WorkBuddy `scan_light` 跳过大行 `arguments`/`content`，Codex 跳过 `event_msg` 与非块类 `response_item`）、UTF-8 字节级精确 `est_tokens`、15 分钟分桶 `day_key`、`/tools` 与 `tool_calls` 改读索引行、`/api/sessions` 剔除内部明细字段；修复轻索引期间持锁等 `_deep_ev` 的 300s 死锁、流式视图提前重置 `PUBLIC_VIEW`、外部源 TTL 丢失摘要等并发/口径问题；`/`、`/stats`、`/rank`、`/tools`、`/search`、`/find` 均支持零脚本流式加载动画。
   - **Windows 多核并行与启动器提速**：`gen_trace` / `trace_server` 放开跨平台 `spawn` 进程池（LPT 大文件优先 + 小文件分批，Windows 封顶 8 worker），单文件 `TokenTrace.bat` 补 `__main__` 保护支持内存模块多进程并行且探活改 50ms 轮询。
   - **文档重构**：README 从 100 KB 收敛为入口页，功能、架构、数据口径、实测、限制、发行分拆至 `docs/*.md`。
-- **v2.1.5（2026-11-29）远程部署修复与文档对齐**：`--host 0.0.0.0 --token` 下 `/shutdown` 与 `/download` 原先因同源校验把 Host 钉死 loopback 而恒 403（与 `main()` 允许的远程启动形态互斥），现改为 Host 非 loopback 时以合法令牌为准：跨站 Origin 仍拒、无令牌仍拒，DNS rebinding 不受影响；`--no-update-check` 的 help 与“默认不查”对齐。README 修六处漂移：宽表 16 → **18 列**、`PAGE_SESSIONS` 40 → **32**、deb “两个 `.py`” → 3 个顶层 py + `sources/` + `core/`、bat “两个文件” → 12 个运行期模块、四源 → **五源**并补 `AG_HOME`、`src=` 补 `antigravity`、Windows 真机验证陈述统一；配置表补 `--idle-timeout` / `--no-update-check`；`docs/architecture.mmd` / `.svg` 补 Antigravity 数据源。自检 302 → **310 项**（新增文档一致性与同源校验用例）
+- **v2.1.5（2026-11-29）远程部署修复与文档对齐**：`--host 0.0.0.0 --token` 下 `/shutdown` 与 `/download` 原先因同源校验把 Host 钉死 loopback 而恒 403（与 `main()` 允许的远程启动形态互斥），现改为 Host 非 loopback 时以合法令牌为准：跨站 Origin 仍拒、无令牌仍拒，DNS rebinding 不受影响；`--no-update-check` 的 help 与“默认不查”对齐。README 修六处漂移：宽表 16 → **18 列**、`PAGE_SESSIONS` 40 → **32**、deb “两个 `.py`” → 3 个顶层 py + `sources/` + `core/`、bat “两个文件” → 12 个运行期模块、四源 → **五源**并补 `AG_HOME`、`src=` 补 `antigravity`、Windows 真机验证陈述统一；配置表补 `--idle-timeout` / `--no-update-check`；`docs/figure/architecture.mmd` / `.svg` 补 Antigravity 数据源。自检 302 → **310 项**（新增文档一致性与同源校验用例）
 - **v2.1.4（2026-11-28）DSH 工具字段修复**：真实 DSH 的工具参数在 `data.arguments`、工具返回在 `data.message.content[].text`，旧代码只读 `data.input` / `data.content`，导致 563 个工具参数块与 563 个工具返回块全部是空 `{}`；`callId` 藏在 `message.toolCallId` / `message.source.callId`，旧代码读不到只能退到 `last_tool` 猜工具名。三处改为真实字段优先、旧简化写法兼容；调用切分与轮次口径不变。自检 **302 项全过**
 - **v2.1.3（2026-11-27）Antigravity 新版数据源**：适配 v2.35.1 起把调用写到 `brain/<sid>/transcript_full.jsonl` 的变化，恢复 11/26–27 的调用与热力图；修复 `gen_metadata.idx` 被误当 step 索引导致整段会话挤到同一天的问题；transcript 完整覆盖时优先使用，老会话回退 gen，空模型名按调用序号补齐；缓存键纳入 WAL 与 transcript 签名。自检 **300 项全过**
 - **v2.1.3 价目表补齐**：新增 Gemini 4 Neon、Claude Sonnet 5.5（含点号别名）、hy4-flash；hy4-flash 原先被 hy4 前缀匹配成 12 倍价，已修正；无独立公开价的 Antigravity 路由后缀标 `approx`

@@ -1,12 +1,13 @@
 # 维护
 
-仓库内容、路由声明与自检。更多细节参阅 [RELEASE.md](RELEASE.md)。
+仓库内容、路由声明与自检。更多细节参阅 [RELEASE.md](../RELEASE.md)。
 
 ## 文档维护
 
 - 标题使用任务、对象或指标名称。首段说明用途，实测章节注明测量对象、条件和判断标准。
 - 示例保留命令和可核对的结果。不同版本、样本或统计范围的数字分别标明基线与单位。
 - 修改已被引用的标题时，同步更新站内链接并保留旧锚点。
+- 新增、删除或移动文档后，同步更新 `scripts/docs.list`。两个 deb 构建入口按此清单保留相对路径，未列出的本地导出文件不会进入安装包。运行 `python3 -B scripts/test_docs.py` 核对清单、相对链接与锚点。
 
 ## 仓库内容
 
@@ -23,7 +24,12 @@
 | `scripts/` | 发行构建（`build_win_bat.py`、`build_deb.sh`、`build_deb.py`、`release.sh`、`VERSION`）、回归自检（`selftest.py`）、独立压缩校验（`verify_compact.py`）、演示数据生成（`make_demo.py`，虚构排查会话）、图标生成（`make_icon.py`）、校验清单（`make_checksums.py`） |
 | `assets/` | `TokenTrace.ico`（内嵌进单 bat、供快捷方式用）与 `token-trace.png`（Linux hicolor 图标） |
 | `skills/` | `skills/token-trace/SKILL.md` 是独立分发的通用查询与协作指引。平台差异和完整接口表留在手册。 |
-| `docs/` | [文档目录](README.md)按任务导航。[API 总表](API.md)只维护一份路由清单，字段分别放在会话、轮次和用量参考页。`architecture.svg` 和 `architecture.mmd` 是架构图及图源。`demo.png`、`demo-session.png`、`demo-work-handoff.png` 和 `demo-stats.png` 分别展示会话索引、会话概览、工作交接和全局统计，均来自 `scripts/make_demo.py` 的虚构数据 |
+| `docs/` | [文档目录](../README.md)、安装、使用、[API 总表](../API.md)与发行记录 |
+| `docs/guide/` | 配置、界面、Agent 接入与接力验收 |
+| `docs/api-detail/` | 会话、轮次、用量分析的参数与字段 |
+| `docs/reference/` | 架构、统计口径、实测、限制与维护说明 |
+| `docs/figure/` | 架构图与图源、界面截图、执行记录与分享图 |
+| `docs/demo/` | 虚构样本的中英文单文件 HTML |
 | `REVIEW_CHANGES.md` | 安全与跨平台改造的分阶段变更记录 |
 | `.gitignore` | 排除含会话原文的静态页与运行时产物 |
 | `trace/` | 静态模式产物（不入库），随时可由 `gen_trace.py` 重建 |
@@ -39,9 +45,9 @@
 
 更新界面截图时，先用 `scripts/make_demo.py` 在临时目录生成五源数据。按脚本说明将五个数据目录都指向样本，同时隔离 HOME、隐私规则与索引缓存。确认索引中只有虚构订单服务后再截图。交接页使用该项目的 WorkBuddy 主会话和 `?view=handoff`。不要截取日常使用的实例。
 
-用 `python3 -B scripts/render_readme.py` 从同一虚构样本生成双语首页轨迹图。脚本只写 `docs/demo-trace.svg` 和 `docs/demo-trace.en.svg`。工具请求、返回、编辑差异和引用编号须与当前样本一致。
+用 `python3 -B scripts/render_readme.py` 从同一虚构样本生成双语首页轨迹图。脚本只写 `docs/figure/demo-trace.svg` 和 `docs/figure/demo-trace.en.svg`。工具请求、返回、编辑差异和引用编号须与当前样本一致。
 
-`docs/demo-handoff.html` 和 `docs/demo-handoff.en.html` 必须来自固定的内存样本。改动交接判定、词表或模板后，在临时目录用 `tt demo --html FILE` 和 `tt demo --lang en --html FILE` 生成两份新文件。比较差异再更新文档目录。`scripts/test_agent.py` 会检查文件内容与运行时一致。不要用真实页面导出来替换练习。
+`docs/demo/demo-handoff.html` 和 `docs/demo/demo-handoff.en.html` 必须来自固定的内存样本。改动交接判定、词表或模板后，在临时目录用 `tt demo --html FILE` 和 `tt demo --lang en --html FILE` 生成两份新文件。比较差异再更新文档目录。`scripts/test_agent.py` 会检查文件内容与运行时一致。不要用真实页面导出来替换练习。
 
 ## 路由声明与自检
 
@@ -73,7 +79,7 @@ python3 -B scripts/selftest.py                    # 全站检查
 TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 ```
 
-先用 `tt demo --relay --json` 离线验证投递前插话、投递后先收到回执与先收到插话三条路径。手动核对真实接力时，按[接力指南](RELAY.md)运行 `tt relay`。`core/relay.py` 复用 `core/waiting.py` 的游标和等待逻辑，`scripts/check_relay.py` 兼容原有 JSON 入口。两者都不投递消息。
+先用 `tt demo --relay --json` 离线验证投递前插话、投递后先收到回执与先收到插话三条路径。手动核对真实接力时，按[接力指南](../guide/relay.md)运行 `tt relay`。`core/relay.py` 复用 `core/waiting.py` 的游标和等待逻辑，`scripts/check_relay.py` 兼容原有 JSON 入口。两者都不投递消息。
 
 切换常驻进程前，核对当前启动环境与原服务能看到相同的数据源。受限的 Agent 可能可以调用 tt，却不能读取 WorkBuddy 项目目录。Linux 启动器检测到该目录存在但不可读时，会保留已有进程。应在原来有权读取数据的桌面环境运行启动器，切换后用 `tt sessions --here` 核对双方会话可见性。无须修改源目录权限。
 
