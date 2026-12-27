@@ -1,0 +1,109 @@
+"""只读接力实验的进程测试。临时服务和虚构记录，不调用任何模型。"""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from core import cli
+from core.privacy import PrivacyRules
+from scripts import check_relay, test_wait_e2e
+from scripts.test_codex_turns import event, message, rollout
+from scripts.test_wait_e2e import SID
+from scripts.test_wait_multipart import append, at
+
+
+NONCE = "1234567890abcdef12345678"
+READY = "TT-READY/1 " + NONCE
+ACK = "TT-ACK/1 " + NONCE
+
+
+def turn(tid, second, answer):
+    return at(second, event("task_started", tid), message("test input", role="user"),
+              message(answer, phase="final_answer"),
+              event("task_complete", tid, last_agent_message=answer))
+
+
+class Relay(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.proc = test_wait_e2e.WaitProcess()
+        cls.addClassCleanup(cls.proc.doClassCleanups)
+        cls.proc.setUpClass()
+
+    def setUp(self):
+        self.proc.source.write_bytes(rollout(turn("A", 0, "private\n" + READY)))
+
+    def run_check(self, expected, cursor=None, nonce=NONCE):
+        args = ["arm" if cursor is None else "verify", SID, nonce, "--timeout", "0.6"]
+        if cursor is not None:
+            args += ["--cursor", cursor]
+        p = subprocess.run([sys.executable, "-B", str(ROOT/"scripts/check_relay.py"), *args],
+                           env=self.proc.env, cwd=self.proc.home, capture_output=True,
+                           encoding="utf8", timeout=10)
+        self.assertEqual(p.returncode, expected, p.stdout+p.stderr)
+        for text in ("private", self.proc.env["TRACE_TOKEN"], NONCE):
+            self.assertNotIn(text, p.stdout+p.stderr)
+        return json.loads(p.stdout)
+
+    def arm(self):
+        d = self.run_check(0)
+        self.assertEqual((d["status"], d["turn_id"]), ("ready", "A"))
+        self.assertTrue(d["wait_cursor"].startswith("after:"))
+        return d["wait_cursor"]
+
+    def test_resume_and_catch_first_turn(self):
+        start = self.arm()
+        self.assertEqual(self.run_check(4, start)["wait_cursor"], start)
+        b = turn("B", 10, "private\n" + ACK)
+        append(self.proc.source, b[:2])
+        pinned = self.run_check(4, start)["wait_cursor"]
+        self.assertTrue(pinned.startswith("turn:"))
+        append(self.proc.source, b[2:]+turn("C", 20, "unrelated"))
+        for cursor in (start, pinned):
+            result = self.run_check(0, cursor)
+            self.assertEqual((result["status"], result["turn_id"]), ("confirmed", "B"))
+            self.assertEqual(result["reply_idx"], 3)
+            self.assertTrue(result["ended_at"])
+
+    def test_no_search_past_wrong_target(self):
+        cursor = self.arm()
+        append(self.proc.source, turn("X", 10, ">" + ACK)+turn("Y", 20, ACK))
+        self.assertEqual(self.run_check(6, cursor)["reason"], "ack_unconfirmed")
+
+    def test_revocation(self):
+        cursor = self.arm()
+        PrivacyRules(sessions={SID: True}).save(self.proc.privacy)
+        try:
+            append(self.proc.source, turn("B", 10, ACK))
+            self.assertEqual(self.run_check(7, cursor)["status"], "stopped")
+        finally:
+            PrivacyRules().save(self.proc.privacy)
+
+    def test_boundary_changes_between_wait_and_check(self):
+        def fetch(path, params, remaining):
+            if params.get("reply"):
+                append(self.proc.source, turn("B", 10, READY))
+            return cli.fetch(path, params, self.proc.port, self.proc.env["TRACE_TOKEN"],
+                             start=False, timeout=remaining)
+        code, doc = check_relay.check(SID, NONCE, fetch, timeout=.6)
+        self.assertEqual((code, doc["reason"]), (6, "ready_not_current"))
+
+    def test_incomplete_or_quoted_markers(self):
+        data = dict(sid=SID, status="completed", turn_id="a", basis="task_complete",
+                    ended_at="2026-12-27T00:00:00Z", truncated=False, final_reply=ACK)
+        self.assertTrue(check_relay.matches(data, SID, ACK))
+        for bad in (dict(sid="another"), dict(truncated=True), dict(ended_at=None),
+                    dict(status="failed"), dict(status="aborted"), dict(basis="idle"),
+                    dict(final_reply=None), dict(final_reply="> "+ACK), dict(final_reply=READY),
+                    dict(final_reply=ACK+"\nextra"), dict(final_reply=READY+"\n"+ACK),
+                    dict(final_reply=ACK+"\n"+ACK)):
+            self.assertFalse(check_relay.matches(dict(data, **bad), SID, ACK))
+        self.assertEqual(self.run_check(6, nonce="0"*24)["status"], "stopped")
+        self.assertEqual(self.run_check(7, cursor="invalid")["status"], "stopped")
+
+
+if __name__ == "__main__":
+    unittest.main()
