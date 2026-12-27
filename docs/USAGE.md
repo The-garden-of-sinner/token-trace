@@ -134,6 +134,8 @@ Linux 和 Windows 都用 `tt` 查询。服务已经在跑就直接复用，没�
 
 ### 本地安装命令行工具
 
+还没有源码时，装有 uv 和 Git 的机器可在任意目录运行 `uvx --from git+https://github.com/The-garden-of-sinner/token-trace@v2.3.0 tt demo --handoff`。首次运行需要联网取回该版本，uv 会管理缓存和执行环境。只体验虚构样本。命令不会把 `tt` 永久装入 PATH。要取回 CI 日志，把末尾的 `--handoff` 换成 `--block 73`。
+
 已具备 Python 3.8+ 和 uv 或 pipx 时，在本仓库根目录选择一种用法。`.` 指当前源码目录。deb、BAT 或源码快捷方式已经提供 `tt` 时，继续用原入口即可。
 
 | 目的 | 命令 |

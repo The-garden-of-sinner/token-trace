@@ -10,7 +10,13 @@ Token Trace reads local history from **WorkBuddy, Codex, ZCode, DeepSeek Harness
 
 **WorkBuddy fixed a race condition. Can Codex tell you it's safe to ship?**
 
-Here is a synthetic checkout service incident. A 900-character `brief` picked out these actions. The block numbers let you inspect each request and its result.
+With uv and Git, run this from any directory. uv downloads and caches the v2.3.0 source and its environment. The demo uses a fictional checkout service and never reads your sessions.
+
+```bash
+uvx --from git+https://github.com/The-garden-of-sinner/token-trace@v2.3.0 tt demo --lang en
+```
+
+Or try it right here. Would you rerun the tests or check which commit CI tested first?
 
 | Request → result | Action | Evidence |
 | --- | --- | --- |
@@ -21,6 +27,8 @@ Here is a synthetic checkout service incident. A 900-character `brief` picked ou
 
 <details>
 <summary><strong>Inspect the evidence and decide what to verify next</strong></summary>
+
+Check the commit first. Block 63 shows a local pass. Block 73 alone cannot tell you whether CI tested the fix.
 
 Block 55 shows why the original test failed.
 
@@ -39,7 +47,9 @@ The same session contained a large log at block 3. It accounted for **75.2%** of
 
 </details>
 
-Run this from a source checkout. The demo generates its sample in memory, opens no network connection and never scans your sessions. The commentary is in English, and the original sample messages retain their language.
+On [15 fixed tasks](scripts/benchmark_handoff.py), `handoff` cited every required block in 15 cases, `brief` in 13, and the last five messages in 6. These development fixtures measure citation coverage. They do not predict the success rate on new tasks.
+
+**Already have the source?** Run these offline with Python 3.8+ from the repository root. The original sample messages keep their language.
 
 ```bash
 python3 -B core/cli.py demo --lang en
