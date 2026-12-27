@@ -185,6 +185,7 @@ v2.3.0 提供 `GET /api/s/<sid>/handoff?budget_chars=900&fresh=1`。与 `brief` 
 - `ambiguous_turn` 表示轮次顺序或证据冲突，`history_changed` 表示找不到原目标。`unstable_snapshot` 表示读取期间发生变化或有残行。仅在文件增长、没有残行且仍能核对等待边界时给出 `meta.growing=true`，客户端按退避间隔继续等至总时限。其他不稳定读数只做有限重试。任何不稳定快照都不用于确认终态。多分片不作静默推断。
 - `tt wait` 的 `meta.wait_cursor` 采用 `after:` 或 `turn:` 前缀。前者记录尚未出现新轮次时的原始起点，后者表示已选定轮次。续等用 `--cursor` 原样传回，不能与 `--next` 同用。游标不授权访问，重新校验权限和历史，不继承上次连接的静默时长。HTTP 调用方仍使用本节原有的无前缀字段 `after` 和 `turn`。
 - CLI 和 MCP 返回 `completed`、`failed` 或 `aborted` 且目标起点有效时，`meta.next_cursor` 取值为 `after:` 加本次目标的定位值。需要连续观察时用它接收之后的第一轮。即使此时还有更新的轮次，也不会跳到历史末尾。`unknown` 和 `idle` 不推进边界。超时仍使用 `meta.wait_cursor`。重复使用同一游标可能再次读到同一轮，接收方按 SID 和 `turn_id` 去重。
+- [`tt relay`](RELAY.md) 是基于本节接口的本地 CLI，没有新增 HTTP 端点或 MCP 工具。`new --json` 只返回 `nonce`。`arm` 和 `verify` 的 JSON 直接使用顶层字段 `status` 及对应的 `wait_cursor`、`next_cursor` 或 `review_cursor`，不返回答复正文。`review_cursor` 可作为 `tt wait --cursor` 的参数复核首轮，不代表验收通过。
 
 ### WorkBuddy 执行证据
 

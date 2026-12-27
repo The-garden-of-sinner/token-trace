@@ -44,10 +44,13 @@
 ```bash
 python3 -B core/cli.py demo
 python3 -B core/cli.py demo --handoff
+python3 -B core/cli.py demo --relay
 python3 -B core/cli.py demo --block 55
 ```
 
-Windows 可用 `py -3 -B core/cli.py demo`。本仓库的 **v2.3.0** 构建支持 `tt demo --handoff`，可用 `tt demo --block 73` 查看失败日志。下载版本以 [GitHub Releases](https://github.com/The-garden-of-sinner/token-trace/releases) 为准。
+**如果用户这时说「暂停上线」呢？** `demo --relay` 会把收件回执和用户插话换个顺序各跑一次。回执先到，接着读到暂停要求。用户先插话，验收立即停下，保留那一轮供复核。两种情况下都要另查 `tt demo --block 73` 的失败日志。
+
+Windows 可用 `py -3 -B core/cli.py demo`。交接单从 v2.3.0 提供，接力回放需要 v2.3.1 构建或本仓库源码。下载版本以 [GitHub Releases](https://github.com/The-garden-of-sinner/token-trace/releases) 为准。
 
 已有 uv 时，在仓库根目录运行 `uvx --offline --no-cache --from . tt demo --handoff` 即可试用。希望在其他项目中使用 `tt`，可运行 `uv tool install --offline .` 或 `pipx install .`，详见[本地安装命令行工具](docs/USAGE.md#本地安装命令行工具)。
 
@@ -73,7 +76,9 @@ tt wait SID --reply --json
 
 Codex 在恢复或压缩后仍可按原生轮次核对多个文件。子线程先结束不会让主任务提前报完成。宿主执行时间有限时，可先用 `tt wait SID --timeout 15 --reply --json`。超时拿到 `meta.wait_cursor` 后，用 `tt wait SID --cursor CURSOR --reply --json` 继续等原来的目标。希望通过 MCP 等待时，可在绑定会话的启动参数中显式加 `--with-wait`，通过 `tt_wait` 分次等待，不返回答复原文。
 
-连续协作时，终态结果的 `meta.next_cursor` 可用于[接收下一轮](docs/USAGE.md#连续接收后续轮次)。首页日期默认按实际调用日统计，起止选同一天即可核对完整月历中的当天用量。也可以切换到「修改日」查看整段会话。
+连续协作时，终态结果的 `meta.next_cursor` 可用于[接收下一轮](docs/USAGE.md#连续接收后续轮次)。想确认投递后原线程是否真的接到了任务，可用 `tt relay` 核对第一轮正式回执。它只读验收，投递和唤醒由宿主负责。
+
+[真实案例 · WorkBuddy 与 Codex 一起排查首页日期](docs/RELAY.md#真实案例)。从后台等到了回执却没有继续对话，到接力修复跨日统计，再到 14 组公开数据核对。首页默认按调用日统计，起止选同一天即可核对完整月历。与公开接口对账时选「仅公开」。
 
 ## 快速开始
 

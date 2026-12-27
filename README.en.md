@@ -43,10 +43,13 @@ Run this from a source checkout. The demo generates its sample in memory, opens 
 
 ```bash
 python3 -B core/cli.py demo --lang en
+python3 -B core/cli.py demo --relay --lang en
 python3 -B core/cli.py demo --block 55
 ```
 
-On Windows use `py -3 -B core/cli.py demo --lang en`. The offline demo and share cards are available in the source tree. The v2.2.1 release includes the session queries below.
+**What if the user asks to pause deployment?** The relay demo runs the same handoff twice. If the receipt comes first, the next read picks up the pause request. If the user speaks first, verification stops on that turn, even when a matching receipt is already waiting behind it. Neither outcome settles which commit CI tested.
+
+On Windows use `py -3 -B core/cli.py demo --lang en`. The handoff demo is available from v2.3.0. Use this checkout or a v2.3.1 build for the relay demo.
 
 To inspect the same synthetic case as a handoff, run `python3 -B core/cli.py demo --handoff --json`. Follow the block numbers with `demo --block 73`.
 
@@ -66,7 +69,9 @@ The default timeout is 1,800 seconds. Only a confirmed `completed` turn exits wi
 
 For resumed Codex sessions, Token Trace checks native turn events across files and keeps citations scoped to the file they came from. A child thread finishing under the same session ID cannot complete the root turn. If a short wait times out with `meta.wait_cursor`, run `tt wait SID --cursor CURSOR --reply --json` to keep the original target, even if several turns finished in the meantime. Opt in to status-only MCP waits with `tt mcp --sid SID --with-wait`. The extra `tt_wait` tool cannot send prompts or return reply text.
 
-To receive subsequent turns in order, pass the terminal result’s `meta.next_cursor` to `--cursor`. The home page groups usage by the local date of each call. Select the same start and end date to check a single day against the full calendar, or switch to modification date to count whole sessions.
+To receive subsequent turns in order, pass the terminal result’s `meta.next_cursor` to `--cursor`. To verify a delivery, `tt relay` checks the first new Codex turn for the agreed receipt. The host handles sending the message and starting the turn.
+
+[Field report (Chinese)](docs/RELAY.md#真实案例) · WorkBuddy received a response, yet the conversation stalled. We tested one authorized wake-up, then used that channel to fix the date filter. We checked 14 groups of daily totals against the public index. To reproduce the comparison, select the same start and end date and choose **仅公开** (public only). The default home page includes private usage.
 
 ## Install
 

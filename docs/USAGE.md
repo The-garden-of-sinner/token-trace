@@ -130,7 +130,7 @@ curl --noproxy '*' -sS "http://127.0.0.1:8765/api/s/<sid>/compact"
 
 Linux 和 Windows 都用 `tt` 查询。服务已经在跑就直接复用，没启动时自动在后台启动。**查询不会重启服务，也不会打开浏览器。**
 
-`tt --help` 列出全部命令。查询子命令支持 `--help`、`--json` 和 `--fresh`，分别用于查看参数、获取原始 JSON 和检查最新记录。`demo` 仅使用内存里的虚构记录，无需刷新。
+`tt --help` 列出全部命令。常规查询支持 `--help`、`--json` 和 `--fresh`，分别用于查看参数、获取原始 JSON 和检查最新记录。`demo` 只读取内存里的虚构记录。`wait` 和 `relay` 按需核对轮次，均无需 `--fresh`。
 
 ### 本地安装命令行工具
 
@@ -177,6 +177,7 @@ MCP 进程不新增监听端口，不提供全库发现、任意文件、原始�
 ```bash
 python3 -B core/cli.py demo
 python3 -B core/cli.py demo --handoff
+python3 -B core/cli.py demo --relay
 python3 -B core/cli.py demo --block 55
 python3 -B core/cli.py demo --block 73
 python3 -B core/cli.py demo --lang en --svg example.svg
@@ -185,6 +186,8 @@ python3 -B core/cli.py demo --lang en --svg example.svg
 演示调用与日常查询相同的解析器，显示一次虚构的 WorkBuddy 排障过程。可以核对第 55 块的失败输出与第 73 块的 CI 日志，或用 `--block 3` 查看压缩前的完整日志。演示不会拉起服务，也不会运行样本里的命令。`--json` 输出结构化结果。只有显式使用 `--svg 文件名` 才会写入样本图，遇到同名文件会停止。
 
 `demo --handoff` 在内存中展示同一批虚构记录的中文交接单，支持 `--json`。用 `demo --block 73` 核对 CI 失败日志，再看 `demo --block 74` 的助手判断。不能与 `--block`、`--svg` 或 `--lang en` 同用。
+
+`demo --relay` 从 v2.3.1 构建起提供。在订单服务交接时交换回执和插话的顺序，验证暂停要求是否会漏掉。可加 `--lang en` 或 `--json`，不能与 `--block`、`--svg` 或 `--handoff` 同用。JSON 的 `meta.demo` 和 `meta.offline` 均为真。`data.receipt_first.following` 与 `data.user_first.review` 应当同为 `user-update`。这些是演示轮次名称，无法用于真实接力。
 
 ### 压缩后找回用户要求和验证命令
 
@@ -253,6 +256,20 @@ tt wait SID --cursor CURSOR --timeout 15 --reply --json
 
 对 `idle`、`unknown`、游标缺失、历史变化或访问受限，不自动跳到下一轮。保留已确认的轮次编号并停止自动推进。接收方负责去重、总时限和用户的停止条件。tt 不写对方会话，也不自动启动模型。[查看接力验收](RELAY.md)。
 
+#### 只读核对一次 Codex 接力
+
+只有在双方事先约定收件回执时才需要 `tt relay`。`tt relay new` 离线生成一次性编号，`arm` 和 `verify` 需要已运行的本机服务。下面的 `SID` 指同一个公开的 Codex 会话，`N` 是本次编号，`CURSOR` 来自 `arm` 或上次超时的 `wait_cursor`。
+
+```bash
+tt relay new
+# 约定好编号，等目标线程发出 READY
+tt relay arm SID N --json
+# 记录起点后，由获授权的发送方投递一次
+tt relay verify SID N --cursor CURSOR --timeout 120 --json
+```
+
+读取顶层 `status`。`ready` 仅确认起点，`confirmed` 仅确认收件，`timeout` 沿用返回的游标续等，`stopped` 停止自动推进。用户先插话时，按 `review_cursor` 复核，不能跳到后续回执。完整的编号格式、退出码、真实案例和限制见[接力指南](RELAY.md)。
+
 #### 同一个 Codex 会话跨了多个文件
 
 恢复会话可能重放历史，也可能只追加很短的尾部。压缩标记只描述上下文变化。等待按同一公开 SID、工作区和原生轮次核对开始与终态，重复记录只算一次。文件名、大小、调用次数和最近修改时间都不能单独证明哪一轮已经结束。多分片时禁用静默推断。冲突、缺失或无法确定顺序时保留 `unknown`。
@@ -307,6 +324,7 @@ tt wait SID --cursor CURSOR --timeout 15 --reply --json
 | 从当前项目接续（v2.3.0） | `tt handoff --here` |
 | 按会话核对证据（v2.3.0） | `tt handoff SID --json` |
 | 等待另一个 Agent（v2.3.1） | `tt wait SID --reply --json` |
+| 离线试用接力验收（v2.3.1） | `tt demo --relay` |
 | 跨平台找结论 | `tt search "连接池" --group --kind user,assistant --exclude-sid SID` |
 | 看上次做到哪一步 | `tt brief SID --last 5 --budget 4000` |
 | 核对命中前后文 | `tt around SID 59 --before 5 --after 15` |
