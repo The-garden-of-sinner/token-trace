@@ -1,16 +1,10 @@
 # Token Trace
 
-<a id="token-trace--cross-agent-session-history"></a>
-
-[简体中文](README.md) · [Download v2.3.1](https://github.com/The-garden-of-sinner/token-trace/releases/tag/v2.3.1) · [Quick start](#quick-start) · [Handoffs](#cross-agent-handoffs) · [Prompts by task](#prompts-by-task) · [Docs](docs/README.md)
+[简体中文](README.md) · [Download latest](https://github.com/The-garden-of-sinner/token-trace/releases/latest) · [Quick start](#quick-start) · [Handoffs](#cross-agent-handoffs) · [Inspect records](#inspect-tool-calls-and-output) · [Usage](#context-and-usage) · [Docs](docs/README.md)
 
 **Token Trace (`tt`) is a local session index for sharing context across AI coding agents.** Search conversations, tool calls and raw output by project, resume earlier work and inspect token usage.
 
 Supports WorkBuddy, Codex, ZCode, DeepSeek Harness and Antigravity. Session files are read-only. The default index lives in memory. No third-party Python packages or JavaScript required.
-
-![Token Trace indexes five local session sources read-only. Codex and WorkBuddy can review each other's changes and tests. Developers can inspect commands, output and token usage.](docs/figure/overview.en.svg)
-
-<a id="install"></a>
 
 ## Quick start
 
@@ -19,33 +13,33 @@ Requires Python 3.8+. Some compressed logs need [zstd](docs/reference/data.md#�
 - **Windows**　Download and double-click [TokenTrace.bat](https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/TokenTrace.bat).
 - **Linux**　Install the [deb package](https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/token-trace_all.deb) and run `token-trace`.
 
-Open the [local dashboard](http://127.0.0.1:8765/) or start a new terminal in your project to use `tt`. [Running from source and upgrading](docs/INSTALL.md)
+It opens the [local dashboard](http://127.0.0.1:8765/) for you; in any project terminal `tt` is ready and `tt --help` lists every command. Headless start, running from source and upgrades: [INSTALL.md](docs/INSTALL.md).
 
-<a id="pick-up-a-task"></a><a id="hand-off-a-task"></a><a id="give-your-agent-access"></a>
+Before handing work to an agent, install the [Skill](docs/guide/integrations.md#安装-skill); you can also download [SKILL.md](skills/token-trace/SKILL.md) from `/skill` into the agent's skills directory.
 
 ## Cross-agent handoffs
 
-From your project directory, look up earlier sessions in the same workspace.
+From your project directory:
 
 ```bash
 tt handoff --here --lang en
 ```
 
-A single match opens with the current turn status, latest requests and reply, and next step, followed by **completed work, failed attempts and open checks**, each linked to the original blocks. If several sessions match, choose by source, time and last action, then run `tt handoff SID --lang en`.
+A single match opens with the current turn status, latest requests and reply, and next step, followed by **completed work, failed attempts and open checks**, each tied to original block numbers you can open or read with `tt around`. If several sessions match, choose by source, time and last action, then run `tt handoff SID --lang en`; `tt sessions --here` lists full session IDs. Use `tt brief SID` when you only want raw context without completion checks.
 
 For example, WorkBuddy edited the order service cache. To investigate a CI failure in Codex, give it this prompt.
 
 > Use tt to find the WorkBuddy session that changed this project's cache. Check the last edit, local tests and CI log. List what remains unverified and cite the original block numbers. Don't edit any files yet.
 
+![Handoff entries link to their original blocks](docs/figure/demo-work-handoff.png)
+
 ![A failed race test, an edit to lru.go, a passing local run and a separate CI failure](docs/figure/demo-trace.en.svg)
 
 In this fictional session, `#62 → #63` confirms that the local tests passed. The CI log in `#72 → #73` still shows the same failure. Compare the commit tested by run 18427 with the local history in `#79 → #80` before concluding that CI tested the fix.
 
-<a id="query-your-sessions"></a><a id="trace-a-tool-call"></a>
+## Inspect tool calls and output
 
-### Test commands and results
-
-Open a block number in the web handoff to read the original record. In a terminal, run `tt sessions --here` to pick a session. The following examples use the filename and block numbers from the diagram.
+Click a block number in the web handoff to read the original record. In a terminal, query by file, command or block (numbers match the diagram above):
 
 ```bash
 tt actions --sid SID --file lru.go       # File operations and diffs
@@ -55,6 +49,40 @@ tt block SID 73                          # Original CI log
 ```
 
 For a background job, the first result may contain only a process ID. Follow the [polling records](docs/api-detail/sessions.md#工具执行) to the final output and exit code when available.
+
+## Context and usage
+
+![Session overview for a fictional order service with 23 model calls, 82 context blocks and one compaction](docs/figure/demo-session.png)
+
+The chart shows one context compaction. Browse a model call to inspect its context or search for text that predates compaction. Tool results account for **83.5%** of the archived characters. Open a log block to see which later calls included it.
+
+```bash
+tt waste --here --priority    # Rank large and repeated tool results
+tt compare --here --days 7    # Compare input, cache misses and retries across two weeks
+```
+
+Carried tokens multiply a block's estimated tokens by calls that carried it with recorded input usage. Actual costs also depend on model prices and cache hits. [Counting rules](docs/reference/data.md) · [Analytics API](docs/api-detail/analytics.md)
+
+<details>
+<summary>Session list and usage dashboard</summary>
+
+![Sessions grouped by workspace, platform and date](docs/figure/demo.png)
+
+![Usage and estimated cost by category](docs/figure/demo-stats.png)
+
+</details>
+
+## Privacy and local boundaries
+
+`tt` reads existing local session records without modifying or writing them back, and never runs historical commands. The index starts in memory; the disk cache is opt-in (`--cache-db`). Private sessions are excluded from public queries, while the dashboard keeps their totals by default. Exported HTML and share images may contain raw text, so check the forwarding scope before sharing with an agent or anyone else. See [Configuration and privacy](docs/guide/config.md).
+
+## Architecture
+
+`tt` parses every source into **context blocks** and **model calls**. Block numbers connect messages and tool results to each call's context and usage. The server renders HTML and JSON on demand and serves long logs in sections.
+
+![Five local adapters feed an index shared by the web UI, CLI and read-only API](docs/figure/architecture.svg)
+
+[Architecture](docs/reference/architecture.md) · [Page sizes](docs/reference/benchmarks.md#readme-示例的页面体积)
 
 <a id="example-prompts"></a>
 
@@ -100,58 +128,12 @@ Send these prompts to an agent that can run `tt`. [Skill setup](docs/guide/integ
 
   > Use tt to compare Bash calls over two weeks. List repeated commands, large outputs, retries and any recorded credits.
 
-<a id="inspect-the-session-in-a-browser"></a>
-
-## Sessions and token usage
-
-![Session overview for a fictional order service with 23 model calls, 82 context blocks and one compaction](docs/figure/demo-session.png)
-
-The chart shows one context compaction. Browse a model call to inspect its context or search for text that predates compaction. Tool results account for **83.5%** of the archived characters. Open a log block to see which later calls included it.
-
-<a id="what-the-numbers-mean"></a><a id="investigate-context-usage"></a><a id="context-and-token-usage"></a>
-
-```bash
-tt waste --here --priority    # Rank large and repeated tool results
-tt compare --here --days 7    # Compare input, cache misses and retries across two weeks
-```
-
-<details>
-<summary>Session list, handoff and usage dashboard</summary>
-
-![Sessions grouped by workspace, platform and date](docs/figure/demo.png)
-
-![Handoff entries link to their original blocks](docs/figure/demo-work-handoff.png)
-
-![Usage and estimated cost by category](docs/figure/demo-stats.png)
-
-</details>
-
-<details>
-<summary>Repeated tool output and the redacted share card</summary>
-
-![One log of roughly 3,440 tokens appears in 16 calls with recorded input usage](docs/figure/demo-carry.en.svg)
-
-This estimate multiplies the block’s estimated token count by the number of calls that carried it. Actual costs depend on the model and cache usage. [Counting rules](docs/reference/data.md) · [Analytics API](docs/api-detail/analytics.md)
-
-</details>
-
-## Architecture
-
-`tt` parses **context blocks** and **model calls**. Block numbers connect messages and tool results to each call's context and usage. The server renders HTML and JSON on demand and serves long logs in sections.
-
-![Five local adapters feed an index shared by the web UI, CLI and read-only API](docs/figure/architecture.svg)
-
-[Architecture](docs/reference/architecture.md) · [Page sizes](docs/reference/benchmarks.md#readme-示例的页面体积) · [Configuration and privacy](docs/guide/config.md)
-
-<a id="privacy"></a>
-
-The disk index is opt-in. Some compressed records require zstd. Private sessions are excluded from public queries, though the dashboard includes their totals by default. Exported HTML may contain raw text. Check what your agent host forwards before granting access.
-
 ## Documentation
 
-[Documentation index](docs/README.md) · [Read-only MCP](docs/guide/integrations.md#只读-mcp) · [JSON API](docs/API.md) · [Limitations](docs/reference/limits.md) · [Release notes](docs/RELEASE.md#版本与更新) (in Chinese)
-
-<a id="try-the-demo"></a>
+- Start: [Documentation index](docs/README.md) · [Usage guide](docs/USAGE.md) · [Install and upgrade](docs/INSTALL.md) · [Features and UI](docs/guide/features.md)
+- Agents: [Skill setup](docs/guide/integrations.md#安装-skill) · [Read-only MCP](docs/guide/integrations.md#只读-mcp) · [Delivery and wake-up](docs/guide/relay.md)
+- Data and API: [JSON API](docs/API.md) · [Sessions and handoff fields](docs/api-detail/sessions.md) · [Counting rules](docs/reference/data.md) · [Architecture](docs/reference/architecture.md)
+- More: [Configuration and privacy](docs/guide/config.md) · [Limitations](docs/reference/limits.md) · [Release notes](docs/RELEASE.md#版本与更新) (in Chinese) · Current version `v2.3.1`
 
 <details>
 <summary>Offline example · Local tests and CI logs</summary>

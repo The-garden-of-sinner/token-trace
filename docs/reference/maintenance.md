@@ -47,7 +47,6 @@
 
 运行 `python3 -B scripts/render_readme.py` 生成两组中英文 SVG，输出到 `docs/figure/`。
 
-- **功能示意图**　`overview.svg` 和 `overview.en.svg` 展示不同平台与开发者对本机记录的只读查询。`scripts/readme_overview.py` 直接读取仓库中的平台名称与图标定义，不启动服务。调整布局后同时检查桌面与窄屏视图。
 - **工具执行记录**　`demo-trace.svg` 和 `demo-trace.en.svg` 使用固定虚构样本，工具请求、返回、编辑差异和引用编号须与当前样本一致。
 
 `docs/demo/demo-handoff.html` 和 `docs/demo/demo-handoff.en.html` 必须来自固定的内存样本。改动交接判定、词表或模板后，在临时目录用 `tt demo --html FILE` 和 `tt demo --lang en --html FILE` 生成两份新文件。比较差异再更新文档目录。`scripts/test_agent.py` 会检查文件内容与运行时一致。不要用真实页面导出来替换练习。

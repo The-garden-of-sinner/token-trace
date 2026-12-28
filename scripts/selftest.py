@@ -3833,9 +3833,8 @@ def main():
               and re.search(r"^### " + re.escape(version) + r"(?![\w.-])", releases, re.M),
               "当前版本在双语 README、API 和发布说明中均可定位")
         check("[简体中文](README.md)" in en and
-              all("core/cli.py demo" in text and image in text and (Path(ROOT) / image).is_file()
-                  for text, image in ((rd, "docs/figure/demo-carry.svg"), (en, "docs/figure/demo-carry.en.svg"))),
-              "双语 README 可互相跳转，包含离线演示命令和对应分享图")
+              all("core/cli.py demo" in text and "docs/demo/demo-handoff" in text for text in (rd, en)),
+              "双语 README 可互相跳转，包含离线演示命令与单文件示例")
 
         print("== 同源校验：远程部署（--host 0.0.0.0 + 令牌） ==")
         class _Srv(object):

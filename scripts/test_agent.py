@@ -126,28 +126,6 @@ class AgentTests(unittest.TestCase):
             demo("--svg", "invalid.json", expected=1)
             self.assertEqual((dest/"invalid.json").read_text(), "not json")
 
-    def test_readme_overview_is_current_and_self_contained(self):
-        from scripts.readme_overview import overview
-
-        for en, name, doc in ((False, "overview.svg", "README.md"),
-                              (True, "overview.en.svg", "README.en.md")):
-            with self.subTest(doc=doc):
-                svg = (ROOT / "docs" / "figure" / name).read_text(encoding="utf-8")
-                self.assertEqual(overview(en), svg)
-                self.assertIn("docs/figure/" + name, (ROOT / doc).read_text(encoding="utf-8"))
-                root = ET.fromstring(svg)
-                ids = {e.get("id") for e in root.iter() if e.get("id")}
-                text = " ".join(root.itertext())
-                for key, full, _, _ in T.PLATFORMS:
-                    self.assertIn(full, text)
-                    self.assertIn('href="#tt-p-' + key + '"', svg)
-                for e in root.iter():
-                    self.assertNotIn(e.tag.split("}")[-1], {"script", "image", "foreignObject"})
-                    for attr, value in e.attrib.items():
-                        if attr.split("}")[-1] == "href":
-                            self.assertTrue(value.startswith("#") and value[1:] in ids)
-                self.assertNotRegex(svg, r"@import|url\((?!#)")
-
     def test_readme_trace_matches_the_sample(self):
         from scripts.render_readme import diagram
         for en, path in ((False, "demo-trace.svg"), (True, "demo-trace.en.svg")):
