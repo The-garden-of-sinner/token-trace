@@ -60,6 +60,7 @@ _FACTS = {
     "读取日志的进程失败": "The log reader failed",
     "当时工作区有未提交变更": "The working tree had uncommitted changes",
     "命令缺少最终结果": "No final result for the command",
+    "命令在记录中仍处于运行状态，未见最终结果": "Command was still running in the record; no final result",
     "未见实际运行测试的证据": "No evidence that tests ran",
     "当时收到 Git 快进回执": "Git reported a fast-forward",
     "当时收到 Git 推送范围回执": "Git reported a push",
@@ -77,6 +78,8 @@ _FACTS = {
     "最后一次改动后未见测试通过记录": "No passing test recorded after the last edit",
     "助手提到旧版本，需核实提交关联": "The assistant mentioned an older version. Verify the commit",
     "助手声称已完成，需另查执行证据": "The assistant claimed success. Check execution evidence",
+    "助手报告已完成，可见记录未匹配到对应完成回执": "Assistant reported completion; no matching completion receipt in visible records",
+    "助手称测试通过，但可见记录未匹配到对应测试通过结果": "Assistant reported tests passing; no matching pass result in visible records",
     "仅有操作线索，未确认验证结果": "Activity recorded. Verification remains open",
 }
 
@@ -88,7 +91,10 @@ _CHECKS = {"处于复合命令中，单项结果待核对": "occurs in a compoun
 _WRITES = {"写入失败": "write failed", "回执含失败信息": "receipt contains a failure",
            "返回修改差异": "edit produced a diff", "收到编辑回执": "edit acknowledged",
            "收到写入回执": "write acknowledged", "写入未确认": "write unconfirmed",
-           "有补丁请求，需核对写入结果": "patch requested, application unconfirmed"}
+           "有补丁请求，需核对写入结果": "patch requested, application unconfirmed",
+           "有补丁请求，未见工具返回": "patch requested, no tool result returned",
+           "补丁应用失败": "patch application failed",
+           "补丁脚本完成未报错": "patch script completed without reported error"}
 
 
 def next_step(row):

@@ -62,14 +62,22 @@
 | `context.status` | 最近轮次状态：`key` 为 `completed/failed/aborted/running/waiting/unknown`，`hint` 标明依据（原生终态 `native` 或末段信号 `assistant_tail`/`user_tail`），`refs` 给依据块号。 |
 | `context.check_commands` | 固定三条当前目录只读核对命令（`git status --short`、`git log -3 --oneline`、`git diff --stat`），只是建议文本，不自动执行。 |
 | `context.user_requests`、`context.last_reply` | 仅当 `context_chars>0` 时存在：最近最多 3 条非注入用户消息节选与最后一条非空助手回复节选（每项含 `refs` 和 `text`），已剥除包装标签、折叠空白并将会话工作区绝对路径替换为 `.`。 |
-| `completed` | 已观察到的差异、写入回执或验证记录。区分进程退出、输出推断和脚本内的检查统计。 |
-| `failed` | 曾失败的尝试。只有同一命令在失败结果之后启动并通过，才用 `retry_refs` 指向复测。并行运行的另一进程不算复测。 |
-| `pending` | 缺失回执、矛盾输出、改后未见复测、待核对的 CI 日志或助手陈述。测试启动后仍有修改时，退出码 0 不能确认覆盖最后的改动。 |
+| `completed` | 已观察到的差异、写入回执、正常完成未报错的补丁脚本或验证记录。区分进程退出、输出推断和脚本内的检查统计。 |
+| `failed` | 曾失败的尝试（含补丁应用失败和统计到非零失败的输出报告）。只有同一命令在失败结果之后启动并通过，才用 `retry_refs` 指向复测。并行运行的另一进程不算复测。 |
+| `pending` | 缺失回执、矛盾输出、改后未见复测、待核对的 CI 日志或记录中未能匹配到对应完成项的助手结论。测试启动后仍有修改时，退出码 0 不能确认覆盖最后的改动。 |
 | `next` | 关联到块号的核查建议，中文 `text` 带具体文件名或 CI 编号，`kind` 保持证据分类枚举，`refs` 给核查锚点，不执行任何操作。 |
+
+证据归一层只做只读静态解析，不执行历史代码，也不放宽伪造退出码的边界：
+
+- **Codex 同步 `exec`**：没有后续轮询挂在链上（`execution.steps` 恰为 1）且脚本已 `Script completed/failed` 时，从字面量 `tools.exec_command({cmd})` 或会话中已自举证明（`store` 定义里含 `exec_command`）的包装器首参提取唯一命令；剥开 `input_text` 外壳并解出 `chunk_id` JSON 的 `output` 与 `exit_code`（只认严格 `int`，拒绝 `bool`、字符串或缺 `chunk_id` 的裸 `exit_code` 对象）。多步异步链保持原配对判定，挂在链上的轮询步不单独重复报告统计。
+- **包装脚本轮询输出**：非日志读取、非链上轮询步的输出中若有唯一整行 `共 N 项检查，失败 M 项`（行首锚定，排除带块号前缀的历史摘录），列为「输出统计」报告（计入通过基准或失败项），同时附一条核对脚本检查范围的 `scope` 待核对项。
+- **Codex `apply_patch`**：脚本失败或出现 `apply_patch verification failed` 记入 `failed`（`kind=write`）；`Script completed` 且输出不含补丁错误时记入 `completed`（`kind=write`，标「输出推断」，因新版补丁工具常返回 `{}`），并参与改后复测判断。同文件重复写入记录只保留最新一条。
+- **Antigravity（agy）**：从会话 transcript 的 `GENERIC` 记录为 `status=DONE` 的工具调用配对 `tool_result` 块（同一步内生成，块号与早停搜索保持一致）；`status=RUNNING` 是未完成快照，不配对结果，待核对项明确写「命令在记录中仍处于运行状态，未见最终结果」。JSON 参数里的 `CommandLine` 也会还原为 shell 命令用于匹配测试。
+- **助手结论 `claim`**：推送类说法若已有 Git 推送范围回执支撑，不再重复挂待验证；其余未匹配到的说法写「可见记录未匹配到对应完成项/回执」，不写成「未找到对应成功回执」，避免暗示事情没有发生。纯只读检索会话不硬塞「仅有操作线索」占位项。
 
 CI 日志之后若有可识别的 `git log --oneline` 调用和提交列表，`pending` 可包含 `kind=ci_revision`。它只引用本地对照材料的请求与返回，不附带提交哈希、标题或命令正文。不能由此推断 CI 的实际版本或结果。
 
-- `budget_chars` 只计证据三栏与目标/下一步的 `text`，默认 900，范围 100 至 100000。各栏轮流选取完整条目，默认共 9 条，每增加 100 字可再列 1 条，最多 100 条。重复异步统计只保留最近一条，编号冲突分别保留。`meta.omitted` 按栏报告省略数。
+- `budget_chars` 只计证据三栏与目标/下一步的 `text`，默认 900，范围 100 至 100000。各栏轮流选取完整条目，默认共 9 条，每增加 100 字可再列 1 条，最多 100 条。重复异步统计只保留最近一条，编号冲突分别保留。`meta.omitted` 按栏报告去重后仍未在预算内列出的条目数（同一原因的重复出现不计为多笔待办）。
 - `context_chars` 单独控制 `context` 对话节选的预算，默认 0（关闭），范围 0 至 100000；实际节选字符数记在 `meta.used_context_chars`，与 `meta.used_chars` 互不占用。CLI 的 `--lang en` 只改变显示，英文文本永不输出对话原话，只保留标签与块号。
 - `meta.parts`、`skipped_lines`、`tool_results`、`last_compaction` 和 `coverage` 描述可见范围。`pre_compaction_user_idx`、`post_compaction_user_idx` 定位最近压缩前最后一条及压缩后第一条可识别的用户请求。跳过已知注入、包装和摘要，缺失为 `null`。Codex 压缩标记不占块，可能与下条请求同号。相邻请求未必属于同一任务。
 

@@ -192,3 +192,156 @@ def executions(ctx):
             else:
                 run["state"] = "unknown"
     return runs
+
+
+# ---- 同步 exec / wait 的静态剥壳与字面命令提取（不改动上方异步配对状态机） ----
+_STORE_RE = re.compile(r'\bstore\(\s*["\']([A-Za-z_$][\w$-]*)["\']\s*,\s*')
+_LOAD_RE = re.compile(r'(?:eval\(\s*)?load\(\s*["\']([A-Za-z_$][\w$-]*)["\']\s*\)\s*\)?\s*\(\s*')
+_EXEC_OPEN_RE = re.compile(r'\bexec_command\s*\(\s*\{')
+_CMD_KEY_RE = re.compile(r'\bcmd\s*:\s*')
+
+
+def _js_literal(text, pos):
+    """解析一个静态字符串字面量，返回 (值, 结束位置)。模板插值或变量不作字面量。"""
+    n = len(text)
+    while pos < n and text[pos].isspace():
+        pos += 1
+    if pos >= n or text[pos] not in ("'", '"', "`"):
+        return None, pos
+    quote, out, i = text[pos], [], pos + 1
+    mapping = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", "'": "'", '"': '"', "`": "`"}
+    while i < n:
+        ch = text[i]
+        if ch == quote:
+            return "".join(out), i + 1
+        if ch == "\\" and i + 1 < n:
+            nxt = text[i + 1]
+            if nxt == "\n":
+                i += 2
+                continue
+            out.append(mapping.get(nxt, nxt))
+            i += 2
+            continue
+        if quote == "`" and ch == "$" and i + 1 < n and text[i + 1] == "{":
+            return None, i
+        out.append(ch)
+        i += 1
+    return None, pos
+
+
+def _object_body(text, start):
+    """start 指向 '{' 之后的位置，返回配对 '}' 之前的正文（跳过字符串内括号）。"""
+    depth, i, n = 1, start, len(text)
+    while i < n:
+        ch = text[i]
+        if ch in ("'", '"', "`"):
+            q = ch
+            i += 1
+            while i < n:
+                if text[i] == "\\":
+                    i += 2
+                    continue
+                if text[i] == q:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start:i]
+        i += 1
+    return text[start:min(n, start + 4000)]
+
+
+def shell_wrappers(ctx):
+    """从会话里 store('name', '...exec_command...') 的定义自举确认哪些 load 变量包装了 shell。"""
+    names = set()
+    for b in ctx:
+        if b.get("k") != "tool_call" or b.get("tool") != "exec":
+            continue
+        t = b.get("t") or ""
+        for m in _STORE_RE.finditer(t):
+            val, _ = _js_literal(t, m.end())
+            if val and "exec_command" in val:
+                names.add(m.group(1))
+    return names
+
+
+def commands_in(js_text, wrappers=()):
+    """提取脚本中静态字面量的 shell 命令：exec_command({cmd}) 或已验证包装器的首个字面量参数。"""
+    found = []
+    for m in _EXEC_OPEN_RE.finditer(js_text):
+        body = _object_body(js_text, m.end())[:6000]
+        cm = _CMD_KEY_RE.search(body)
+        if cm:
+            val, _ = _js_literal(body, cm.end())
+            if val and val.strip():
+                found.append(val.strip())
+    for m in _LOAD_RE.finditer(js_text):
+        if m.group(1) in wrappers:
+            val, _ = _js_literal(js_text, m.end())
+            if val and val.strip():
+                found.append(val.strip())
+    return list(dict.fromkeys(found))
+
+
+def unwrap_script(text):
+    """剥开 exec/wait 的 JSON 包装与 exec_command 信封，返回可读文本、脚本状态和可信同步退出码。
+
+    只有脚本正常结束、恰好返回一段带 chunk_id 的命令结果、无遗留后台 session 且 exit_code
+    是真 int（非 bool）时，才给出 exit_code；伪造的裸 {"exit_code":0} 永远不作退出凭据。
+    """
+    parts = None
+    if text.startswith("["):
+        items = _json(text)
+        if isinstance(items, list) and items:
+            texts = [it["text"] for it in items if isinstance(it, dict) and it.get("type") == "input_text"
+                     and isinstance(it.get("text"), str)]
+            expected = sum(1 for it in items if isinstance(it, dict) and it.get("type") == "input_text")
+            if texts and len(texts) == expected:
+                parts = texts
+    if parts is None:
+        parts = [text]
+    first = parts[0]
+    if _DONE.match(first):
+        state, body = "completed", parts[1:]
+    elif first.startswith("Script failed"):
+        state, body = "failed", parts[1:]
+    elif _CELL.match(first) or first.startswith("Script running"):
+        state, body = "running", parts
+    else:
+        state, body = "other", parts
+    clean, exits, busy = [], [], False
+    for p in body:
+        s = p.strip()
+        if not s or s == "{}":
+            continue
+        obj = _json(s) if s[:1] in ("{", "[") else None
+        if isinstance(obj, list):
+            # 自定义轮询包装器常把 (output, session_id, exit_code) 打成 JSON 数组。
+            # 只取首段文本还原换行，不把数组元素直接认作原生退出码凭据。
+            if obj and isinstance(obj[0], str):
+                clean.append(obj[0])
+                if len(obj) > 1 and type(obj[1]) is int:
+                    busy = True
+                continue
+        if (isinstance(obj, dict) and isinstance(obj.get("chunk_id"), str) and obj["chunk_id"]
+                and type(obj.get("wall_time_seconds")) in (int, float)
+                and isinstance(obj.get("output"), str)):
+            clean.append(obj["output"])
+            code = obj.get("exit_code")
+            if type(code) is int and obj.get("session_id") is None:
+                exits.append(code)
+            else:
+                busy = True
+            continue
+        if isinstance(obj, dict) and set(obj) == {"session"} and type(obj.get("session")) is int:
+            busy = True
+            continue
+        clean.append(p)
+    code = exits[0] if (state == "completed" and len(exits) == 1 and not busy) else None
+    return {"state": state, "text": "\n".join(x for x in clean if x),
+            "exit_code": code, "busy": busy}

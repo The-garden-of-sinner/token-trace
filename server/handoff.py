@@ -1,7 +1,7 @@
-"""只从单个公开快照提取可复核的事实。不执行历史命令，不把对话内容复制到交接结果。"""
+"""只从单个公开快照提取可复核的事实。不执行历史命令；默认脱敏证据不含对话正文，简报仅在显式 context_chars>0 时附加。"""
 import re
 
-from . import history, retrieval, turn_status
+from . import codex_runs, history, retrieval, turn_status
 from .workbuddy_runs import STATS as _STAT
 
 
@@ -32,6 +32,7 @@ _CI = re.compile(r"^gh\s+run\s+view\b(?:\s+([0-9]{1,14})\b)?")
 _LOG_LIMIT = r"(?:-[0-9]+|-n\s*[0-9]+|--max-count=[0-9]+)"
 _LOCAL_LOG = re.compile(r"git[ \t]+log[ \t]+(?:" + _LOG_LIMIT + r"[ \t]+)?--oneline(?:[ \t]+" + _LOG_LIMIT + r")?")
 _PATCH = re.compile(r"^\s*text\(\s*await\s+tools\.apply_patch\((?:String\.raw)?\x60\*\*\* Begin Patch\r?\n")
+_PATCH_CALL = re.compile(r"\btools\.apply_patch\(\s*(?:String\.raw)?\x60([\s\S]*?)\x60")
 _NO_TESTS = re.compile(r"(?im)^(?:[ \t=]*no tests (?:ran|collected)|Ran 0 tests\b|[ \t=]*0 passed\b)")
 _DIFF = re.compile(r"(?m)^@@ [+-]\d+(?:,\d+)? [+-]\d+(?:,\d+)? @@")
 _SENSITIVE = re.compile(r"secret|passwd|password|credential|private|access.key|token|\.env|id_rsa|\.pem", re.I)
@@ -145,6 +146,8 @@ def _check(a, result):
             yield "failed", _fact("command", "命令退出码 %d" % a["exit_code"], basis, a)
         elif cmd.startswith("git status --short") and re.search(r"(?m)^(?:\?\?|[ MADRCU]{2}) \S", result):
             yield "completed", _fact("workspace", "当时工作区有未提交变更", "git_status", a)
+        elif a.get("running_result"):
+            yield "pending", _fact("unconfirmed", "命令在记录中仍处于运行状态，未见最终结果", "missing", a)
         elif a["result_idx"] is None or ("execution" in a and status == "unknown"):
             yield "pending", _fact("unconfirmed", "命令缺少最终结果", "missing", a)
         return
@@ -181,7 +184,48 @@ def _git_receipt(cmd, result):
     return None
 
 
-def _operation(a, result, request):
+def _patch(a, result, raw, request):
+    """Codex apply_patch 闭环：补丁未捕获异常失败即脚本失败；正常完成且未报错才算写入线索。"""
+    m = _PATCH_CALL.search(request)
+    if not m:
+        return
+    label = _file(history._PATCH_FILE.findall(m.group(1)))
+    raw_s = raw or ""
+    res_s = result or ""
+    if a["result_idx"] is None and a.get("execution", {}).get("state") != "exited":
+        yield "pending", _fact("patch", label + " 有补丁请求，未见工具返回", "missing", a)
+    elif ("Script failed" in raw_s or "apply_patch verification failed" in raw_s
+          or "apply_patch verification failed" in res_s):
+        yield "failed", _fact("write", label + " 补丁应用失败", "heuristic", a)
+    elif ("Script completed" in raw_s or raw_s.strip() in ("Done", "Done!", "Success", "OK")
+          or (a.get("execution", {}).get("state") == "exited" and "Script failed" not in res_s)) and \
+            "verification failed" not in res_s and "Script error" not in res_s:
+        if raw_s.strip() in ("Done", "Done!", "Success", "OK"):
+            yield "completed", _fact("write", label + " 收到写入回执", "receipt", a)
+        else:
+            yield "completed", _fact("write", label + " 补丁脚本完成未报错", "heuristic", a)
+    else:
+        yield "pending", _fact("patch", label + " 有补丁请求，需核对写入结果", "missing", a)
+
+
+def _poll_report(a, result):
+    """包装脚本轮询输出里唯一的自检统计行：作为输出统计报告，但不冒充进程已正常退出。"""
+    cmd = a["command"].strip()
+    if cmd and history._LOG_READER.search(cmd):
+        return
+    stats = [tuple(map(int, m.groups())) for m in _STAT.finditer(result)]
+    if len(stats) != 1:
+        return
+    total, failed = stats[0]
+    if total <= 0:
+        return
+    text = "输出报告 %d 项检查，失败 %d 项" % (total, failed)
+    section = "failed" if (failed or a["status"] == "failed") else "completed"
+    yield section, _fact("report", text, "output", a)
+    yield "pending", _fact("scope", "需核对脚本内进程实际检查的范围", "scope", a)
+
+
+def _operation(a, result, request, raw=""):
     if a.get("execution", {}).get("state") == "ambiguous":
         yield "pending", _fact("ambiguous", "异步编号冲突，退出结果无法归属", "conflict", a)
     elif a["operation"] == "write":
@@ -208,13 +252,23 @@ def _operation(a, result, request):
             yield "pending", _fact("write", label + " 写入未确认", "missing", a)
     elif a["operation"] == "shell":
         yield from _check(a, result)
-    elif a["src"] == "codex" and a["tool"] == "exec" and _PATCH.match(request):
-        label = _file(history._PATCH_FILE.findall(request))
-        yield "pending", _fact("patch", label + " 有补丁请求，需核对写入结果", "missing", a)
+    elif a["src"] == "codex" and a["tool"] == "exec" and "apply_patch" in request:
+        yield from _patch(a, result, raw, request)
     elif "execution" in a:
         run = a["execution"]
         if run["state"] != "exited":
-            yield "pending", _fact("unconfirmed", "未定位异步进程退出结果", "missing", a)
+            reported_poll = False
+            if a["src"] == "codex" and run["state"] in ("pending", "unknown") and result:
+                rows = list(_poll_report(a, result))
+                if rows:
+                    reported_poll = True
+                    yield from rows
+            if reported_poll:
+                return
+            if a.get("running_result"):
+                yield "pending", _fact("unconfirmed", "命令在记录中仍处于运行状态，未见最终结果", "missing", a)
+            else:
+                yield "pending", _fact("unconfirmed", "未定位异步进程退出结果", "missing", a)
             return
         stats = [tuple(map(int, m.groups())) for m in _STAT.finditer(result)]
         reported_failure = False
@@ -236,6 +290,8 @@ def _operation(a, result, request):
             yield "pending", _fact("scope", "需核对脚本内进程实际检查的范围", "scope", a)
     elif a["status"] == "failed":
         yield "failed", _fact("tool", "工具返回非零退出码", a["status_basis"], a)
+    elif a["src"] == "codex" and a["tool"] == "exec" and result and not a.get("poll_step"):
+        yield from _poll_report(a, result)
 
 
 _METRIC = re.compile(r"(?i)(?<![a-z])(?:p50|p95|p99|fps|rss|cpu)(?![a-z])")
@@ -252,7 +308,13 @@ def _observations(d, goal=None):
     for a, final in history.action_evidence(session, ctx):
         last_action = a
         j = a["result_idx"]
-        result = final if final is not None else (ctx[j]["t"] if j is not None else "")
+        if final is not None:
+            result = final
+        elif j is not None and a["src"] == "codex" and a["tool"] in ("exec", "wait"):
+            result = codex_runs.unwrap_script(ctx[j]["t"])["text"]
+        else:
+            result = ctx[j]["t"] if j is not None else ""
+        raw = ctx[j]["t"] if j is not None else ""
         # CI 日志之后的本地提交清单可用于对照。它不能证明 CI 测过其中任何提交。
         if (last_ci_end is not None and a["idx"] > last_ci_end and j is not None
                 and a["operation"] == "shell" and a["status"] != "failed"
@@ -267,7 +329,7 @@ def _observations(d, goal=None):
                   and re.search(r"(?i)\bp(?:50|95|99)\b", result)
                   and re.search(r"\d+\.\d+", result)):
                 measurement = a
-        for section, item in _operation(a, result, ctx[a["idx"]]["t"]):
+        for section, item in _operation(a, result, ctx[a["idx"]]["t"], raw):
             groups[section].append(item)
             if item["kind"] == "ci_log":
                 last_ci_end, local_log = item["refs"][-1], None
@@ -285,6 +347,8 @@ def _observations(d, goal=None):
                         else:
                             # 两个进程重叠，第二次启动早于第一次失败。保留到真正的后续复测。
                             failed_checks.setdefault(a["command"], []).append(previous)
+            elif item["kind"] == "report" and section == "completed":
+                last_pass = item
     pending = groups["pending"]
     if local_log:
         pending.append(_fact("ci_revision", "可对照本地提交列表，CI 所测版本仍待核实", "scope", local_log))
@@ -304,12 +368,22 @@ def _observations(d, goal=None):
                 break
         if ctx[i]["k"] != "assistant":
             continue
-        remote = _REMOTE_CLAIM.search(ctx[i]["t"])
-        if remote or _TEST_CLAIM.search(ctx[i]["t"]):
-            if remote or not last_pass or failed_checks:
-                pending.append(dict(kind="claim", text="助手声称已完成，需另查执行证据", basis="assistant", refs=[i]))
-            break
-    if last_action and not any(groups.values()):
+        text_i = ctx[i]["t"]
+        remote = _REMOTE_CLAIM.search(text_i)
+        if remote:
+            is_push_claim = bool(re.search(r"推送|\bpush(?:ed)?\b|published", text_i, re.I))
+            if is_push_claim and any(r["kind"] == "git_push" for r in groups["completed"]):
+                break
+            pending.append(dict(kind="claim", text="助手报告已完成，可见记录未匹配到对应完成回执",
+                                basis="assistant", refs=[i]))
+        elif _TEST_CLAIM.search(text_i):
+            if not last_pass or failed_checks:
+                pending.append(dict(kind="claim", text="助手称测试通过，但可见记录未匹配到对应测试通过结果",
+                                    basis="assistant", refs=[i]))
+        else:
+            continue
+        break
+    if last_action and last_action["operation"] in ("write", "shell") and not any(groups.values()):
         pending.append(_fact("unconfirmed", "仅有操作线索，未确认验证结果", "missing", last_action))
     return groups
 
@@ -448,8 +522,9 @@ def _refine_next(item, groups):
     if kind == "recheck":
         names = []
         for r in completed:
-            if r["kind"] in ("write", "document") and _file_label(r) not in names:
-                names.append(_file_label(r))
+            label = _file_label(r)
+            if r["kind"] in ("write", "document") and label and label != "目标文件" and label not in names:
+                names.append(label)
         target = "、".join(names[-2:]) if names else "最后写入的文件"
         return "核对 %s 的改动是否在最后一次测试通过之后，必要时补跑验证" % target
     if kind == "patch":
@@ -460,7 +535,7 @@ def _refine_next(item, groups):
         open_fail = any(not r.get("retry_refs") for r in failed)
         if open_fail:
             return "助手声称已完成，但仍有未复测通过的失败项，先读引用块中的失败输出"
-        return "助手声称已完成但未找到对应成功回执，核对引用块中的提交或测试记录"
+        return "助手结论称已完成，但可见记录中未匹配到对应完成项，核对引用块原文或运行下方只读核对命令"
     if kind == "write":
         row = next((r for r in pending if r["kind"] == "write"), None)
         label = _file_label(row) if row else "目标文件"
@@ -478,6 +553,10 @@ def _refine_next(item, groups):
     if kind == "scope":
         return "脚本内进程的检查范围不明，核对引用块实际运行的范围"
     if kind == "missing":
+        if pending and "仍处于运行状态" in pending[0].get("text", ""):
+            return "有命令在记录结束时仍在运行，先结合助手结论确认它是否属于当前任务"
+        if pending and pending[0]["kind"] == "unconfirmed" and not failed and not completed:
+            return "先阅读上方助手结论与对话简报，按需回查引用块确认未完成的操作"
         if pending and pending[0]["kind"] == "unconfirmed":
             return "引用块中的操作缺少可判定的最终结果，读原始返回确认是否完成"
         return "引用块中的操作缺少最终回执，核对原始返回后再决定是否重跑"
@@ -515,19 +594,23 @@ def report(host, d, q):
     ctx, s = d["ctx"], d["s"]
     goal = _goal(ctx)
     groups = _observations(d, goal)
-    totals = {name: len(rows) for name, rows in groups.items()}
     for name, rows in groups.items():
         rows.sort(key=lambda r: (_PRIORITY.get(r["kind"], 1), r["refs"][-1]), reverse=True)
         # 多次轮询及连续自检只列最近一条同类记录，旧结果仍可按时间线回查。
         seen = set()
         groups[name] = []
         for row in rows:
-            if row["kind"] in ("report", "scope", "unconfirmed", "process", "patch", "git_tracking"):
-                key = (row["kind"], row["text"] if row["kind"] in ("patch", "unconfirmed") else "")
+            if row["kind"] in ("report", "scope", "unconfirmed", "process", "patch", "git_tracking",
+                               "write", "compound", "log", "ci_log"):
+                key = (row["kind"], row["text"] if row["kind"] in ("patch", "unconfirmed", "write") else "")
+                if row["kind"] in ("compound", "log", "ci_log"):
+                    key = (row["kind"], row["text"])
                 if key in seen:
                     continue
                 seen.add(key)
             groups[name].append(row)
+    # omitted 只统计去重后、预算未容纳的不同条目，不能把同一原因的重复出现算作大量待办。
+    totals = {name: len(rows) for name, rows in groups.items()}
     first = _next(groups, goal)
     first["text"] = _refine_next(first, groups)
     status = _session_status(d, ctx)

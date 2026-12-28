@@ -88,6 +88,8 @@ def action_evidence(s, ctx):
     sid = s["id"]
     adapter = {"codex": codex_runs, "workbuddy": workbuddy_runs}.get(s["src"])
     runs = adapter.executions(ctx) if adapter else {}
+    chain_polls = {step["idx"] for run, _ in runs.values() for step in run["steps"][1:]}
+    codex_wraps = codex_runs.shell_wrappers(ctx) if s["src"] == "codex" else set()
     for i, b in enumerate(ctx):
         if b["k"] != "tool_call":
             continue
@@ -108,12 +110,44 @@ def action_evidence(s, ctx):
         else:
             if s["src"] == "workbuddy" and b.get("tool") == "Bash" and result and result.get("exit_code") is None:
                 result = dict(result, exit_code=workbuddy_runs.foreground(result["t"]))
+            if op == "shell" and not cmd and s["src"] == "antigravity":
+                args = arguments(b["t"])
+                for key in ("CommandLine", "command", "cmd"):
+                    if isinstance(args.get(key), str) and args[key].strip():
+                        cmd = args[key]
+                        break
             status, basis, code = outcome(b, result, cmd)
+        # Codex 单步同步 exec 结账：只接没有后续轮询（steps 恰为 1）且脚本已完成的块，
+        # 摘掉卡在 pending 的伪异步标记；多步轮询链保持 codex_runs 的原判定不动。
+        if s["src"] == "codex" and b.get("tool") in ("exec", "wait") and result is not None:
+            info = codex_runs.unwrap_script(result["t"])
+            if (b.get("tool") == "exec" and info["state"] in ("completed", "failed")
+                    and (run is None or (run["state"] == "pending" and len(run["steps"]) == 1))):
+                cmds = codex_runs.commands_in(b["t"], codex_wraps)
+                if len(cmds) == 1:
+                    op, cmd = "shell", cmds[0]
+                    files = []
+                    if info["state"] == "failed":
+                        status, basis, code = "failed", "heuristic", None
+                    elif info["exit_code"] is not None:
+                        code = info["exit_code"]
+                        status, basis = ("ok" if code == 0 else "failed"), "exit_code"
+                    else:
+                        status, basis, code = outcome({"tool": "exec", "t": info["text"]},
+                                                     {"t": info["text"]}, cmd)
+                    run = None
+                elif run is not None and run["state"] == "pending" and not info["busy"]:
+                    run = None
+                    status, basis, code = "unknown", "none", None
         row = {"sid": sid, "src": s["src"], "idx": i, "seq": b.get("seq"), "ts": b.get("ts"),
                "tool": b.get("tool", ""), "operation": op, "command": cmd, "files": files,
                "result_idx": j, "link_basis": result.get("link_basis") if result else None,
                "status": status, "status_basis": basis, "exit_code": code,
                "result_chars": result["n"] if result else None}
+        if b.get("running_result"):
+            row["running_result"] = True
+        if i in chain_polls:
+            row["poll_step"] = True
         if run:
             row["execution"] = run
         yield row, output

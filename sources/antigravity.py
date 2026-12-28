@@ -568,8 +568,60 @@ def _transcript_calls(sid, home=None):
     return out, sig
 
 
-def _step_context(con, ts_map, tokens=True):
+_GEN_CACHE = {}
+_GENERIC_TS_RE = re.compile(r"^Created At: \d{4}-\d{2}-\d{2}[^\n]*\n(?:Completed At: \d{4}-\d{2}-\d{2}[^\n]*\n)?")
+
+
+def _generic_entries(sid, home=None):
+    """从 transcript 读 GENERIC 记录，返回 (done_map, running_set)。
+
+    只把 status=DONE 当作已完成的工具返回；RUNNING 是尚未结束的中间快照，
+    不配对为结果块，只记录为仍在运行。优先读未截断的 transcript_full.jsonl。
+    """
+    p = _transcript_path(sid, home)
+    sig = _file_sig(p)
+    if sig is None:
+        p = _transcript_compact_path(sid, home)
+        sig = _file_sig(p)
+    if sig is None:
+        return {}, set()
+    key = (p, sig)
+    if key in _GEN_CACHE:
+        return _GEN_CACHE[key]
+    out, running = {}, set()
+    try:
+        with open(p, "rb") as f:
+            for raw in f:
+                if b'"GENERIC"' not in raw:
+                    continue
+                try:
+                    d = json.loads(raw)
+                except (ValueError, UnicodeDecodeError):
+                    continue
+                if d.get("type") != "GENERIC" or type(d.get("step_index")) is not int:
+                    continue
+                si = d["step_index"]
+                if d.get("status") == "DONE" and isinstance(d.get("content"), str):
+                    out[si] = _GENERIC_TS_RE.sub("", d["content"])
+                    running.discard(si)
+                elif d.get("status") == "RUNNING" and si not in out:
+                    running.add(si)
+    except OSError:
+        return {}, set()
+    if len(_GEN_CACHE) > 512:
+        _GEN_CACHE.clear()
+    val = (out, running)
+    _GEN_CACHE[key] = val
+    return val
+
+
+def _generic_results(sid, home=None):
+    return _generic_entries(sid, home)[0]
+
+
+def _step_context(con, ts_map, tokens=True, sid=None, home=None):
     ctx, block_idxs, user_idxs, s15_tools = [], [], [], {}
+    results, running_steps = _generic_entries(sid, home) if sid else ({}, set())
     for idx, st, payload in con.execute(
             "select idx, step_type, step_payload from steps where step_type in (14,15,132) order by idx"):
         pl = bytes(payload or b"")
@@ -593,6 +645,17 @@ def _step_context(con, ts_map, tokens=True):
                 if name == "run_command" and args and not args.lstrip().startswith("{"):
                     ctx[-1]["c"] = args
             block_idxs.append(idx)
+            if st == 132 and idx in results:
+                ctx[-1]["result_idx"] = len(ctx)
+                rblk = _block("tool_result", "工具结果", results[idx], "", ts, tokens=tokens)
+                rblk["link_basis"] = "id"
+                if name:
+                    rblk["tool"] = name
+                ctx.append(rblk)
+                # 与 ctx 保持等长同步，block_idxs 的下标仍直接对应 ctx 下标。
+                block_idxs.append(idx)
+            elif st == 132 and idx in running_steps:
+                ctx[-1]["running_result"] = True
     return ctx, block_idxs, user_idxs, s15_tools
 
 
@@ -639,7 +702,8 @@ def parse(path, keep_ctx=True, home=None, tokens=True):
         use_tr = bool(tr) and len(tr) >= len(gen)
         if keep_ctx:
             ts_map = _ts_map(con)
-            ctx, block_idxs, user_idxs, s15_tools = _step_context(con, ts_map, tokens=tokens)
+            ctx, block_idxs, user_idxs, s15_tools = _step_context(
+                con, ts_map, tokens=tokens, sid=sid, home=home)
         else:
             ctx, block_idxs = [], []
             user_idxs = [i for (i,) in con.execute("select idx from steps where step_type=14 order by idx")]
@@ -777,6 +841,9 @@ def search_blocks_early(db_path, term, max_rows, hit_fn):
         rows = []
         may_have_turn = False
         blk_idx = 0
+        _sid = os.path.splitext(os.path.basename(db_path))[0]
+        _home = os.path.dirname(os.path.dirname(os.path.abspath(db_path)))
+        results = _generic_results(_sid, _home)
         for _idx, st, payload in con.execute(
                 "select idx, step_type, step_payload from steps "
                 "where step_type in (14,15,132) order by idx"):
@@ -805,6 +872,16 @@ def search_blocks_early(db_path, term, max_rows, hit_fn):
                 rows.append((cur_idx, kind, label, len(txt), txt, mpos[0]))
                 if max_rows and len(rows) >= max_rows:
                     return "full", rows
+            if st == 132 and _idx in results:
+                rtxt = results[_idx]
+                cur_ridx = blk_idx
+                blk_idx += 1
+                if rtxt:
+                    mpos_r, _ = hit_fn(rtxt, term, 1)
+                    if mpos_r:
+                        rows.append((cur_ridx, "tool_result", "工具结果", len(rtxt), rtxt, mpos_r[0]))
+                        if max_rows and len(rows) >= max_rows:
+                            return "full", rows
         if not rows and not may_have_turn:
             return "empty", []
         if not may_have_turn:

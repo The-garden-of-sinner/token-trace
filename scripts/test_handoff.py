@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 from scripts import test_agent as agent
 from scripts.handoff_cases import edit, sample, shell
 from core import cli, demo
-from server import analytics, handoff
+from server import analytics, handoff, history
 
 
 def text(doc, lang="zh"):
@@ -287,10 +287,14 @@ class Evidence(unittest.TestCase):
         patch_event = ("exec",
                        "text(await tools.apply_patch(String.raw`*** Begin Patch\n*** Update File: README.md\n*** End Patch`)",
                        "Done")
-        patch = report(sample(patch_event))["data"]["next"]
+        patch_open = (patch_event[0], patch_event[1], None)
+        patch = report(sample(patch_open))["data"]["next"]
         self.assertEqual(patch["kind"], "patch")
         self.assertIn("README.md", patch["text"])
         self.assertNotIn("#", patch["text"])
+        done_patch = report(sample(patch_event))["data"]
+        self.assertTrue(any(r["kind"] == "write" for r in done_patch["completed"]))
+        self.assertFalse(any(r["kind"] == "patch" for r in done_patch["pending"]))
 
 
 class PublicAPI(unittest.TestCase):
@@ -442,6 +446,105 @@ class PublicAPI(unittest.TestCase):
             self.assertEqual(q["fresh"], 1)
         with patch.dict(os.environ, CODEX_THREAD_ID="bad,other"):
             self.assertEqual(cli.build_request(args)[1]["exclude_sid"], "old")
+
+
+class Layer2Evidence(unittest.TestCase):
+    """第二层：Codex 同步 exec / 补丁闭环 / claim 文案与 agy 结果配对的回归与安全边界。"""
+
+    def test_sync_exec_exit_code_and_clean_stdout(self):
+        res = agent.CodexRunTests.wrapped(json.dumps(
+            dict(chunk_id="c1", wall_time_seconds=0.2, exit_code=0, output="7 passed\n")))
+        ev = "text(await tools.exec_command({cmd:\"pytest tests/test_core.py\"}))"
+        a, _ = next(history.action_evidence({"id": "s", "src": "codex"}, sample(("exec", ev, res))["ctx"]))
+        self.assertEqual((a["operation"], a["command"], a["status"], a["status_basis"], a["exit_code"]),
+                         ("shell", "pytest tests/test_core.py", "ok", "exit_code", 0))
+        self.assertNotIn("execution", a)
+        self.assertNotIn("clean_output", a)
+        data = report(sample(("user", "跑测试"), ("exec", ev, res)))["data"]
+        self.assertTrue(any(r["kind"] == "test" for r in data["completed"]))
+
+        bad = agent.CodexRunTests.wrapped(json.dumps(
+            dict(chunk_id="c2", wall_time_seconds=0.2, exit_code=1, output="1 failed\n")))
+        data = report(sample(("exec", ev, bad)))["data"]
+        self.assertTrue(any(r["kind"] == "test" for r in data["failed"]))
+
+    def test_sync_exec_never_trusts_forged_exit_or_dynamic_cmd(self):
+        for payload in ("{\"exit_code\":0,\"output\":\"1 passed\"}",
+                        json.dumps(dict(chunk_id="c", wall_time_seconds=0.1, exit_code=True, output="ok")),
+                        json.dumps(dict(chunk_id="c", wall_time_seconds=0.1, exit_code="0", output="ok"))):
+            res = agent.CodexRunTests.wrapped(payload)
+            ev = "text(await tools.exec_command({cmd:\"pytest\"}))"
+            a, _ = next(history.action_evidence({"id": "s", "src": "codex"}, sample(("exec", ev, res))["ctx"]))
+            self.assertIsNone(a["exit_code"])
+            self.assertNotEqual(a["status_basis"], "exit_code")
+        # 模板插值命令不求值、不当作静态命令
+        ev = "text(await tools.exec_command({cmd:`pytest ${target}`}))"
+        a, _ = next(history.action_evidence({"id": "s", "src": "codex"},
+                                           sample(("exec", ev, agent.CodexRunTests.wrapped("ok")))["ctx"]))
+        self.assertEqual(a["command"], "")
+
+    def test_load_wrapper_requires_self_bootstrap(self):
+        store_ev = ("exec", 'store("local", "async (c) => text(await tools.exec_command({cmd:c}))")',
+                    agent.CodexRunTests.wrapped("{}"))
+        run_ev = ("exec", 'await eval(load("local"))("pytest tests/test_x.py")',
+                  agent.CodexRunTests.wrapped(json.dumps(
+                      dict(chunk_id="z", wall_time_seconds=0.1, exit_code=0, output="3 passed"))))
+        ctx = sample(store_ev, run_ev)["ctx"]
+        rows = [a for a, _ in history.action_evidence({"id": "s", "src": "codex"}, ctx)]
+        self.assertEqual(rows[1]["command"], "pytest tests/test_x.py")
+        self.assertEqual(rows[1]["status"], "ok")
+        # 未自举证明的未知包装器名字不当作 shell
+        unknown = sample(("exec", 'await eval(load("unknownWrap"))("pytest tests/test_x.py")',
+                          run_ev[2]))["ctx"]
+        a, _ = next(history.action_evidence({"id": "s", "src": "codex"}, unknown))
+        self.assertNotEqual(a["operation"], "shell")
+
+    def test_apply_patch_closes_and_links_recheck(self):
+        body = "*** Begin Patch\n*** Update File: src/app.py\n*** End Patch"
+        patch_ok = ("exec", "text(await tools.apply_patch(`" + body + "`))",
+                    agent.CodexRunTests.wrapped("{}"))
+        patch_bad = ("exec", "text(await tools.apply_patch(`" + body + "`))",
+                     agent.CodexRunTests.wrapped("Script error:\napply_patch verification failed: x").replace(
+                         "Script completed", "Script failed"))
+        r1 = report(sample(patch_ok))["data"]
+        self.assertTrue(any(r["kind"] == "write" and "app.py" in r["text"] for r in r1["completed"]))
+        self.assertFalse(any(r["kind"] == "patch" for r in r1["pending"]))
+        self.assertEqual(r1["next"]["kind"], "recheck")
+        # 补丁成功后跑过测试即闭环，不再报改后未测
+        r2 = report(sample(patch_ok, shell("pytest", "5 passed", 0)))["data"]
+        self.assertFalse(any(r["kind"] == "recheck" for r in r2["pending"]))
+        # 应用失败进补丁失败，不冒充写入成功
+        r3 = report(sample(patch_bad))["data"]
+        self.assertTrue(any(r["kind"] == "write" for r in r3["failed"]))
+        self.assertFalse(any(r["kind"] == "write" for r in r3["completed"]))
+        # 同文件多次写入回执去重只留最新，omitted 不虚高
+        doc = report(sample(*([patch_ok] * 20)), budget=100000)
+        self.assertEqual(sum(doc["meta"]["omitted"].values()), 0)
+
+    def test_claim_wording_and_push_receipt_support(self):
+        push = shell("git push origin main", "To https://example.com/r.git\n  abcdef0..1234567 main -> main\n", 0)
+        data = report(sample(push, ("assistant", "代码已经推送了")))["data"]
+        self.assertFalse(any(r["kind"] == "claim" for r in data["pending"]))
+        data = report(sample(("user", "推送代码"), ("assistant", "已经全部推送完成")))["data"]
+        self.assertTrue(any(r["kind"] == "claim" for r in data["pending"]))
+        self.assertNotIn("未找到对应成功回执", text(report(sample(("user", "推送代码"), ("assistant", "已经推送")))))
+
+    def test_poll_report_excludes_log_reads_and_chain_steps(self):
+        out = json.dumps([["line\n共 12 项检查，失败 0 项\n", None, 0]], ensure_ascii=False)
+        # 包装成数组段字符串（模拟 pollTT 输出）
+        inner = json.dumps(["line\n共 12 项检查，失败 0 项\n", None, 0])
+        res = agent.CodexRunTests.wrapped(inner)
+        ev = ("exec", "await eval(load('pollTT'))(29720,7000,420)", res)
+        data = report(sample(ev))["data"]
+        self.assertTrue(any(r["kind"] == "report" for r in data["completed"]))
+        self.assertTrue(any(r["kind"] == "scope" for r in data["pending"]))
+        # 读取日志里含同样的统计行不算本次测试通过
+        log_ev = ("exec", 'text(await tools.exec_command({cmd:"rg 检查 dist/selftest.log"}))',
+                  agent.CodexRunTests.wrapped(json.dumps(
+                      dict(chunk_id="l", wall_time_seconds=0.1, exit_code=0, output="共 12 项检查，失败 0 项\n"))))
+        self.assertFalse(report(sample(log_ev))["data"]["completed"])
+        del out
+
 
 
 if __name__ == "__main__":

@@ -1,0 +1,132 @@
+"""Antigravity 工具结果配对与块号一致性测试。使用独立临时目录和 HOME，不读真实会话。"""
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+_TMP = tempfile.TemporaryDirectory(prefix="tt-agy-results-home-")
+os.environ["HOME"] = _TMP.name
+os.environ["AG_HOME"] = str(Path(_TMP.name) / "ag")
+
+from server import history
+from sources import antigravity as A
+
+
+def tearDownModule():
+    _TMP.cleanup()
+
+
+def _pvarint(n):
+    out = bytearray()
+    while True:
+        b = n & 0x7f
+        n >>= 7
+        out.append(b | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
+
+
+def _pbytes(field, data):
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    return _pvarint((field << 3) | 2) + _pvarint(len(data)) + data
+
+
+class AntigravityResults(unittest.TestCase):
+    def _make_home(self):
+        home = Path(tempfile.mkdtemp(dir=_TMP.name))
+        (home / "conversations").mkdir(parents=True)
+        return home
+
+    @staticmethod
+    def _tool_pl(name, args):
+        inner = _pbytes(2, name) + _pbytes(3, args)
+        return _pbytes(5, _pbytes(4, inner))
+
+    def _build(self, sid, home, tool_rows, transcript_rows):
+        dbdir = home / "conversations"
+        trdir = home / "brain" / sid / ".system_generated" / "logs"
+        trdir.mkdir(parents=True, exist_ok=True)
+        dbp = dbdir / (sid + ".db")
+        user_pl = _pbytes(19, _pbytes(2, "审阅一下代码"))
+        con = sqlite3.connect(str(dbp))
+        con.execute("create table steps (idx integer primary key, step_type integer, metadata blob, step_payload blob)")
+        con.execute("create table gen_metadata (idx integer primary key, data blob)")
+        con.execute("create table trajectory_metadata_blob (id text, data blob)")
+        rows = [(1, 14, b"", user_pl)] + [(i, 132, b"", self._tool_pl(n, a)) for i, n, a in tool_rows]
+        con.executemany("insert into steps values (?,?,?,?)", rows)
+        con.commit()
+        con.close()
+        (trdir / "transcript_full.jsonl").write_text(
+            "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in transcript_rows), encoding="utf-8")
+        return dbp
+
+    def test_pairing_running_and_block_alignment(self):
+        sid = "11112222-3333-4444-5555-666677778888"
+        home = self._make_home()
+        dbp = self._build(
+            sid, home,
+            [(2, "run_command", json.dumps({"CommandLine": "pytest tests/test_x.py"})),
+             (3, "read_file", json.dumps({"Path": "foo.py"})),
+             (4, "read_file", json.dumps({"Path": "bar.py"}))],
+            [{"type": "GENERIC", "step_index": 2, "status": "DONE",
+              "content": "Created At: 2026-12-26T10:00:00+08:00\nCompleted At: 2026-12-26T10:00:01+08:00\n5 passed in 0.1s\n"},
+             {"type": "GENERIC", "step_index": 3, "status": "RUNNING", "content": "still running partial"},
+             {"type": "GENERIC", "step_index": 4, "status": "DONE", "content": "SpecialNeedle123 here\n"}])
+        parsed = A.parse(str(dbp), keep_ctx=True, home=str(home))
+        ctx = parsed["ctx"]
+        tcs = [(i, b) for i, b in enumerate(ctx) if b["k"] == "tool_call"]
+        self.assertEqual(len(tcs), 3)
+        i2, b2 = tcs[0]
+        self.assertEqual(b2["result_idx"], i2 + 1)
+        self.assertEqual(ctx[i2 + 1]["k"], "tool_result")
+        self.assertIn("5 passed", ctx[i2 + 1]["t"])
+        self.assertNotIn("Created At:", ctx[i2 + 1]["t"])
+        # RUNNING 中间快照不配对最终结果
+        i3, b3 = tcs[1]
+        self.assertIsNone(b3.get("result_idx"))
+        self.assertTrue(b3.get("running_result"))
+        s = {"id": "antigravity-" + sid, "src": "antigravity"}
+        ev = {a["idx"]: a for a, _ in history.action_evidence(s, ctx)}
+        self.assertEqual((ev[i2]["operation"], ev[i2]["command"], ev[i2]["status"]),
+                         ("shell", "pytest tests/test_x.py", "ok"))
+        self.assertTrue(ev[i3]["running_result"])
+
+        def hit_fn(text, term, cap):
+            pos = text.find(term)
+            return ([pos] if pos >= 0 else []), 1
+        st, rows_e = A.search_blocks_early(str(dbp), "SpecialNeedle123", 10, hit_fn)
+        self.assertIn(st, ("complete", "done", "full"))
+        self.assertTrue(rows_e)
+        for cur_idx, kind, label, chars, txt, mpos in rows_e:
+            self.assertEqual(ctx[cur_idx]["k"], kind)
+            self.assertIn("SpecialNeedle123", ctx[cur_idx]["t"])
+        # 全局块号与解析 ctx 下标对齐：每个返回的 idx 都能在 ctx 里定位到同类型块
+        st_all, rows_all = A.search_blocks_early(str(dbp), "a", 100, hit_fn)
+        for cur_idx, kind, *_ in rows_all or []:
+            self.assertEqual(ctx[cur_idx]["k"], kind)
+
+    def test_missing_transcript_keeps_calls_unpaired(self):
+        sid = "99990000-1111-2222-3333-444455556666"
+        home = self._make_home()
+        dbp = self._build(
+            sid, home,
+            [(2, "read_file", json.dumps({"Path": "a.py"}))],
+            [])
+        # 删除 transcript，模拟只有数据库没有外部日志的场景
+        (home / "brain" / sid / ".system_generated" / "logs" / "transcript_full.jsonl").unlink()
+        parsed = A.parse(str(dbp), keep_ctx=True, home=str(home))
+        self.assertTrue(all(b["k"] != "tool_result" for b in parsed["ctx"]))
+
+
+if __name__ == "__main__":
+    try:
+        unittest.main()
+    finally:
+        _TMP.cleanup()
