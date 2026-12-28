@@ -20,7 +20,7 @@
 
 ### 交接单查看与复制
 
-在会话概览选择「工作交接」。点已完成、曾失败和待验证旁的块号核实原文。右侧文本可手动全选复制，规则与 `tt handoff SID` 一致。交接单含会话 ID 和部分文件名，粘贴前请确认接收方有权查看。
+在会话概览选择「工作交接」。页面分两部分：上半部是接手简报（当前轮次状态、最近用户要求原话节选、最后助手结论、具体下一步和只读核对命令），下半部是按历史执行记录判定的证据核验三栏（已完成、曾失败、待验证）。点块号核实原文。右侧文本可手动全选复制，与 `tt handoff SID` 默认输出一致。对话简报视图含对话节选，仅供本机接手使用；页面底部可切换为不含对话原文的纯证据视图（对应 `tt handoff SID --evidence-only`）。
 
 ![工作交接页中的证据块号和复制框](figure/demo-work-handoff.png)
 
@@ -44,10 +44,11 @@
 | --- | --- |
 | 选会话 | `tt sessions --here --limit 5` |
 | 从当前项目接续（v2.3.0） | `tt handoff --here` |
-| 按会话核对证据（v2.3.0） | `tt handoff SID --json` |
+| 接手简报（状态＋对话节选＋证据） | `tt handoff SID` |
+| 纯证据核验（不含对话原文） | `tt handoff SID --evidence-only` |
+| 纯上下文摘录（不做证据判定） | `tt brief SID --last 5 --budget 4000` |
 | 等待另一个 Agent（v2.3.1） | `tt wait SID --reply --json` |
 | 跨平台找结论 | `tt search "连接池" --group --kind user,assistant --exclude-sid SID` |
-| 最近的请求与操作 | `tt brief SID --last 5 --budget 4000` |
 | 核对命中前后文 | `tt around SID 59 --before 5 --after 15` |
 | 只读新增消息 | `tt timeline SID --after-idx 59 --limit 10` |
 | 展开大块 | `tt block SID 59 --around-pos 12000 --limit 800` |
@@ -89,11 +90,13 @@ tt block SID 63
 
 | 返回结果 | 下一步 |
 | --- | --- |
-| 一份交接单 | 从待核对项旁的块号开始，用 `tt around SID 块号` 读原文，再核对当前工作树 |
+| 一份交接单 | 先看当前状态、最近用户要求与最后助手结论明确意图和边界，再从待核对项的块号核实执行证据，并用末尾的只读命令核对当前工作树 |
 | 多个候选 | 按来源、修改时间和最后操作选定会话，用 `tt handoff SID` 打开。默认列出最近 3 个候选 |
 | 没有匹配 | 检查项目目录、筛选条件和[数据目录](reference/data.md#默认读取位置)。命令不会自动扩大查询范围 |
 
-`--here` 可加 `--src workbuddy`、`--exclude-sid SID1,SID2`、`--limit 3` 或 `--offset 3`。有效的 `CODEX_THREAD_ID` 会让 `handoff --here` 排除当前 Codex 会话。直接指定 SID 时不会自动排除。两种方式均支持 `--json` 和 `--budget 900`。
+`--here` 可加 `--src workbuddy`、`--exclude-sid SID1,SID2`、`--limit 3` 或 `--offset 3`。有效的 `CODEX_THREAD_ID` 会让 `handoff --here` 排除当前 Codex 会话。直接指定 SID 时不会自动排除。两种方式均支持 `--json` 和 `--budget 900`（证据三栏的预算）。
+
+指定 `SID` 时，CLI 与网页默认在证据上方附上最近 3 条用户要求与最后助手回复的节选（每条剥除外壳标签，省略工作区绝对路径，合计受 `--context-chars 1600` 控制；设 `--context-chars 0` 或加 `--evidence-only` 即关闭）。`--json` 默认不返回这些对话节选以保持脱敏，需要时给接口传 `context_chars=1600`。英文 `--lang en` 不打印对话原话，只给英文标签与块号。只想读最近几轮对话原文、不需要证据判定时用 `tt brief SID`。
 
 <a id="压缩后找回用户要求和验证命令"></a>
 

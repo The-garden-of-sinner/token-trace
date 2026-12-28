@@ -223,6 +223,10 @@ def parser():
             p.add_argument("--exclude-sid", help="另排除指定会话，多个用逗号隔开")
             p.add_argument("--limit", type=int, help="候选条数，默认 3，最多 10")
             p.add_argument("--offset", type=int, help="跳过前 N 个候选")
+            p.add_argument("--evidence-only", action="store_true",
+                           help="只输出脱敏证据，不附最近用户与助手对话节选（仅 SID 模式）")
+            p.add_argument("--context-chars", type=int,
+                           help="对话节选的字符预算，指定 SID 时默认 1600，0 表示关闭")
         elif name in ("brief", "around", "timeline", "tree", "block"):
             p.add_argument("sid")
         else:
@@ -298,6 +302,17 @@ def build_request(args):
                 params["exclude_sid"] = ",".join(filter(None, (params.get("exclude_sid"), current)))
     elif cmd == "handoff" and any(k in params for k in ("src", "exclude_sid", "limit", "offset")):
         raise ValueError("候选筛选和分页参数只能与 --here 同用")
+    evidence_only = bool(params.pop("evidence_only", False))
+    if cmd == "handoff":
+        if "ws" not in params and params.get("sid"):
+            if evidence_only and params.get("context_chars"):
+                raise ValueError("--evidence-only 与 --context-chars 不能同时指定非零值")
+            if evidence_only:
+                params["context_chars"] = 0
+            elif "context_chars" not in params:
+                params["context_chars"] = 1600
+        elif evidence_only or "context_chars" in params:
+            raise ValueError("--evidence-only 和 --context-chars 只在指定会话 SID 时可用")
     if cmd == "compare":
         if "sid" not in params and "ws" not in params:
             raise ValueError("compare 需要 --here、--ws 或 --sid 指定比较范围")

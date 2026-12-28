@@ -1,7 +1,7 @@
 """只从单个公开快照提取可复核的事实。不执行历史命令，不把对话内容复制到交接结果。"""
 import re
 
-from . import history, retrieval
+from . import history, retrieval, turn_status
 from .workbuddy_runs import STATS as _STAT
 
 
@@ -333,6 +333,157 @@ _NEXT = {
 }
 
 
+_CHECK_COMMANDS = ("git status --short", "git log -3 --oneline", "git diff --stat")
+
+
+_CITATION_BLOCK = re.compile(r"<oai-mem-citation>[\s\S]*?</oai-mem-citation>")
+_RELAY_PREFIX = "[本消息由WorkBuddy代为输入]"
+
+
+def _clean_excerpt(text, cap, ws=""):
+    text = text.strip()
+    if text.startswith("<user_query>") and text.endswith("</user_query>"):
+        text = text[len("<user_query>"):-len("</user_query>")].strip()
+    if "<cb_summary>" in text:
+        return ""
+    text = _CITATION_BLOCK.sub("", text).replace(_RELAY_PREFIX, "")
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text)
+    text = " ".join(text.split())
+    root = (ws or "").strip().rstrip("/")
+    if len(root) >= 4 and root != ".":
+        text = text.replace(root, ".")
+    return history.excerpt(text, max(20, cap))
+
+
+def _session_status(d, ctx):
+    """只读取当前快照判断最近轮次状态；原生终态不可用时退回末段公开块信号。"""
+    ts_data = {}
+    try:
+        doc = turn_status.status(dict(d), {})
+        if isinstance(doc, dict) and isinstance(doc.get("data"), dict):
+            ts_data = doc["data"]
+    except Exception:
+        ts_data = {}
+    key = ts_data.get("status")
+    if key in ("completed", "failed", "aborted", "running", "waiting"):
+        refs = [i for i in ts_data.get("refs", ()) if isinstance(i, int) and 0 <= i < len(ctx)]
+        return {"key": key, "hint": "native", "refs": refs[:2]}
+    last_u = last_a = None
+    for i in range(len(ctx) - 1, -1, -1):
+        b = ctx[i]
+        if not (b.get("t") or "").strip():
+            continue
+        if last_u is None and b["k"] == "user" and b.get("origin") not in ("compact", "injected", "task"):
+            if not b["t"].lstrip().startswith(("<", "# AGENTS.md instructions")):
+                last_u = i
+        if last_a is None and b["k"] == "assistant":
+            last_a = i
+        if last_u is not None and last_a is not None:
+            break
+    if last_a is not None and (last_u is None or last_a > last_u):
+        return {"key": "unknown", "hint": "assistant_tail", "refs": [last_a]}
+    if last_u is not None:
+        return {"key": "unknown", "hint": "user_tail", "refs": [last_u]}
+    return {"key": "unknown", "hint": "empty", "refs": []}
+
+
+def _context_block(ctx, status, ws, budget):
+    """独立预算生成最近用户原话节选与最后助手结论；总文本长度不超过 budget。"""
+    status_refs = status["refs"]
+    users = []
+    for i in range(len(ctx) - 1, -1, -1):
+        b = ctx[i]
+        if b["k"] != "user" or b.get("origin") in ("compact", "injected", "task"):
+            continue
+        t = (b.get("t") or "").strip()
+        if t.startswith("<user_query>") and t.endswith("</user_query>"):
+            t = t[len("<user_query>"):-len("</user_query>")].strip()
+        if not t or t.startswith(("<", "# AGENTS.md instructions")) or "<cb_summary>" in t:
+            continue
+        users.append(i)
+        if len(users) >= 3:
+            break
+    users.reverse()
+    reply_idx = None
+    for i in range(len(ctx) - 1, -1, -1):
+        b = ctx[i]
+        if b["k"] == "assistant" and (b.get("t") or "").strip():
+            reply_idx = i
+            break
+    user_budget = budget * 3 // 5
+    reply_budget = budget - user_budget
+    per_user = min(240, user_budget // len(users)) if users else 0
+    user_rows = []
+    used = 0
+    for i in users:
+        t = _clean_excerpt(ctx[i]["t"], per_user, ws)
+        if t:
+            user_rows.append({"refs": [i], "text": t})
+            used += len(t)
+    reply = None
+    if reply_idx is not None:
+        t = _clean_excerpt(ctx[reply_idx]["t"], reply_budget, ws)
+        if t and used + len(t) <= budget:
+            reply = {"refs": [reply_idx], "text": t}
+            used += len(t)
+    return user_rows, reply, used
+
+
+def _file_label(row):
+    head = row["text"].split(" ", 1)[0]
+    return head if head != "文件" else "目标文件"
+
+
+def _refine_next(item, groups):
+    """next 的 kind / refs 保持证据口径不变，中文 text 补上具体文件或 CI 锚点。"""
+    text = item["text"]
+    if text in ("按请求和编号核对每次轮询的归属", "推送已有历史回执，先核对当前分支和工作区"):
+        return text
+    pending, failed, completed = groups["pending"], groups["failed"], groups["completed"]
+    kind = item["kind"]
+    if kind == "ci_log":
+        row = next((r for r in pending if r["kind"] == "ci_log"), None)
+        m = re.match(r"^(CI 运行 [0-9]+|CI) 的", row["text"]) if row else None
+        return "核对 %s 实际测试的提交是否包含本次改动（日志原文见引用块）" % (m.group(1) if m else "CI")
+    if kind == "recheck":
+        names = []
+        for r in completed:
+            if r["kind"] in ("write", "document") and _file_label(r) not in names:
+                names.append(_file_label(r))
+        target = "、".join(names[-2:]) if names else "最后写入的文件"
+        return "核对 %s 的改动是否在最后一次测试通过之后，必要时补跑验证" % target
+    if kind == "patch":
+        row = next((r for r in pending if r["kind"] == "patch"), None)
+        label = _file_label(row) if row else "目标文件"
+        return "%s 仅见补丁请求未见写入回执，核对引用块结果与 git diff 确认是否已落盘" % label
+    if kind == "claim":
+        open_fail = any(not r.get("retry_refs") for r in failed)
+        if open_fail:
+            return "助手声称已完成，但仍有未复测通过的失败项，先读引用块中的失败输出"
+        return "助手声称已完成但未找到对应成功回执，核对引用块中的提交或测试记录"
+    if kind == "write":
+        row = next((r for r in pending if r["kind"] == "write"), None)
+        label = _file_label(row) if row else "目标文件"
+        return "%s 的写入结果尚未确认，核对引用块回执与当前文件内容" % label
+    if kind == "conflict":
+        return "退出码与输出文本不一致，读引用块完整返回找出实际失败项"
+    if kind == "compound":
+        return "命令含管道或串联步骤，按引用块逐项核对各步骤退出码"
+    if kind == "log":
+        return "引用块来自日志读取而非本次执行，核对日志时间与原始测试记录"
+    if kind == "failure":
+        return "失败的检查尚未见同命令复测通过，先读引用块失败原因再定复测范围"
+    if kind == "baseline":
+        return "前后性能数字对应的版本与测量条件需对齐，核对引用块的实测环境"
+    if kind == "scope":
+        return "脚本内进程的检查范围不明，核对引用块实际运行的范围"
+    if kind == "missing":
+        if pending and pending[0]["kind"] == "unconfirmed":
+            return "引用块中的操作缺少可判定的最终结果，读原始返回确认是否完成"
+        return "引用块中的操作缺少最终回执，核对原始返回后再决定是否重跑"
+    return text
+
+
 def _next(groups, goal):
     pending = groups["pending"]
     push = next((r for r in groups["completed"] if r["kind"] == "git_push"), None)
@@ -360,6 +511,7 @@ def _next(groups, goal):
 
 def report(host, d, q):
     budget = retrieval.number(q, "budget_chars", 900, 100, 100000)
+    ctx_budget = retrieval.number(q, "context_chars", 0, 0, 100000)
     ctx, s = d["ctx"], d["s"]
     goal = _goal(ctx)
     groups = _observations(d, goal)
@@ -377,8 +529,16 @@ def report(host, d, q):
                 seen.add(key)
             groups[name].append(row)
     first = _next(groups, goal)
+    first["text"] = _refine_next(first, groups)
+    status = _session_status(d, ctx)
+    context = dict(status=status, check_commands=list(_CHECK_COMMANDS))
+    used_ctx = 0
+    if ctx_budget:
+        users, reply, used_ctx = _context_block(ctx, status, s.get("ws") or "", ctx_budget)
+        context["user_requests"] = users
+        context["last_reply"] = reply
     data = dict(mode="handoff", sid=s["id"], src=s["src"], goal=goal, next=first,
-                completed=[], failed=[], pending=[])
+                context=context, completed=[], failed=[], pending=[])
     used = len(first["text"]) + (len(goal["text"]) if goal else 0)
     # 各栏先给一条，再按证据优先级和时间分配。连续旧日志不能挤掉近期验证。
     slots = min(100, max(9, budget // 100))
@@ -393,6 +553,7 @@ def report(host, d, q):
     markers = d.get("compacts") or []
     at = markers[-1]["at"] if markers else None
     return host.env(data, budget_chars=budget, used_chars=used, omitted=omitted,
+                    context_chars=ctx_budget, used_context_chars=used_ctx,
                     last_idx=len(ctx)-1, coverage=history.coverage(s),
                     last_compaction=at, **compaction_requests(ctx, at),
                     parts=s.get("_parts", 1), skipped_lines=d.get("meta", {}).get("_skipped_lines", 0),

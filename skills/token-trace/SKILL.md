@@ -9,15 +9,16 @@ description: 用本机 Token Trace（简称 tt）查找历史会话、找回压�
 
 ## 选定会话
 
-- 已知完整会话 ID 时用 `tt handoff SID --json`，保留平台前缀。否则在项目目录运行 `tt handoff --here --json`。
+- 接手或选定会话：已知完整会话 ID 时用 `tt handoff SID`，保留平台前缀。否则在项目目录运行 `tt handoff --here`。
 - `data.mode=candidates` 时按来源、时间和最近操作选 SID，必要时用 `--offset` 翻页。`empty` 时核对目录和筛选条件，不自动扩大范围。
-- `handoff` 中的 `completed`、`failed`、`pending` 只描述当时的记录。按 `refs`、`basis` 回查，再核对当前工作区。检查 `meta.omitted`、分片和缺失回执。
+- `brief` 与 `handoff` 分工：`tt brief SID` 是纯上下文摘录（最近对话原话与操作记录，不做完成判定），适合只想要原文摘录时用；`tt handoff SID` 是接手简报加证据核验——顶部给当前轮次状态、最近用户要求原话节选、最后助手结论和具体下一步，下半部三栏核验"到底做完没"。CLI 和网页默认带对话节选，`--evidence-only` 只出脱敏证据；`/api/s/<sid>/handoff` 与 `--json` 默认 `context_chars=0`（无对话原话），传 `context_chars=1600` 才返回 `data.context` 对话节选；`--lang en` 只给英文标签与块号，不输出原话。
+- `handoff` 中的 `completed`、`failed`、`pending` 只描述当时的记录，助手陈述不算执行证据。按 `refs`、`basis` 回查，并运行交接单末尾给出的只读命令（`git status --short` 等）核对当前工作区。检查 `meta.omitted`、分片和缺失回执。
 
 ## 按问题取证
 
 | 需要核实 | 查询和读法 |
 | --- | --- |
-| 用户原话 | `tt brief SID` 看概要。`tt search "关键词" --sid SID --kind user` 找原始请求，区分摘要和后续更正 |
+| 用户原话 | `tt handoff SID` 直接看最近用户要求节选，`tt brief SID` 看最近对话与操作摘录。`tt search "关键词" --sid SID --kind user` 找更早的原始请求，区分摘要和后续更正 |
 | 前后文 | `tt around SID 62` 看相邻块，`tt block SID 63` 读原文。数字换成实际块号。压缩前后优先查 `meta.pre_compaction_user_idx` 和 `meta.post_compaction_user_idx` |
 | 工具执行 | `tt actions --sid SID --json` 把 `idx` 与 `result_idx` 配对。按 `link_basis` 检查关联方式，按 `status_basis` 区分退出码和输出推断 |
 | 后台任务和重试 | `tt commands --sid SID --json` 沿 `execution.steps` 查到最后一次轮询。只有启动记录不能算完成。交接单里的 `retry_refs` 指向后续通过的同一命令 |

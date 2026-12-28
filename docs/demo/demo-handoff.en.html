@@ -127,6 +127,7 @@ d0d4f0a fix(cache): singleflight 合并并发 miss
 1adf3ca fix(checkout): 幂等键校验前置</pre></details><details><summary><span>Read the actual tt handoff output</span></summary>
 <pre>workbuddy · Fictional session · Through #81
 Earlier goal  Prepare deployment or release notes  #75
+Current status  Turn end unconfirmed; last block is an assistant reply  #81
 Next  Check whether the commit tested by CI includes this change  #72 → #73
 Completed
   #62 → #63  [inferred from output] Local test output indicates a pass
@@ -140,6 +141,7 @@ Needs verification
   #74  [assistant claim] The assistant mentioned an older version. Verify the commit
 Scope  Last compaction #60
 Requests  before #53 · after #61
+Check current tree  git status --short · git log -3 --oneline · git diff --stat (read-only checks on the current working tree)
 Inspect  tt demo --block 73</pre></details></div>
 </section>
 <div class="grid"><section><div class="tag">02　RECOVER THE REQUEST</div>
@@ -163,4 +165,4 @@ Inspect  tt demo --block 73</pre></details></div>
 <section><h2>Try your own project</h2>
 <p class="hint">With the current CLI installed, run this in your project. If several public sessions match, choose by source and last action.</p>
 <pre class="start">tt handoff --here --lang en</pre></section>
-</main><footer><span>Synthetic records only. No external assets.</span><span>HTML 11.8 KB</span></footer></body></html>
+</main><footer><span>Synthetic records only. No external assets.</span><span>HTML 12.0 KB</span></footer></body></html>

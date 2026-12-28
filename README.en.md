@@ -31,7 +31,7 @@ From your project directory, look up earlier sessions in the same workspace.
 tt handoff --here --lang en
 ```
 
-A single match gives you a handoff with **completed work, failed attempts and open checks**, each linked to the original blocks. If several sessions match, choose by source, time and last action, then run `tt handoff SID --lang en`.
+A single match opens with the current turn status, latest requests and reply, and next step, followed by **completed work, failed attempts and open checks**, each linked to the original blocks. If several sessions match, choose by source, time and last action, then run `tt handoff SID --lang en`.
 
 For example, WorkBuddy edited the order service cache. To investigate a CI failure in Codex, give it this prompt.
 

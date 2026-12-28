@@ -101,7 +101,7 @@ def _build_routes():
         A("/api/s/<sid>", "单会话全量统计 + 每一轮摘要", "/api/s/{sid}"),
         A("/api/s/<sid>/tree?fresh=", "公开子代理树、归属依据和去重合计", "/api/s/{sid}/tree"),
         A("/api/s/<sid>/brief?last=&budget_chars=&fresh=", "接续摘录，按预算返回需求、回答和操作证据", "/api/s/{sid}/brief"),
-        A("/api/s/<sid>/handoff?budget_chars=&fresh=", "按原始证据区分已完成、曾失败和待验证事项", "/api/s/{sid}/handoff"),
+        A("/api/s/<sid>/handoff?budget_chars=&context_chars=&fresh=", "接手简报与证据核验：可选 context_chars 附最近对话节选，默认纯脱敏证据", "/api/s/{sid}/handoff"),
         A("/api/s/<sid>/turn-status?turn=&after=&reply=&candidate=",
           "单次核对指定轮次状态，默认不返回答复正文", "/api/s/{sid}/turn-status"),
         A("/api/handoff?ws=&ws_mode=here&src=&exclude_sid=&limit=&offset=&budget_chars=&fresh=",

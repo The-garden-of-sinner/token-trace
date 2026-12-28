@@ -2,6 +2,26 @@
 
 SECTIONS = (("completed", "已完成"), ("failed", "曾失败"), ("pending", "待验证"))
 
+_STATUS_LABELS = {
+    ("completed", "native"): ("最近一轮已正常结束", "Last turn ended normally"),
+    ("failed", "native"): ("最近一轮以失败结束", "Last turn ended with failure"),
+    ("aborted", "native"): ("最近一轮被中断", "Last turn was aborted"),
+    ("running", "native"): ("最近一轮仍在执行中", "Last turn is still running"),
+    ("waiting", "native"): ("正在等待新的用户请求", "Waiting for a new user request"),
+    ("unknown", "assistant_tail"): ("轮次终态未核实，最后一条是助手回复",
+                                  "Turn end unconfirmed; last block is an assistant reply"),
+    ("unknown", "user_tail"): ("轮次终态未核实，最后一条是用户请求且尚无助手回复",
+                             "Turn end unconfirmed; last block is a user request without a reply"),
+    ("unknown", "empty"): ("轮次终态未核实，暂无可引用消息",
+                         "Turn end unconfirmed; no message to cite"),
+}
+_FALLBACK_COMMANDS = ("git status --short", "git log -3 --oneline", "git diff --stat")
+
+
+def _status_label(st, en=False):
+    pair = _STATUS_LABELS.get((st.get("key"), st.get("hint")), _STATUS_LABELS[("unknown", "empty")])
+    return pair[1 if en else 0]
+
 
 def refs(row):
     ids = ["#%d" % i for i in row["refs"]]
@@ -62,15 +82,35 @@ def sheet(data, meta, en=False):
         description = wording.GOALS.get(goal["text"], "Review the user request") if goal else None
         lines.append("%s · %s · %s" % (data["src"], name, end))
         lines.append("Earlier goal  " + (description + "  " + refs(goal) if goal else "No user request found"))
-        lines.append("Next  %s  %s" % (wording.next_step(first), refs(first)))
         sections = (("completed", "Completed"), ("failed", "Past failures"), ("pending", "Needs verification"))
     else:
         end = "截至 #%d" % meta["last_idx"] if meta["last_idx"] >= 0 else "无消息块"
         name = "虚构会话" if meta.get("demo") else data["sid"]
         lines.append("%s · %s · 历史记录%s" % (data["src"], name, end))
         lines.append("历史目标  " + (goal["text"] + "  " + refs(goal) if goal else "未定位用户请求"))
-        lines.append("下一步  %s  %s" % (first["text"], refs(first)))
         sections = SECTIONS
+
+    ctx_info = data.get("context") or {}
+    st = ctx_info.get("status") or {"key": "unknown", "hint": "empty", "refs": []}
+    st_line = ("Current status  " if en else "当前状态  ") + _status_label(st, en)
+    if st.get("refs"):
+        st_line += "  " + refs(st)
+    lines.append(st_line)
+    user_rows = [r for r in (ctx_info.get("user_requests") or ()) if r.get("text")]
+    if user_rows:
+        lines.append("Recent user requests" if en else "最近用户要求")
+        for r in user_rows:
+            detail = "see original user request" if en else r["text"]
+            lines.append("  %s  %s" % (refs(r), detail))
+    last_reply = ctx_info.get("last_reply")
+    if last_reply and last_reply.get("text"):
+        lines.append("Last assistant reply  %s  see original assistant reply" % refs(last_reply) if en else
+                     "助手最近结论  %s  %s" % (refs(last_reply), last_reply["text"]))
+
+    if en:
+        lines.append("Next  %s  %s" % (wording.next_step(first), refs(first)))
+    else:
+        lines.append("下一步  %s  %s" % (first["text"], refs(first)))
     for key, title in sections:
         rows = data[key]
         empty = ("  Omitted for length" if en else "  预算内未列出") if meta["omitted"][key] else (
@@ -84,6 +124,9 @@ def sheet(data, meta, en=False):
     requests = request_refs(meta, en)
     if requests:
         lines.append(("Requests  " if en else "用户请求  ") + " · ".join("%s #%d" % pair for pair in requests))
+    commands = " · ".join(ctx_info.get("check_commands") or _FALLBACK_COMMANDS)
+    lines.append(("Check current tree  %s (read-only checks on the current working tree)" % commands) if en else
+                 ("核对现状  当前目录只读核对：%s（历史快照不代表当前状态）" % commands))
     if first["refs"]:
         label = "Inspect  " if en else "回查  "
         if meta.get("demo"):

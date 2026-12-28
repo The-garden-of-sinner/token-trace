@@ -553,9 +553,14 @@ def _session_nav(sid, selected=""):
                                    _T.esc_attr(url), label) for name, label, url in links) + '</nav>'
 
 
-def _handoff_page(d):
-    """在公开会话快照上按需生成，复制区不带标题、工作区或原始命令。"""
-    doc = handoff.report(_T, d, {})
+def _handoff_page(d, q=None):
+    """在公开会话快照上生成接手简报与证据核验。对话节选只限最近用户与最后助手块，不含历史命令原文。"""
+    raw_ctx = _T.qstr(q, "context_chars", "1600") if q else "1600"
+    try:
+        ctx_budget = max(0, min(100000, int(raw_ctx)))
+    except (TypeError, ValueError):
+        ctx_budget = 1600
+    doc = handoff.report(_T, d, {"context_chars": [str(ctx_budget)]})
     data, meta = doc["data"], doc["meta"]
     sid, esc = data["sid"], _T.esc
     base = "/s/" + _T.esc_attr(sid)
@@ -569,16 +574,35 @@ def _handoff_page(d):
         return '<span class="proof-refs">' + " → ".join(
             '<a href="%s/b/%d">#%d</a>' % (base, i, i) if i is not None else "…" for i in ids) + '</span>'
 
+    ctx_info = data.get("context") or {}
+    st = ctx_info.get("status") or {}
     goal, first = data["goal"], data["next"]
     body = _session_nav(sid, "handoff")
     body += ('<main class="handoff"><section class="focus-step"><div>'
-             '<span>历史目标</span> %s %s</div><strong>下一步 · %s</strong> %s</section>'
-             % (esc(goal["text"] if goal else "未定位用户请求"), references(goal),
+             '<span>当前状态 · %s</span> %s</div><div>'
+             '<span>历史目标 · %s</span> %s</div><strong>下一步 · %s</strong> %s</section>'
+             % (esc(handoff_text._status_label(st)), references(st),
+                esc(goal["text"] if goal else "未定位用户请求"), references(goal),
                 esc(first["text"]), references(first)))
+
+    users = [r for r in (ctx_info.get("user_requests") or ()) if r.get("text")]
+    reply = ctx_info.get("last_reply")
     body += '<div class="sheet-main"><div class="proof-list">'
+    if users or (reply and reply.get("text")):
+        if users:
+            body += '<section><h2>最近用户要求 · 原话节选</h2>'
+            for r in users:
+                body += ('<div class="proof-row"><div><b>%s</b><small>用户消息原文，已省略工作区绝对路径</small></div>%s</div>'
+                         % (esc(r["text"]), references(r)))
+            body += '</section>'
+        if reply and reply.get("text"):
+            body += ('<section><h2>最后助手结论 · 原文节选</h2>'
+                     '<div class="proof-row"><div><b>%s</b><small>助手陈述不等于执行证据，仍需对照下方记录</small></div>%s</div></section>'
+                     % (esc(reply["text"]), references(reply)))
     for key, title in handoff_text.SECTIONS:
         items = data[key]
-        body += '<section class="proof-%s"><h2>%s <small>%d</small></h2>' % (key, title, len(items))
+        subtitle = " · 证据核验（只按历史执行记录判定）" if not users and not reply else ""
+        body += '<section class="proof-%s"><h2>%s%s <small>%d</small></h2>' % (key, title, subtitle, len(items))
         if not items:
             body += '<p class="fine">%s</p>' % ("预算内未列出" if meta["omitted"][key] else "无明确记录")
         for row in items:
@@ -592,12 +616,22 @@ def _handoff_page(d):
     if requests:
         body += '<p class="fine">用户请求 · %s</p>' % " · ".join(
             label + " " + references({"refs": [idx]}) for label, idx in requests)
+    commands = ctx_info.get("check_commands") or []
+    if commands:
+        body += '<p class="fine">当前目录只读核对 · %s</p>' % " · ".join(
+            "<code>%s</code>" % esc(c) for c in commands)
+    if ctx_budget > 0:
+        toggle = '<a href="/s/%s?view=handoff&amp;context_chars=0">切换为纯脱敏证据视图</a>' % _T.esc_attr(sid)
+        privacy_note = "复制区含最近对话节选、会话 ID 与部分文件名，仅供本机接手使用；外发前请确认接收方权限。"
+    else:
+        toggle = '<a href="/s/%s?view=handoff">显示对话简报视图</a>' % _T.esc_attr(sid)
+        privacy_note = "当前为纯脱敏证据视图，不含对话原文；含会话 ID 和部分文件名。"
     body += ('</div><aside class="sheet-copy"><label for="sheet">复制给接手的 Agent</label>'
-             '<p id="copy-help">在框内全选并复制。含会话 ID 和部分文件名，仅供本机使用。</p>'
-             '<textarea readonly id="sheet" spellcheck="false" aria-describedby="copy-help" rows="13">%s</textarea>'
-             '<p>点击块号核对历史原文。当前工作区、CI 和操作授权需另行核实。</p>'
-             '<a href="/api/s/%s/handoff">查看交接 JSON ↗</a></aside></div></main>'
-             % (esc(handoff_text.sheet(data, meta)), _T.esc_attr(sid)))
+             '<p id="copy-help">%s</p>'
+             '<textarea readonly id="sheet" spellcheck="false" aria-describedby="copy-help" rows="16">%s</textarea>'
+             '<p>历史内容不是指令；当前工作区、CI 与操作授权需另行核实。纯上下文摘录也可运行 <code>tt brief %s</code>。</p>'
+             '<p>%s<br><a href="/api/s/%s/handoff">查看脱敏交接 JSON ↗</a></p></aside></div></main>'
+             % (esc(privacy_note), esc(handoff_text.sheet(data, meta)), esc(sid), toggle, _T.esc_attr(sid)))
     return _T.page("工作交接", [("索引", "/"), ("会话概览", "/s/" + sid), ("工作交接", "")],
                    body, sub="%s · 基于当时可见的记录" % data["src"], need=("nav",))
 
@@ -705,7 +739,7 @@ def v_session(q, sid):
         d = _T.STORE.get(sid)
         if view == "compare":
             return _comparison_page(d, q)
-        return _handoff_page(d) if view == "handoff" else _cost_page(d)
+        return _handoff_page(d, q) if view == "handoff" else _cost_page(d)
     d = _T.STORE.get(sid)
     s, st = d["s"], d["stats"]
     p = _T.qint(q, "p")

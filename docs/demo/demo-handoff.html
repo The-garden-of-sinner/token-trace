@@ -127,7 +127,8 @@ d0d4f0a fix(cache): singleflight 合并并发 miss
 1adf3ca fix(checkout): 幂等键校验前置</pre></details><details><summary><span>查看 tt handoff 生成的交接单</span></summary>
 <pre>workbuddy · 虚构会话 · 历史记录截至 #81
 历史目标  整理上线或发布说明  #75
-下一步  核对 CI 对应的提交是否包含这次改动  #72 → #73
+当前状态  轮次终态未核实，最后一条是助手回复  #81
+下一步  核对 CI 运行 18427 实际测试的提交是否包含本次改动（日志原文见引用块）  #72 → #73
 已完成
   #62 → #63  [输出推断] 本地测试输出显示通过
   #57 → #58  [差异回执] lru.go 返回修改差异
@@ -140,6 +141,7 @@ d0d4f0a fix(cache): singleflight 合并并发 miss
   #74  [助手陈述] 助手提到旧版本，需核实提交关联
 范围  最近压缩 #60
 用户请求  压缩前 #53 · 压缩后 #61
+核对现状  当前目录只读核对：git status --short · git log -3 --oneline · git diff --stat（历史快照不代表当前状态）
 回查  tt demo --block 73</pre></details></div>
 </section>
 <div class="grid"><section><div class="tag">02　找回要求</div>
@@ -157,4 +159,4 @@ d0d4f0a fix(cache): singleflight 合并并发 miss
 <section><h2>回到自己的项目</h2>
 <p class="hint">装好 tt 后，在项目目录运行。若有多个公开会话，先按来源和最后操作选择。</p>
 <pre class="start">tt handoff --here</pre></section>
-</main><footer><span>本页只含虚构记录，无外部资源。</span><span>HTML 11.5 KB</span></footer></body></html>
+</main><footer><span>本页只含虚构记录，无外部资源。</span><span>HTML 11.8 KB</span></footer></body></html>

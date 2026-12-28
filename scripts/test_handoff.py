@@ -27,8 +27,9 @@ def text(doc, lang="zh"):
     return output.getvalue()
 
 
-def report(d, budget=900):
-    return handoff.report(analytics, d, {"budget_chars": [str(budget)]})
+def report(d, budget=900, context_chars=0):
+    return handoff.report(analytics, d, {"budget_chars": [str(budget)],
+                                        "context_chars": [str(context_chars)]})
 
 
 class Evidence(unittest.TestCase):
@@ -243,6 +244,54 @@ class Evidence(unittest.TestCase):
         self.assertIsNone(report(sample())["data"]["goal"])
         self.assertNotIn("#-1", text(report(sample())))
 
+    def test_context_skeleton_is_optional_budgeted_and_private(self):
+        d = sample(("user", "<user_query>修复 cache.py 在 /work/demo 下的超时</user_query>"),
+                   ("user", "secretInjected"), ("user", "secretCompact"),
+                   ("assistant", "已修改 cache.py，仍需复测"),
+                   ("user", "再检查一遍测试"),
+                   edit("src/cache.py"), shell("pytest", "1 failed", 1), ("assistant", "测试还没跑完"))
+        for i, origin in ((1, "injected"), (2, "compact")):
+            d["ctx"][i]["origin"] = origin
+
+        plain = report(d)
+        self.assertNotIn("user_requests", plain["data"]["context"])
+        for secret in ("secretInjected", "secretCompact", "cache.py 在"):
+            self.assertNotIn(secret, str(plain) + text(plain))
+        self.assertIn("check_commands", plain["data"]["context"])
+        self.assertIn("当前状态", text(plain))
+        self.assertIn("核对现状", text(plain))
+
+        full = report(d, context_chars=700)
+        ctx = full["data"]["context"]
+        joined = [r["text"] for r in ctx["user_requests"]]
+        self.assertTrue(any("修复 cache.py 在 . 下的超时" in t for t in joined))
+        self.assertTrue(any("再检查一遍测试" in t for t in joined))
+        self.assertFalse(any("secret" in t for t in joined))
+        self.assertTrue(all(not t.startswith("<") for t in joined))
+        self.assertIn("测试还没跑完", ctx["last_reply"]["text"])
+        self.assertLessEqual(full["meta"]["used_context_chars"], 700)
+        self.assertLessEqual(full["meta"]["used_chars"], full["meta"]["budget_chars"])
+        self.assertNotIn("/work/demo", str(full))
+
+        zh, en = text(full), text(full, "en")
+        self.assertEqual(re.findall(r"#\d+", zh), re.findall(r"#\d+", en))
+        self.assertNotRegex(en, r"[\u4e00-\u9fff]|secret|pytest")
+        for label in ("Current status", "Recent user requests", "Last assistant reply", "Check current tree"):
+            self.assertIn(label, en)
+
+    def test_next_text_names_concrete_target_without_breaking_kind(self):
+        recheck = report(sample(shell("go test ./...", "ok cache"), edit("src/lru.go")))["data"]["next"]
+        self.assertEqual(recheck["kind"], "recheck")
+        self.assertIn("lru.go", recheck["text"])
+        self.assertNotIn("#", recheck["text"])
+        patch_event = ("exec",
+                       "text(await tools.apply_patch(String.raw`*** Begin Patch\n*** Update File: README.md\n*** End Patch`)",
+                       "Done")
+        patch = report(sample(patch_event))["data"]["next"]
+        self.assertEqual(patch["kind"], "patch")
+        self.assertIn("README.md", patch["text"])
+        self.assertNotIn("#", patch["text"])
+
 
 class PublicAPI(unittest.TestCase):
     @classmethod
@@ -278,7 +327,13 @@ class PublicAPI(unittest.TestCase):
         p = "/api/s/"+s+"/handoff"
         agent.query(p, expected=400, budget_chars=99)
         args = cli.parser().parse_args(["handoff", s, "--json"])
-        self.assertEqual(cli.build_request(args), (p, {"fresh": 1}))
+        self.assertEqual(cli.build_request(args), (p, {"fresh": 1, "context_chars": 1600}))
+        for extra, expected in ((["--evidence-only"], 0), (["--context-chars", "0"], 0),
+                                (["--context-chars", "500"], 500)):
+            req = cli.build_request(cli.parser().parse_args(["handoff", s, "--json"] + extra))
+            self.assertEqual(req, (p, {"fresh": 1, "context_chars": expected}))
+        with self.assertRaises(ValueError):
+            cli.build_request(cli.parser().parse_args(["handoff", s, "--evidence-only", "--context-chars", "100"]))
         agent.query(p)
         token = agent.T.PUBLIC_VIEW.set({"rules": PrivacyRules(sessions={s: True}), "display": {}})
         try:
@@ -296,7 +351,15 @@ class PublicAPI(unittest.TestCase):
         page = agent.T.v_session({"view": ["handoff"]}, s)
         copy = re.search(r'<textarea readonly[^>]*>(.*?)</textarea>', page, re.S)
         self.assertIsNotNone(copy)
-        self.assertEqual(html.unescape(copy[1]), text(agent.query("/api/s/"+s+"/handoff")).rstrip("\n"))
+        self.assertEqual(html.unescape(copy[1]),
+                         text(agent.query("/api/s/"+s+"/handoff", context_chars=1600)).rstrip("\n"))
+        self.assertIn("最近用户要求", html.unescape(copy[1]))
+        self.assertIn("context_chars=0", page)
+        plain = agent.T.v_session({"view": ["handoff"], "context_chars": ["0"]}, s)
+        plain_copy = re.search(r'<textarea readonly[^>]*>(.*?)</textarea>', plain, re.S)[1]
+        self.assertEqual(html.unescape(plain_copy),
+                         text(agent.query("/api/s/"+s+"/handoff", context_chars=0)).rstrip("\n"))
+        self.assertNotIn("最近用户要求", html.unescape(plain_copy))
         self.assertIn('/s/'+s+'/b/73"', page)
         self.assertIn('/s/'+s+'/b/53"', page)
         self.assertIn('/s/'+s+'/b/61"', page)
