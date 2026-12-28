@@ -527,7 +527,10 @@ class Layer2Evidence(unittest.TestCase):
         self.assertFalse(any(r["kind"] == "claim" for r in data["pending"]))
         data = report(sample(("user", "推送代码"), ("assistant", "已经全部推送完成")))["data"]
         self.assertTrue(any(r["kind"] == "claim" for r in data["pending"]))
-        self.assertNotIn("未找到对应成功回执", text(report(sample(("user", "推送代码"), ("assistant", "已经推送")))))
+        said = text(report(sample(("user", "推送代码"), ("assistant", "已经推送"))))
+        self.assertNotIn("未找到对应成功回执", said)
+        self.assertNotIn("未匹配到", said)
+        self.assertIn("不表示未发生", said)
 
     def test_poll_report_excludes_log_reads_and_chain_steps(self):
         out = json.dumps([["line\n共 12 项检查，失败 0 项\n", None, 0]], ensure_ascii=False)
@@ -544,6 +547,42 @@ class Layer2Evidence(unittest.TestCase):
                       dict(chunk_id="l", wall_time_seconds=0.1, exit_code=0, output="共 12 项检查，失败 0 项\n"))))
         self.assertFalse(report(sample(log_ev))["data"]["completed"])
         del out
+
+    def test_write_exit_code_is_not_called_receipt(self):
+        # 只有退出码 0、没有工具确认原文时，按退出码陈述，不称“回执”
+        data = report(sample(("edit", {"file_path": "src/app.py"}, "saved", 0)))["data"]
+        row = next(r for r in data["completed"] if r["kind"] == "write")
+        self.assertEqual(row["basis"], "exit_code")
+        self.assertIn("写入进程正常退出", row["text"])
+        self.assertNotIn("回执", row["text"])
+        # 工具明确返回 Done/Success 时才保留“工具完成回执”措辞
+        data = report(sample(("edit", {"file_path": "src/app.py"}, "Done", 0)))["data"]
+        row = next(r for r in data["completed"] if r["kind"] == "write")
+        self.assertEqual(row["basis"], "receipt")
+        self.assertIn("收到工具完成回执", row["text"])
+        # 补丁脚本未见报错时说明成功无差异输出，也不称回执
+        patch_ok = ("exec", "text(await tools.apply_patch(`*** Begin Patch\n*** Update File: src/app.py\n*** End Patch`))",
+                    agent.CodexRunTests.wrapped("{}"))
+        row = next(r for r in report(sample(patch_ok))["data"]["completed"] if r["kind"] == "write")
+        self.assertEqual(row["basis"], "heuristic")
+        self.assertIn("成功时工具无差异输出", row["text"])
+        self.assertNotIn("回执", row["text"])
+
+    def test_next_file_label_ignores_sentence_only_rows(self):
+        md = "/work/demo/notes.md"
+        doc_ev = ("write", {"file_path": md},
+                  "Successfully created and wrote to new file: " + md)
+        py = "/work/demo/abs.py"
+        w_ev = ("edit", {"file_path": py}, "Successfully edited file: " + py)
+        data = report(sample(doc_ev, w_ev, src="workbuddy"))["data"]
+        self.assertEqual(data["next"]["kind"], "recheck")
+        self.assertNotIn("收到文档写入回执", data["next"]["text"])
+        self.assertIn("最后写入的文件", data["next"]["text"])
+        # 无文件名前缀的写入 pending 用“目标文件”兜底，不产生空标签
+        again = report(sample(("write", {"file_path": md}, "partial"), src="workbuddy"))["data"]
+        self.assertEqual(again["next"]["kind"], "write")
+        self.assertIn("目标文件 的写入结果尚未确认", again["next"]["text"])
+        self.assertNotIn("回执", again["next"]["text"])
 
 
 

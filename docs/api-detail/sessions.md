@@ -62,18 +62,20 @@
 | `context.status` | 最近轮次状态：`key` 为 `completed/failed/aborted/running/waiting/unknown`，`hint` 标明依据（原生终态 `native` 或末段信号 `assistant_tail`/`user_tail`），`refs` 给依据块号。 |
 | `context.check_commands` | 固定三条当前目录只读核对命令（`git status --short`、`git log -3 --oneline`、`git diff --stat`），只是建议文本，不自动执行。 |
 | `context.user_requests`、`context.last_reply` | 仅当 `context_chars>0` 时存在：最近最多 3 条非注入用户消息节选与最后一条非空助手回复节选（每项含 `refs` 和 `text`），已剥除包装标签、折叠空白并将会话工作区绝对路径替换为 `.`。 |
-| `completed` | 已观察到的差异、写入回执、正常完成未报错的补丁脚本或验证记录。区分进程退出、输出推断和脚本内的检查统计。 |
+| `completed` | 已观察到的差异输出、工具确认回执、正常完成未报错的补丁脚本或验证记录。区分进程退出、输出推断和脚本内的检查统计。 |
 | `failed` | 曾失败的尝试（含补丁应用失败和统计到非零失败的输出报告）。只有同一命令在失败结果之后启动并通过，才用 `retry_refs` 指向复测。并行运行的另一进程不算复测。 |
-| `pending` | 缺失回执、矛盾输出、改后未见复测、待核对的 CI 日志或记录中未能匹配到对应完成项的助手结论。测试启动后仍有修改时，退出码 0 不能确认覆盖最后的改动。 |
+| `pending` | 缺失结果、矛盾输出、改后未见复测、待核对的 CI 日志，或可见记录中未见能印证助手说法的结果（不表示未发生）。测试启动后仍有修改时，退出码 0 不能确认覆盖最后的改动。 |
 | `next` | 关联到块号的核查建议，中文 `text` 带具体文件名或 CI 编号，`kind` 保持证据分类枚举，`refs` 给核查锚点，不执行任何操作。 |
+
+「回执」只指工具或 Git 返回的确认原文（如推送范围 `To <url>` 行、`[分支 哈希]` 提交行、`Successfully edited file: <path>`、`Done`/`Success`）；仅有退出码 0 时写「写入进程正常退出，未见错误输出」，不称回执。
 
 证据归一层只做只读静态解析，不执行历史代码，也不放宽伪造退出码的边界：
 
 - **Codex 同步 `exec`**：没有后续轮询挂在链上（`execution.steps` 恰为 1）且脚本已 `Script completed/failed` 时，从字面量 `tools.exec_command({cmd})` 或会话中已自举证明（`store` 定义里含 `exec_command`）的包装器首参提取唯一命令；剥开 `input_text` 外壳并解出 `chunk_id` JSON 的 `output` 与 `exit_code`（只认严格 `int`，拒绝 `bool`、字符串或缺 `chunk_id` 的裸 `exit_code` 对象）。多步异步链保持原配对判定，挂在链上的轮询步不单独重复报告统计。
-- **包装脚本轮询输出**：非日志读取、非链上轮询步的输出中若有唯一整行 `共 N 项检查，失败 M 项`（行首锚定，排除带块号前缀的历史摘录），列为「输出统计」报告（计入通过基准或失败项），同时附一条核对脚本检查范围的 `scope` 待核对项。
-- **Codex `apply_patch`**：脚本失败或出现 `apply_patch verification failed` 记入 `failed`（`kind=write`）；`Script completed` 且输出不含补丁错误时记入 `completed`（`kind=write`，标「输出推断」，因新版补丁工具常返回 `{}`），并参与改后复测判断。同文件重复写入记录只保留最新一条。
+- **包装脚本轮询输出**：非日志读取、非链上轮询步的输出中若有唯一整行 `共 N 项检查，失败 M 项`（行首锚定，排除带块号前缀的历史摘录），列为「脚本统计输出」报告（计入通过基准或失败项），同时附一条核对脚本检查范围的 `scope` 待核对项。
+- **Codex `apply_patch`**：脚本失败或出现 `apply_patch verification failed` 记入 `failed`（`kind=write`）；`Script completed` 且输出不含补丁错误时记入 `completed`（`kind=write`，标「输出推断」并写明「成功时工具无差异输出」，因新版补丁工具常返回 `{}`），并参与改后复测判断。只有工具明确返回 `Done`/`Success` 才用「工具完成回执」措辞。同文件重复写入记录只保留最新一条。
 - **Antigravity（agy）**：从会话 transcript 的 `GENERIC` 记录为 `status=DONE` 的工具调用配对 `tool_result` 块（同一步内生成，块号与早停搜索保持一致）；`status=RUNNING` 是未完成快照，不配对结果，待核对项明确写「命令在记录中仍处于运行状态，未见最终结果」。JSON 参数里的 `CommandLine` 也会还原为 shell 命令用于匹配测试。
-- **助手结论 `claim`**：推送类说法若已有 Git 推送范围回执支撑，不再重复挂待验证；其余未匹配到的说法写「可见记录未匹配到对应完成项/回执」，不写成「未找到对应成功回执」，避免暗示事情没有发生。纯只读检索会话不硬塞「仅有操作线索」占位项。
+- **助手结论 `claim`**：推送类说法若已有 Git 推送范围回执支撑，不再重复挂待验证；其余写「可见记录中未见能印证该说法的结果（不表示未发生）」，不把解析器未匹配说成事情没有发生。纯只读检索会话不硬塞「仅有操作线索」占位项。
 
 CI 日志之后若有可识别的 `git log --oneline` 调用和提交列表，`pending` 可包含 `kind=ci_revision`。它只引用本地对照材料的请求与返回，不附带提交哈希、标题或命令正文。不能由此推断 CI 的实际版本或结果。
 
@@ -93,9 +95,9 @@ CI 日志之后若有可识别的 `git log --oneline` 调用和提交列表，`p
 
 `execution.state=reported` 表示收到了完整的终态输出，`final_idx` 指向该块。检查命令紧随的 `echo EXIT=$?` 与检查汇总能互相印证时，`reported_status` 和 `reported_exit` 记录文本判断。顶层 `status_basis` 为 `heuristic` 或 `none`，历史脚本打印的数字不会被当作原生进程退出码。缺少证据时仍按块号核实。
 
-支持从起点完整返回的 `delta` 和 `full snapshot`，从中途开始的残片仍需核查。交接会识别 `user_query` 内的用户请求、与写入目标一致的成功回执，以及命令与返回相符的 Git 提交、快进、推送和跟踪状态。匹配的 WorkBuddy Markdown、RST 与记忆文件回执单列，避免将记录报告误判成代码改后未复测。
+支持从起点完整返回的 `delta` 和 `full snapshot`，从中途开始的残片仍需核查。交接会识别 `user_query` 内的用户请求、与写入目标一致的工具确认回执，以及命令与返回相符的 Git 提交、快进、推送和跟踪状态。匹配的 WorkBuddy Markdown、RST 与记忆文件回执单列，避免将记录报告误判成代码改后未复测。
 
-性能审计场景中，若历史 Git 内容和后续测量都有指标线索，`next.kind=baseline` 会指向两组证据，仍需确认基线版本与实验条件。Git 快进起点可能与实测版本不同。所有回执只说明历史操作。重新提交、清理、推送等仍需依据当前请求和授权判断。
+性能审计场景中，若历史 Git 内容和后续测量都有指标线索，`next.kind=baseline` 会指向两组证据，仍需确认基线版本与实验条件。Git 快进起点可能与实测版本不同。所有回执与退出码只说明历史操作。重新提交、清理、推送等仍需依据当前请求和授权判断。
 
 ### Codex 异步执行
 

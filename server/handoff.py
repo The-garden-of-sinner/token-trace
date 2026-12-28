@@ -201,9 +201,9 @@ def _patch(a, result, raw, request):
           or (a.get("execution", {}).get("state") == "exited" and "Script failed" not in res_s)) and \
             "verification failed" not in res_s and "Script error" not in res_s:
         if raw_s.strip() in ("Done", "Done!", "Success", "OK"):
-            yield "completed", _fact("write", label + " 收到写入回执", "receipt", a)
+            yield "completed", _fact("write", label + " 收到工具完成回执", "receipt", a)
         else:
-            yield "completed", _fact("write", label + " 补丁脚本完成未报错", "heuristic", a)
+            yield "completed", _fact("write", label + " 补丁脚本完成未报错（成功时工具无差异输出）", "heuristic", a)
     else:
         yield "pending", _fact("patch", label + " 有补丁请求，需核对写入结果", "missing", a)
 
@@ -233,7 +233,7 @@ def _operation(a, result, request, raw=""):
         if a["status"] == "failed":
             yield "failed", _fact("write", label + " 写入失败", a["status_basis"], a)
         elif history._FAILURE.search(result):
-            yield "pending", _fact("write", label + " 回执含失败信息", "conflict", a)
+            yield "pending", _fact("write", label + " 返回含失败信息", "conflict", a)
         elif _DIFF.search(result) and re.search(r"(?m)^[+-][^+-]", result):
             yield "completed", _fact("write", label + " 返回修改差异", "diff", a)
         elif (a["src"] == "workbuddy" and len(a["files"]) == 1 and
@@ -246,8 +246,11 @@ def _operation(a, result, request, raw=""):
                 yield "completed", _fact("document", "收到文档写入回执", "receipt", a)
             else:
                 yield "completed", _fact("write", label + " 收到编辑回执", "receipt", a)
-        elif a["status"] == "ok" or result.strip() in ("Done", "Done!", "Success", "OK"):
-            yield "completed", _fact("write", label + " 收到写入回执", "receipt", a)
+        elif result.strip() in ("Done", "Done!", "Success", "OK"):
+            yield "completed", _fact("write", label + " 收到工具完成回执", "receipt", a)
+        elif a["status"] == "ok":
+            yield "completed", _fact("write", label + " 写入进程正常退出，未见错误输出",
+                                     a["status_basis"], a)
         else:
             yield "pending", _fact("write", label + " 写入未确认", "missing", a)
     elif a["operation"] == "shell":
@@ -374,11 +377,11 @@ def _observations(d, goal=None):
             is_push_claim = bool(re.search(r"推送|\bpush(?:ed)?\b|published", text_i, re.I))
             if is_push_claim and any(r["kind"] == "git_push" for r in groups["completed"]):
                 break
-            pending.append(dict(kind="claim", text="助手报告已完成，可见记录未匹配到对应完成回执",
+            pending.append(dict(kind="claim", text="助手报告已完成，可见记录中未见能印证该说法的结果（不表示未发生）",
                                 basis="assistant", refs=[i]))
         elif _TEST_CLAIM.search(text_i):
             if not last_pass or failed_checks:
-                pending.append(dict(kind="claim", text="助手称测试通过，但可见记录未匹配到对应测试通过结果",
+                pending.append(dict(kind="claim", text="助手称测试通过，但可见记录中未见能印证该说法的结果（不表示未发生）",
                                     basis="assistant", refs=[i]))
         else:
             continue
@@ -401,7 +404,7 @@ _NEXT = {
     "recheck": "核对最后改动后是否已复测",
     "write": "核对写入结果和当前工作区",
     "patch": "核对补丁是否实际写入",
-    "claim": "查找助手说法对应的执行回执",
+    "claim": "查找助手说法对应的执行结果",
     "scope": "核对启动脚本和实际检查范围",
     "compound": "核对复合命令中各步骤的结果",
 }
@@ -504,8 +507,13 @@ def _context_block(ctx, status, ws, budget):
 
 
 def _file_label(row):
-    head = row["text"].split(" ", 1)[0]
-    return head if head != "文件" else "目标文件"
+    """只在条目以文件名开头且后接正文时返回该文件名；纯句式条目返回空串。"""
+    if not row or row.get("kind") not in ("write", "patch"):
+        return ""
+    head, sep, _ = row["text"].partition(" ")
+    if not sep or head in ("文件", "目标文件"):
+        return ""
+    return head
 
 
 def _refine_next(item, groups):
@@ -529,17 +537,17 @@ def _refine_next(item, groups):
         return "核对 %s 的改动是否在最后一次测试通过之后，必要时补跑验证" % target
     if kind == "patch":
         row = next((r for r in pending if r["kind"] == "patch"), None)
-        label = _file_label(row) if row else "目标文件"
-        return "%s 仅见补丁请求未见写入回执，核对引用块结果与 git diff 确认是否已落盘" % label
+        label = _file_label(row) or "目标文件"
+        return "%s 仅见补丁请求未见写入结果，核对引用块结果与 git diff 确认是否已落盘" % label
     if kind == "claim":
         open_fail = any(not r.get("retry_refs") for r in failed)
         if open_fail:
             return "助手声称已完成，但仍有未复测通过的失败项，先读引用块中的失败输出"
-        return "助手结论称已完成，但可见记录中未匹配到对应完成项，核对引用块原文或运行下方只读核对命令"
+        return "助手结论称已完成，但可见记录中未见能印证该说法的结果（不表示未发生），核对引用块原文或运行下方只读核对命令"
     if kind == "write":
         row = next((r for r in pending if r["kind"] == "write"), None)
-        label = _file_label(row) if row else "目标文件"
-        return "%s 的写入结果尚未确认，核对引用块回执与当前文件内容" % label
+        label = _file_label(row) or "目标文件"
+        return "%s 的写入结果尚未确认，核对引用块结果与当前文件内容" % label
     if kind == "conflict":
         return "退出码与输出文本不一致，读引用块完整返回找出实际失败项"
     if kind == "compound":
@@ -559,7 +567,7 @@ def _refine_next(item, groups):
             return "先阅读上方助手结论与对话简报，按需回查引用块确认未完成的操作"
         if pending and pending[0]["kind"] == "unconfirmed":
             return "引用块中的操作缺少可判定的最终结果，读原始返回确认是否完成"
-        return "引用块中的操作缺少最终回执，核对原始返回后再决定是否重跑"
+        return "引用块中的操作缺少最终结果，核对原始返回后再决定是否重跑"
     return text
 
 

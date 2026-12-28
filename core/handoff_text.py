@@ -31,9 +31,9 @@ def refs(row):
 
 
 def basis(row, en=False):
-    labels = {"exit_code": "退出码", "heuristic": "输出推断", "diff": "差异回执",
-              "receipt": "写入回执", "log": "日志", "scope": "范围待核对", "missing": "证据不足",
-              "output": "输出统计", "conflict": "证据冲突", "git_status": "当时的 Git 状态",
+    labels = {"exit_code": "退出码", "heuristic": "输出推断", "diff": "差异输出",
+              "receipt": "工具确认回执", "log": "日志", "scope": "范围待核对", "missing": "证据不足",
+              "output": "脚本统计输出", "conflict": "证据冲突", "git_status": "当时的 Git 状态",
               "assistant": "助手陈述", "git": "Git 回执", "blocked": "工具拦截"}
     if en:
         from core.handoff_en import BASIS

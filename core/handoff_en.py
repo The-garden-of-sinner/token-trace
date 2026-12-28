@@ -38,9 +38,9 @@ NEXT = {
     "goal": "Review the request and the available evidence",
 }
 
-BASIS = {"exit_code": "exit code", "heuristic": "inferred from output", "diff": "diff",
-         "receipt": "write receipt", "log": "log", "scope": "scope unclear", "missing": "insufficient evidence",
-         "output": "output summary", "conflict": "conflicting evidence", "git_status": "earlier Git status",
+BASIS = {"exit_code": "exit code", "heuristic": "inferred from output", "diff": "diff output",
+         "receipt": "tool confirmation", "log": "log", "scope": "scope unclear", "missing": "insufficient evidence",
+         "output": "script output summary", "conflict": "conflicting evidence", "git_status": "earlier Git status",
          "assistant": "assistant claim", "git": "Git output", "blocked": "blocked"}
 
 ACTIONS = {"修改请求": "edit request", "读取": "read", "CI 查询": "CI query", "验证记录": "check",
@@ -78,8 +78,8 @@ _FACTS = {
     "最后一次改动后未见测试通过记录": "No passing test recorded after the last edit",
     "助手提到旧版本，需核实提交关联": "The assistant mentioned an older version. Verify the commit",
     "助手声称已完成，需另查执行证据": "The assistant claimed success. Check execution evidence",
-    "助手报告已完成，可见记录未匹配到对应完成回执": "Assistant reported completion; no matching completion receipt in visible records",
-    "助手称测试通过，但可见记录未匹配到对应测试通过结果": "Assistant reported tests passing; no matching pass result in visible records",
+    "助手报告已完成，可见记录中未见能印证该说法的结果（不表示未发生）": "Assistant reported completion; no supporting result visible in the record (does not prove it did not happen)",
+    "助手称测试通过，但可见记录中未见能印证该说法的结果（不表示未发生）": "Assistant reported tests passing; no supporting result visible in the record (does not prove it did not happen)",
     "仅有操作线索，未确认验证结果": "Activity recorded. Verification remains open",
 }
 
@@ -88,13 +88,15 @@ _CHECKS = {"处于复合命令中，单项结果待核对": "occurs in a compoun
            "状态与输出中的失败信息冲突": "status conflicts with a failure in the output",
            "进程失败": "process failed", "进程正常退出": "process exited normally",
            "输出显示失败": "output indicates failure", "输出显示通过": "output indicates a pass"}
-_WRITES = {"写入失败": "write failed", "回执含失败信息": "receipt contains a failure",
+_WRITES = {"写入失败": "write failed", "返回含失败信息": "result contains a failure",
            "返回修改差异": "edit produced a diff", "收到编辑回执": "edit acknowledged",
-           "收到写入回执": "write acknowledged", "写入未确认": "write unconfirmed",
+           "收到工具完成回执": "tool reported completion",
+           "写入进程正常退出，未见错误输出": "write process exited normally; no error output",
+           "写入未确认": "write unconfirmed",
            "有补丁请求，需核对写入结果": "patch requested, application unconfirmed",
            "有补丁请求，未见工具返回": "patch requested, no tool result returned",
            "补丁应用失败": "patch application failed",
-           "补丁脚本完成未报错": "patch script completed without reported error"}
+           "补丁脚本完成未报错（成功时工具无差异输出）": "patch script completed without reported error (no diff output when successful)"}
 
 
 def next_step(row):
