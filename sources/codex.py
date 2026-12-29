@@ -789,25 +789,44 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
         # parse 完整解析」，同一个文件被读两遍（冷进程里 _PARSED 空，代价翻倍，
         # 实测外部源摘要预热 6.6 s 里一半是这重复）。候选通常 1–3 个文件，直接
         # 完整解析反而更快。
-        # 多候选文件时先不向共享 bloom 灌入，避免无关分片污染目标会话位图；
-        # 保留 ctx 正文交给上层 gen_trace.build() 对唯一胜出的 best 统一写入。
-        cand_bloom = bloom if len(cand) == 1 else None
-        cand_lean = lean if (cand_bloom is not None or bloom is None) else False
-        for p in cand:
-            seen.add(p)
-            try:
-                r = parse(p, tokens=tokens, lean=cand_lean, bloom=cand_bloom)
-            except Exception:
-                continue
-            if r["sid"] == sid and (best is None or len(r["calls"]) > len(best["calls"])):
-                best = r
+        # 多候选文件时（resume 多分片或 8 位前缀碰撞）：先用轻量 _parse_cached 挑出
+        # 唯一胜出分片，再对它执行一次目标解析，避免 lean=True 被迫退回 False 并
+        # 给所有无关/次要分片构造完整 ctx 正文。
+        if len(cand) > 1 and (lean or bloom is not None):
+            ranked = []
+            for p in cand:
+                seen.add(p)
+                try:
+                    r = _parse_cached(p)
+                except Exception:
+                    continue
+                if r is not None and r["sid"] == sid:
+                    ranked.append((len(r["calls"]), p))
+            ranked.sort(key=lambda x: -x[0])
+            for _, best_p in ranked:
+                try:
+                    r = parse(best_p, tokens=tokens, lean=lean, bloom=bloom)
+                    if r["sid"] == sid:
+                        best = r
+                        break
+                except Exception:
+                    continue
+        else:
+            for p in cand:
+                seen.add(p)
+                try:
+                    r = parse(p, tokens=tokens, lean=lean, bloom=bloom)
+                except Exception:
+                    continue
+                if r["sid"] == sid and (best is None or len(r["calls"]) > len(best["calls"])):
+                    best = r
     if best is None:
         # 前缀只是加速：Codex resume 时新 rollout 的文件名 uuid 与内部 session_id
         # 可能不同，只看前缀会漏（实测 01a2334a 命中 3 个无关文件，真正的 sid 在
         # 01a2334b 文件里）。回退全量时用 _parse_cached 的轻量结果定位（scan 首页
         # 已经解析过，走缓存），只对真正命中的分片做完整解析。否则一次回退要把
         # 1300 个 rollout、几百 MB 全部重解一遍，实测 49 秒。
-        matched = []
+        ranked = []
         for p in files:
             if p in seen:
                 continue
@@ -817,16 +836,16 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
             except Exception:
                 continue
             if r is not None and r["sid"] == sid:
-                matched.append(p)
-        mat_bloom = bloom if len(matched) == 1 else None
-        mat_lean = lean if (mat_bloom is not None or bloom is None) else False
-        for p in matched:
+                ranked.append((len(r["calls"]), p))
+        ranked.sort(key=lambda x: -x[0])
+        for _, best_p in ranked:
             try:
-                r = parse(p, tokens=tokens, lean=mat_lean, bloom=mat_bloom)
+                r = parse(best_p, tokens=tokens, lean=lean, bloom=bloom)
+                if r["sid"] == sid:
+                    best = r
+                    break
             except Exception:
                 continue
-            if r["sid"] == sid and (best is None or len(r["calls"]) > len(best["calls"])):
-                best = r
     if best is not None:
         r = best
         cs = r["calls"]

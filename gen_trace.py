@@ -2153,28 +2153,40 @@ def _scan_light_file(path):
     return path, s
 
 
-def _ext_digest_key(s, sig_maps, no_rows, keep_g):
-    """外部源会话的摘要缓存键：仅当该会话对应文件/统计变化时重算 digest/rows/bloom。"""
+def _ext_rev(s, sig_maps):
+    """外部源版本指纹：写入 s['_rev'] 供 Store/codex_parts/检索指纹判断整体变更。"""
     src = s.get("src") or ""
     f = s.get("file") or ""
     if src == "codex":
+        # codex_parts.members(s) 依赖 _rev[3]（s['_ver']）核验全部同 SID 分片成员。
         return ("codex", f, sig_maps["codex"].get(f), s.get("_ver"),
-                s.get("raw_calls"), s.get("calls"), s.get("pin"), s.get("pout"),
-                no_rows, keep_g)
+                s.get("raw_calls"), s.get("calls"), s.get("pin"), s.get("pout"))
     if src == "antigravity":
-        return ("antigravity", f, sig_maps["antigravity"].get(f), no_rows, keep_g)
+        return ("antigravity", f, sig_maps["antigravity"].get(f))
     if src == "dsh":
-        return ("dsh", f, sig_maps["dsh"].get(f), no_rows, keep_g)
+        return ("dsh", f, sig_maps["dsh"].get(f))
     if src == "zcode":
         ver = s.get("_ver")
         if ver is not None:
             return ("zcode", s.get("id"), ver,
                     s.get("raw_calls"), s.get("calls"), s.get("pin"), s.get("pout"),
-                    s.get("mtime"), s.get("ai"), no_rows, keep_g)
+                    s.get("mtime"), s.get("ai"))
         return ("zcode", sig_maps["zcode_sig"],
-                s.get("calls"), s.get("pin"), s.get("pout"), s.get("mtime"),
-                no_rows, keep_g)
+                s.get("calls"), s.get("pin"), s.get("pout"), s.get("mtime"))
     return None
+
+
+def _ext_digest_key(s, sig_maps, no_rows, keep_g):
+    """外部源会话的摘要缓存键：仅当该会话 digest/rows 实际依赖的文件变化时重算。"""
+    src = s.get("src") or ""
+    f = s.get("file") or ""
+    if src == "codex":
+        # _ext_digest_worker 只解析胜出分片 s["file"]，不依赖其他分片或合并计数。
+        return ("codex", f, sig_maps["codex"].get(f), no_rows, keep_g)
+    rev = _ext_rev(s, sig_maps)
+    if rev is None:
+        return None
+    return rev + (no_rows, keep_g)
 
 
 def _attach_ext_digests(external, sig_maps=None, no_rows=False, keep_g=False):
@@ -2280,9 +2292,9 @@ def _scan_sources(changed, force, light=False, local_ws=None):
     def remember_ext(ext_list):
         # 同一来源版本贯穿摘要、LRU、全文检索和磁盘倒排。去掉与来源无关的建库开关。
         for item in ext_list:
-            key = _ext_digest_key(item, sig_maps, no_rows, keep_g)
-            if key:
-                item["_rev"] = key[:-2]
+            rev = _ext_rev(item, sig_maps)
+            if rev:
+                item["_rev"] = rev
         if bridge is not None and ext_sig is not None:
             bridge._CACHE["sig"] = ext_sig
             bridge._CACHE["out"] = ext_list
