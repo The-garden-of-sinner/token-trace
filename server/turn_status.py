@@ -324,15 +324,38 @@ def query(store, sid, q):
     if retrieval.param(q, "candidate") == "1" and retrieval.param(q, "reply") != "1":
         raise retrieval.BadQuery("candidate requires reply=1")
     # 文件名可能完全不含 SID。固定轮次后也要发现新文件，不能只 stat 原详情文件。
+    # 若文件集合未增减、且目标会话自身分片签名均未变化，无关会话的追加无需触发全库 scan_all。
     catalog = None
+    sigs_map = None
     if sid.startswith("codex-"):
         from sources import codex
-        catalog = _key(codex.session_file_sigs())
+        sigs = codex.session_file_sigs()
+        catalog = _key(sigs)
+        sigs_map = dict(sigs)
     pinned = bool({"turn", "after"} & q.keys()) and not ({"fresh", "refresh"} & q.keys())
-    if not (catalog and pinned and store._wait_catalog == catalog and store.peek_by_id(sid)):
+    need_fresh = True
+    if catalog and pinned:
+        cur_s = store.peek_by_id(sid)
+        if cur_s is not None:
+            if store._wait_catalog == catalog:
+                need_fresh = False
+            else:
+                old_map = getattr(store, "_wait_catalog_map", None)
+                rev = cur_s.get("_rev") or ()
+                if (old_map is not None and sigs_map is not None
+                        and store._wait_catalog is not None
+                        and sigs_map.keys() == old_map.keys()
+                        and len(rev) >= 3 and rev[0] == "codex"):
+                    own = rev[3] if (len(rev) >= 4 and rev[3]) else ((cur_s.get("file"), rev[2]),)
+                    if all(sigs_map.get(p) == exp for p, exp in own):
+                        need_fresh = False
+                        store._wait_catalog = catalog
+                        store._wait_catalog_map = sigs_map
+    if need_fresh:
         store.fresh(sid)
         if catalog:
             store._wait_catalog = catalog
+            store._wait_catalog_map = sigs_map
     s = store.by_id(sid)
     if store.current_privacy().enabled(s):
         raise KeyError(sid)
