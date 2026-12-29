@@ -1953,6 +1953,60 @@ def _route(path, q):
             "prev_call": ("/api/s/%s/calls/%d" % (sid, seq - 1)) if seq > 1 else None,
             "next_call": ("/api/s/%s/calls/%d" % (sid, seq + 1)) if seq < len(d["calls"]) else None,
         }))
+    def _block_payload(idx, b, *, allow_around_pos=False):
+        text = b["t"]
+        full = _T.qstr(q, "full") == "1"
+        off = _T.qint(q, "offset", 0, 0, _T.MAX_CHARS)
+        lim = (max(0, len(text) - off) if full
+               else _T.qint(q, "limit", _T.PART_CHARS, 1, _T.MAX_CHARS))
+        if allow_around_pos and "around_pos" in q:
+            if full or "offset" in q:
+                raise retrieval.BadQuery("around_pos cannot be combined with full or offset")
+            pos = retrieval.number(q, "around_pos", 0, 0, len(text))
+            off = max(0, min(len(text) - lim, pos - lim // 2))
+        payload = {
+            "idx": idx, "kind": b["k"], "label": b["l"], "cmd": b["c"], "ts": b.get("ts"),
+            "total_chars": len(text), "offset": off, "limit": lim,
+            "text": text[off:off + lim], "eof": off + lim >= len(text),
+            "html_url": "/s/%s/b/%d" % (sid, idx),
+        }
+        if _T.qstr(q, "decode") == "1" and b.get("k") == "tool_call":
+            if full or len(text) <= max(lim, _T.PART_CHARS):
+                stripped = text.lstrip()
+                if stripped.startswith("{"):
+                    try:
+                        parsed = json.loads(stripped)
+                    except ValueError:
+                        parsed = None
+                    if isinstance(parsed, dict):
+                        payload["decoded"] = parsed
+            else:
+                payload["decoded_skipped"] = "use full=1 to decode large tool_call"
+        return payload
+
+    if rest == "/blocks":
+        raw_idxs = _T.qstr(q, "idxs").strip()
+        if not raw_idxs:
+            raise retrieval.BadQuery("idxs is required (comma-separated block indices)")
+        idxs = []
+        seen = set()
+        for tok in raw_idxs.split(","):
+            tok = tok.strip()
+            if not (tok.isascii() and tok.isdigit()):
+                raise retrieval.BadQuery("invalid block index in idxs: " + tok)
+            val = int(tok)
+            if val not in seen:
+                seen.add(val)
+                idxs.append(val)
+        if not 1 <= len(idxs) <= 50:
+            raise retrieval.BadQuery("idxs must contain 1..50 block indices")
+        if "around_pos" in q:
+            raise retrieval.BadQuery("around_pos is only supported on single block endpoint")
+        for idx in idxs:
+            if idx >= len(d["ctx"]):
+                return json_bytes({"ok": False, "error": "block out of range: %d" % idx}, 404)
+        items = [_block_payload(idx, d["ctx"][idx]) for idx in idxs]
+        return json_bytes(env(items, total=len(items), sid=sid, ts_unit="unix_ms"))
     mm = re.match(r"^/blocks/(\d+)/find$", rest)
     if mm:
         idx = int(mm.group(1))
@@ -1990,22 +2044,7 @@ def _route(path, q):
                          len(users), off, lim, "/api/s/%s/blocks/%d/users" % (sid, idx), q)
             resp["meta"].update(uses=len(users), usage_uses=sum(d["calls"][k]["pin"] > 0 for k in users))
             return json_bytes(resp)
-        text = b["t"]
-        full = _T.qstr(q, "full") == "1"
-        off = _T.qint(q, "offset", 0, 0, _T.MAX_CHARS)
-        lim = (max(0, len(text) - off) if full
-               else _T.qint(q, "limit", _T.PART_CHARS, 1, _T.MAX_CHARS))
-        if "around_pos" in q:
-            if full or "offset" in q:
-                raise retrieval.BadQuery("around_pos cannot be combined with full or offset")
-            pos = retrieval.number(q, "around_pos", 0, 0, len(text))
-            off = max(0, min(len(text) - lim, pos - lim // 2))
-        return json_bytes(env({
-            "idx": idx, "kind": b["k"], "label": b["l"], "cmd": b["c"], "ts": b.get("ts"),
-            "total_chars": len(text), "offset": off, "limit": lim,
-            "text": text[off:off + lim], "eof": off + lim >= len(text),
-            "html_url": "/s/%s/b/%d" % (sid, idx),
-        }))
+        return json_bytes(env(_block_payload(idx, b, allow_around_pos=True), ts_unit="unix_ms"))
     mm = re.match(r"^/outputs/(\d+)$", rest)
     if mm:
         seq = int(mm.group(1))

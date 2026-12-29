@@ -319,7 +319,8 @@ def parser():
         if name == "timeline":
             p.add_argument("--after-idx", type=int)
         if name == "block":
-            p.add_argument("idx", type=int)
+            p.add_argument("idx", nargs="+", help="块号，支持多个（如 378 411 或 378,411）")
+            p.add_argument("--decode", action="store_true", help="将 tool_call 的 JSON 参数解析为可读字段")
             g = p.add_mutually_exclusive_group()
             g.add_argument("--offset", type=int)
             g.add_argument("--around-pos", type=int)
@@ -387,7 +388,28 @@ def build_request(args):
     if cmd in ("brief", "handoff", "timeline", "around", "tree", "block"):
         suffix = "timeline" if cmd == "around" else cmd
         if cmd == "block":
-            suffix = "blocks/%d" % params.pop("idx")
+            raw_idxs = params.pop("idx")
+            idxs, seen = [], set()
+            for token in raw_idxs:
+                for part in str(token).split(","):
+                    part = part.strip()
+                    if not (part.isascii() and part.isdigit()):
+                        raise ValueError("块号必须为非负整数：%s" % part)
+                    val = int(part)
+                    if val not in seen:
+                        seen.add(val)
+                        idxs.append(val)
+            if not 1 <= len(idxs) <= 50:
+                raise ValueError("每次最多批量读取 50 个块")
+            if params.pop("decode", False):
+                params["decode"] = 1
+            if len(idxs) == 1:
+                suffix = "blocks/%d" % idxs[0]
+            else:
+                if "around_pos" in params:
+                    raise ValueError("--around-pos 仅支持单块读取")
+                suffix = "blocks"
+                params["idxs"] = ",".join(str(i) for i in idxs)
         return "/api/s/%s/%s" % (params.pop("sid"), suffix), params
     if cmd == "sessions":
         params.update(fields="title,src,ws,mtime,calls", sort="latest")
@@ -417,9 +439,14 @@ def render(doc, cmd, lang="zh"):
     if cmd == "compare":
         return print_comparison(data, meta)
     if cmd == "block":
-        print(data["text"])
-        if not data["eof"]:
-            print("下一片 --offset %d" % (data["offset"] + data["limit"]))
+        if isinstance(data, list):
+            for pos, item in enumerate(data):
+                if pos:
+                    print()
+                print("=== #%d %s ===" % (item["idx"], item["label"]))
+                _print_block(item)
+        else:
+            _print_block(data)
         return
     if cmd == "brief":
         print("%s · %s · %s" % (data["src"], data["title"], data["sid"]))
@@ -478,6 +505,25 @@ def render(doc, cmd, lang="zh"):
         print("搜索触及上限，可调大每会话条数 --per 和总条数 --limit。")
     elif meta.get("next") or meta.get("has_more") or meta.get("truncated") or meta.get("capped_sessions"):
         print("结果受限，可调整 --limit 或缩小查询范围。")
+
+
+def _print_block(data):
+    decoded = data.get("decoded")
+    if isinstance(decoded, dict):
+        for key, value in decoded.items():
+            if isinstance(value, str):
+                if "\n" in value:
+                    print("%s:\n%s" % (key, value))
+                else:
+                    print("%s: %s" % (key, value))
+            else:
+                print("%s: %s" % (key, json.dumps(value, ensure_ascii=False)))
+        return
+    if data.get("decoded_skipped"):
+        print("（参数过大，未自动解转义，可加 --limit 增大上限）")
+    print(data["text"])
+    if not data["eof"]:
+        print("下一片 --offset %d" % (data["offset"] + data["limit"]))
 
 
 def print_comparison(data, meta):
@@ -696,7 +742,8 @@ def main(argv=None):
                 or args.cmd == "handoff" and (not isinstance(doc["data"], dict)
                     or doc["data"].get("mode") not in ("handoff", "candidates", "empty"))
                 or args.cmd == "sessions" and doc["meta"].get("sort") != "latest"
-                or args.cmd == "carry" and not doc["meta"].get("estimated")):
+                or args.cmd == "carry" and not doc["meta"].get("estimated")
+                or args.cmd == "block" and "idxs" in params and not isinstance(doc["data"], list)):
             raise RuntimeError("当前服务不支持这些筛选条件，请从新版启动器重新启动服务")
         if args.json:
             print(json.dumps(doc, ensure_ascii=False, separators=(",", ":")))
