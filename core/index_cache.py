@@ -337,6 +337,7 @@ def close():
                 pass
         _STATE["enabled"] = False
         _STATE["con"] = None
+        _FP_REPR_CACHE.clear()
         _sync_gram_env()
 
 
@@ -1106,6 +1107,10 @@ def _fp_str(fp):
     return repr(fp)
 
 
+_FP_REPR_CACHE = {}   # sid -> (want_fp_tuple, repr_str)，规避 Codex 多分片 _rev 反复 repr()
+_FP_REPR_MAX = 8192
+
+
 def _unpack_u32(blob):
     arr = array("I")
     if blob:
@@ -1365,7 +1370,18 @@ def candidate_sids(term, fp_map, require_all_scope=False):
                     continue
                 if require_all_scope and sc != "all":
                     continue
-                if _fp_str(want_fp) == fp:
+                if type(want_fp) is tuple:
+                    cached_fp = _FP_REPR_CACHE.get(sid)
+                    if cached_fp is not None and cached_fp[0] == want_fp:
+                        want_fps = cached_fp[1]
+                    else:
+                        want_fps = _fp_str(want_fp)
+                        if len(_FP_REPR_CACHE) >= _FP_REPR_MAX:
+                            _FP_REPR_CACHE.clear()
+                        _FP_REPR_CACHE[sid] = (want_fp, want_fps)
+                else:
+                    want_fps = _fp_str(want_fp)
+                if want_fps == fp:
                     synced[sid_id] = sid
             if not synced:
                 return None
