@@ -13,6 +13,7 @@ import os
 import re
 import sqlite3
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -2200,15 +2201,79 @@ def _peek_codex_sid(path):
     return path, _cx_mod.peek_sid(path)
 
 
-_MP_CTX_LOCK = None
+_MP_CTX_LOCK = threading.Lock()
 _FORKSERVER_PRELOADED = False
+_FORKSERVER_MODULES = ("gen_trace", "sources.codex", "sources._zstd", "core.bloom")
+_SHUTDOWN_EV = threading.Event()
+_ACTIVE_POOLS = set()
+_ACTIVE_POOLS_LOCK = threading.Lock()
+
+
+def clear_shutdown():
+    """重置服务关闭标志（供 main 启动或单测复用进程时调用）。"""
+    _SHUTDOWN_EV.clear()
+
+
+def is_shutting_down():
+    """当前服务是否正在退出。"""
+    return _SHUTDOWN_EV.is_set()
+
+
+def _terminate_pool(pool):
+    # 仅终止 worker 子进程，不从外部线程调 pool.shutdown(wait=False)：
+    # Python 3.8 上外部 shutdown 会提前关闭 QueueManagerThread 的 wakeup 句柄，
+    # 导致 owning 线程的 f.result() 永久挂起；终止进程后 QueueManagerThread 会自行
+    # 标记 BrokenProcessPool 唤醒调用方，再由 owning 线程的 __exit__ 收尾。
+    procs = getattr(pool, "_processes", None)
+    if isinstance(procs, dict):
+        for proc in list(procs.values()):
+            try:
+                if proc.is_alive():
+                    proc.terminate()
+            except Exception:
+                pass
+
+
+def request_shutdown():
+    """标记退出并立即终止仍在运行的扫描进程池，防止后台守护线程遗留孤儿 worker。"""
+    _SHUTDOWN_EV.set()
+    with _ACTIVE_POOLS_LOCK:
+        pools = list(_ACTIVE_POOLS)
+        _ACTIVE_POOLS.clear()
+    for pool in pools:
+        _terminate_pool(pool)
+
+
+class _TrackedPool(object):
+    """登记在途 ProcessPoolExecutor；退出时由 request_shutdown() 主动终止 worker。"""
+
+    def __init__(self, workers, mp_ctx):
+        self._workers = workers
+        self._mp_ctx = mp_ctx
+        self.pool = None
+
+    def __enter__(self):
+        from concurrent.futures import ProcessPoolExecutor
+        self.pool = ProcessPoolExecutor(self._workers, mp_context=self._mp_ctx)
+        with _ACTIVE_POOLS_LOCK:
+            _ACTIVE_POOLS.add(self.pool)
+        if _SHUTDOWN_EV.is_set():
+            _terminate_pool(self.pool)
+        return self.pool
+
+    def __exit__(self, exc_type, exc, tb):
+        with _ACTIVE_POOLS_LOCK:
+            _ACTIVE_POOLS.discard(self.pool)
+        try:
+            self.pool.shutdown(wait=True)
+        except Exception:
+            pass
+        return exc_type is not None and _SHUTDOWN_EV.is_set()
 
 
 def _mp_ctx():
     """选择安全的低开销进程上下文：Linux 单线程用 fork，多线程用预加载 forkserver，其余用 spawn。"""
     import multiprocessing
-    import threading
-    global _MP_CTX_LOCK, _FORKSERVER_PRELOADED
     if sys.platform.startswith("linux") and not os.environ.get("TRACE_FORCE_SPAWN"):
         if threading.active_count() == 1:
             try:
@@ -2217,12 +2282,11 @@ def _mp_ctx():
                 pass
         try:
             ctx = multiprocessing.get_context("forkserver")
-            if _MP_CTX_LOCK is None:
-                _MP_CTX_LOCK = threading.Lock()
+            global _FORKSERVER_PRELOADED
             with _MP_CTX_LOCK:
                 if not _FORKSERVER_PRELOADED:
                     try:
-                        ctx.set_forkserver_preload(["gen_trace", "sources.codex", "sources._zstd", "core.bloom"])
+                        ctx.set_forkserver_preload(list(_FORKSERVER_MODULES))
                     except Exception:
                         pass
                     _FORKSERVER_PRELOADED = True
@@ -2893,27 +2957,29 @@ def _scan_sources(changed, force, light=False, local_ws=None):
         and (total_codex_bytes >= 16 * 1024 * 1024
              or reuse_ext_bytes >= 16 * 1024 * 1024
              or total_local_bytes >= 16 * 1024 * 1024))
+    if _SHUTDOWN_EV.is_set():
+        return [], []
     if _can_spawn_pool() and use_pool:
         try:
             import multiprocessing
-            from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+            from concurrent.futures import FIRST_COMPLETED, wait
             est_tasks = len(paths) + (ext_task_cnt if need_ext else 0)
             cpu = _cpu_workers()
-            # Windows 上 spawn 单个进程约 150~250ms，16~24 核桌面机封顶 8 worker；
-            # 同时按数据量缩放 worker 数，避免中等语料白启 8 个进程。
-            cap = 8 if os.name == "nt" else cpu
+            # 首页 light 维持最高 8 核保首屏速度；后台 deep 封顶 6 核（8 核实测 6→8 仅省 0.22s/+56 MiB），
+            # 避免 16~24 核桌面机拉起过多解析子进程推高峰值 PSS。
+            cap = 8 if light else 6
             by_size = max(2, int(total_bytes // (16 * 1024 * 1024)))
             workers = min(cap, cpu, max(2, est_tasks), by_size)
             try:
                 from core import memory as _mem
-                avail = _mem.available_mb()
+                avail = _mem.live_available_mb()
                 if avail is not None and avail < 1500:
                     workers = min(workers, 2)
             except Exception:
                 pass
             if workers > 1 and not multiprocessing.current_process().daemon:
                 mp_ctx = _mp_ctx()
-                with ProcessPoolExecutor(workers, mp_context=mp_ctx) as pool:
+                with _TrackedPool(workers, mp_ctx) as pool:
                     dig_futs = {}
                     f_exts = []
                     f_agy_batch = []
@@ -3140,6 +3206,8 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                 return external, local
         except (ImportError, OSError, RuntimeError):
             pass  # 部署环境禁止创建子进程时仍可生成完整索引。
+    if _SHUTDOWN_EV.is_set():
+        return [], []
 
     def _scan_external_incremental():
         if bridge is None:

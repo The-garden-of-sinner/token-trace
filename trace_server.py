@@ -1563,6 +1563,8 @@ class Store(object):
                     # force=False：light 阶段不写 _SCAN_FILES / _EXT_DEEP_CACHE，本地仍全量深扫，
                     # 但可复用 light 刚扫完的外部源摘要（bridge._CACHE），避免外部源被扫 3 遍。
                     idx = G.scan_all(force=False)
+                    if G.is_shutting_down():
+                        return
                     with self.lock:
                         # 若扫描期间已有显式刷新完成了全量更新，不再用旧快照覆盖
                         if self._gen == expected_gen:
@@ -1618,6 +1620,8 @@ class Store(object):
                                     or time.time() - self._index_at <= 60):
                                 return
                         idx = G.scan_all(force=False)
+                        if G.is_shutting_down():
+                            return
                         with self.lock:
                             if self._gen != expected_gen:
                                 return
@@ -6545,6 +6549,7 @@ from server.routing import A, H, Handler  # noqa: E402
 
 
 def main():
+    G.clear_shutdown()
     # pythonw.exe（无控制台）下 sys.stdout/stderr 为 None，print() 会崩；
     # Windows 控制台默认 GBK，中文输出会乱码。两者都在这里兜住。
     if sys.stdout is None:
@@ -6903,6 +6908,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        G.request_shutdown()
         srv.server_close()
         _IC.close()
     print("已停止")
