@@ -29,6 +29,9 @@ dist/
 .build/
 .demo-data/
 
+# 供 Agent 研究用的本机会话样本副本（含原文，绝不入库）
+wb-example/
+
 # Antigravity / Agent 临时工作目录与会话依赖
 .gemini/
 .antigravity/
