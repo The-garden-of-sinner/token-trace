@@ -1733,6 +1733,8 @@ def main():
                   and 'standalone=1&amp;download=1' in quiet
                   and ">导出当前页离线 HTML</span>" in quiet
                   and ">重新扫描本地会话</span>" in quiet
+                  and "清空缓存全量重建" in quiet
+                  and 'href="/?refresh=1"' in quiet
                   and T.RELEASES_URL in quiet and ">更新日志与发布页</span>" in quiet
                   and ".upd-cur code{background:var(--track);color:var(--accent-d);"
                       "padding:0 4px; border:1px solid var(--upd-bd);"
@@ -4929,6 +4931,57 @@ def main():
                   "首页 60s TTL 过期走 stale-while-revalidate：%.1f ms 立即返回旧索引、HTTP 不弹整屏骨架并后台静默刷新" % _swr_ms)
             _st_race._index = _deep_idx
             _st_race._by_id = {"s-race": _deep_idx[0]}
+
+            # 首页工具栏「刷新」走 /?fresh=1 增量核对：不走 force=True、不清空未变全文缓存、不弹整屏骨架、不写入分页链接
+            _fr_calls = []
+            _fr_saved_at = _st_race._index_at
+            _fr_saved_deep = _st_race._deep
+            _fr_saved_gen = _st_race._gen
+            _fr_saved_base = _st_race._public_base
+            _fr_saved_cache = dict(_st_race._cache)
+
+            def _fake_fresh_scan(force=False, light=False):
+                _fr_calls.append((force, light))
+                return _deep_idx
+
+            try:
+                _st_race._index_at = time.time()
+                _st_race._deep = True
+                _st_race._deep_ev.set()
+                _st_race._cache["keep-sid"] = {"s": {"id": "keep-sid"}}
+                with patch.object(T.G, "scan_all", side_effect=_fake_fresh_scan):
+                    _fr_srv = T.ThreadingHTTPServer(("127.0.0.1", 0), T.Handler)
+                    _fr_thr = _thr.Thread(target=_fr_srv.serve_forever, daemon=True)
+                    _fr_thr.start()
+                    try:
+                        _fc = T.http.client.HTTPConnection("127.0.0.1", _fr_srv.server_address[1], timeout=3)
+                        _fc.request("GET", "/?fresh=1")
+                        _fr = _fc.getresponse()
+                        _fbody = _fr.read()
+                        _fte = (_fr.getheader("Transfer-Encoding") or "").lower()
+                        _fc.close()
+                    finally:
+                        _fr_srv.shutdown()
+                        _fr_srv.server_close()
+                _ftxt = _fbody.decode("utf-8", "replace")
+                _pg_fr = T.pager("/", {"fresh": ["1"], "src": ["workbuddy"]}, 0, 40, 100)
+                check(_fr.status == 200
+                      and _fr_calls == [(False, False)]
+                      and "keep-sid" in _st_race._cache
+                      and 'id="ttboot"' not in _ftxt and "chunked" not in _fte
+                      and 'href="/?fresh=1"' in _ftxt
+                      and 'href="/?refresh=1"' in _ftxt
+                      and "fresh=1" not in _pg_fr,
+                      "首页工具栏「刷新」走 /?fresh=1 增量核对，保留未变缓存且不弹骨架、不写入分页链接")
+            finally:
+                _st_race._index = _deep_idx
+                _st_race._by_id = {"s-race": _deep_idx[0]}
+                _st_race._index_at = _fr_saved_at
+                _st_race._deep = _fr_saved_deep
+                _st_race._gen = _fr_saved_gen
+                _st_race._public_base = _fr_saved_base
+                _st_race._cache.clear()
+                _st_race._cache.update(_fr_saved_cache)
 
             # by_id 在 _public_base 失效后立即重建公开视图
             _priv_rules = T.PrivacyRules(workspaces=set(), sessions={"s-race": True})

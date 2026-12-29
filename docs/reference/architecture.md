@@ -25,7 +25,7 @@ WorkBuddy 直接读取 JSONL 与 `workbuddy.db`。其余来源由 `sources/bridg
 
 1. **轻索引**　没有可复用的磁盘索引时，首页先请求 `scan_all(light=True)`。WorkBuddy 用 `scan_light()` 累加会话、模型和逐日用量。Codex 按文件读取用量，再按会话 ID 合并分片，选出提供原文和块号的文件。
 2. **全量索引**　后台线程执行 `scan_all(force=False)`，复用轻索引中的外部源结果，补齐摘要 `digest`、块行 `rows_b`、调用行 `rows_c` 和携带次数 `uses`。统计、排行和工具页通过 `_deep_ev` 等待就绪。`--warm` 或 `TRACE_NO_LIGHT_INDEX=1` 可跳过轻索引阶段。
-3. **增量刷新**　`Store.sessions()` 使用 60 秒有效期。首页已有索引时可先显示已有数据，再后台更新。`/?refresh=1` 强制刷新。WorkBuddy 按 `(mtime_ns, size)` 识别文件变化。Codex、Antigravity、DSH 按文件更新，ZCode 按来源更新。全库签名不变时复用原索引对象及下游排行缓存。
+3. **增量刷新**　`Store.sessions()` 使用 60 秒有效期。首页已有索引时可先显示已有数据，再后台更新。工具栏「刷新」（`/?fresh=1`）走 `Store.fresh(light_ok=True)` 做增量核对，仅重扫变动文件并保留未变缓存；设置菜单「重新扫描本地会话」（`/?refresh=1`）强制清空外部源解析缓存与全文缓存后全量重建。WorkBuddy 按 `(mtime_ns, size)` 识别文件变化。Codex、Antigravity、DSH 按文件更新，ZCode 按来源更新。全库签名不变时复用原索引对象及下游排行缓存。
 4. **全文解析**　`Store.get(sid)` 按需调用 `build(path, full=True)`。`_derive()` 生成字符前缀和 `pref`、各调用的块数 `ctxns`、可见起点 `vfs`、轮次映射 `by_turn` 与冷启动记录。
 
 默认预热只保留统计摘要。已有索引摘要可供 `global_stats()` 直接使用，缺失时再读取预热缓存或按需计算。外部源可在独立进程中解析，结果写入缓存前再次核对索引和隐私规则。

@@ -893,9 +893,10 @@ def update_tools():
         '%s<span class="cfg-name">导出 Agent 技能</span>'
         '<span class="cfg-tail">SKILL.md ↓</span></a>'
         '<a class="cfg-link cfg-row" href="/?refresh=1" '
-        'title="重新扫描本机各平台会话目录并刷新索引">'
-        '%s<span class="cfg-name">重新扫描本地会话</span>'
-        '<span class="cfg-tail">↻</span></a>'
+        'title="清空外部源解析与全文缓存并全量重扫，耗时较长，适用于数据异常或释放内存；日常更新请点工具栏「刷新」做增量核对">'
+        '%s<span class="cfg-meta"><span class="cfg-name">重新扫描本地会话</span>'
+        '<span class="cfg-sub">清空缓存全量重建 · 工具栏「刷新」仅增量核对</span></span>'
+        '<span class="cfg-tail">全量 ↻</span></a>'
         '<a class="cfg-link cfg-row" href="%s" target="_blank" rel="noopener" '
         'title="前往 GitHub Issues 提交问题反馈或功能建议">'
         '%s<span class="cfg-name">使用反馈</span>'
@@ -4552,7 +4553,7 @@ def pager(base, q, p, size, total, label="条"):
         # 而会话页一次能挂五个分页条（调用 / 轮次 / 块 / 上下文趋势），纯噪音。
         return ""
     # 翻页链接不传播一次性动作/状态参数，避免点完刷新或导出后每翻一页都重复触发。
-    _skip = ("p", "p1", "refresh", "_upd", "_desktop", "_privacy_changed",
+    _skip = ("p", "p1", "refresh", "fresh", "_upd", "_desktop", "_privacy_changed",
              "standalone", "download")
     rest = {k: v[0] for k, v in q.items() if k not in _skip and v}
 

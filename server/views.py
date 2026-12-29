@@ -133,6 +133,9 @@ def _index_period(sessions, dfrom, dto, by_mtime=False):
 
 def v_index(q, can_manage=True):
     want_refresh = _T.qstr(q, "refresh") == "1"
+    want_fresh = (not want_refresh) and (_T.qstr(q, "fresh") == "1")
+    if want_fresh:
+        _T.STORE.fresh(light_ok=True)
     ss_all = _T.STORE.sessions(refresh=want_refresh, light_ok=True, stale_ok=not want_refresh)
     dfrom = _T._norm_date(_T.qstr(q, "from"))
     dto = _T._norm_date(_T.qstr(q, "to"))
@@ -309,11 +312,12 @@ def v_index(q, can_manage=True):
                              ("public", "1" if public_only else ""),
                              ("time_by", "mtime" if by_mtime else "")))
     src_bytes = sum(s.get("source_bytes", 0) for s in ss)
-    def nav_btn(href, label, icon_path):
-        return ('<a href="%s"><svg viewBox="0 0 24 24" fill="none" '
+    def nav_btn(href, label, icon_path, title=""):
+        t_attr = (' title="%s"' % _T.esc_attr(title)) if title else ""
+        return ('<a href="%s"%s><svg viewBox="0 0 24 24" fill="none" '
                 'stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
                 'stroke-linejoin="round" aria-hidden="true">%s</svg>%s</a>' %
-                (_T.esc(href), icon_path, _T.esc(label)))
+                (_T.esc(href), t_attr, icon_path, _T.esc(label)))
     stats_q = {k: v for k, v in (("src", src), ("ws", ws), ("from", dfrom), ("to", dto)) if v}
     if public_only:
         stats_q["public"] = "1"
@@ -341,12 +345,13 @@ def v_index(q, can_manage=True):
         nav_btn("/api", "API 文档",
                 '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>'
                 '<path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>') +
-        nav_btn("/?" + (filter_query + "&" if filter_query else "") + "refresh=1", "刷新",
+        nav_btn("/?" + (filter_query + "&" if filter_query else "") + "fresh=1", "刷新",
                 '<polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/>'
                 '<path d="M3.51 9L4.08 7.73L4.83 6.55L5.76 5.51L6.84 4.63L8.04 3.92L9.33 3.40L10.69 3.10'
                 'L12.09 3.00L13.47 3.12L14.83 3.46L16.11 4.00L17.30 4.73L18.36 5.64L23 10"/>'
                 '<path d="M20.49 15L19.92 16.27L19.17 17.45L18.24 18.49L17.16 19.37L15.96 20.08L14.67 20.60L13.31 20.90'
-                'L11.91 21.00L10.53 20.88L9.17 20.54L7.89 20.00L6.70 19.27L5.64 18.36L1 14"/>'))
+                'L11.91 21.00L10.53 20.88L9.17 20.54L7.89 20.00L6.70 19.27L5.64 18.36L1 14"/>',
+                title="增量核对变动文件并刷新索引；清空缓存全量重建请用设置菜单「重新扫描本地会话」"))
     body += ('<div class="toolbar"><nav class="tb-nav">%s%s</nav>'
              '<div class="tb-sort">%s<span class="tb-lab">排序</span>'
              '<span class="tb-seg">%s</span></div>'
@@ -2543,7 +2548,7 @@ def v_perf(q, can_manage=True):
         '<div class="perf-bi">%s<div><b>4 KB 关键词预筛</b>'
         '<span>跨会话搜索时先用位图排除无关历史，减少不必要的解压与读取。</span></div></div>'
         '<div class="perf-bi">%s<div><b>活跃会话增量更新</b>'
-        '<span>有会话持续写入时，只重扫变动的那一两个文件，避免整库重新索引。</span></div></div>'
+        '<span>工具栏「刷新」仅核对并重扫变动文件；需清空缓存全量重建时，请用设置菜单「重新扫描本地会话」。</span></div></div>'
         '</div>'
         '</div></section>'
 
@@ -2579,7 +2584,7 @@ def v_perf(q, can_manage=True):
         '<span>只把新变动的会话写入缓存，未变历史不重复写盘。</span></div></label>'
         '<label class="perf-radio"><input type="radio" name="update_mode" value="lazy"%s%s>'
         '<div class="perf-opt-body"><div class="perf-opt-top"><b>仅手动 / 显式刷新更新</b></div>'
-        '<span>日常浏览只读不写，仅点刷新或「立即同步」时落盘，最省 SSD。</span></div></label>'
+        '<span>日常浏览与增量刷新不写盘，仅点设置「重新扫描本地会话」或「立即同步」时落盘，最省 SSD。</span></div></label>'
         '<label class="perf-radio"><input type="radio" name="update_mode" value="readonly"%s%s>'
         '<div class="perf-opt-body"><div class="perf-opt-top"><b>严格只读复用</b></div>'
         '<span>以只读模式打开已有缓存，运行期不写盘，需先生成缓存。</span></div></label>'
