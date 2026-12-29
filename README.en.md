@@ -128,9 +128,7 @@ Carried tokens multiply a block's estimated tokens by calls that carried it with
 
 `tt` parses every source into **context blocks** and **model calls**. Block numbers connect messages and tool results to each call's context and usage. The server renders HTML and JSON on demand and serves long logs in sections; the CLI and read-only MCP query the same local server.
 
-![Five local adapters feed an index that renders HTML pages and a read-only JSON API](docs/figure/architecture.svg)
-
-[Architecture](docs/reference/architecture.md) · [Page sizes](docs/reference/benchmarks.md#readme-示例的页面体积)
+[Architecture diagram and implementation](docs/reference/architecture.md#架构一览) · [Page sizes](docs/reference/benchmarks.md#readme-示例的页面体积)
 
 ## Documentation
 

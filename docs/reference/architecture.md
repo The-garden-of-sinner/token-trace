@@ -17,7 +17,7 @@
 
 WorkBuddy 直接读取 JSONL 与 `workbuddy.db`。其余来源由 `sources/bridge.py` 适配，使用 `codex-`、`zcode-`、`dsh-` 或 `antigravity-` 前缀标识会话。`build()` 根据 `<src>://<sid>` 分发到相应解析器。完整模式与静态生成器共用解析和统计函数。
 
-[架构图源文件](../figure/architecture.mmd)与 [SVG](../figure/architecture.svg) 同步维护，README 引用 SVG。各模块目录及测试入口见[维护说明](maintenance.md)。
+[查看原图](../figure/architecture.svg) · [Mermaid 源文件](../figure/architecture.mmd) · [模块目录与测试入口](maintenance.md)
 
 ## 实现要点
 

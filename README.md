@@ -124,9 +124,7 @@ tt compare --here --days 7    # 对照最近两周的输入量、缓存未命中
 
 `tt` 将各平台记录解析成**上下文块**和**模型调用**，通过块号关联消息、工具返回和当次用量。服务端按需生成 HTML 和 JSON，长日志按分片加载；命令行与只读 MCP 复用同一本机查询服务。
 
-![五个来源经统一解析和索引，生成本机可视化页面及只读 JSON API](docs/figure/architecture.svg)
-
-[架构详解](docs/reference/architecture.md) · [页面体积实测](docs/reference/benchmarks.md#readme-示例的页面体积)
+[架构图与实现细节](docs/reference/architecture.md#架构一览) · [页面体积实测](docs/reference/benchmarks.md#readme-示例的页面体积)
 
 ## 文档
 

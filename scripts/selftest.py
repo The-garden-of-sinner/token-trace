@@ -3816,17 +3816,23 @@ def main():
               "架构图标题居中、带阴影与代码样式，标明页面与 API 两类入口")
         check(all("tt waste --here --priority" in body and "tt compare --here" in body
                   for body in readmes), "双语 README 说明如何定位开销和对照用量")
-        # 允许先介绍网页或命令行。无需展开练习即可看到本机查询和两类配图。
-        def readme_examples(body):
+        # README 展示对应语言的总览和界面，技术架构图由架构文档单独展示。
+        architecture = (Path(ddir) / "reference" / "architecture.md").read_text(encoding="utf-8")
+        check(re.search(r"!\[[^]]*\]\(\.\./figure/architecture\.svg\)", architecture),
+              "架构文档展示技术架构图")
+        def readme_examples(body, overview):
             visible = re.sub(r"<details>.*?</details>", "", body, flags=re.S)
             illustrations = re.findall(r"!\[[^]]*\]\(([^)]+)\)", visible)
             demo = body.find("docs/demo/demo-handoff")
             return (all(query in visible and 0 <= body.find(query) < demo
                         for query in ("tt handoff --here", "tt commands --sid"))
-                    and "docs/figure/architecture.svg" in illustrations
+                    and overview in illustrations
+                    and "docs/figure/architecture.svg" not in body
+                    and "docs/reference/architecture.md#架构一览" in visible
                     and any(path.endswith(".png") for path in illustrations))
-        check(all(readme_examples(body) for body in readmes) and "Claude Code" not in rd,
-              "双语 README 先查本地会话与工具，再给示例入口，正文展示界面和架构图")
+        check(readme_examples(rd, "docs/figure/overview.svg")
+              and readme_examples(en, "docs/figure/overview.en.svg") and "Claude Code" not in rd,
+              "双语 README 展示对应语言的总览图和界面，保留本机查询示例及架构文档入口")
         version = "v" + T.APP_VERSION
         releases = (Path(ddir) / "RELEASE.md").read_text(encoding="utf-8")
         check(all(version in body for body in (rd, en, api_doc))
