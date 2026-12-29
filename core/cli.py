@@ -226,7 +226,7 @@ def parser():
             p.add_argument("--evidence-only", action="store_true",
                            help="只输出证据，不附最近对话节选（含 JSON）")
             p.add_argument("--context-chars", type=int,
-                           help="交接单对话节选预算，含 JSON 默认 1600，0 关闭。候选列表不带原文")
+                           help="对话节选总字数，含 JSON 默认 1600，0 关闭。候选每条最多 160 字")
         elif name in ("brief", "around", "timeline", "tree", "block"):
             p.add_argument("sid")
         else:
@@ -524,8 +524,16 @@ def print_handoff(data, meta, lang="zh"):
         if en:
             from core.handoff_en import ACTIONS, GOALS, REASONS
         heading = ("Workspace matches %d · showing %d. Choose one with tt handoff SID --lang en" if en else
-                   "工作区有 %d 个候选，本页列出 %d 个。选定后用 tt handoff SID 查看。")
+                   "工作区有 %d 个候选，本页列出 %d 个。复制对应命令查看交接单。")
         print(heading % (meta["matched_sessions"], len(data["candidates"])))
+        budget = meta.get("context_chars")
+        flags = " --lang en" if en else ""
+        if budget == 0:
+            flags += " --evidence-only"
+        elif budget is not None and budget != 1600:
+            flags += " --context-chars %d" % budget
+        if not data["candidates"]:
+            print("Start over with --offset 0." if en else "已超出候选范围，用 --offset 0 返回首页。")
         for row in data["candidates"]:
             try:
                 stamp = datetime.fromtimestamp(row["mtime"]).strftime("%Y-%m-%d %H:%M")
@@ -542,7 +550,13 @@ def print_handoff(data, meta, lang="zh"):
             if row.get("topic"):
                 topic = GOALS.get(row["topic"], "Review request") if en else row["topic"]
                 reason = topic + " · " + reason
-            print("%s · %s · %s · %s\n  %s" % (stamp, row["src"], detail, reason, row["sid"]))
+            preview = {} if en else row.get("preview", {})
+            title = " · " + preview["title"] if preview.get("title") else ""
+            print("%s · %s%s" % (stamp, row["src"], title))
+            for pos, request in enumerate(preview.get("requests", [])):
+                label = "此前" if pos else ("主分片" if preview.get("main_part_only") else "最近请求")
+                print("  %s #%d  %s" % (label, request["idx"], request["text"]))
+            print("  %s · %s\n  tt handoff %s%s" % (detail, reason, row["sid"], flags))
         if meta["next_offset"] is not None:
             print(("For the next page, add --offset %d" if en else "下一页在原命令中使用 --offset %d") % meta["next_offset"])
         return
@@ -636,6 +650,9 @@ def main(argv=None):
         if args.json:
             print(json.dumps(doc, ensure_ascii=False, separators=(",", ":")))
         else:
+            if args.cmd == "handoff" and doc["data"]["mode"] == "candidates":
+                # 旧服务未回传预算。复制候选命令时仍须保留纯证据选择。
+                doc["meta"].setdefault("context_chars", params["context_chars"])
             render(doc, args.cmd, getattr(args, "lang", "zh"))
         return 0
     except (OSError, http.client.HTTPException, RuntimeError, ValueError, KeyError) as exc:

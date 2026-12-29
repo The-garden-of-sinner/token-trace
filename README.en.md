@@ -27,9 +27,9 @@ From your project directory:
 tt handoff --here --lang en
 ```
 
-A single match shows the latest request, reply and suggested next step. **Completed work, failed attempts and open checks** link to original blocks you can inspect with `tt around`. With several matches, choose by source, time, request topic and last action, then run `tt handoff SID --lang en`.
+A single match shows the latest request, reply and suggested next step. **Completed work, failed attempts and open checks** link to original blocks you can inspect with `tt around`. With several matches, choose by source, time, request topic and last action, then copy the matching `tt handoff SID --lang en` command.
 
-English text mode shows labels and block numbers. The web view, Chinese text and `tt handoff SID --json` include conversation excerpts by default. Use `--evidence-only` to omit them, or `tt brief SID --last 10` to read more of the exchange.
+English text mode shows labels and block numbers. The web view, Chinese text and JSON include conversation excerpts by default. Each candidate can show up to 160 characters of title and recent requests. Short follow-ups include earlier requests when available. Use `--evidence-only` to omit them, or `tt brief SID --last 10` to read more of the exchange.
 
 For example, WorkBuddy edited the order service cache. To investigate a CI failure in Codex, give it this prompt.
 

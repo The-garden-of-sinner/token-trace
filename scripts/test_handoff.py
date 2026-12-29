@@ -33,6 +33,33 @@ def report(d, budget=900, context_chars=0):
 
 
 class Evidence(unittest.TestCase):
+    def test_candidate_followup_and_short_budget(self):
+        d = sample(("user", "对照 /work/demo 的冷启动与首屏耗时"), ("user", "压缩摘要"),
+                   ("user", "继续"), ("assistant", "private reply"), ("user", "后台注入"),
+                   ("user", "<user_query>好了么？</user_query>"),
+                   shell("secret command", "secret result"))
+        d["ctx"][1]["origin"] = "compact"
+        d["ctx"][4]["origin"] = "injected"
+        d["s"]["title"] = "旧标题\n\x1b[31m"
+        row = handoff._candidate(d["s"], d["ctx"], 160)
+        preview = row["preview"]
+        self.assertEqual([r["idx"] for r in preview["requests"]], [5, 2, 0])
+        self.assertIn("对照 . 的冷启动", str(preview))
+        for hidden in ("private", "secret", "压缩摘要", "后台注入", "<user_query>", "\n", "\x1b"):
+            self.assertNotIn(hidden, str(preview) + preview.get("title", ""))
+        self.assertNotIn("preview", handoff._candidate(d["s"], d["ctx"]))
+        short = handoff._candidate(d["s"], d["ctx"], 2)["preview"]
+        self.assertEqual(short, {"requests": [{"idx": 5, "text": "好了"}]})
+        multi = handoff._candidate(dict(d["s"], _parts=2), d["ctx"], 160)
+        self.assertTrue(multi["preview"]["main_part_only"])
+        data = {"mode": "candidates", "candidates": [row, multi]}
+        doc = dict(data=data, meta=dict(matched_sessions=2, next_offset=None, context_chars=1600))
+        self.assertIn("最近请求 #5", text(doc))
+        self.assertIn("主分片 #5", text(doc))
+        self.assertIn("tt handoff demo", text(doc))
+        self.assertNotRegex(text(doc, "en"), r"[\u4e00-\u9fff]")
+        self.assertEqual(report(sample(("user", "改一下"), edit(), ("user", "好了么？")))["data"]["next"]["refs"], [1, 2])
+
     def test_request_boundary_and_followup(self):
         from scripts.test_workbuddy_runs import bash
         events = [("user", "修复文件"), edit(), ("assistant", "已修改")]
@@ -481,12 +508,22 @@ class PublicAPI(unittest.TestCase):
         ws = agent.T.STORE.by_id(s)["ws"]
         self.assertEqual(agent.get("/api/handoff", ws=ws, src="codex")["sid"], s)
         self.assertEqual(agent.get("/api/handoff", ws=ws, src="codex", exclude_sid=s)["mode"], "empty")
-        visible = agent.query("/api/handoff", ws=ws, limit=10)
+        visible = agent.query("/api/handoff", ws=ws, limit=10, context_chars=120)
         self.assertIn(s, str(visible))
+        used = 0
+        for row in visible["data"]["candidates"]:
+            preview = row["preview"]
+            used += len(preview.get("title", "")) + sum(len(r["text"]) for r in preview["requests"])
+        self.assertTrue(0 < used <= 120)
+        self.assertIn("--context-chars 120", text(visible))
+        plain = agent.query("/api/handoff", ws=ws, limit=10, context_chars=0)
+        self.assertNotIn("preview", str(plain["data"]))
+        self.assertIn("--evidence-only", text(plain))
+        self.assertIn("--offset 0", text(agent.query("/api/handoff", ws=ws, offset=1000)))
         from core.privacy import PrivacyRules
         token = agent.T.PUBLIC_VIEW.set({"rules": PrivacyRules(sessions={s: True}), "display": {}})
         try:
-            hidden = agent.query("/api/handoff", ws=ws, limit=10)
+            hidden = agent.query("/api/handoff", ws=ws, limit=10, context_chars=120)
             self.assertNotIn(s, str(hidden))
             self.assertEqual(hidden["meta"]["matched_sessions"], visible["meta"]["matched_sessions"]-1)
             agent.query("/api/s/"+s+"/handoff", expected=404)

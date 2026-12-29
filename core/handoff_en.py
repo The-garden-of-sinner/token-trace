@@ -3,6 +3,8 @@ import re
 
 
 GOALS = {
+    "核查冷启动与首屏耗时": "Check cold start and first render",
+    "核查索引": "Review indexing",
     "复核性能与实测基线": "Review performance against the measured baseline",
     "核对清理和 Git 推送": "Check cleanup and the Git push",
     "核对 Git 推送": "Check the Git push",

@@ -104,7 +104,7 @@ def _build_routes():
         A("/api/s/<sid>/handoff?budget_chars=&context_chars=&fresh=", "接手简报与证据核验：可选 context_chars 附最近对话节选，默认纯脱敏证据", "/api/s/{sid}/handoff"),
         A("/api/s/<sid>/turn-status?turn=&after=&reply=&candidate=",
           "单次核对指定轮次状态，默认不返回答复正文", "/api/s/{sid}/turn-status"),
-        A("/api/handoff?ws=&ws_mode=here&src=&exclude_sid=&limit=&offset=&budget_chars=&fresh=",
+        A("/api/handoff?ws=&ws_mode=here&src=&exclude_sid=&limit=&offset=&budget_chars=&context_chars=&fresh=",
           "当前工作区的交接候选，只有一个匹配时直接展示", "/api/handoff?ws=/__tt_example__"),
         A("/api/s/<sid>/timeline?around=&before=&after=&after_idx=&limit=&kind=&budget_chars=&fresh=",
           "按块号取前后文或增量消息，默认取末尾", "/api/s/{sid}/timeline?around=0"),

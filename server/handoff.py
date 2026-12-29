@@ -8,12 +8,14 @@ from .workbuddy_runs import STATS as _STAT
 
 # 固定类别，不用标题、提示词、工具参数或日志行充当结论。
 _GOALS = (
+    (r"冷启动|首屏|启动耗时|cold start", "核查冷启动与首屏耗时"),
     (r"性能|帧率|基线|benchmark|profiling", "复核性能与实测基线"),
     (r"清理.*(?:push|推送)", "核对清理和 Git 推送"),
     (r"\bpush\b|推送", "核对 Git 推送"),
     (r"回滚|rollback", "核对回滚步骤"),
     (r"压测|阈值", "核查性能指标"),
-    (r"索引|建表", "核对数据库变更"),
+    (r"数据库索引|建表", "核对数据库变更"),
+    (r"索引", "核查索引"),
     (r"上线步骤|上线说明|发布说明|release notes", "整理上线或发布说明"),
     (r"交接|接续|handoff|compact|压缩上下文", "接续工作或恢复上下文"),
     (r"审查|审计|评审|review", "审查改动"),
@@ -470,7 +472,7 @@ def _clean_excerpt(text, cap, ws=""):
     if "<cb_summary>" in text:
         return ""
     text = _CITATION_BLOCK.sub("", text).replace(_RELAY_PREFIX, "")
-    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text)
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", "", text)
     text = " ".join(text.split())
     root = (ws or "").strip().rstrip("/")
     if len(root) >= 4 and root != ".":
@@ -654,7 +656,8 @@ def _next(groups, goal):
 
 
 _RESUME = re.compile(r"^(?:请|帮我|麻烦你)?(?:继续|接着|接续|复测|重跑|resume\b|continue\b|rerun\b)"
-                     r"|(?:刚才|上次|上一轮|之前的)(?:的)?(?:改动|修改|测试|验证|任务|问题)", re.I)
+                     r"|(?:刚才|上次|上一轮|之前的)(?:的)?(?:改动|修改|测试|验证|任务|问题)"
+                     r"|^(?:好了[吗么没]|怎么样了|进展如何|再(?:测|试|跑)(?:一下|一次|一遍)|done yet)[?？。！!]*$", re.I)
 
 
 def _focus(ctx, goal, groups):
@@ -764,8 +767,37 @@ def report(host, d, q):
                     tool_results=any(b["k"] == "tool_result" for b in ctx))
 
 
-def _candidate(s, ctx):
-    """候选只提供来源、时间和操作类型，不预展开交接正文。"""
+def _preview(s, ctx, budget):
+    """短追问保留上文，所有引文只定位本次读取的分片，不猜测跨片顺序。"""
+    ws = s.get("ws") or ""
+    requests = []
+    end = len(ctx)
+    while budget and len(requests) < 3:
+        i, text = _request(ctx, range(end-1, -1, -1))
+        if i is None:
+            break
+        end = i
+        # 从原块裁剪，保留长问题结尾。优先保证最近一条的可读性。
+        quote = _clean_excerpt(ctx[i]["t"], min(budget, 72 if not requests else 52), ws)
+        if not quote:
+            continue
+        requests.append(dict(idx=i, text=quote))
+        budget -= len(quote)
+        if len(text) > 36 and not _RESUME.search(text):
+            break
+    preview = {"requests": requests}
+    title = s.get("title") or ""
+    if budget and title and title != "(无标题)":
+        label = _clean_excerpt(title, min(budget, 40), ws)
+        if label and not any(label == r["text"] for r in requests):
+            preview["title"] = label
+    if s.get("_parts", 1) > 1:
+        preview["main_part_only"] = True
+    return preview
+
+
+def _candidate(s, ctx, budget=0):
+    """只处理当前页，不计算完整交接单，也不缓存对话。"""
     last = None
     labels = set()
     # 异步启动与轮询仍按原顺序配对。候选只需要末次操作及最高优先级的理由。
@@ -804,6 +836,8 @@ def _candidate(s, ctx):
     goal = _goal(ctx)
     if goal and goal["text"] != "查看最近用户请求" and s.get("_parts", 1) == 1:
         row["topic"] = goal["text"]
+    if budget:
+        row["preview"] = _preview(s, ctx, budget)
     return row
 
 
@@ -814,7 +848,7 @@ def select(host, q):
     limit = retrieval.number(q, "limit", 3, 1, 10)
     offset = retrieval.number(q, "offset", 0, 0, 100000000)
     retrieval.number(q, "budget_chars", 900, 100, 100000)
-    retrieval.number(q, "context_chars", 0, 0, 100000)
+    budget = retrieval.number(q, "context_chars", 0, 0, 100000)
     src = retrieval.param(q, "src")
     scope = {"ws_mode": ["here"], "ws": [retrieval.param(q, "ws")],
              "exclude_sid": [retrieval.param(q, "exclude_sid")]}
@@ -826,9 +860,12 @@ def select(host, q):
         doc = report(host, host.STORE.get(matches[0]["id"]), q)
         doc["meta"]["matched_sessions"] = total
         return doc
-    candidates = [_candidate(s, retrieval.content(host, s, keep_outputs=False)[0])
-                  for s in matches[offset:offset+limit]]
+    page = matches[offset:offset+limit]
+    per_row = min(160, budget // max(1, len(page)))
+    candidates = [_candidate(s, retrieval.content(host, s, keep_outputs=False)[0], per_row)
+                  for s in page]
     end = offset + len(candidates)
     return host.env({"mode": "candidates" if total else "empty", "candidates": candidates},
                     matched_sessions=total, offset=offset, limit=limit, ts_unit="unix_s",
+                    context_chars=budget, preview_chars_per_session=per_row,
                     next_offset=end if end < total else None)

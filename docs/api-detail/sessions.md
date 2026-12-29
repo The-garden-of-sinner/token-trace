@@ -51,10 +51,10 @@
 `GET /api/handoff?ws=<当前目录>&ws_mode=here&fresh=1` 先确定最近的公开上级工作区，再按 `exclude_sid` 和 `src` 过滤。缺 `ws`、模式非 `here` 或混入 `sid` 返回 400。
 
 - `data.mode=empty` 表示没有匹配，不扩大范围。唯一匹配且 `offset=0` 时返回下方的 `handoff`。
-- 多个匹配只返回 `data.mode=candidates`。每条候选给出 `sid`、`src`、修改时间 `mtime`（Unix 秒）、最后一次工具请求 `last` 和选择依据 `reason`。可识别时 `topic` 为最近请求的固定分类。无工具请求时 `last=null`。不包含标题、对话、命令或交接正文。
+- 多个匹配只返回 `data.mode=candidates`。每条候选给出 `sid`、`src`、修改时间 `mtime`（Unix 秒）、最后一次工具请求 `last` 和选择依据 `reason`。可识别时 `topic` 为最近请求的固定分类。无工具请求时 `last=null`。默认不含标题或原文。传入正数 `context_chars` 时，`preview.requests` 按新到旧给出最多 3 条请求的 `idx` 和 `text`，有余额时可附 `preview.title`。若 `main_part_only=true`，只代表主分片。整页平分预算，每条上限 160 字，单条预算为 0 时省略 `preview`。不附命令、工具输出或完整交接单。
 - `meta.matched_sessions` 是筛选后的公开总数。按修改时间降序，`limit` 默认 3，范围 1 至 10。仅为当前页提取线索。翻页使用 `meta.next_offset`，保留原筛选参数。把 `limit` 设为 1 也不会自动选中多个匹配中的第一条。
 
-`GET /api/s/<sid>/handoff?budget_chars=900&fresh=1` 直接选定会话。`data.mode=handoff` 时，用 `data.sid` 和每条记录的 `refs` 定位原文。`text` 是按规则生成的提示，`basis` 给依据，工具保留 `link_basis`、`status_basis` 和可用的 `execution`。默认（`context_chars=0`）不返回对话或日志正文、不附完整命令，结果中可能有文件名；CLI 的 `tt handoff SID`、`--here` 唯一命中和 `--json` 默认传 `context_chars=1600` 以携带对话节选，传 `--evidence-only` 则回到 0。没有查询当前仓库和远端 CI。
+`GET /api/s/<sid>/handoff?budget_chars=900&fresh=1` 直接选定会话。`data.mode=handoff` 时，用 `data.sid` 和每条记录的 `refs` 定位原文。`text` 是按规则生成的提示，`basis` 给依据，工具保留 `link_basis`、`status_basis` 和可用的 `execution`。默认（`context_chars=0`）不返回对话或日志正文、不附完整命令，结果中可能有文件名；CLI 的 `tt handoff SID`、`--here` 和 `--json` 默认传 `context_chars=1600` 以携带对话节选，传 `--evidence-only` 则回到 0。没有查询当前仓库和远端 CI。
 
 | 字段 | 阅读方法 |
 | --- | --- |
