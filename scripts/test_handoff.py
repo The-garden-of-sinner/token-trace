@@ -584,6 +584,53 @@ class Layer2Evidence(unittest.TestCase):
         self.assertIn("目标文件 的写入结果尚未确认", again["next"]["text"])
         self.assertNotIn("回执", again["next"]["text"])
 
+    def test_ambiguous_dedup_doc_patch_injected_filter_and_agy_receipts(self):
+        # 1) 相同 ambiguous 最多保留最近 2 条（兼容双任务冲突，避免旧冲突挤占全部待验证槽位）。
+        d_amb = sample(("user", "审查"))
+        amb_run = {"steps": [{"idx": 0, "result_idx": 1, "link_basis": "id"}],
+                   "state": "ambiguous", "final_idx": None, "exit_code": None}
+        fake_runs = {i: (dict(amb_run, steps=[{"idx": i, "result_idx": i + 1, "link_basis": "id"}]), None)
+                     for i in (1, 3, 5, 7)}
+        d_amb = sample(("user", "审查"), *(shell("echo x", "ok", 0) for _ in range(4)))
+        with patch.object(handoff.history.codex_runs, "executions", return_value=fake_runs):
+            out_amb = report(d_amb)["data"]
+        self.assertEqual([r["refs"] for r in out_amb["pending"] if r["kind"] == "ambiguous"],
+                         [[7, 8], [5, 6]])
+
+        # 2) 纯 .md 补丁保留 kind="write"，但不误触发代码 recheck。
+        md_patch = ("exec", "text(await tools.apply_patch(`*** Begin Patch\n*** Update File: NOTES.md\n*** End Patch`))",
+                    agent.CodexRunTests.wrapped("{}"))
+        out_md = report(sample(md_patch))["data"]
+        self.assertTrue(any(r["kind"] == "write" for r in out_md["completed"]))
+        self.assertFalse(any(r["kind"] == "recheck" for r in out_md["pending"]))
+
+        # 3) brief 与 handoff 统一跳过标签注入和 ZCode/DSH 纯文本系统通知。
+        noisy = sample(
+            ("user", "真实问题"),
+            ("user", "<system-reminder>Time sampled</system-reminder>"),
+            ("user", "<send_user_message_question_reply>ok</send_user_message_question_reply>"),
+            ("user", "The TodoWrite tool hasn't been used recently. Reminder."),
+            ("user", "Available agent types for the Agent tool: - docs"),
+            ("user", "background job bash-1 (echo hi) finished [status: completed, exit code: 0]. Output: hi"),
+            ("assistant", "已答复"))
+        h_ctx = report(noisy, context_chars=800)["data"]["context"]
+        self.assertEqual([r["text"] for r in h_ctx["user_requests"]], ["真实问题"])
+        b_doc = history.brief(analytics, noisy, {"budget_chars": ["1200"]})["data"]
+        self.assertEqual([r["text"] for r in b_doc["dialogue"] if r["kind"] == "user"], ["真实问题"])
+
+        # 4) Antigravity write_file/edit_file 支持 Path 字段与精确回执校验，拒绝伪造路径或尾随错误。
+        d_agy = sample(
+            ("write_file", {"Path": "/work/demo/app.py", "Content": "x"}, "Created file."),
+            ("edit_file", {"Path": "/work/demo/notes.md"},
+             "Made 1 replacement in /work/demo/notes.md starting at line 1 (+2/-1 lines)."),
+            ("edit_file", {"Path": "/work/demo/bad.py"},
+             "Applied 1 edit (1 replacement) in /work/demo/other.py (+1/-1 lines)."),
+            src="antigravity")
+        out_agy = report(d_agy)["data"]
+        self.assertEqual([r["kind"] for r in out_agy["completed"]], ["document", "write"])
+        self.assertEqual(len(out_agy["pending"]), 2)  # bad.py pending + recheck for app.py
+        self.assertTrue(any(r["kind"] == "write" for r in out_agy["pending"]))
+
 
 
 if __name__ == "__main__":

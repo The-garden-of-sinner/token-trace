@@ -14,7 +14,7 @@
 - `steps(idx, step_type, metadata, step_payload)`：
       metadata.f1       秒 + 纳秒时间戳，与 gen_metadata.idx 共享索引空间
       step_type 14      用户消息，正文在 step_payload.f19.f2
-      step_type 15      模型回答，正文在 step_payload.f20.f3，工具调用列表在 step_payload.f20.f7[].f2
+      step_type 15      模型回答，正文优先取 step_payload.f20.f1，缺省回退 f20.f3，工具调用列表在 step_payload.f20.f7[].f2
       step_type 132     工具调用，名 / 参数在 step_payload.f5.f4.{f2,f3}
 - `annotations/<uuid>.pbtxt`：`title:"..."` 是会话标题（13/14 有）。
 - `trajectory_metadata_blob.data`：含 `file:///...` 工作区 URI。
@@ -632,7 +632,7 @@ def _step_context(con, ts_map, tokens=True, sid=None, home=None):
             kind, label, name = "user", "用户输入", ""
         elif st == 15:
             s15_tools[idx] = _step15_tools(pl)
-            txt = _step_text(pl, 20, 3)
+            txt = _step_text(pl, 20, 1) or _step_text(pl, 20, 3)
             kind, label, name = "assistant", "助手回复", ""
         else:
             name, args = _tool(pl)
@@ -852,7 +852,7 @@ def search_blocks_early(db_path, term, max_rows, hit_fn):
                 txt = _step_text(pl, 19, 2)
                 kind, label = "user", "用户输入"
             elif st == 15:
-                txt = _step_text(pl, 20, 3)
+                txt = _step_text(pl, 20, 1) or _step_text(pl, 20, 3)
                 kind, label = "assistant", "助手回复"
             else:
                 name, args = _tool(pl)

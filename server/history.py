@@ -20,6 +20,30 @@ _LOG_READER = re.compile(
     r"(?=\s|$)", re.I)
 
 
+_BG_NOTICE = re.compile(r"^background job [^\s]+ \(.+\) finished \[status: ")
+_INJECTED_PREFIXES = (
+    "<",
+    "# AGENTS.md instructions",
+    "The TodoWrite tool hasn't been used recently.",
+    "Available agent types for the Agent tool:",
+)
+
+
+def clean_user_text(text):
+    """剥离 <user_query> 包裹并去除首尾空白。"""
+    text = (text or "").strip()
+    if text.startswith("<user_query>") and text.endswith("</user_query>"):
+        text = text[len("<user_query>"):-len("</user_query>")].strip()
+    return text
+
+
+def is_injected_user(text):
+    """识别平台注入到 user 角色的标签块或纯文本系统通知（保留真实 <user_query>）。"""
+    body = clean_user_text(text)
+    return (not body or body.startswith(_INJECTED_PREFIXES)
+            or "<cb_summary>" in body or bool(_BG_NOTICE.match(body)))
+
+
 def operation(b):
     tool = b.get("tool", "")
     if is_shell(tool):
@@ -34,7 +58,7 @@ def operation(b):
 
 def paths(b):
     args = arguments(b["t"])
-    files = [args.get(k) for k in ("file_path", "path", "filePath", "notebook_path", "TargetFile",
+    files = [args.get(k) for k in ("file_path", "path", "Path", "filePath", "notebook_path", "TargetFile",
                                    "AbsolutePath", "target_file")]
     if b.get("tool") == "apply_patch":
         patch = args.get("patch") or args.get("input") or b["t"]
@@ -122,27 +146,29 @@ def action_evidence(s, ctx, *, newest_first=False, unwrap=False):
         # Codex 单步同步 exec 结账：只接没有后续轮询（steps 恰为 1）且脚本已完成的块，
         # 摘掉卡在 pending 的伪异步标记；多步轮询链保持 codex_runs 的原判定不动。
         if s["src"] == "codex" and b.get("tool") in ("exec", "wait") and result is not None:
-            info = codex_runs.unwrap_script(result["t"])
-            if unwrap and output is None:
-                output = info["text"]
-            if (b.get("tool") == "exec" and info["state"] in ("completed", "failed")
-                    and (run is None or (run["state"] == "pending" and len(run["steps"]) == 1))):
-                cmds = codex_runs.commands_in(b["t"], codex_wraps)
-                if len(cmds) == 1:
-                    op, cmd = "shell", cmds[0]
-                    files = []
-                    if info["state"] == "failed":
-                        status, basis, code = "failed", "heuristic", None
-                    elif info["exit_code"] is not None:
-                        code = info["exit_code"]
-                        status, basis = ("ok" if code == 0 else "failed"), "exit_code"
-                    else:
-                        status, basis, code = outcome({"tool": "exec", "t": info["text"]},
-                                                     {"t": info["text"]}, cmd)
-                    run = None
-                elif run is not None and run["state"] == "pending" and not info["busy"]:
-                    run = None
-                    status, basis, code = "unknown", "none", None
+            single_pending = run is None or (run["state"] == "pending" and len(run["steps"]) == 1)
+            need_unwrap = unwrap or (b.get("tool") == "exec" and single_pending)
+            if need_unwrap:
+                info = codex_runs.unwrap_script(result["t"])
+                if unwrap and output is None:
+                    output = info["text"]
+                if b.get("tool") == "exec" and info["state"] in ("completed", "failed") and single_pending:
+                    cmds = codex_runs.commands_in(b["t"], codex_wraps)
+                    if len(cmds) == 1:
+                        op, cmd = "shell", cmds[0]
+                        files = []
+                        if info["state"] == "failed":
+                            status, basis, code = "failed", "heuristic", None
+                        elif info["exit_code"] is not None:
+                            code = info["exit_code"]
+                            status, basis = ("ok" if code == 0 else "failed"), "exit_code"
+                        else:
+                            status, basis, code = outcome({"tool": "exec", "t": info["text"]},
+                                                         {"t": info["text"]}, cmd)
+                        run = None
+                    elif run is not None and run["state"] == "pending" and not info["busy"]:
+                        run = None
+                        status, basis, code = "unknown", "none", None
         row = {"sid": sid, "src": s["src"], "idx": i, "seq": b.get("seq"), "ts": b.get("ts"),
                "tool": b.get("tool", ""), "operation": op, "command": cmd, "files": files,
                "result_idx": j, "link_basis": result.get("link_basis") if result else None,
@@ -270,7 +296,8 @@ def brief(host, d, q):
     ctx, s = d["ctx"], d["s"]
     sid = s["id"]
     users = [i for i, b in enumerate(ctx) if b["k"] == "user"
-             and b.get("origin") not in ("compact", "injected", "task")]
+             and b.get("origin") not in ("compact", "injected", "task")
+             and not is_injected_user(b["t"])]
     replies = [i for i, b in enumerate(ctx) if b["k"] == "assistant" and b["t"]]
     selected = set(users[-last:] + replies[-last:])
     dialogue = [_row(sid, i, ctx[i], ctx[i]["t"]) for i in sorted(selected)]

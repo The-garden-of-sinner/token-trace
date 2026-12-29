@@ -59,7 +59,9 @@ class AntigravityResults(unittest.TestCase):
         con.execute("create table steps (idx integer primary key, step_type integer, metadata blob, step_payload blob)")
         con.execute("create table gen_metadata (idx integer primary key, data blob)")
         con.execute("create table trajectory_metadata_blob (id text, data blob)")
-        rows = [(1, 14, b"", user_pl)] + [(i, 132, b"", self._tool_pl(n, a)) for i, n, a in tool_rows]
+        rows = ([(1, 14, b"", user_pl)]
+                + [(i, 132, b"", self._tool_pl(n, a)) for i, n, a in tool_rows]
+                + [(5, 15, b"", _pbytes(20, _pbytes(1, "最终中文答复") + _pbytes(3, "thinking summary")))])
         con.executemany("insert into steps values (?,?,?,?)", rows)
         con.commit()
         con.close()
@@ -111,6 +113,11 @@ class AntigravityResults(unittest.TestCase):
         st_all, rows_all = A.search_blocks_early(str(dbp), "a", 100, hit_fn)
         for cur_idx, kind, *_ in rows_all or []:
             self.assertEqual(ctx[cur_idx]["k"], kind)
+        # step_type=15 优先读取用户可见答复 f20.f1，不被英文思考摘要 f20.f3 覆盖。
+        self.assertEqual([b["t"] for b in ctx if b["k"] == "assistant"], ["最终中文答复"])
+        st_rep, rows_rep = A.search_blocks_early(str(dbp), "最终中文答复", 5, hit_fn)
+        self.assertIn(st_rep, ("complete", "done", "full"))
+        self.assertEqual(rows_rep[0][0], next(i for i, b in enumerate(ctx) if b["k"] == "assistant"))
 
     def test_missing_transcript_keeps_calls_unpaired(self):
         sid = "99990000-1111-2222-3333-444455556666"

@@ -49,11 +49,8 @@ def _request(ctx, indices):
         b = ctx[i]
         if b["k"] != "user" or b.get("origin") in ("compact", "injected", "task"):
             continue
-        text = b["t"].strip()
-        if text.startswith("<user_query>") and text.endswith("</user_query>"):
-            text = text[len("<user_query>"):-len("</user_query>")].strip()
-        text = text[:2000]
-        if not text or text.startswith(("<", "# AGENTS.md instructions")):
+        text = history.clean_user_text(b["t"])[:2000]
+        if history.is_injected_user(text):
             continue
         return i, text
     return None, ""
@@ -225,6 +222,30 @@ def _poll_report(a, result):
     yield "pending", _fact("scope", "需核对脚本内进程实际检查的范围", "scope", a)
 
 
+def _is_doc_patch(request):
+    m = _PATCH_CALL.search(request)
+    if not m:
+        return False
+    files = history._PATCH_FILE.findall(m.group(1))
+    return bool(files) and all(p.strip().lower().endswith((".md", ".rst")) for p in files)
+
+
+def _agy_edit_receipt(tool, files, result):
+    if len(files) != 1:
+        return False
+    fp = files[0]
+    text = result.strip()
+    if tool == "write_file":
+        return text == "Created file."
+    if tool == "edit_file":
+        return bool(re.fullmatch(
+            r"(?:Made \d+ replacements?|Applied \d+ edits? \(\d+ replacements?\)) in "
+            + re.escape(fp)
+            + r"(?: starting at line \d+)?(?: \(\+\d+/-\d+ lines\))?\.",
+            text))
+    return False
+
+
 def _operation(a, result, request, raw=""):
     if a.get("execution", {}).get("state") == "ambiguous":
         yield "pending", _fact("ambiguous", "异步编号冲突，退出结果无法归属", "conflict", a)
@@ -246,6 +267,13 @@ def _operation(a, result, request, raw=""):
                 yield "completed", _fact("document", "收到文档写入回执", "receipt", a)
             else:
                 yield "completed", _fact("write", label + " 收到编辑回执", "receipt", a)
+        elif a["src"] == "antigravity" and _agy_edit_receipt(a["tool"], a["files"], result):
+            if a["files"][0].lower().endswith((".md", ".rst")):
+                yield "completed", _fact("document", "收到文档写入回执", "receipt", a)
+            elif a["tool"] == "edit_file":
+                yield "completed", _fact("write", label + " 收到编辑回执", "receipt", a)
+            else:
+                yield "completed", _fact("write", label + " 收到工具完成回执", "receipt", a)
         elif result.strip() in ("Done", "Done!", "Success", "OK"):
             yield "completed", _fact("write", label + " 收到工具完成回执", "receipt", a)
         elif a["status"] == "ok":
@@ -332,7 +360,8 @@ def _observations(d, goal=None):
             if item["kind"] == "ci_log":
                 last_ci_end, local_log = item["refs"][-1], None
             if item["kind"] == "write" and section == "completed":
-                last_write = item
+                if not (a["src"] == "codex" and a["tool"] == "exec" and _is_doc_patch(ctx[a["idx"]]["t"])):
+                    last_write = item
             if item["kind"] in ("test", "build"):
                 if section == "failed":
                     failed_checks.setdefault(a["command"], []).append(item)
@@ -427,11 +456,22 @@ def _clean_excerpt(text, cap, ws=""):
     return history.excerpt(text, max(20, cap))
 
 
-def _session_status(d, ctx):
+def _session_status(d, ctx, host=None):
     """只读取当前快照判断最近轮次状态；原生终态不可用时退回末段公开块信号。"""
     ts_data = {}
     try:
-        doc = turn_status.status(dict(d), {})
+        snapshot = dict(d)
+        s = d["s"]
+        if (s.get("src") == "codex" and s.get("_parts", 1) > 1
+                and host is not None and hasattr(host, "STORE")):
+            from . import codex_parts
+            joined = codex_parts.collect(host.STORE, s)
+            change = codex_parts.snapshot_change(joined)
+            snapshot = dict(snapshot, s=joined["target"], _joined=joined)
+            doc = turn_status.status(snapshot, {}, unstable=bool(change),
+                                     growing=change == "growing")
+        else:
+            doc = turn_status.status(snapshot, {})
         if isinstance(doc, dict) and isinstance(doc.get("data"), dict):
             ts_data = doc["data"]
     except Exception:
@@ -446,7 +486,7 @@ def _session_status(d, ctx):
         if not (b.get("t") or "").strip():
             continue
         if last_u is None and b["k"] == "user" and b.get("origin") not in ("compact", "injected", "task"):
-            if not b["t"].lstrip().startswith(("<", "# AGENTS.md instructions")):
+            if not history.is_injected_user(b["t"]):
                 last_u = i
         if last_a is None and b["k"] == "assistant":
             last_a = i
@@ -467,10 +507,7 @@ def _context_block(ctx, status, ws, budget):
         b = ctx[i]
         if b["k"] != "user" or b.get("origin") in ("compact", "injected", "task"):
             continue
-        t = (b.get("t") or "").strip()
-        if t.startswith("<user_query>") and t.endswith("</user_query>"):
-            t = t[len("<user_query>"):-len("</user_query>")].strip()
-        if not t or t.startswith(("<", "# AGENTS.md instructions")) or "<cb_summary>" in t:
+        if history.is_injected_user(b.get("t") or ""):
             continue
         users.append(i)
         if len(users) >= 3:
@@ -601,10 +638,16 @@ def report(host, d, q):
         rows.sort(key=lambda r: (_PRIORITY.get(r["kind"], 1), r["refs"][-1]), reverse=True)
         # 多次轮询及连续自检只列最近一条同类记录，旧结果仍可按时间线回查。
         seen = set()
+        amb_kept = 0
         groups[name] = []
         for row in rows:
-            if row["kind"] in ("report", "scope", "unconfirmed", "process", "patch", "git_tracking",
-                               "write", "compound", "log", "ci_log"):
+            if row["kind"] == "ambiguous":
+                # 保留最近 2 条以覆盖双任务冲突（如 collision），同时防止旧会话多条冲突挤爆全部槽位。
+                amb_kept += 1
+                if amb_kept > 2:
+                    continue
+            elif row["kind"] in ("report", "scope", "unconfirmed", "process", "patch", "git_tracking",
+                                 "write", "compound", "log", "ci_log"):
                 key = (row["kind"], row["text"] if row["kind"] in ("patch", "unconfirmed", "write") else "")
                 if row["kind"] in ("compound", "log", "ci_log"):
                     key = (row["kind"], row["text"])
@@ -616,7 +659,7 @@ def report(host, d, q):
     totals = {name: len(rows) for name, rows in groups.items()}
     first = _next(groups, goal)
     first["text"] = _refine_next(first, groups)
-    status = _session_status(d, ctx)
+    status = _session_status(d, ctx, host)
     context = dict(status=status, check_commands=list(_CHECK_COMMANDS))
     used_ctx = 0
     if ctx_budget:
