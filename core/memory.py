@@ -132,6 +132,45 @@ def live_available_mb():
         return None
 
 
+def process_tree_stats():
+    """本进程树子进程数与合计 PSS（MB）；仅 Linux 读 /proc，其余平台安全降级。"""
+    if not sys.platform.startswith("linux"):
+        return {"child_count": 0, "tree_pss_mb": None}
+    try:
+        root = os.getpid()
+        by_ppid = {}
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            try:
+                with open("/proc/%s/stat" % entry, encoding="utf-8", errors="replace") as fh:
+                    ppid = int(fh.read().rsplit(")", 1)[1].split()[1])
+                by_ppid.setdefault(ppid, []).append(int(entry))
+            except (OSError, ValueError, IndexError):
+                continue
+        tree, stack = [], [root]
+        while stack:
+            pid = stack.pop()
+            tree.append(pid)
+            stack.extend(by_ppid.get(pid, ()))
+        pss_kib = 0
+        saw_pss = False
+        for pid in tree:
+            try:
+                with open("/proc/%d/smaps_rollup" % pid, encoding="utf-8", errors="replace") as fh:
+                    for line in fh:
+                        if line.startswith("Pss:"):
+                            pss_kib += int(line.split()[1])
+                            saw_pss = True
+                            break
+            except (OSError, ValueError, IndexError):
+                continue
+        return {"child_count": max(0, len(tree) - 1),
+                "tree_pss_mb": round(pss_kib / 1024.0, 1) if saw_pss else None}
+    except (OSError, ValueError):
+        return {"child_count": 0, "tree_pss_mb": None}
+
+
 def rss_mb():
     """本进程常驻内存（MB）。Linux 读 /proc，Windows 用 psapi，macOS 用 getrusage。"""
     try:

@@ -1567,10 +1567,14 @@ def _route(path, q):
         snap, deep_ready, cached_n, digest_n, cap, plan = _T.STORE.health_snapshot()
         index_ready = snap is not None
         sessions = snap or []
+        tree = _T.mem.process_tree_stats()
         return json_bytes(env({
             "status": "ok", "pid": _T.os.getpid(),
             "uptime_s": int(time.time() - _T.START_TS),
             "rss_mb": _T.rss_mb(),
+            "tree_pss_mb": tree["tree_pss_mb"],
+            "child_count": tree["child_count"],
+            "source_digest": _T.SOURCE_DIGEST,
             "index_ready": index_ready,
             "deep_ready": deep_ready,
             "sessions": len(sessions),
@@ -1678,7 +1682,7 @@ def _route(path, q):
         res = json_bytes(env(rows_out, total=total, offset=off, limit=lim,
                              has_more=has_more, sort=order, ws_mode=mode,
                              compact=bool(compact and fields is None),
-                             fields=fields))
+                             fields=fields, ts_unit="unix_s"))
         if len(res[2]) <= 4 * 1024 * 1024:
             nbytes = len(res[2])
             with _API_CACHE_LOCK:

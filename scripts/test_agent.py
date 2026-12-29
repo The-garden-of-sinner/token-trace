@@ -260,8 +260,60 @@ class AgentTests(unittest.TestCase):
             return subprocess.run([*prefix, *args], env=env, cwd=HOME, timeout=35, check=True,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8").stdout
         try:
-            records = json.loads(run("sessions", "--json"))["data"]
+            records_doc = json.loads(run("sessions", "--json"))
+            self.assertEqual(records_doc["meta"]["ts_unit"], "unix_s")
+            records = records_doc["data"]
             self.assertGreaterEqual(len(records), 6)
+            health = json.loads(run("sessions", "--no-start", "--json"))
+            self.assertEqual(len(health["data"]), len(records))
+            with socket.socket() as unused_sock:
+                unused_sock.bind(("127.0.0.1", 0))
+                unused_port = str(unused_sock.getsockname()[1])
+            no_start_env = dict(env, TRACE_PORT=unused_port)
+            ns_res = subprocess.run([*exe, "sessions", "--no-start"], env=no_start_env, cwd=HOME,
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(ns_res.returncode, 1)
+            self.assertIn("--no-start", ns_res.stderr)
+            ns_root = subprocess.run([*exe, "--no-start", "sessions"], env=no_start_env, cwd=HOME,
+                                     capture_output=True, text=True, timeout=10)
+            self.assertEqual(ns_root.returncode, 1)
+            self.assertIn("--no-start", ns_root.stderr)
+            from core import cli as _cli, desktop as _desktop
+            import io as _io
+            from contextlib import redirect_stderr as _redir_err
+            err_buf = _io.StringIO()
+            with patch.object(_desktop, "source_digest", return_value="local-new"), _redir_err(err_buf):
+                _cli._check_stale_source(int(port), "server-old")
+            self.assertIn("源码指纹", err_buf.getvalue())
+            err_same = _io.StringIO()
+            with patch.object(_desktop, "source_digest", return_value="same"), _redir_err(err_same):
+                _cli._check_stale_source(int(port), "same")
+            self.assertEqual(err_same.getvalue(), "")
+            hl = _cli.fetch("/api/health", {}, int(port), "中文权限", no_start=True)["data"]
+            self.assertIn("source_digest", hl)
+            self.assertIsInstance(hl["child_count"], int)
+            self.assertGreaterEqual(hl["child_count"], 0)
+            self.assertTrue(hl["tree_pss_mb"] is None or isinstance(hl["tree_pss_mb"], (int, float)))
+            # 自动启动且索引为空时，在 stderr 和 meta 中显式提示。
+            import http.client as _hc
+            class _EmptyResp:
+                status = 200
+                def getheader(self, name, default=None):
+                    return {"Server": "TokenTrace/2.3.1", "Content-Type": "application/json"}.get(name, default)
+                def read(self):
+                    return b'{"ok":true,"data":[],"meta":{"total":0}}'
+            class _EmptyConn:
+                def __init__(self, *a, **kw): pass
+                def request(self, *a, **kw): pass
+                def getresponse(self): return _EmptyResp()
+                def close(self): pass
+            err_empty = _io.StringIO()
+            with patch.object(_cli, "ready", return_value=True), \
+                    patch.object(_hc, "HTTPConnection", _EmptyConn), \
+                    _redir_err(err_empty):
+                empty_doc = _cli.fetch("/api/sessions", {}, int(port), "")
+            self.assertTrue(empty_doc["meta"]["auto_started"])
+            self.assertIn("索引为空", err_empty.getvalue())
             self.assertFalse(json.loads(run("sessions", "--here", "--json"))["data"])
             s = sid("workbuddy")
             self.assertEqual(json.loads(run("handoff", "--here", "--json"))["data"]["mode"], "empty")

@@ -83,7 +83,7 @@ def _build_routes():
         H(r"^/s/([0-9A-Za-z_-]+)$", lambda q, m: _T.v_session(q, m.group(1)),
           "GET /s/<sid>?view=turns|calls|handoff|cost|compare&p=&from=&to=", "会话概览、工作交接、工具开销和用量对照", "/s/{sid}"),
 
-        A("/api/health", "状态、pid、rss_mb、版本与自动检查开关、更新结果、会话数、缓存数、write_files、monitor", "/api/health"),
+        A("/api/health", "状态、pid、rss_mb、tree_pss_mb、child_count、source_digest、版本与自动检查开关、更新结果、会话数、缓存数、write_files、monitor", "/api/health"),
         A("/api/sessions?src=&from=&to=&ws=&ws_mode=&sort=&exclude_sid=&model=&compact=&fields=&offset=&limit=&fresh=",
           "会话摘要：src / 会话 mtime 日期区间 / ws / 主模型筛选；limit=0 返回全部（保持兼容），"
           "可按 fields 投影或 compact=1 去 days/day_models；data 仍为 list，分页信息在 meta",

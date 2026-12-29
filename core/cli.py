@@ -16,13 +16,15 @@ if not __package__:
 from core import desktop
 
 
-def ready(port, token):
+def ready(port, token, *, no_start=False):
     if desktop.probe(port, token) is not None:
-        return
+        return False
+    if no_start:
+        raise RuntimeError("端口 %d 未运行 Token 轨迹服务（已指定 --no-start，未自动启动）" % port)
     bundled = hasattr(sys, "_tt_bundle_files")
     if os.name == "posix" and not bundled:
         desktop.ensure_service(port, token, reuse_running=True)
-        return
+        return True
     script = sys.argv[0] if bundled else str(desktop.ROOT / "server" / "__main__.py")
     if bundled and hasattr(sys, "_tt_bat"):
         from core.windows_app import server_script
@@ -34,11 +36,23 @@ def ready(port, token):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
         if desktop.probe(port, token, allow_reset=True) is not None:
-            return
+            return True
         if proc.poll() is not None:
             break
         time.sleep(.05)
     raise RuntimeError("本机服务未就绪，请检查 TRACE_PORT 和 TRACE_TOKEN")
+
+
+def _check_stale_source(port, server_digest):
+    if not server_digest or os.name != "posix" or hasattr(sys, "_tt_bundle_files"):
+        return
+    try:
+        local_digest = desktop.source_digest()
+    except (OSError, ValueError):
+        return
+    if local_digest and local_digest != server_digest:
+        print("提示：端口 %d 上的服务源码指纹与当前工作区不一致，部分新参数可能未生效（如需更新请重启服务）。" % port,
+              file=sys.stderr)
 
 
 def _read_scan(response, show):
@@ -70,9 +84,8 @@ def _read_scan(response, show):
             print(file=sys.stderr)
 
 
-def fetch(path, params, port, token, *, timeout=120, start=True, scan=False, progress=None):
-    if start:
-        ready(port, token)
+def fetch(path, params, port, token, *, timeout=120, start=True, no_start=False, scan=False, progress=None):
+    auto_started = ready(port, token, no_start=no_start) if start else False
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         url, headers = desktop._auth_req(path + "?" + urlencode(params), token)
@@ -82,6 +95,7 @@ def fetch(path, params, port, token, *, timeout=120, start=True, scan=False, pro
         response = conn.getresponse()
         if not (response.getheader("Server") or "").lower().startswith("tokentrace/"):
             raise RuntimeError("端口上的服务未通过 TokenTrace 校验")
+        _check_stale_source(port, response.getheader(desktop.SOURCE_HEADER) or "")
         status = response.status
         if scan and response.getheader("Content-Type", "").split(";")[0] == "application/x-ndjson":
             if progress is None and sys.stderr.isatty() and params.get("max_sessions") == 0:
@@ -96,6 +110,14 @@ def fetch(path, params, port, token, *, timeout=120, start=True, scan=False, pro
             if status == 404:
                 msg = "记录不可访问或当前服务版本不支持此查询"
             raise RuntimeError("HTTP %d %s" % (status, msg))
+        if auto_started:
+            body.setdefault("meta", {})["auto_started"] = True
+            data = body.get("data")
+            if (path in ("/api/sessions", "/api/handoff")
+                    and ((isinstance(data, list) and not data)
+                         or (isinstance(data, dict) and data.get("mode") == "empty"))):
+                print("提示：未检测到运行中的服务，已自动启动本机服务；当前索引为空，请核对数据目录或目标端口。",
+                      file=sys.stderr)
         return body
     finally:
         conn.close()
@@ -201,6 +223,7 @@ def _seconds(raw):
 def parser():
     from core.waiting import check_cursor
     root = argparse.ArgumentParser(prog="tt", description="查询本机 Token 轨迹")
+    root.add_argument("--no-start", action="store_true", help="目标端口未运行服务时不自动启动")
     subs = root.add_subparsers(dest="cmd", required=True)
     wait = subs.add_parser("wait", help="等待指定会话的当前轮或下一轮任务结束")
     wait.add_argument("sid", metavar="SID", help="公开会话的完整 ID")
@@ -252,6 +275,8 @@ def parser():
         p = subs.add_parser(name, help=help_text)
         p.add_argument("--json", action="store_true", help="输出 API 原始 JSON")
         p.add_argument("--fresh", action="store_true", help="立即核对源记录是否有更新")
+        p.add_argument("--no-start", action="store_true", default=argparse.SUPPRESS,
+                       help="目标端口未运行服务时不自动启动")
         if name == "handoff":
             p.add_argument("--lang", choices=("zh", "en"), default="zh",
                            help="交接单和候选列表的显示语言，JSON 不变")
@@ -344,7 +369,7 @@ def parser():
 
 def build_request(args):
     params = {k: v for k, v in vars(args).items()
-              if v is not None and k not in ("cmd", "json", "lang", "progress")}
+              if v is not None and k not in ("cmd", "json", "lang", "progress", "no_start")}
     cmd = args.cmd
     if "sid" in params and not re.fullmatch(r"[0-9A-Za-z_-]+", params["sid"]):
         raise ValueError("会话 ID 格式不正确")
@@ -753,6 +778,7 @@ def main(argv=None):
         if not 1 <= port <= 65535:
             raise ValueError("TRACE_PORT 必须在 1..65535 内")
         doc = fetch(path, params, port, os.environ.get("TRACE_TOKEN", ""),
+                    no_start=getattr(args, "no_start", False),
                     scan=hasattr(args, "progress"), progress=getattr(args, "progress", None))
         # 旧服务可能忽略筛选参数并返回全库结果。拒绝把它当成本次查询。
         if (args.cmd == "search" and "time_by" not in doc["meta"]
