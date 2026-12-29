@@ -2713,6 +2713,13 @@ def _scan_sources(changed, force, light=False, local_ws=None):
             cap = 8 if os.name == "nt" else cpu
             by_size = max(2, int(total_bytes // (16 * 1024 * 1024)))
             workers = min(cap, cpu, max(2, est_tasks), by_size)
+            try:
+                from core import memory as _mem
+                avail = _mem.available_mb()
+                if avail is not None and avail < 1500:
+                    workers = min(workers, 2)
+            except Exception:
+                pass
             if workers > 1 and not multiprocessing.current_process().daemon:
                 with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) as pool:
                     dig_futs = {}

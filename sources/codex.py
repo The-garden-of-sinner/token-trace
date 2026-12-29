@@ -27,9 +27,9 @@ import re
 import time
 
 try:                                  # 作为包导入（gen_trace / trace_server）
-    from ._zstd import decompress as _zdec
+    from ._zstd import iter_lines as _zlines
 except ImportError:                   # 直接运行本文件自测
-    from _zstd import decompress as _zdec
+    from _zstd import iter_lines as _zlines
 
 try:
     from core.text import add_day_usage, est_tokens as _est, _ms, day_key as _day_key
@@ -103,13 +103,13 @@ def _day(ms):
 
 def _raw_lines(path):
     if path.endswith(".zst"):
-        with open(path, "rb") as f:
-            stream = io.BytesIO(_zdec(f.read()))
-    else:
-        stream = open(path, "rb")
-    with stream:
-        for line in stream:
+        for line in _zlines(path):
             # isspace() 在首个非空白字节（如 `{`）立即返回 False，避免 strip() 复制 50 KB 整行
+            if line and not line.isspace():
+                yield line
+        return
+    with open(path, "rb") as stream:
+        for line in stream:
             if line and not line.isspace():
                 yield line
 
@@ -184,11 +184,22 @@ def session_files(home=None):
 
 def rows(path):
     if path.endswith(".zst"):
-        with open(path, "rb") as f:
-            stream = io.TextIOWrapper(io.BytesIO(_zdec(f.read())), encoding="utf-8-sig", errors="replace")
-    else:
-        stream = open(path, encoding="utf-8-sig", errors="replace")
-    with stream:
+        first = True
+        for raw in _zlines(path):
+            if first:
+                first = False
+                if raw.startswith(b"\xef\xbb\xbf"):
+                    raw = raw[3:]
+            line = raw.decode("utf-8", errors="replace")
+            if line.isspace():
+                continue
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                row = None
+            yield row if isinstance(row, dict) else {"_bad": 1}
+        return
+    with open(path, encoding="utf-8-sig", errors="replace") as stream:
         for line in stream:
             if line.isspace():
                 continue

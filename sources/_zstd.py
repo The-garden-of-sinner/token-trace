@@ -69,7 +69,9 @@ _HINTS = (
     "/opt/local/lib/libzstd.dylib",
 )
 
+_IN_CHUNK = 1 << 18
 DEC = None          # 解析一次后缓存：callable(bytes) -> bytes，或 False 表示不可用
+_STREAM_LINES = None
 _REASON = ""
 _LOAD_LOCK = threading.Lock()
 
@@ -155,7 +157,55 @@ def _bind(lib):
                 break       # 无输入进展也无输出：输入被截断，保留已解部分
         return b"".join(out)
 
-    return dec
+    def stream_lines(path):
+        st = getattr(_TL, "st", None)
+        if st is None or st.lib is not lib:
+            st = _DecState(lib)
+            _TL.st = st
+        ds, buf, ob = st.ds, st.buf, st.ob
+        rc = lib.ZSTD_initDStream(ds)
+        if lib.ZSTD_isError(rc):
+            raise RuntimeError("ZSTD_initDStream 失败")
+        carry = b""
+        with open(path, "rb") as fh:
+            eof = False
+            while not eof:
+                raw = fh.read(_IN_CHUNK)
+                if not raw:
+                    eof = True
+                    if rc == 0:
+                        break
+                    src = None
+                    inb = _In(None, 0, 0)
+                else:
+                    src = ctypes.c_char_p(raw)
+                    inb = _In(ctypes.cast(src, ctypes.c_void_p).value, len(raw), 0)
+                while inb.pos < inb.size or rc > 0:
+                    prev_in = inb.pos
+                    ob.pos = 0
+                    rc = lib.ZSTD_decompressStream(ds, ctypes.byref(ob), ctypes.byref(inb))
+                    if lib.ZSTD_isError(rc):
+                        raise RuntimeError("zstd 解码失败（输入可能被截断）")
+                    if ob.pos:
+                        data = buf.raw if ob.pos == _CHUNK else ctypes.string_at(buf, ob.pos)
+                        nl = data.find(b"\n")
+                        if nl < 0:
+                            carry += data
+                        else:
+                            parts = data.split(b"\n")
+                            if carry:
+                                parts[0] = carry + parts[0]
+                            carry = parts.pop()
+                            for line in parts:
+                                yield line + b"\n"
+                    elif inb.pos == prev_in:
+                        if eof:
+                            rc = 0
+                        break
+        if carry:
+            yield carry
+
+    return dec, stream_lines
 
 
 def _cli():
@@ -210,7 +260,7 @@ def _module():
 
 
 def _load():
-    global DEC, _REASON
+    global DEC, _STREAM_LINES, _REASON
     if DEC is not None:
         return DEC
     with _LOAD_LOCK:
@@ -219,11 +269,12 @@ def _load():
         tried = []
         for c in _candidates():
             try:
-                dec = _bind(ctypes.CDLL(c))
+                dec, sl = _bind(ctypes.CDLL(c))
             except (OSError, AttributeError) as e:
                 tried.append("%s(%s)" % (c, type(e).__name__))
                 continue
             DEC = dec
+            _STREAM_LINES = sl
             return DEC
         dec, how = _cli()
         if dec:
@@ -253,3 +304,19 @@ def decompress(raw):
     if not dec:
         raise RuntimeError(_REASON or "zstd 不可用")
     return dec(raw)
+
+
+def iter_lines(path):
+    """流式按行解压 .zst（libzstd 可用时峰值约 1 MB，避免 2–3× 整文件内存尖峰）。"""
+    dec = _load()
+    if not dec:
+        raise RuntimeError(_REASON or "zstd 不可用")
+    sl = _STREAM_LINES
+    if sl is not None:
+        yield from sl(path)
+        return
+    with open(path, "rb") as f:
+        stream = io.BytesIO(dec(f.read()))
+    with stream:
+        for line in stream:
+            yield line
