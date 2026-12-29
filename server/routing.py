@@ -8,6 +8,8 @@ import traceback
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
+from . import scans
+
 _T = None
 ROUTE_SPEC = []
 HTML_ROUTES = []
@@ -329,6 +331,55 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def _scan_frames(self, path, q, rules):
+        """CLI 显式协商的 NDJSON。先发数量，最后复核权限后才给状态和完整 JSON。"""
+        import select
+        import socket
+
+        class PrivacyChanged(Exception):
+            pass
+
+        last = 0
+
+        def check_rules():
+            try:
+                current = _T.STORE.current_privacy()
+            except (ValueError, OSError):
+                raise PrivacyChanged()
+            if current is not rules:
+                raise PrivacyChanged()
+
+        def update(done, total):
+            nonlocal last
+            now = _T.time.monotonic()
+            if done and done < total and now - last < .2:
+                return
+            last = now
+            check_rules()
+            # FIN 已到时第一次 write 仍可能成功。用 peek 区分 EOF 和下一条请求。
+            if (select.select([self.connection], [], [], 0)[0]
+                    and not self.connection.recv(1, socket.MSG_PEEK)):
+                raise BrokenPipeError()
+            self._chunk('{"progress":[%d,%d]}\n' % (done, total))
+
+        yield b'{"progress":[0,null]}\n'
+        token = scans.PROGRESS.set(update)
+        try:
+            status, _, body = _T.api_route(path, q)
+            check_rules()
+        except PrivacyChanged:
+            status, _, body = _T.json_bytes({"ok": False, "error": "privacy settings changed, retry"}, 409)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+            raise
+        except Exception:
+            traceback.print_exc()
+            status, _, body = _T.json_bytes({"ok": False, "error": "internal server error"}, 500)
+        finally:
+            scans.PROGRESS.reset(token)
+        yield b'{"status":%d}\n' % status
+        yield body + b"\n"
+
     def do_GET(self):
         _T.touch_activity()
         u = urlsplit(self.path)
@@ -427,6 +478,12 @@ class Handler(BaseHTTPRequestHandler):
                         "application/json; charset=utf-8" if path.startswith("/api/")
                         else "text/html; charset=utf-8"), b""
                 elif path.startswith("/api/"):
+                    if (self.command == "GET" and self.headers.get("X-Token-Trace-Progress") == "1"
+                            and (path in ("/api/actions", "/api/waste", "/api/compare")
+                                 or (path == "/api/tools" and _T.qstr(q, "view") == "carry"))):
+                        self._reply_iter(200, "application/x-ndjson; charset=utf-8",
+                                         self._scan_frames(path, q, rules))
+                        return
                     _ares = _T.api_route(path, q)
                     if len(_ares) == 4:
                         status, ctype, payload, api_hdrs = _ares

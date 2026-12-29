@@ -41,22 +41,61 @@ def ready(port, token):
     raise RuntimeError("本机服务未就绪，请检查 TRACE_PORT 和 TRACE_TOKEN")
 
 
-def fetch(path, params, port, token, *, timeout=120, start=True):
+def _read_scan(response, show):
+    """状态行后一次读取完整结果，避免对大页 JSON 逐字节 readline。"""
+    tty = sys.stderr.isatty()
+    start, last = time.monotonic(), 0
+    displayed = False
+    try:
+        while True:
+            line = response.readline(256)
+            if not line.endswith(b"\n"):
+                raise RuntimeError("扫描连接中断，未收到完整结果")
+            frame = json.loads(line)
+            if "status" in frame:
+                return frame["status"], json.loads(response.read())
+            done, total = frame["progress"]
+            now = time.monotonic()
+            if show is False or (show is None and (not tty or now-start < .5)):
+                continue
+            if total is not None and done and done < total and now-last < (.2 if tty else 1):
+                continue
+            label = "正在准备会话索引" if total is None else "已处理 %d/%d 个会话" % (done, total)
+            message = "%s · %.1f 秒 · Ctrl+C 取消" % (label, now-start)
+            print(("\r" + message.ljust(48)) if tty else message,
+                  end="" if tty else "\n", file=sys.stderr, flush=True)
+            displayed, last = True, now
+    finally:
+        if tty and displayed:
+            print(file=sys.stderr)
+
+
+def fetch(path, params, port, token, *, timeout=120, start=True, scan=False, progress=None):
     if start:
         ready(port, token)
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         url, headers = desktop._auth_req(path + "?" + urlencode(params), token)
+        if scan:
+            headers["X-Token-Trace-Progress"] = "1"
         conn.request("GET", url, headers=headers)
         response = conn.getresponse()
         if not (response.getheader("Server") or "").lower().startswith("tokentrace/"):
             raise RuntimeError("端口上的服务未通过 TokenTrace 校验")
-        body = json.loads(response.read())
-        if response.status != 200 or not body.get("ok"):
+        status = response.status
+        if scan and response.getheader("Content-Type", "").split(";")[0] == "application/x-ndjson":
+            if progress is None and sys.stderr.isatty() and params.get("max_sessions") == 0:
+                progress = True
+            status, body = _read_scan(response, progress)
+        else:
+            if scan and progress and status == 200:
+                print("当前服务不支持扫描进度，已按普通查询返回。", file=sys.stderr)
+            body = json.loads(response.read())
+        if status != 200 or not body.get("ok"):
             msg = body.get("error", "查询失败")
-            if response.status == 404:
+            if status == 404:
                 msg = "记录不可访问或当前服务版本不支持此查询"
-            raise RuntimeError("HTTP %d %s" % (response.status, msg))
+            raise RuntimeError("HTTP %d %s" % (status, msg))
         return body
     finally:
         conn.close()
@@ -246,6 +285,12 @@ def parser():
             p.add_argument("--to", metavar="YYYY-MM-DD", help="观察期末日，含当天")
         if name in ("actions", "commands", "waste", "carry", "sessions"):
             p.add_argument("--offset", type=int)
+        if name in ("actions", "commands", "waste", "carry", "compare"):
+            progress = p.add_mutually_exclusive_group()
+            progress.add_argument("--progress", action="store_true", default=None,
+                                  help="在 stderr 输出扫描进度，含管道。Ctrl+C 可取消")
+            progress.add_argument("--no-progress", dest="progress", action="store_false",
+                                  help="关闭终端自动进度提示")
         if name in ("actions", "commands", "waste", "compare"):
             p.add_argument("--max-sessions", type=int, help=(
                 "默认 0，覆盖两期全部匹配会话。正数按最近修改时间限量" if name == "compare" else
@@ -292,7 +337,8 @@ def parser():
 
 
 def build_request(args):
-    params = {k: v for k, v in vars(args).items() if v is not None and k not in ("cmd", "json", "lang")}
+    params = {k: v for k, v in vars(args).items()
+              if v is not None and k not in ("cmd", "json", "lang", "progress")}
     cmd = args.cmd
     if "sid" in params and not re.fullmatch(r"[0-9A-Za-z_-]+", params["sid"]):
         raise ValueError("会话 ID 格式不正确")
@@ -636,7 +682,8 @@ def main(argv=None):
         port = int(os.environ.get("TRACE_PORT") or 8765)
         if not 1 <= port <= 65535:
             raise ValueError("TRACE_PORT 必须在 1..65535 内")
-        doc = fetch(path, params, port, os.environ.get("TRACE_TOKEN", ""))
+        doc = fetch(path, params, port, os.environ.get("TRACE_TOKEN", ""),
+                    scan=hasattr(args, "progress"), progress=getattr(args, "progress", None))
         # 旧服务可能忽略筛选参数并返回全库结果。拒绝把它当成本次查询。
         if (args.cmd == "search" and "time_by" not in doc["meta"]
                 or args.cmd == "waste" and args.view == "priority" and doc["meta"].get("view") != "priority"
@@ -655,6 +702,9 @@ def main(argv=None):
                 doc["meta"].setdefault("context_chars", params["context_chars"])
             render(doc, args.cmd, getattr(args, "lang", "zh"))
         return 0
+    except KeyboardInterrupt:
+        print("已取消本次查询。", file=sys.stderr)
+        return 130
     except (OSError, http.client.HTTPException, RuntimeError, ValueError, KeyError) as exc:
         print("tt 查询失败，%s" % exc, file=sys.stderr)
         return 1

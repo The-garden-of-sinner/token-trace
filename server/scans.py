@@ -1,5 +1,6 @@
 """跨会话分析只并行读取已选中的冷会话，按原顺序交回结果。"""
 from contextlib import contextmanager
+from contextvars import ContextVar
 import os
 import threading
 
@@ -8,6 +9,20 @@ from core import memory
 
 _POOL_SLOT = threading.Lock()
 _MIB = 1024 * 1024
+PROGRESS = ContextVar("scan_progress", default=None)
+
+
+def tracked(items):
+    """只在请求线程报告数量。断开连接时抛出异常，由进程池的 finally 收回任务。"""
+    update = PROGRESS.get()
+    if update is None:
+        yield from items
+        return
+    total = len(items)
+    update(0, total)
+    for done, item in enumerate(items, 1):
+        yield item
+        update(done, total)
 
 
 def _size(s):

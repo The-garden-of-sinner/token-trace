@@ -65,6 +65,7 @@
 
 - `tt --help` 列出全部命令。`--json` 输出结构化结果。`--fresh` 检查源记录更新，`wait` 和 `relay` 不需要此参数。常规查询失败退出码为 1，参数错误为 2。
 - `--here` 与 `--ws` 互斥。`--days` 包含今天，会话列表按最近修改日，检索和操作按消息发生日。`actions`、`commands`、`waste` 默认扫描最近 12 个匹配会话，`--max-sessions 0` 扩到全部匹配项。
+- `waste`、`actions`、`commands`、`carry`、`compare` 较慢时在终端显示已处理会话数。加 `--progress` 可在管道里看进度，加 `--no-progress` 关闭。进度写入 stderr，`--json` 的 stdout 只含完整结果。Ctrl+C 取消查询并返回 130，已开始的解析可能稍后才结束，共享索引仍会继续构建。
 
 <a id="从工具调用查到结果"></a>
 

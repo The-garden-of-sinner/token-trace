@@ -2,6 +2,10 @@
 
 [API 总表](../API.md) · [检索](#检索与刷新) · [交接](#按证据交接) · [工具](#工具执行) · [开销](#开销核查优先级) · [诊断](#会话诊断) · [轮次等待](turns.md)
 
+## 扫描进度
+
+普通 GET 仍返回一份 JSON。查询 `/api/actions`、`/api/waste`、`/api/compare` 或 `/api/tools?view=carry` 时可发送 `X-Token-Trace-Progress: 1`。只有响应类型为 `application/x-ndjson` 时按行读。初始行为 `{"progress":[0,null]}`，已知范围后按 `{"progress":[已处理数,会话数]}` 更新。最后两行依次是查询状态（例如 `{"status":200}`）与完整的普通 JSON 响应。流本身的 HTTP 200 只表示已连接。权限变化或中途断线时不返回部分记录。
+
 ## 会话筛选
 
 `GET /api/sessions?sort=latest&fields=id,src,mtime&limit=3` 按最近修改时间取三条。`data` 始终为数组。`meta` 包含 `total`、`offset`、`limit`、`has_more`、`compact`、`fields`。

@@ -318,6 +318,17 @@ class AgentTests(unittest.TestCase):
             self.assertNotIn("kubectl", priority)
             self.assertEqual(json.loads(run("waste", "--priority", "--sid", s, "--json"))["meta"]["view"],
                              "priority")
+            scan = ["waste", "--priority", "--max-sessions", "0", "--json"]
+            measured = subprocess.run([*exe, *scan, "--progress"], env=env, cwd=HOME,
+                                      timeout=35, check=True, capture_output=True, text=True)
+            self.assertIn("Ctrl+C", measured.stderr)
+            self.assertIn("已处理", measured.stderr)
+            self.assertEqual(measured.stdout, run(*scan, "--no-progress"))
+            self.assertNotIn("progress", json.loads(measured.stdout)["meta"].get("next", ""))
+            invalid = subprocess.run([*exe, "commands", "--progress", "--max-sessions", "-1"],
+                                     env=env, cwd=HOME, timeout=35, capture_output=True, text=True)
+            self.assertEqual((invalid.returncode, invalid.stdout), (1, ""))
+            self.assertIn("HTTP 400", invalid.stderr)
             self.assertIn("Bash", run("carry"))
             self.assertIn("合计", run("tree", s))
             self.assertIn("go test", run("block", s, "62"))

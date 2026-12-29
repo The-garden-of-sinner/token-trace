@@ -26,7 +26,7 @@ description: 用本机 Token Trace（简称 tt）查找历史会话、找回压�
 | 开销 | 用 `tt waste --here --priority --json` 找开销集中的会话和工具。`tt waste --here --priority --reason repeated_read` 区分同段和跨压缩重读。筛选合计看 `meta.filtered`，按会话和工具看 `meta.top_sessions`、`meta.top_tools`。估算不能直接折算为节省金额 |
 | 前后对照 | `tt compare --here --days 7` 默认查两期全部匹配会话。核对每期会话数、任务量、模型和缺失记录，差值为 `null` 时不能推算变化 |
 
-`actions`、`commands`、`waste` 默认查最近 12 个匹配会话。看 `meta.scope.partial` 判断是否截断，加 `--max-sessions 0` 查全部。`--limit` 只改分页。
+`actions`、`commands`、`waste` 默认查最近 12 个匹配会话。看 `meta.scope.partial` 判断是否截断，加 `--max-sessions 0` 查全部。`--limit` 只改分页。全库扫描用 `--progress` 看 stderr 的进度，避免重复启动。Ctrl+C 取消返回 130，不使用中途输出。
 
 ## 与另一位 Agent 协作
 

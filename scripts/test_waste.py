@@ -297,6 +297,25 @@ class Waste(unittest.TestCase):
         self.assertEqual((page["meta"]["total"], page["meta"]["missing_results"]), (4, 1))
         self.assertEqual(page["data"], agent.query("/api/actions", sid="probe-a")["data"][:1])
 
+    def test_scan_disconnect_and_privacy_change_drop_results(self):
+        from server.routing import Handler
+        from unittest.mock import Mock
+        peer = Mock()
+        rules = agent.T.STORE.current_privacy()
+        q = {"sid": ["probe-a"], "view": ["priority"]}
+        with patch("select.select", return_value=([peer.connection], [], [])):
+            peer.connection.recv.return_value = b""
+            with self.assertRaises(BrokenPipeError):
+                list(Handler._scan_frames(peer, "/api/waste", q, rules))
+        self.assertIsNone(scans.PROGRESS.get())
+        self.assertFalse(peer._chunk.called)
+        with patch.object(agent.T.STORE, "current_privacy", return_value=PrivacyRules()):
+            frames = list(Handler._scan_frames(peer, "/api/waste", q, rules))
+        self.assertEqual(json.loads(frames[-2])["status"], 409)
+        self.assertFalse(json.loads(frames[-1])["ok"])
+        self.assertNotIn(b"probe-a", b"".join(frames))
+        self.assertIsNone(scans.PROGRESS.get())
+
     def test_web_cost(self):
         s = agent.sid("workbuddy")
         doc = agent.T.v_session({"view": ["cost"]}, s)

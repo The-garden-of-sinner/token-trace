@@ -232,7 +232,7 @@ def query(host, q):
     cold = [s for s, tools in targets
             if tools and s.get("rows_b") is not None and s.get("rows_c") is not None]
     with scans.prefetch(host, cold, _command_totals, windows, cache="compare") as resolve:
-        for s, tools in targets:
+        for s, tools in scans.tracked(targets):
             _session(host, s, tools, (before, after), scope, windows, resolve)
     _finish(before)
     _finish(after)

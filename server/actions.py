@@ -63,7 +63,7 @@ def query(host, q):
 
     def pages(resolve):
         nonlocal total, missing
-        for s in targets:
+        for s in scans.tracked(targets):
             def local():
                 return _session_actions(s, content(host, s, keep_outputs=False), options)
 
@@ -126,7 +126,7 @@ def _session_actions(s, values, options):
 def carry(host, q):
     sessions = selected(host, q, host.STORE.sessions())
     totals = {}
-    for s in sessions:
+    for s in scans.tracked(sessions):
         dig = s.get("digest") or host.STORE.digest_of(s["id"])
         slots = dig.get("tool_carry")
         if slots is None:
@@ -549,7 +549,7 @@ def waste(host, q, *, snapshot=None):
     cache = "waste" if priority and snapshot is None else ""
 
     def matches(resolve):
-        for s in targets:
+        for s in scans.tracked(targets):
             def local():
                 if snapshot is not None:
                     values = snapshot["ctx"], snapshot["calls"], snapshot["meta"], None
