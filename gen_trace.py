@@ -692,6 +692,11 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
                 ctx[-1].update(tool=d.get("name") or "", cid=d.get("callId"))
                 if kind == "tool_result":
                     ctx[-1]["exit_code"] = events.exit_code(d)
+                    if d.get("status") == "incomplete":
+                        ctx[-1]["tool_status"] = "incomplete"
+                    tec = events.tool_error_code(d)
+                    if tec:
+                        ctx[-1]["tool_error_code"] = tec
             if kind == "user" and cur:
                 ctx[-1]["origin"] = cur["kind"]
 

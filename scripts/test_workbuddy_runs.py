@@ -120,6 +120,56 @@ class WorkBuddyTests(unittest.TestCase):
         self.assertEqual(evaluate(a, (name, args, full[2].replace("chars=0-", "chars=10-")))[0][0]["status"],
                          "unknown")
 
+    def test_raw_response_exit_code_and_incomplete_status(self):
+        from core import events
+        import gen_trace, tempfile, json
+        rows_in = [
+            {"id": "c1", "timestamp": 1000, "type": "function_call", "callId": "k1",
+             "name": "Bash", "arguments": '{"command":"echo hi"}'},
+            {"id": "r1", "timestamp": 1001, "type": "function_call_result", "callId": "k1",
+             "name": "Bash", "status": "completed",
+             "output": {"text": "Stdout: hi\nStderr: (empty)\nExit Code: 0\nSignal: (none)\n" + "x" * 280},
+             "providerData": {"toolResult": {"rawResponse": {"exitCode": 0, "tool_error_code": "0"}}}},
+            {"id": "c2", "timestamp": 1002, "type": "function_call", "callId": "k2",
+             "name": "Edit", "arguments": '{"file_path":"a.py"}'},
+            {"id": "r2", "timestamp": 1003, "type": "function_call_result", "callId": "k2",
+             "name": "Edit", "status": "incomplete", "output": {"text": "not found"},
+             "providerData": {"toolResult": {"error": "not found", "rawResponse": {"tool_error_code": "4003"}}}},
+            {"id": "c3", "timestamp": 1004, "type": "function_call", "callId": "k3",
+             "name": "Bash", "arguments": '{"command":"false"}'},
+            {"id": "r3", "timestamp": 1005, "type": "function_call_result", "callId": "k3",
+             "name": "Bash", "status": "completed", "output": {"text": "Stdout: \nStderr: err"},
+             "providerData": {"toolResult": {"rawResponse": {"exitCode": 1, "tool_error_code": "8002"}}}},
+        ]
+        self.assertEqual(events.exit_code(rows_in[1]), 0)
+        self.assertIsNone(events.tool_error_code(rows_in[1]))
+        self.assertIsNone(events.exit_code(rows_in[3]))
+        self.assertEqual(events.tool_error_code(rows_in[3]), "4003")
+        self.assertEqual(events.exit_code(rows_in[5]), 1)
+        self.assertEqual(events.tool_error_code(rows_in[5]), "8002")
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as fh:
+            for r in rows_in:
+                fh.write(json.dumps(r) + "\n")
+            tmp_p = fh.name
+        try:
+            ctx, _, _, _ = gen_trace.build(tmp_p, full=True)
+            events.link_tools(ctx)
+            acts = list(history.actions({"id": "s1", "src": "workbuddy"}, ctx))
+            self.assertEqual([(a["status"], a["status_basis"], a["exit_code"]) for a in acts], [
+                ("ok", "exit_code", 0),
+                ("failed", "tool_status", None),
+                ("failed", "exit_code", 1),
+            ])
+            self.assertEqual(acts[1].get("tool_status"), "incomplete")
+            self.assertEqual(acts[1].get("tool_error_code"), "4003")
+            self.assertEqual(acts[2].get("tool_error_code"), "8002")
+            self.assertNotIn("tool_status", acts[0])
+            self.assertNotIn("tool_error_code", acts[0])
+            doc = handoff.report(analytics, {"s": {"id": "s1", "src": "workbuddy"}, "ctx": ctx}, {})["data"]
+            self.assertTrue(any(f["basis"] == "tool_status" for f in doc["failed"]))
+        finally:
+            Path(tmp_p).unlink(missing_ok=True)
+
 
 if __name__ == "__main__":
     unittest.main()

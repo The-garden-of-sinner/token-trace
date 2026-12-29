@@ -162,6 +162,8 @@ def _check(a, result):
     if not (test or build):
         if status == "failed" and basis == "exit_code":
             yield "failed", _fact("command", "命令退出码 %d" % a["exit_code"], basis, a)
+        elif status == "failed" and basis == "tool_status":
+            yield "failed", _fact("command", "工具调用未完成或被拦下", basis, a)
         elif cmd.startswith("git status --short") and re.search(r"(?m)^(?:\?\?|[ MADRCU]{2}) \S", result):
             yield "completed", _fact("workspace", "当时工作区有未提交变更", "git_status", a)
         elif a.get("running_result"):
@@ -179,7 +181,10 @@ def _check(a, result):
     elif status == "ok" and (history.has_failure(result) or any(int(m[2]) for m in _STAT.finditer(result))):
         yield "pending", _fact("conflict", label + "状态与输出中的失败信息冲突", "conflict", a)
     elif status == "failed":
-        yield "failed", _fact(kind, label + ("进程失败" if basis == "exit_code" else "输出显示失败"), basis, a)
+        msg = ("进程失败" if basis == "exit_code"
+               else "调用未完成或被拦下" if basis == "tool_status"
+               else "输出显示失败")
+        yield "failed", _fact(kind, label + msg, basis, a)
     else:
         yield "completed", _fact(kind, label + ("进程正常退出" if basis == "exit_code" else "输出显示通过"), basis, a)
 
@@ -342,7 +347,8 @@ def _operation(a, result, request, raw="", workspace=""):
         if stats or any(step.get("via") == "session_hint" for step in run["steps"]):
             yield "pending", _fact("scope", "需核对脚本内进程实际检查的范围", "scope", a)
     elif a["status"] == "failed":
-        yield "failed", _fact("tool", "工具返回非零退出码", a["status_basis"], a)
+        msg = "工具调用未完成或被拦下" if a["status_basis"] == "tool_status" else "工具返回非零退出码"
+        yield "failed", _fact("tool", msg, a["status_basis"], a)
     elif a["src"] == "codex" and a["tool"] == "exec" and result and not a.get("poll_step"):
         yield from _poll_report(a, result)
 

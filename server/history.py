@@ -106,6 +106,8 @@ def outcome(b, result, cmd):
         code = _shell_exit(text, reading_log)
     if code is not None:
         return ("ok" if code == 0 else "failed"), "exit_code", code
+    if result.get("tool_status") == "incomplete":
+        return "failed", "tool_status", None
     if cmd and not reading_log and _TEST.search(cmd):
         if has_failure(text):
             return "failed", "heuristic", None
@@ -189,6 +191,10 @@ def action_evidence(s, ctx, *, newest_first=False, unwrap=False):
                "result_chars": result["n"] if result else None}
         if b.get("running_result"):
             row["running_result"] = True
+        if result and result.get("tool_status"):
+            row["tool_status"] = result["tool_status"]
+        if result and result.get("tool_error_code"):
+            row["tool_error_code"] = result["tool_error_code"]
         if i in chain_polls:
             row["poll_step"] = True
         if run:

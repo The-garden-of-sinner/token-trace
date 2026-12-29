@@ -99,11 +99,28 @@ def command(text):
 
 
 def exit_code(data):
-    for obj in (data, data.get("output"), data.get("metadata"), data.get("message")):
+    objs = [data, data.get("output"), data.get("metadata"), data.get("message")]
+    prov = data.get("providerData")
+    tr = prov.get("toolResult") if isinstance(prov, dict) else None
+    rr = tr.get("rawResponse") if isinstance(tr, dict) else None
+    if isinstance(rr, dict):
+        objs.append(rr)
+    for obj in objs:
         if isinstance(obj, dict):
             for key in ("exit_code", "exitCode", "returncode"):
                 if type(obj.get(key)) is int:
                     return obj[key]
+    return None
+
+
+def tool_error_code(data):
+    prov = data.get("providerData") if isinstance(data, dict) else None
+    tr = prov.get("toolResult") if isinstance(prov, dict) else None
+    rr = tr.get("rawResponse") if isinstance(tr, dict) else None
+    if isinstance(rr, dict):
+        tec = rr.get("tool_error_code")
+        if tec is not None and str(tec) not in ("", "0"):
+            return str(tec)
     return None
 
 
