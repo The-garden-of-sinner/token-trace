@@ -3161,23 +3161,37 @@ def turn_hits(ctx, turns, term, sid, ws):
 def _search_worker_lite(job):
     """轻量子进程 worker：并行执行 /search 全文检索（不 import trace_server）。"""
     from urllib.parse import urlencode
-    targets, q, scope, limit, part_chars, stop, cap = job
+    if len(job) >= 8:
+        targets, q, scope, limit, part_chars, stop, cap, ext_spec = job[:8]
+    else:
+        targets, q, scope, limit, part_chars, stop, cap = job
+        ext_spec = None
     hits = []
     qenc = urlencode({"q": q})
     for idx_t, (sid, ws, path, file_hint) in enumerate(targets):
         if stop.is_set():
             break
-        if scope in ("all", "blocks") and path.startswith("antigravity://") and file_hint:
-            try:
-                from sources import antigravity as _agy
-                rem = limit - len(hits)
-                want = min(cap, rem) if cap else rem
-                st_e, rows_e = _agy.search_blocks_early(file_hint, q, want, _hit_positions_fast)
-            except Exception:
-                st_e, rows_e = "fallback", None
+        if scope in ("all", "blocks") and file_hint:
+            st_e, rows_e = "fallback", None
+            rem = limit - len(hits)
+            want = min(cap, rem) if cap else rem
+            if path.startswith("codex://") and ext_spec is not None:
+                try:
+                    from sources import codex as _codex
+                    st_e, rows_e = _codex.search_blocks_early(
+                        file_hint, q, ext_spec[0], ext_spec[1], want, _hit_positions_fast)
+                except Exception:
+                    st_e, rows_e = "fallback", None
+            elif path.startswith("antigravity://"):
+                try:
+                    from sources import antigravity as _agy
+                    st_e, rows_e = _agy.search_blocks_early(file_hint, q, want, _hit_positions_fast)
+                except Exception:
+                    st_e, rows_e = "fallback", None
             if st_e == "empty":
                 continue
-            if st_e in ("full", "complete") or (st_e == "done" and scope == "blocks"):
+            if st_e in ("full", "complete") or (
+                    st_e == "done" and (scope == "blocks" or path.startswith("codex://"))):
                 for cur_idx, btype, label, chars, txt, st_pos in rows_e:
                     lo = max(0, st_pos - 60)
                     hi = min(len(txt), st_pos + len(q) + 90)

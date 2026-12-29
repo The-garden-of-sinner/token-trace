@@ -2267,7 +2267,7 @@ def _shared_event():
         return _MGR["mgr"].Event()
 
 
-def _search_parallel(targets, q, scope, limit, cap=0):
+def _search_parallel(targets, q, scope, limit, cap=0, ext_spec=None):
     """按会话分片并行解析，按原顺序合并。失败或环境不支持时返回 None 退回串行。"""
     if not G._can_spawn_pool():
         return None
@@ -2281,7 +2281,7 @@ def _search_parallel(targets, q, scope, limit, cap=0):
         for i in range(0, len(targets), SEARCH_PARALLEL_CHUNK):
             part = targets[i:i + SEARCH_PARALLEL_CHUNK]
             jobs.append(([(s["id"], s["ws"], s.get("path") or "", s.get("file")) for s in part],
-                         q, scope, limit, PART_CHARS, stop, cap))
+                         q, scope, limit, PART_CHARS, stop, cap, ext_spec))
         workers = min(8, len(jobs), G._cpu_workers())
         avail = mem.available_mb()
         if avail is not None and avail < 1500:
@@ -3089,7 +3089,10 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None,
                 st_e, rows_e = _ext_early(s, want)
                 if st_e == "empty":
                     return False
-                if st_e in ("full", "complete") or (st_e == "done" and scope == "blocks"):
+                # Codex 的 c["out"] 全部带 idx（scope="all" 会跳过），且 scope="all" 不查 turns，
+                # 因此 "done" 对 Codex 的 all/blocks 均已完备，无需丢弃结果再全量 G.build()。
+                if st_e in ("full", "complete") or (
+                        st_e == "done" and (scope == "blocks" or path.startswith("codex://"))):
                     return _append_ext_rows(s, rows_e)
                 if will_codex_early and st_e == "fallback" and _block_rows_ext(s, q, ext_spec[0], ext_spec[1], rx) == []:
                     return False
@@ -3187,7 +3190,9 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None,
                     rest = [s for s in rest
                             if "://" not in (s.get("path") or "")
                             or _block_rows_ext(s, q, ext_spec[0], ext_spec[1], rx) is None]
-                flat = _search_parallel(rest, q, scope, limit - len(hits), cap) if rest \
+                flat = _search_parallel(
+                    rest, q, scope, limit - len(hits), cap,
+                    ext_spec=(None if no_linescan else ext_spec)) if rest \
                     else ([], False)
                 if flat is not None:
                     hits.extend(flat[0])
