@@ -103,6 +103,49 @@ class CodexPaths(unittest.TestCase):
         with self.assertRaises(KeyError):
             store.get("codex-gone")
 
+    def test_light_recheck_only_reads_changed_workbuddy_files(self):
+        g = T.G
+        root = g.data_dir()
+        logs = root / "projects" / "project"
+        logs.mkdir(parents=True)
+        line = json.dumps(dict(type="function_call", name="Read", arguments="{}",
+                               providerData=dict(rawUsage=dict(prompt_tokens=7)))) + "\n"
+        a, b = logs / "a.jsonl", logs / "b.jsonl"
+        for path in (a, b):
+            path.write_text(line)
+
+        def current():
+            return {s["id"]: (s["ws"], s["title"], s["pin"]) for s in g.scan_all(light=True)}
+
+        with patch.object(g, "_scan_light_file", wraps=g._scan_light_file) as read:
+            first = current()
+            self.assertEqual(current(), first)
+            self.assertEqual(read.call_count, 2)
+            with closing(sqlite3.connect(root/"workbuddy.db")) as con:
+                con.execute("INSERT INTO sessions VALUES('a','/moved','renamed','','m')")
+                con.commit()
+            self.assertEqual(current()["a"], ("/moved", "renamed", 7))
+            self.assertEqual(read.call_count, 2)
+            a.write_text(line * 2)
+            self.assertEqual(current()["a"][2], 14)
+            self.assertEqual(read.call_count, 3)
+            b.unlink()
+            self.assertNotIn("b", current())
+            self.assertNotIn(str(b), g._LIGHT_FILES)
+        deep = g.scan_all()
+        self.assertEqual(len(deep), 1)
+        self.assertEqual(deep[0]["pin"], 14)
+        self.assertIsNotNone(deep[0]["rows_c"])
+        self.assertFalse(g._LIGHT_FILES)
+
+    def test_large_antigravity_databases_have_separate_jobs(self):
+        sizes = {str(i): i+1 for i in range(7)}
+        sizes.update(medium=3 << 20, large=27 << 20)
+        batches = list(T.G._agy_batches(sizes))
+        self.assertEqual(batches[:2], [[("antigravity", "large")], [("antigravity", "medium")]])
+        self.assertEqual([len(b) for b in batches], [1, 1, 4, 3])
+        self.assertCountEqual([p for batch in batches for _, p in batch], sizes)
+
     def test_candidate_reason_and_last_action(self):
         d = sample(shell("unneeded", "text"), edit(), shell("pytest", "1 passed", 0),
                    ("read", {"file_path": "README.md"}, "text"))

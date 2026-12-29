@@ -1646,6 +1646,7 @@ h2.dicth{{font-size:15px;font-weight:500;margin:34px 0 4px;padding-top:18px;bord
 
 
 _SCAN_FILES = {}          # path -> ((mtime_ns, size), stats)
+_LIGHT_FILES = {}         # 仅在两次轻索引之间复用，绝不充当深索引或写入磁盘
 _SCAN_LAST = {"sig": None, "out": None}
 # 主进程持有的外部源全量缓存（含 digest / rows_b / rows_c / uses）。
 # 进程池子进程不会写主进程的 bridge._CACHE，如果不在这里按 bridge._sig() 缓存，
@@ -2167,6 +2168,18 @@ def _scan_codex_deep_file(job):
 def _scan_light_chunk(paths):
     """子进程：批量轻量扫描多个小本地文件，减少 IPC 往返。"""
     return [_scan_light_file(p) for p in paths]
+
+
+def _agy_batches(sizes):
+    """大库单独派发，小库合并以减少 IPC。返回顺序不参与最终索引排序。"""
+    small = []
+    for path in sorted(sizes, key=sizes.get, reverse=True):
+        if sizes[path] >= 1024 * 1024:
+            yield [("antigravity", path)]
+        else:
+            small.append(("antigravity", path))
+    for i in range(0, len(small), 4):
+        yield small[i:i + 4]
 
 
 def _ext_digest_worker(s):
@@ -2741,7 +2754,10 @@ def _scan_sources(changed, force, light=False, local_ws=None):
 
     total_local_bytes = sum(size for _, (_, size) in changed)
     total_codex_bytes = sum(codex_sizes.values()) + sum(dsh_sizes.values())
-    total_bytes = total_local_bytes + total_codex_bytes + reuse_ext_bytes
+    # AGY 有多份独立 SQLite 库，不能仅按另外几种来源的体量决定是否并行。
+    agy_sizes = {p: sum(sig[1] for sig in sig_maps["antigravity"][p] if sig)
+                 for p in agy_changed}
+    total_bytes = total_local_bytes + total_codex_bytes + reuse_ext_bytes + sum(agy_sizes.values())
     # 轻量路径单核已达 ~200 MB/s，小库启进程池反而多出 spawn 开销；
     # 仅在待扫变更语料足够大时启用并行（活跃会话单文件追加直接走进程内增量快路径）。
     min_mb = (96 if os.name == "nt" else 64) if light else (32 if os.name == "nt" else 24)
@@ -2798,16 +2814,9 @@ def _scan_sources(changed, force, light=False, local_ws=None):
 
                         _submit_digests(external, _ext_weight)
                     elif need_ext:
-                        split_agy = len(agy_changed) >= 6
                         f_exts = [(n, pool.submit(_scan_one_source, n)) for n in dirty_whole_srcs]
-                        if agy_changed:
-                            if split_agy:
-                                for i in range(0, len(agy_changed), 4):
-                                    chunk = [("antigravity", p) for p in agy_changed[i:i + 4]]
-                                    f_agy_batch.append(pool.submit(_scan_ext_chunk, chunk))
-                            else:
-                                chunk = [("antigravity", p) for p in agy_changed]
-                                f_agy_batch.append(pool.submit(_scan_ext_chunk, chunk))
+                        for chunk in _agy_batches(agy_sizes):
+                            f_agy_batch.append(pool.submit(_scan_ext_chunk, chunk))
                         if dsh_changed:
                             ds_order = sorted(dsh_changed, key=lambda p: -dsh_sizes.get(p, 0))
                             step = 4 if len(ds_order) >= 6 else len(ds_order)
@@ -3620,6 +3629,9 @@ def scan_all(force=False, light=False):
     file_stats = {}
     local_ws = {}
     changed = []
+    if force or not light:
+        _LIGHT_FILES.clear()
+    light_hits = {}
     no_rows = bool(os.environ.get("TRACE_NO_ROWS"))
     for f, st in file_entries:
         fsig = (st.st_mtime_ns, st.st_size)
@@ -3628,6 +3640,13 @@ def scan_all(force=False, light=False):
         sid = os.path.basename(f)[:-6]
         local_ws[f] = (meta.get(sid, {}).get("cwd") or
                        os.path.basename(os.path.dirname(f)).replace("-", "/"))
+        # 桌面预热与 handoff --here 的 fresh 请求可能连续进入轻索引。
+        # 只复用文件解析结果。标题、工作区和可见性仍按本次元数据重建。
+        if light:
+            prev = _LIGHT_FILES.get(f)
+            if prev is not None and prev[0] == fsig:
+                light_hits[f] = prev[1]
+                continue
         hit = _SCAN_FILES.get(f)
         if hit is None or hit[0] != fsig or hit[1].get("ws") != local_ws[f] or (
                 not light and not no_rows and "rows_b" not in hit[1] and not hit[1].get("_priv_stub")):
@@ -3683,11 +3702,16 @@ def scan_all(force=False, light=False):
     if light:
         # 冷启动快速通道（首页）：只解首页需要的行类型，不写 _SCAN_FILES。
         # 若 _SCAN_FILES 里已有未变更的本地会话，也一并保留，绝不丢会话。
-        local_by_path = {s["path"]: s for s in (local or ())}
+        local_by_path = light_hits
+        local_by_path.update((s["path"], s) for s in (local or ()))
+        _LIGHT_FILES.clear()
         stats = []
         for f, st in file_stats.items():
             s = local_by_path.get(f)
-            if s is None and f in _SCAN_FILES:
+            sig = st.st_mtime_ns, st.st_size
+            if s is not None:
+                _LIGHT_FILES[f] = sig, s
+            elif f in _SCAN_FILES and _SCAN_FILES[f][0] == sig and _SCAN_FILES[f][1].get("ws") == local_ws[f]:
                 s = _SCAN_FILES[f][1]
             if s is not None:
                 s["mtime"] = st.st_mtime

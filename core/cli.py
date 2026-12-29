@@ -23,7 +23,7 @@ def ready(port, token):
     if os.name == "posix" and not bundled:
         desktop.ensure_service(port, token, reuse_running=True)
         return
-    script = sys.argv[0] if bundled else str(desktop.ROOT / "trace_server.py")
+    script = sys.argv[0] if bundled else str(desktop.ROOT / "server" / "__main__.py")
     if bundled and hasattr(sys, "_tt_bat"):
         from core.windows_app import server_script
         script = server_script()

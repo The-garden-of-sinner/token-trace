@@ -261,7 +261,7 @@ def ensure_service(port, token, open_early=False, reuse_running=False):
             if running is not None:
                 stop_previous(port, token)
             listen_sock = _bind_listen_socket(port)
-            cmd = [sys.executable, "-B", str(ROOT / "trace_server.py"), "--port", str(port)]
+            cmd = [sys.executable, "-B", str(ROOT / "server" / "__main__.py"), "--port", str(port)]
             popen_kw = dict(cwd=str(ROOT), stdin=subprocess.DEVNULL,
                             stdout=log, stderr=log, start_new_session=True)
             if listen_sock is not None:
