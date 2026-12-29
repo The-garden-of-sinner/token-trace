@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 from core.events import raw_workspace, workspace_matches
 from core.share import carry_svg
 from core import cost_text, handoff_text
-from . import actions, analytics, comparison, handoff, retrieval
+from . import analytics, retrieval
 
 _T = None
 
@@ -565,6 +565,7 @@ def _handoff_page(d, q=None):
         ctx_budget = max(0, min(100000, int(raw_ctx)))
     except (TypeError, ValueError):
         ctx_budget = 1600
+    from . import handoff
     doc = handoff.report(_T, d, {"context_chars": [str(ctx_budget)]})
     data, meta = doc["data"], doc["meta"]
     sid, esc = data["sid"], _T.esc
@@ -651,6 +652,7 @@ def _cost_page(d, q=None):
     reason = _T.qstr(q or {}, "reason", "all")
     if reason not in cost_text.REASONS:
         reason = "all"
+    from . import actions
     doc = actions.waste_session(_T, d, limit=8, reason=reason)
     meta, rows = doc["meta"], doc["data"]
     sid = d["s"]["id"]
@@ -738,6 +740,7 @@ def _comparison_page(s, q):
         workspace = bool(ws) and _T.qstr(q, "scope") == "workspace"
         target = {"ws": ws} if workspace else {"sid": sid}
         params = {**target, "from": lo, "to": hi}
+        from . import comparison
         doc = comparison.query(_T, {k: [v] for k, v in params.items()})
     except retrieval.BadQuery:
         message = '<p class="warn">日期无效。请指定完整区间，开始日不能晚于结束日。</p>'

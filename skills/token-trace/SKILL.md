@@ -12,15 +12,15 @@ description: 用本机 Token Trace（简称 tt）查找历史会话、找回压�
 - 接手或选定会话：已知完整会话 ID 时用 `tt handoff SID`，保留平台前缀。否则在项目目录运行 `tt handoff --here`。
 - `data.mode=candidates` 时先看 `preview.requests` 的最近请求和此前追问，结合来源、时间和最近操作选 SID。标题可能过时，多分片预览只代表主分片。按列出的完整 SID 打开，必要时用 `--offset` 翻页。候选默认也带对话，`--evidence-only` 可关闭。`empty` 时核对目录和筛选条件，不自动扩大范围。
 - `tt handoff SID` 和 `tt handoff SID --json` 默认带最近用户要求和助手回复节选，`--here` 唯一匹配时相同。转发前检查内容。只查证据可加 `--evidence-only` 或 `--context-chars 0`。英文文本只显示标签和块号。直接 GET 单会话交接接口默认不附对话，需要时传 `context_chars=1600`。
-- 只想读原文时用 `tt brief SID`，留意条数、截短提示和压缩边界。用 `--last 10 --budget 8000` 扩大摘录。工作区只有未核实的历史记录时，先核对最近请求。WorkBuddy 后台命令结束不能证明整轮完成。Codex 跨分片的 `part`、`idx` 只定位对应分片，不要当作主详情块号。
+- 只想读原文时用 `tt brief SID`，留意条数、截短提示和压缩边界。用 `--last 10 --budget 8000` 扩大摘录，也可用 `--per-turn` 每轮只留末条助手回复，或用 `--kind`、`--no-actions`、`--no-background` 过滤段落。工作区只有未核实的历史记录时，先核对最近请求。WorkBuddy 后台命令结束不能证明整轮完成。Codex 跨分片的 `part`、`idx` 只定位对应分片，不要当作主详情块号。
 - `handoff` 中的 `completed`、`failed`、`pending` 只描述当时的记录，助手陈述不算执行证据。按 `refs`、`basis` 回查，并运行交接单末尾给出的只读命令（`git status --short` 等）核对当前工作区。检查 `meta.omitted`、分片和缺失结果。`completed` 里的「工具确认回执」只指工具或 Git 的确认原文，退出码 0 写作「写入进程正常退出」；`claim` 写「可见记录中未见能印证该说法的结果（不表示未发生）」。
 
 ## 按问题取证
 
 | 需要核实 | 查询和读法 |
 | --- | --- |
-| 用户原话 | `tt handoff SID` 直接看最近用户要求节选，`tt brief SID` 看最近对话与操作摘录。`tt search "关键词" --sid SID --kind user` 找更早的原始请求，区分摘要和后续更正 |
-| 前后文 | `tt around SID 62` 看相邻块，`tt block SID 63` 读原文。数字换成实际块号。压缩前后优先查 `meta.pre_compaction_user_idx` 和 `meta.post_compaction_user_idx` |
+| 用户原话 | `tt handoff SID` 直接看最近用户要求节选，`tt brief SID` 看最近对话与操作摘录。`tt search "关键词" --sid SID --kind user` 找更早的原始请求，区分摘要和后续更正；指定 `--sid` 时也可省略关键词，按 `--kind` 和 `--after` / `--before` 列块摘要 |
+| 前后文 | `tt around SID 62` 看相邻块，`tt block SID 63` 读原文（支持批量如 `tt block SID 62,63`，`--decode` 把 `tool_call` 的 JSON 参数解为可读字段）。数字换成实际块号。压缩前后优先查 `meta.pre_compaction_user_idx` 和 `meta.post_compaction_user_idx` |
 | 工具执行 | `tt actions --sid SID --json` 把 `idx` 与 `result_idx` 配对。按 `link_basis` 检查关联方式，按 `status_basis` 区分退出码和输出推断 |
 | 后台任务和重试 | `tt commands --sid SID --json` 沿 `execution.steps` 查到最后一次轮询。只有启动记录不能算完成。交接单里的 `retry_refs` 指向后续通过的同一命令 |
 | 开销 | 用 `tt waste --here --priority --json` 找开销集中的会话和工具。`tt waste --here --priority --reason repeated_read` 区分同段和跨压缩重读。筛选合计看 `meta.filtered`，按会话和工具看 `meta.top_sessions`、`meta.top_tools`。估算不能直接折算为节省金额 |
@@ -46,7 +46,7 @@ description: 用本机 Token Trace（简称 tt）查找历史会话、找回压�
 
 ## 入口与权限
 
-先看 `tt --help`。没有 `handoff` 时用 `tt sessions --here` 和 `tt brief SID` 查历史。没有 `wait` 时不能靠最后一条消息确认结束。
+先看 `tt --help`。确认端口未启且不想自动拉起服务时加 `--no-start`。没有 `handoff` 时用 `tt sessions --here` 和 `tt brief SID` 查历史。没有 `wait` 时不能靠最后一条消息确认结束。
 
 只获授权使用绑定会话的 MCP 时，在已开放的 `tt_handoff`、`tt_priority`、`tt_wait` 范围内查询。`tt_wait` 只返回状态和引用。不换绑或绕道读取。
 

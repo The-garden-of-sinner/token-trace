@@ -515,6 +515,9 @@ def _ts_utc(s):
         return 0
 
 
+_JDEC = json.JSONDecoder().decode
+
+
 def _transcript_calls(sid, home=None):
     """读新版 transcript 的调用记录。返回 (calls, 文件签名或 None)。"""
     p = _transcript_path(sid, home)
@@ -529,7 +532,7 @@ def _transcript_calls(sid, home=None):
     if csig is not None and csig[1] > 0 and csig[1] < sig[1] and csig[0] >= sig[0]:
         read_p = cp
     out = []
-    loads = json.loads
+    jdec = _JDEC
     ts_utc = _ts_utc
     try:
         with open(read_p, "rb") as f:
@@ -537,10 +540,10 @@ def _transcript_calls(sid, home=None):
                 if b'"input_tokens"' not in line or b'"PLANNER_RESPONSE"' not in line:
                     continue
                 try:
-                    d = loads(line)
+                    d = jdec(line.decode("utf-8"))
                 except UnicodeDecodeError:
                     try:
-                        d = loads(line.decode("utf-8", "replace"))
+                        d = jdec(line.decode("utf-8", "replace"))
                     except ValueError:
                         continue
                 except ValueError:
@@ -659,17 +662,27 @@ def _step_context(con, ts_map, tokens=True, sid=None, home=None):
     return ctx, block_idxs, user_idxs, s15_tools
 
 
-def _s15_tools(con):
+def _s15_tools(con, idxs=None):
     """只收集 step_type=15 的工具名，不建块（索引 / 摘要路径用）。
 
     详情路径由 _step_context 顺带产出同一张表；索引路径不建 ctx，但旧库会话
     的工具名只能从 steps 里取，少了这一步它们的每次调用都会记成「最终回答」，
-    /tools 与 /api/analytics 的工具分布因此偏斜。
+    /tools 与 /api/analytics 的工具分布因此偏斜。传入 idxs 时仅查询缺失工具名的行。
     """
     out = {}
-    for idx, payload in con.execute(
-            "select idx, step_payload from steps where step_type=15 order by idx"):
-        out[idx] = _step15_tools(bytes(payload or b""))
+    if idxs is None:
+        for idx, payload in con.execute(
+                "select idx, step_payload from steps where step_type=15 order by idx"):
+            out[idx] = _step15_tools(bytes(payload or b""))
+        return out
+    wanted = sorted(set(idxs))
+    for off in range(0, len(wanted), 500):
+        chunk = wanted[off:off + 500]
+        ph = ",".join("?" * len(chunk))
+        for idx, payload in con.execute(
+                "select idx, step_payload from steps where step_type=15 and idx in (%s)" % ph,
+                chunk):
+            out[idx] = _step15_tools(bytes(payload or b""))
     return out
 
 
@@ -717,9 +730,13 @@ def parse(path, keep_ctx=True, home=None, tokens=True):
         else:
             ctx, block_idxs = [], []
             user_idxs = [i for (i,) in con.execute("select idx from steps where step_type=14 order by idx")]
-            # transcript 自带 tool_calls 时无需补扫；走 gen 路径或 transcript 有
-            # 缺名调用时，才为工具名多读一遍 step_type=15。
-            s15_tools = {} if (use_tr and all(r.get("tool") for r in tr)) else _s15_tools(con)
+            # transcript 自带 tool_calls 时无需补扫；走 transcript 且仅部分行缺名时
+            # 只按缺名 idx 补读对应的 step_type=15，避免把整库 protobuf 全解一遍。
+            if use_tr:
+                missing_idxs = [r["idx"] for r in tr if not r.get("tool")]
+                s15_tools = _s15_tools(con, idxs=missing_idxs) if missing_idxs else {}
+            else:
+                s15_tools = _s15_tools(con)
         if use_tr:
             # transcript 的 model 常为空（老会话由 gen 写入模型名），按调用
             # 序号从 gen 补齐；只在 transcript 自己有值时才用它的新模型名。

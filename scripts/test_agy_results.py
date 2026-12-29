@@ -164,6 +164,51 @@ class AntigravityResults(unittest.TestCase):
         self.assertTrue(m_gen.called)
         self.assertEqual(parsed2["calls"][0]["model"], "fallback-m")
 
+    def test_partial_missing_tool_queries_only_missing_s15_rows(self):
+        from unittest import mock
+        sid = "bbbb1111-2222-3333-4444-555566667777"
+        home = self._make_home()
+        dbp = self._build(
+            sid, home,
+            [(2, "read_file", json.dumps({"Path": "a.py"}))],
+            [{"type": "PLANNER_RESPONSE", "step_index": 2,
+              "created_at": "2026-12-26T10:00:00+08:00",
+              "input_tokens": 100, "cache_read_tokens": 0, "output_tokens": 10,
+              "model": "gemini-2.5-pro", "tool_calls": [{"name": "read_file"}]},
+             {"type": "PLANNER_RESPONSE", "step_index": 5,
+              "created_at": "2026-12-26T10:00:05+08:00",
+              "input_tokens": 120, "cache_read_tokens": 0, "output_tokens": 10,
+              "model": "gemini-2.5-pro"}])
+        con = sqlite3.connect(str(dbp))
+        con.execute("insert into gen_metadata values (0, ?)", (b"u0",))
+        con.execute("insert into gen_metadata values (1, ?)", (b"u1",))
+        con.execute("insert into steps values (6, 15, ?, ?)",
+                    (b"", _pbytes(20, _pbytes(1, "skip me"))))
+        con.commit()
+        con.close()
+        real_step = A._step15_tools
+        decoded_n = 0
+
+        def spy_step(pl):
+            nonlocal decoded_n
+            decoded_n += 1
+            return real_step(pl)
+
+        real_s15 = A._s15_tools
+        seen_idxs = []
+
+        def spy(c, idxs=None):
+            seen_idxs.append(idxs)
+            return real_s15(c, idxs=idxs)
+
+        with mock.patch.object(A, "_s15_tools", side_effect=spy), \
+                mock.patch.object(A, "_step15_tools", side_effect=spy_step):
+            parsed = A.parse(str(dbp), keep_ctx=False, home=str(home))
+        self.assertEqual(seen_idxs, [[5]])
+        self.assertEqual(decoded_n, 1)
+        self.assertEqual(parsed["calls"][0]["tool"], "read_file")
+        self.assertEqual(parsed["calls"][1]["tool"], "")
+
 
 if __name__ == "__main__":
     try:

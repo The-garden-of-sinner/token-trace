@@ -1,8 +1,7 @@
 """只读 JSON API、分析宽表、分组聚合、排行导出与字段字典模块。"""
-from . import actions, comparison, handoff, history, retrieval, turn_status
+from . import retrieval
 from core.text import local_midnight
 
-import csv
 import datetime
 import io
 import json
@@ -650,6 +649,7 @@ def _export_cell(v):
 
 
 def _csv_chunks(rows, cols):
+    import csv
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
     w.writerow(cols)
@@ -837,6 +837,7 @@ def analytics_aggregate(q):
     selected_ids = {sid_f} if sid_f else None
     inferred_edges = 0
     if include_children:
+        from . import actions
         try:
             nodes = actions.family(_T, sessions, sid_f)
         except KeyError:
@@ -1812,10 +1813,23 @@ def _route(path, q):
             path == "/api/tools" and _T.qstr(q, "view") == "carry"):
         if path != "/api/tools" and _T.qstr(q, "fresh") == "1":
             _T.STORE.fresh(_T.qstr(q, "sid") or None, light_ok=path == "/api/handoff")
-        handler = {"/api/actions": actions.query, "/api/waste": actions.waste,
-                   "/api/handoff": handoff.select, "/api/compare": comparison.query, "/api/tools": actions.carry}
+        if path == "/api/actions":
+            from . import actions
+            fn = actions.query
+        elif path == "/api/waste":
+            from . import actions
+            fn = actions.waste
+        elif path == "/api/handoff":
+            from . import handoff
+            fn = handoff.select
+        elif path == "/api/compare":
+            from . import comparison
+            fn = comparison.query
+        else:
+            from . import actions
+            fn = actions.carry
         try:
-            return json_bytes(handler[path](_T, q))
+            return json_bytes(fn(_T, q))
         except KeyError:
             return json_bytes({"ok": False, "error": "unknown session"}, 404)
     if path == "/api/tools":
@@ -1847,6 +1861,7 @@ def _route(path, q):
         return json_bytes({"ok": False, "error": "unknown endpoint: " + path}, 404)
     sid, rest = m.group(1), m.group(2) or ""
     if rest == "/turn-status":
+        from . import turn_status
         try:
             return json_bytes(turn_status.query(_T.STORE, sid, q))
         except KeyError:
@@ -1854,6 +1869,7 @@ def _route(path, q):
     if _T.qstr(q, "fresh") == "1" or _T.qstr(q, "refresh") == "1":
         _T.STORE.fresh(sid, light_ok=rest in ("/handoff", "/brief", "/timeline"))
     if rest == "/tree":
+        from . import actions
         try:
             return json_bytes(actions.tree(_T, sid))
         except KeyError:
@@ -1868,10 +1884,13 @@ def _route(path, q):
         return json_bytes({"ok": False, "error": "unknown session: " + sid}, 404)
 
     if rest == "/brief":
+        from . import history
         return json_bytes(history.brief(_T, d, q))
     if rest == "/handoff":
+        from . import handoff
         return json_bytes(handoff.report(_T, d, q))
     if rest == "/timeline":
+        from . import history
         try:
             return json_bytes(history.timeline(_T, d, q))
         except KeyError:

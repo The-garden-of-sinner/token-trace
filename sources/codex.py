@@ -58,13 +58,11 @@ _CODEX_TAG_RE = re.compile(
 CODEX_HOME = os.environ.get("CODEX_HOME", os.path.expanduser("~/.codex"))
 
 
-# 常见 rollout 行直接读出顶层 type，仅在 event_msg / response_item 时继续取 payload.type。
-# 常见 rollout 行一次正则读出两层 type；未命中时再用 _FAST_TOP_RX 短路 token_usage_record / world_state 等。
+# 常见 rollout 行一次正则同时读出顶层 type 与可选的 payload.type，
+# 避免 token_usage_record / world_state / turn_context 等无 payload.type 的行回退二次匹配。
 _FAST_RECORD_RX = re.compile(
-    rb'^\{"timestamp":"[0-9TZ+:.-]+",(?:"[a-z_]+":[0-9]+,)?"type":"([a-z_]+)",'
-    rb'"payload":\{"type":"([a-z_]+)"')
-_FAST_TOP_RX = re.compile(
-    rb'^\{"timestamp":"[0-9TZ+:.-]+",(?:"[a-z_]+":[0-9]+,)?"type":"([a-z_]+)"')
+    rb'^\{"timestamp":"[0-9TZ+:.-]+",(?:"[a-z_]+":[0-9]+,)?"type":"([a-z_]+)"'
+    rb'(?:,"payload":\{"type":"([a-z_]+)")?')
 _NONSTR_FIELD_RX = re.compile(rb'"(?:output|arguments|input)"\s*:\s*[\[{]')
 _FAST_TYPE_RX = re.compile(rb'"type"\s*:\s*"([a-zA-Z0-9_-]+)"')
 _FAST_ROLE_RX = re.compile(rb'"role"\s*:\s*"([a-zA-Z0-9_-]+)"')
@@ -91,10 +89,9 @@ def _record_types(head):
     """返回顶层类型、直接 payload 类型和后续字段起点。嵌套字段不作判据。"""
     match = _FAST_RECORD_RX.match(head)
     if match:
-        return match[1], match[2], match.end()
-    top_m = _FAST_TOP_RX.match(head)
-    if top_m:
-        top_t = top_m[1]
+        top_t, pay_t = match[1], match[2]
+        if pay_t is not None:
+            return top_t, pay_t, match.end()
         if top_t != b"event_msg" and top_t != b"response_item":
             return top_t, None, 0
     p = head.find(b'"payload"')
@@ -983,10 +980,8 @@ def _response_type(head):
         if match[1] != b"response_item":
             return b""
         pt = match[2]
-        return pt if pt in _RESPONSE_BLOCK_TYPES else b""
-    top_m = _FAST_TOP_RX.match(head)
-    if top_m and top_m[1] != b"response_item":
-        return b""
+        if pt is not None:
+            return pt if pt in _RESPONSE_BLOCK_TYPES else b""
     top, pt, _ = _record_types(head)
     if top is None:
         return None

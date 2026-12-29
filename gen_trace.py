@@ -3009,15 +3009,19 @@ def _scan_sources(changed, force, light=False, local_ws=None):
 
                         _submit_digests(external, _ext_weight)
                     elif need_ext:
-                        f_exts = [(n, pool.submit(_scan_one_source, n)) for n in dirty_whole_srcs]
+                        # 跨外部源统一按估算耗时降序（LPT）派发，防止 Codex 大文件或 .zst 排在
+                        # 全部 AGY 小批之后形成 FIFO 尾延迟。按实测吞吐折算：AGY≈1×，Codex .jsonl≈3×，.zst≈9×。
+                        ext_jobs = []
+                        for n in dirty_whole_srcs:
+                            ext_jobs.append((0, "whole", n))
                         for chunk in _agy_batches(agy_sizes):
-                            f_agy_batch.append(pool.submit(_scan_ext_chunk, chunk))
+                            ext_jobs.append((sum(agy_sizes.get(p, 0) for _, p in chunk), "agy", chunk))
                         if dsh_changed:
                             ds_order = sorted(dsh_changed, key=lambda p: -dsh_sizes.get(p, 0))
                             step = 4 if len(ds_order) >= 6 else len(ds_order)
                             for i in range(0, len(ds_order), step):
                                 chunk = [("dsh", p) for p in ds_order[i:i + step]]
-                                f_dsh_batch.append(pool.submit(_scan_ext_chunk, chunk))
+                                ext_jobs.append((sum(dsh_sizes.get(p, 0) for _, p in chunk) * 3, "dsh", chunk))
                         # LPT 调度：大文件排最前单独派发，避免尾部慢任务；<512 KB 小文件按 8 个打包减少 IPC 往返。
                         # 多分片会话（实测 134 文件仅 22 会话、112 个非胜出分片）不能对全部分片跑 deep，
                         # 否则浪费数倍 CPU 解码会被丢弃的分片；统一先走轻量 parse_one，再仅对胜出分片算摘要。
@@ -3043,15 +3047,30 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                             cx_rest = []
                             for p in cx_order:
                                 if p in pred_winners:
-                                    f_codex_deep.append(pool.submit(_scan_codex_deep_file, (p, no_rows, keep_g)))
+                                    ext_jobs.append((_cx_weight(p) * 3, "cx_deep", p))
                                 else:
                                     cx_rest.append(p)
                             cx_big = [p for p in cx_rest if _cx_weight(p) >= 512 * 1024]
                             cx_small = [p for p in cx_rest if _cx_weight(p) < 512 * 1024]
-                            f_codex_single = [pool.submit(_scan_ext_file, ("codex", p)) for p in cx_big]
+                            for p in cx_big:
+                                ext_jobs.append((_cx_weight(p) * 3, "cx_single", p))
                             for i in range(0, len(cx_small), 8):
                                 chunk = [("codex", p) for p in cx_small[i:i + 8]]
-                                f_codex_batch.append(pool.submit(_scan_ext_chunk, chunk))
+                                ext_jobs.append((sum(_cx_weight(p) for _, p in chunk) * 3, "cx_batch", chunk))
+                        ext_jobs.sort(key=lambda item: -item[0])
+                        for _w, kind, payload in ext_jobs:
+                            if kind == "cx_deep":
+                                f_codex_deep.append(pool.submit(_scan_codex_deep_file, (payload, no_rows, keep_g)))
+                            elif kind == "cx_single":
+                                f_codex_single.append(pool.submit(_scan_ext_file, ("codex", payload)))
+                            elif kind == "cx_batch":
+                                f_codex_batch.append(pool.submit(_scan_ext_chunk, payload))
+                            elif kind == "agy":
+                                f_agy_batch.append(pool.submit(_scan_ext_chunk, payload))
+                            elif kind == "dsh":
+                                f_dsh_batch.append(pool.submit(_scan_ext_chunk, payload))
+                            else:
+                                f_exts.append((payload, pool.submit(_scan_one_source, payload)))
                     order = sorted(paths, key=lambda p: -sigs[p][1])
                     wb_big = [p for p in order if sigs[p][1] >= 512 * 1024]
                     wb_small = [p for p in order if sigs[p][1] < 512 * 1024]
