@@ -711,19 +711,25 @@ def _cost_page(d, q=None):
                    body, sub="按累计携带量排序 · 压缩后的重读与重复注入单列在后", need=("nav",))
 
 
-def _comparison_page(d, q):
-    sid = d["s"]["id"]
+def _comparison_page(s, q):
+    sid = s["id"]
     base = "/s/" + _T.esc_attr(sid)
     lo, hi = _T.qstr(q, "from"), _T.qstr(q, "to")
     if not lo and not hi:
         # 历史会话可能早已结束，默认以最后可见调用或工具请求日为终点。
-        stamp = max(max((c.get("ts") or 0 for c in d["calls"]), default=0),
-                    max((b.get("ts") or 0 for b in d["ctx"] if b["k"] == "tool_call"), default=0))
+        rc, rb = s.get("rows_c"), s.get("rows_b")
+        if rc is not None and rb is not None:
+            stamp = max(max(rc.ts, default=0),
+                        max((t for t, k in zip(rb.ts, rb.k) if k == "tool_call"), default=0))
+        else:
+            d = _T.STORE.get(sid)
+            stamp = max(max((c.get("ts") or 0 for c in d["calls"]), default=0),
+                        max((b.get("ts") or 0 for b in d["ctx"] if b["k"] == "tool_call"), default=0))
         day = _T.G.day_key(stamp)
         end = datetime.date.fromisoformat(day) if day else datetime.date.today()
         lo, hi = (end-datetime.timedelta(days=6)).isoformat(), end.isoformat()
     try:
-        ws = (d["s"].get("ws") or "").strip()
+        ws = (s.get("ws") or "").strip()
         workspace = bool(ws) and _T.qstr(q, "scope") == "workspace"
         target = {"ws": ws} if workspace else {"sid": sid}
         params = {**target, "from": lo, "to": hi}
@@ -783,9 +789,9 @@ def v_session(q, sid):
     view = _T.qstr(q, "view", "turns")
     if view in ("handoff", "cost", "compare"):
         _T.STORE.fresh(sid)
-        d = _T.STORE.get(sid)
         if view == "compare":
-            return _comparison_page(d, q)
+            return _comparison_page(_T.STORE.by_id(sid), q)
+        d = _T.STORE.get(sid)
         return _handoff_page(d, q) if view == "handoff" else _cost_page(d, q)
     d = _T.STORE.get(sid)
     s, st = d["s"], d["stats"]

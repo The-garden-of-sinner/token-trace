@@ -102,7 +102,10 @@ class Compare(unittest.TestCase):
 
     def test_html(self):
         q = {k: [v] for k, v in dict(DATES, view="compare").items()}
-        page = agent.T.v_session(q, "cmp-a")
+        agent.T.STORE.sessions(refresh=True)
+        with patch.object(agent.T.STORE, "get", side_effect=AssertionError("unexpected detail load")):
+            page = agent.T.v_session(q, "cmp-a")
+            self.assertIn("2024-03-03", agent.T.v_session({"view":["compare"]}, "cmp-a"))
         self.assertIn("2024-02-28 至 2024-02-29", page)
         self.assertIn("2024-03-01 至 2024-03-02", page)
         self.assertIn("25.0%", page)
@@ -112,7 +115,6 @@ class Compare(unittest.TestCase):
         self.assertLess(len(page.encode()), 200*1024)
         for idx in (2,3,4,5):
             self.assertIn('href="/s/cmp-a/b/%d"' % idx, page)
-        self.assertIn("2024-03-03", agent.T.v_session({"view":["compare"]}, "cmp-a"))
         bad = agent.T.v_session(dict(q, to=["<script>alert(1)</script>"]), "cmp-a")
         self.assertEqual(bad[0], 400)
         self.assertNotIn(b"alert(1)", bad[2])

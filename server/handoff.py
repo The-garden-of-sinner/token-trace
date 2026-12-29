@@ -1,4 +1,5 @@
 """只从单个公开快照提取可复核的事实。不执行历史命令；默认脱敏证据不含对话正文，简报仅在显式 context_chars>0 时附加。"""
+import os
 import re
 
 from core.events import in_dir, is_windows_path, workspace_key
@@ -767,27 +768,34 @@ def report(host, d, q):
                     tool_results=any(b["k"] == "tool_result" for b in ctx))
 
 
-def _preview(s, ctx, budget):
-    """短追问保留上文，所有引文只定位本次读取的分片，不猜测跨片顺序。"""
-    ws = s.get("ws") or ""
-    requests = []
+def _preview_indices(ctx):
     end = len(ctx)
-    while budget and len(requests) < 3:
+    for _ in range(3):
         i, text = _request(ctx, range(end-1, -1, -1))
         if i is None:
             break
+        yield i
         end = i
+        if len(text) > 36 and not _RESUME.search(text):
+            break
+
+
+def _preview(s, ctx, budget, indices=None):
+    """短追问保留上文，所有引文只定位本次读取的分片，不猜测跨片顺序。"""
+    ws = s.get("ws") or ""
+    requests = []
+    for i in (_preview_indices(ctx) if indices is None else indices):
+        if not budget:
+            break
         # 从原块裁剪，保留长问题结尾。优先保证最近一条的可读性。
         quote = _clean_excerpt(ctx[i]["t"], min(budget, 72 if not requests else 52), ws)
         if not quote:
             continue
         requests.append(dict(idx=i, text=quote))
         budget -= len(quote)
-        if len(text) > 36 and not _RESUME.search(text):
-            break
     preview = {"requests": requests}
     title = s.get("title") or ""
-    if budget and title and title != "(无标题)":
+    if budget and title and title != "(无标题)" and not history.is_injected_user(title):
         label = _clean_excerpt(title, min(budget, 40), ws)
         if label and not any(label == r["text"] for r in requests):
             preview["title"] = label
@@ -841,6 +849,40 @@ def _candidate(s, ctx, budget=0):
     return row
 
 
+def _candidate_row(host, s, budget):
+    """WorkBuddy 只缓存固定标签、块号与行号。翻页回来时按当前预算重读对应用户行。"""
+    def read():
+        return retrieval.content(host, s, keep_outputs=False)[0]
+
+    if s["src"] != "workbuddy" or not s.get("_rev") or host.STORE.is_cached(s["id"]):
+        return _candidate(s, read(), budget)
+
+    def unchanged():
+        st = os.stat(s["path"])
+        return (st.st_mtime_ns, st.st_size) == s["_rev"]
+
+    ctx = None
+
+    def analyze():
+        nonlocal ctx
+        ctx = read()
+        anchors = [(i, ctx[i]["ln"]) for i in _preview_indices(ctx)]
+        return _candidate(s, ctx), anchors
+
+    if not unchanged():
+        return _candidate(s, read(), budget)
+    row, anchors = host.STORE.session_metrics(s, "candidate", (), analyze)
+    if budget:
+        if ctx is None:
+            blocks = host.G.build_lines(s["path"], [ln for _, ln in anchors])[0]
+            users = {b["ln"]: b for b in blocks if b["k"] == "user"}
+            if not unchanged() or any(ln not in users for _, ln in anchors):
+                return _candidate(s, read(), budget)
+            ctx = {i: users[ln] for i, ln in anchors}
+        row["preview"] = _preview(s, ctx, budget, [i for i, _ in anchors])
+    return row
+
+
 def select(host, q):
     """限定工作区之后才排除本会话或过滤来源。分页不能把多个候选变成唯一候选。"""
     if "sid" in q or not retrieval.param(q, "ws") or retrieval.param(q, "ws_mode", "here") != "here":
@@ -862,8 +904,7 @@ def select(host, q):
         return doc
     page = matches[offset:offset+limit]
     per_row = min(160, budget // max(1, len(page)))
-    candidates = [_candidate(s, retrieval.content(host, s, keep_outputs=False)[0], per_row)
-                  for s in page]
+    candidates = [_candidate_row(host, s, per_row) for s in page]
     end = offset + len(candidates)
     return host.env({"mode": "candidates" if total else "empty", "candidates": candidates},
                     matched_sessions=total, offset=offset, limit=limit, ts_unit="unix_s",

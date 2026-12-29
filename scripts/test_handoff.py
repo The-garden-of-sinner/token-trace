@@ -58,6 +58,8 @@ class Evidence(unittest.TestCase):
         self.assertIn("主分片 #5", text(doc))
         self.assertIn("tt handoff demo", text(doc))
         self.assertNotRegex(text(doc, "en"), r"[\u4e00-\u9fff]")
+        row["sid"] = "unknown && command"
+        self.assertNotIn("&& command", text(doc))
         self.assertEqual(report(sample(("user", "改一下"), edit(), ("user", "好了么？")))["data"]["next"]["refs"], [1, 2])
 
     def test_request_boundary_and_followup(self):
@@ -537,6 +539,28 @@ class PublicAPI(unittest.TestCase):
                 doc = agent.query("/api/handoff", ws="/work/demo/src", **params)
                 self.assertEqual(doc["data"], {"mode": "empty", "candidates": []})
                 self.assertNotIn("parent", str(doc))
+
+    def test_workbuddy_preview_uses_only_stable_line_numbers(self):
+        import zlib
+        store = agent.T.STORE
+        store.sessions(refresh=True)
+        sid = agent.sid("workbuddy")
+        s = store.by_id(sid)
+        original = handoff._candidate_row(agent.T, s, 160)
+        self.assertTrue(original["preview"]["requests"])
+        saved = zlib.decompress(store._metrics[sid, "candidate"][1])
+        self.assertNotIn(b'"preview"', saved)
+        self.assertNotIn(b'"text"', saved)
+        with patch.object(handoff.retrieval, "content", side_effect=AssertionError("full scan")), \
+                patch.object(agent.T.G, "build_lines", wraps=agent.T.G.build_lines) as lines:
+            self.assertNotIn("preview", handoff._candidate_row(agent.T, s, 0))
+            lines.assert_not_called()
+            self.assertEqual(handoff._candidate_row(agent.T, s, 160), original)
+            self.assertLessEqual(len(lines.call_args.args[1]), 3)
+            small = handoff._candidate_row(agent.T, s, 5)
+            self.assertLessEqual(len(small["preview"]["requests"][0]["text"]), 5)
+        with patch.object(agent.T.G, "build_lines", return_value=([], [], {}, [])):
+            self.assertEqual(handoff._candidate_row(agent.T, s, 160), original)
 
     def test_cli_selection(self):
         parser = cli.parser()

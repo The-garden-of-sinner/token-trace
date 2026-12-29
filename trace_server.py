@@ -1233,7 +1233,10 @@ class Store(object):
         if len(payload) > 1024 * 1024:
             return result
         with self.lock:
-            if self._by_id.get(s["id"]) is not s or self.privacy.enabled(s):
+            # 只要有一个隐藏会话，公开索引就会重新生成所有摘要。允许当前公开
+            # 视图中的对象入缓存，仍拒绝已换代的对象和刚刚失去权限的会话。
+            public = self._public_base is self._index and self._public_by_id.get(s["id"]) is s
+            if self.privacy.enabled(s) or (not public and self._by_id.get(s["id"]) is not s):
                 return result
             old = self._metrics.pop(key, None)
             self._metrics[key] = stamp, payload

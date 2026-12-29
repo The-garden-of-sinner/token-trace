@@ -546,7 +546,8 @@ def waste(host, q, *, snapshot=None):
         item["usage_carry_tokens"] += carry
 
     options = bounds, threshold, priority
-    cache = "waste" if priority and snapshot is None else ""
+    # 网页重选原因时沿用同一版本的统计。无版本的独立快照始终就地计算。
+    cache = "waste" if priority and (snapshot is None or snapshot["s"].get("_rev")) else ""
 
     def matches(resolve):
         for s in scans.tracked(targets):

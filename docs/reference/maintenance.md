@@ -14,7 +14,7 @@
 | 文件 | 作用 |
 | --- | --- |
 | `trace_server.py` | 完整模式入口：配置、数据层（`Store`）、搜索与排行计算、可视化原语及 `main()`；晚绑定并重导出 `server/` 符号，隐私开关写入独立设置文件 |
-| `server/` | `trace_server.py` 内部子包，含 `theme.py`（样式与 CSS 压缩）、`views.py`（HTML 视图）、`retrieval.py`（消息检索）、`history.py`（接续摘录与时间线）、`codex_runs.py`（同一会话的异步执行证据）、`actions.py`（操作、携带量和子代理核算）、`analytics.py`（JSON API / 宽表 / 聚合 / 排行导出 / 字段字典）、`routing.py`（`ROUTE_SPEC` / `Handler`） |
+| `server/` | `__main__.py`（桌面服务入口）、`theme.py`（样式与 CSS 压缩）、`views.py`（HTML 视图）、`retrieval.py`（消息检索）、`history.py`（摘录与时间线）、`handoff.py`（候选与交接）、`codex_runs.py`（异步执行证据）、`actions.py`（操作、携带量和子代理核算）、`comparison.py`（两期用量对照）、`scans.py`（并行分析与进度）、`analytics.py`（JSON API 与统计导出）、`routing.py`（路由与 HTTP 响应） |
 | `core/` | `cli.py`、`demo.py`（内存回放虚构会话）、`share.py`（仅数字的 SVG 分享图）、`windows_app.py`（单文件部署与版本切换）、`events.py`、`text.py`、`privacy.py`、`desktop.py`（Linux 启停探活与源码指纹）、`memory.py`、`bloom.py`、`index_cache.py` |
 | `sources/` | 五大只读数据源适配器（`codex` / `zcode` / `dsh` / `antigravity` / `_zstd`）与统一桥接层 `bridge.py` |
 | `gen_trace.py` | 解析原语 + 静态模式生成器；`build(path, full=True)` 供服务复用 |

@@ -602,7 +602,11 @@ def print_handoff(data, meta, lang="zh"):
             for pos, request in enumerate(preview.get("requests", [])):
                 label = "此前" if pos else ("主分片" if preview.get("main_part_only") else "最近请求")
                 print("  %s #%d  %s" % (label, request["idx"], request["text"]))
-            print("  %s · %s\n  tt handoff %s%s" % (detail, reason, row["sid"], flags))
+            print("  %s · %s" % (detail, reason))
+            if re.fullmatch(r"[0-9A-Za-z_][0-9A-Za-z_-]*", row["sid"]):
+                print("  tt handoff %s%s" % (row["sid"], flags))
+            else:
+                print("  Invalid session ID" if en else "  会话 ID 格式异常，无法生成接手命令")
         if meta["next_offset"] is not None:
             print(("For the next page, add --offset %d" if en else "下一页在原命令中使用 --offset %d") % meta["next_offset"])
         return

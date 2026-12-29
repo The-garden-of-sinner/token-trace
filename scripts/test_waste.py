@@ -219,6 +219,29 @@ class Waste(unittest.TestCase):
             path.unlink()
             agent.T.STORE.sessions(refresh=True)
 
+    def test_public_metrics_with_a_hidden_neighbor(self):
+        store = agent.T.STORE
+        store.sessions(refresh=True)
+        hidden = PrivacyRules(sessions={"probe-b": True})
+        token = agent.T.PUBLIC_VIEW.set({"rules": hidden, "display": {}})
+        original = store.privacy, store._privacy_stamp
+        try:
+            with store.lock:
+                store._use_privacy(hidden, original[1])
+            with patch.object(actions, "_session_waste", wraps=actions._session_waste) as run:
+                self.query(view="priority")
+                self.query(view="priority", reason="repeated_read")
+                self.assertEqual(run.call_count, 1)
+                agent.query("/api/waste", sid="probe-b", view="priority", expected=404)
+                self.assertNotIn(("probe-b", "waste"), store._metrics)
+            with store.lock:
+                store._use_privacy(PrivacyRules(sessions={"probe-a": True}), original[1])
+                self.assertFalse(store._metrics)
+        finally:
+            with store.lock:
+                store._use_privacy(*original)
+            agent.T.PUBLIC_VIEW.reset(token)
+
     def test_repeated_large_result_is_inspected_once_per_session(self):
         for tool, advice in (("WebFetch", "章节"), ("DeferExecuteTool", "实际调用")):
             value = "".join("different result line %d\n" % i for i in range(900))
@@ -318,13 +341,16 @@ class Waste(unittest.TestCase):
 
     def test_web_cost(self):
         s = agent.sid("workbuddy")
-        doc = agent.T.v_session({"view": ["cost"]}, s)
+        agent.T.STORE.sessions(refresh=True)
+        with patch.object(actions, "_session_waste", wraps=actions._session_waste) as run:
+            doc = agent.T.v_session({"view": ["cost"]}, s)
+            empty = agent.T.v_session({"view": ["cost"], "reason": ["repeated_failure"]}, s)
+            self.assertEqual(run.call_count, 1)
         self.assertIn("?view=cost", agent.T.v_session({}, s))
         self.assertIn("55,040", doc)
         self.assertIn("/s/"+s+"/b/3", doc)
         self.assertIn("view=priority", doc)
         self.assertIn("reason=large_result", doc)
-        empty = agent.T.v_session({"view": ["cost"], "reason": ["repeated_failure"]}, s)
         self.assertIn("共 0 次命中", empty)
         self.assertNotIn("55,040", empty)
         self.assertIn("全部原因合计 1 次命中", empty)
