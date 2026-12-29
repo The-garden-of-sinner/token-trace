@@ -3488,9 +3488,7 @@ def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto="", check
         if rows:
             by_sid[s["id"]] = rows
     ran_parallel = False
-    if (not sid and len(uncached_targets) >= 8
-            and G._can_spawn_pool()
-            and not os.environ.get("TRACE_NO_FIND_PARALLEL")):
+    if not sid and len(uncached_targets) >= 2 and not os.environ.get("TRACE_NO_FIND_PARALLEL"):
         def _est_sz(s):
             sz = s.get("source_bytes") or 0
             fp = s.get("file") or ""
@@ -3503,11 +3501,11 @@ def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto="", check
                 sz *= 3
             return sz or (s.get("calls") or 0) * 4096
         est_map = {id(s): _est_sz(s) for s in uncached_targets}
-        # 小语料（如稀疏词经 Bloom 剪枝后只剩几 MB）启 spawn 进程池反而多出 ~650 ms 开销；
-        # 仅当待扫量显著超过行级快扫单核吞吐时才切并行（纯 Codex 快扫阈值更高）。
+        total_est = sum(est_map.values())
         all_codex = all((s.get("path") or "").startswith("codex://") for s in uncached_targets)
-        min_par = (384 if all_codex else 64) * 1024 * 1024
-        if sum(est_map.values()) >= min_par:
+        fast_mp = sys.platform.startswith("linux") and not os.environ.get("TRACE_FORCE_SPAWN")
+        min_par = (16 if (all_codex and fast_mp) else (384 if all_codex else 64)) * 1024 * 1024
+        if ((all_codex and fast_mp) or len(uncached_targets) >= 8) and G._can_spawn_pool() and total_est >= min_par:
             try:
                 import multiprocessing
                 from concurrent.futures import ProcessPoolExecutor
@@ -3537,8 +3535,7 @@ def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto="", check
                         chunk = [_job_item(s) for s in small[i:i + 4]]
                         jobs.append((chunk, term, needles, fold, FIND_MAX_HITS, FIND_MAX_PARTS,
                                      PART_CHARS, qenc, no_linescan, no_extscan))
-                    with ProcessPoolExecutor(
-                            workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+                    with ProcessPoolExecutor(workers, mp_context=G._mp_ctx()) as pool:
                         futs = [pool.submit(G._find_worker, job) for job in jobs]
                         for fut in futs:
                             for r_sid, r_rows in fut.result():

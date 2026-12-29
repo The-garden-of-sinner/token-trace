@@ -84,19 +84,10 @@ def _ms(v):
     return iv if x == iv else x
 
 
-def est_tokens(s):
-    """粗略估算原文 token 数：CJK 按 1 字 ≈ 1 token，其余按 4 字符 ≈ 1 token。
-
-    只用于展示与排序，页面统一带 ``≈`` 标注，不冒充官方 tokenizer。
-
-    纯 ASCII 用 ``str.isascii()``（C 实现）直接算；含非 ASCII 时用 UTF-8 字节表在
-    C 层剥离 ASCII 并统计首字节（与 _CJK_RE 全 Unicode 码位逐位一致，实测快 5~18x）。
-    """
-    if not s:
+def cjk_count(s):
+    """精确统计与 _CJK_RE 逐码位一致的 CJK / 增补平面字符数。"""
+    if not s or s.isascii():
         return 0
-    n = len(s)
-    if s.isascii():
-        return (n + 3) // 4
     b_na = s.encode("utf-8", "surrogatepass").translate(None, _ASCII_BYTES)
     cjk = len(b_na.translate(None, _FULL_CJK_DEL))
     if b"\xe2" in b_na:
@@ -110,6 +101,23 @@ def est_tokens(s):
             cjk += b_na.count(pair)
     if b"\xed" in b_na:
         cjk += len(_ED_CJK.findall(b_na))
+    return cjk
+
+
+def est_tokens(s):
+    """粗略估算原文 token 数：CJK 按 1 字 ≈ 1 token，其余按 4 字符 ≈ 1 token。
+
+    只用于展示与排序，页面统一带 ``≈`` 标注，不冒充官方 tokenizer。
+
+    纯 ASCII 用 ``str.isascii()``（C 实现）直接算；含非 ASCII 时用 UTF-8 字节表在
+    C 层剥离 ASCII 并统计首字节（与 _CJK_RE 全 Unicode 码位逐位一致，实测快 5~18x）。
+    """
+    if not s:
+        return 0
+    n = len(s)
+    if s.isascii():
+        return (n + 3) // 4
+    cjk = cjk_count(s)
     return cjk + (n - cjk + 3) // 4
 
 

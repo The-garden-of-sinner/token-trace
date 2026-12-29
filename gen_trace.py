@@ -2065,6 +2065,44 @@ def _scan_ext_chunk(jobs):
     return [_scan_ext_file(job) for job in jobs]
 
 
+def _peek_codex_sid(path):
+    """子进程任务：快速读取单个 Codex rollout 的 session_meta.session_id。"""
+    from sources import codex as _cx_mod
+    return path, _cx_mod.peek_sid(path)
+
+
+_MP_CTX_LOCK = None
+_FORKSERVER_PRELOADED = False
+
+
+def _mp_ctx():
+    """选择安全的低开销进程上下文：Linux 单线程用 fork，多线程用预加载 forkserver，其余用 spawn。"""
+    import multiprocessing
+    import threading
+    global _MP_CTX_LOCK, _FORKSERVER_PRELOADED
+    if sys.platform.startswith("linux") and not os.environ.get("TRACE_FORCE_SPAWN"):
+        if threading.active_count() == 1:
+            try:
+                return multiprocessing.get_context("fork")
+            except ValueError:
+                pass
+        try:
+            ctx = multiprocessing.get_context("forkserver")
+            if _MP_CTX_LOCK is None:
+                _MP_CTX_LOCK = threading.Lock()
+            with _MP_CTX_LOCK:
+                if not _FORKSERVER_PRELOADED:
+                    try:
+                        ctx.set_forkserver_preload(["gen_trace", "sources.codex", "sources._zstd", "core.bloom"])
+                    except Exception:
+                        pass
+                    _FORKSERVER_PRELOADED = True
+            return ctx
+        except (ValueError, RuntimeError, OSError):
+            pass
+    return multiprocessing.get_context("spawn")
+
+
 def _scan_codex_deep_file(job):
     """子进程：单遍解析单个 Codex rollout，同时产出 merge 摘要与 digest/rows/bloom。
 
@@ -2730,12 +2768,14 @@ def _scan_sources(changed, force, light=False, local_ws=None):
             except Exception:
                 pass
             if workers > 1 and not multiprocessing.current_process().daemon:
-                with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+                mp_ctx = _mp_ctx()
+                with ProcessPoolExecutor(workers, mp_context=mp_ctx) as pool:
                     dig_futs = {}
                     f_exts = []
                     f_agy_batch = []
                     f_dsh_batch = []
-                    f_codex_single, f_codex_batch = [], []
+                    f_codex_single, f_codex_batch, f_codex_deep = [], [], []
+                    cx_packs = {}
 
                     def _submit_digests(part, weight_fn):
                         todo = [s for s in part if not _apply_cached_digest(s)]
@@ -2776,9 +2816,29 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                             def _cx_weight(p):
                                 sz = codex_sizes.get(p, 0)
                                 return sz * 3 if p.endswith((".zst", ".zstd")) else sz
+                            pred_winners = set()
+                            if not light and (not _IC.enabled() or force) and len(codex_changed) >= 2:
+                                try:
+                                    by_sid = {}
+                                    for p, psid in pool.map(_peek_codex_sid, codex_changed):
+                                        if not psid:
+                                            continue
+                                        w = _cx_weight(p)
+                                        prev = by_sid.get(psid)
+                                        if prev is None or w > prev[0]:
+                                            by_sid[psid] = (w, p)
+                                    pred_winners = {p for _, p in by_sid.values()}
+                                except Exception:
+                                    pred_winners = set()
                             cx_order = sorted(codex_changed, key=lambda p: -_cx_weight(p))
-                            cx_big = [p for p in cx_order if _cx_weight(p) >= 512 * 1024]
-                            cx_small = [p for p in cx_order if _cx_weight(p) < 512 * 1024]
+                            cx_rest = []
+                            for p in cx_order:
+                                if p in pred_winners:
+                                    f_codex_deep.append(pool.submit(_scan_codex_deep_file, (p, no_rows, keep_g)))
+                                else:
+                                    cx_rest.append(p)
+                            cx_big = [p for p in cx_rest if _cx_weight(p) >= 512 * 1024]
+                            cx_small = [p for p in cx_rest if _cx_weight(p) < 512 * 1024]
                             f_codex_single = [pool.submit(_scan_ext_file, ("codex", p)) for p in cx_big]
                             for i in range(0, len(cx_small), 8):
                                 chunk = [("codex", p) for p in cx_small[i:i + 8]]
@@ -2789,7 +2849,7 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                     # deep-only 且 Codex 任务足以填满池时，先把 Codex digest 抢先排到
                     # WorkBuddy 之前，消除大 rollout 在 FIFO 队列末尾长尾空等。
                     defer_wb = (not light and need_ext and ext_light_reuse is None
-                                and (len(f_codex_single) + len(f_codex_batch)) >= workers)
+                                and (len(f_codex_single) + len(f_codex_batch) + len(f_codex_deep)) >= workers)
                     futs_single, futs_batch = [], []
                     fut_single_map, fut_batch_set = {}, set()
                     if light:
@@ -2805,6 +2865,13 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                         external = []
                         if bridge is not None:
                             new_cx = []
+                            for f in f_codex_deep:
+                                p_cx, r_cx, pack_cx = f.result()
+                                if r_cx is None:
+                                    ext_had_error = True
+                                elif pack_cx is not None:
+                                    cx_packs[p_cx] = pack_cx
+                                new_cx.append((p_cx, r_cx))
                             for f in f_codex_single:
                                 it = f.result()
                                 if it[1] is None:
@@ -2819,13 +2886,18 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                             f_codex_batch.clear()
                             part = _assemble_codex(new_cx)
                             if not light and part:
+                                _attach_codex_packs(part, cx_packs)
                                 _load_disk_codex_digests(part)
+                            cx_packs.clear()
                             external.extend(part)
                             if not light and part:
-                                _submit_digests(
-                                    part,
-                                    lambda s: (sig_maps["codex"].get(s.get("file"), (0, 0))[1]
-                                               or s.get("calls") or 0))
+                                def _cx_dig_weight(s):
+                                    fp = s.get("file") or ""
+                                    sz = sig_maps["codex"].get(fp, (0, 0))[1]
+                                    if fp.endswith((".zst", ".zstd")):
+                                        sz *= 3
+                                    return sz or (s.get("calls") or 0)
+                                _submit_digests(part, _cx_dig_weight)
                         if defer_wb:
                             fut_single_map = {pool.submit(_scan_existing, p): p for p in wb_big}
                             fut_batch_set = {pool.submit(_scan_chunk, wb_small[i:i + 8])

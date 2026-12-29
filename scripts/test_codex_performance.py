@@ -169,6 +169,7 @@ class CodexPaths(unittest.TestCase):
         with patch.object(codex, "_JDEC", wraps=codex._JDEC) as jdec:
             parsed = codex.parse(str(path), keep_ctx=False)
         self.assertEqual(parsed["calls"][0]["tool"], "apply_patch")
+        self.assertEqual(parsed["calls"][0]["pin"], 10)
         self.assertEqual(jdec.call_count, 2)  # session_meta + token_usage_record only
         index = T.STORE.sessions()
         for term in ("src/app.py", "a/b", '"ok": true'):
@@ -181,6 +182,24 @@ class CodexPaths(unittest.TestCase):
                 actual["meta"].pop("scan_ms")
             self.assertEqual(actual, expected, term)
             self.assertTrue(actual["data"], term)
+
+        # Verify lean=True exact parity for list input_text outputs (len + est_tokens + bloom).
+        list_rows = [
+            record("response_item", type="custom_tool_call", call_id="l1", name="exec", input="echo hi"),
+            record("response_item", type="custom_tool_call_output", call_id="l1", name="exec",
+                   output=[{"type": "input_text", "text": "hello 中文 \"quoted\"\nline2"},
+                           {"type": "input_text", "text": "world_token"}]),
+        ]
+        lp = self.write("lean", list_rows)
+        bb = bloom.BloomBuilder()
+        full_r = codex.parse(str(lp), keep_ctx=True, tokens=True, lean=False)
+        lean_r = codex.parse(str(lp), keep_ctx=True, tokens=True, lean=True, bloom=bb)
+        self.assertEqual([(b["n"], b["e"]) for b in lean_r["ctx"]],
+                         [(b["n"], b["e"]) for b in full_r["ctx"]])
+        bf = bb.finish()
+        for tok in ("world_token", "中文", "input_text"):
+            self.assertTrue(bloom.may_contain(bf, bloom.query_checks(tok)), tok)
+        self.assertEqual(codex.peek_sid(str(lp)), "lean")
 
     def test_reverse_stops_and_changed_file_discards_old_count(self):
         path = self.write("test", [message("needle")] * 20)

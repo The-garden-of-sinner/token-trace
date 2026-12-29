@@ -32,14 +32,14 @@ except ImportError:                   # 直接运行本文件自测
     from _zstd import iter_lines_raw as _zlines
 
 try:
-    from core.text import add_day_usage, est_tokens as _est, _ms, day_key as _day_key
+    from core.text import add_day_usage, cjk_count as _cjk_count, est_tokens as _est, _ms, day_key as _day_key
 except ImportError:
     try:
-        from ..core.text import add_day_usage, est_tokens as _est, _ms, day_key as _day_key
+        from ..core.text import add_day_usage, cjk_count as _cjk_count, est_tokens as _est, _ms, day_key as _day_key
     except ImportError:
         import sys
         sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        from core.text import add_day_usage, est_tokens as _est, _ms, day_key as _day_key
+        from core.text import add_day_usage, cjk_count as _cjk_count, est_tokens as _est, _ms, day_key as _day_key
 
 _CODEX_SYS_TAGS = (
     "environment_context",
@@ -70,6 +70,8 @@ _FAST_TYPE_RX = re.compile(rb'"type"\s*:\s*"([a-zA-Z0-9_-]+)"')
 _FAST_ROLE_RX = re.compile(rb'"role"\s*:\s*"([a-zA-Z0-9_-]+)"')
 _FAST_NAME_RX = re.compile(rb'"name"\s*:\s*"([^"\\]+)"')
 _FAST_CID_RX = re.compile(rb'"call_id"\s*:\s*"([^"\\]+)"')
+_FAST_SID_RX = re.compile(rb'"(?:session_id|id)":"([^"\\]+)"')
+_JSON_ENC_STR = json.encoder.c_encode_basestring
 _RESPONSE_BLOCK_TYPES = frozenset((
     b"message", b"function_call", b"custom_tool_call",
     b"function_call_output", b"custom_tool_call_output",
@@ -108,6 +110,73 @@ def _record_types(head):
     if payload is None or head.count(b"{", p, payload.start()) != 1:
         return top_t, None, 0
     return top_t, payload[1], payload.end()
+
+
+def _lean_output_metrics(obj, bloom):
+    """lean=True 时免拼整份 json.dumps(list)，直接算精确长度、token 估算并喂给 bloom。
+
+    仅处理标准 [{"type":"input_text","text":str}, ...] 形状；其余回退 json.dumps。
+    """
+    enc = _JSON_ENC_STR
+    if enc is None or type(obj) is not list:
+        return None
+    if not obj:
+        return 2, 1
+    total_len = 2 * len(obj)
+    cjk_total = 0
+    texts = []
+    for it in obj:
+        if type(it) is not dict or len(it) != 2 or it.get("type") != "input_text":
+            return None
+        t = it.get("text")
+        if type(t) is not str:
+            return None
+        # json.dumps({"type": "input_text", "text": s}, ensure_ascii=False) 固定包装占 32 字符。
+        # c_encode_basestring 保留全部非 ASCII 码位不转义，因此 CJK 数量与编码后完全一致。
+        et = enc(t)
+        total_len += 32 + len(et)
+        texts.append(t)
+    # 逐项喂给 bloom 并累加精确 CJK 数；补喂一次包装键名，确保检索 "input_text" 也严格零假阴性。
+    if bloom is not None:
+        bloom.add('{"type": "input_text", "text": ""}')
+        for t in texts:
+            bloom.add(t)
+    for t in texts:
+        if t and not t.isascii():
+            cjk_total += _cjk_count(t)
+    if cjk_total == 0:
+        return total_len, (total_len + 3) // 4
+    return total_len, cjk_total + (total_len - cjk_total + 3) // 4
+
+
+def peek_sid(path):
+    """快速读取 rollout 首行 session_meta 的 session_id（失败返回 None）。"""
+    try:
+        if path.endswith(".zst"):
+            line = next(_zlines(path), b"")
+        else:
+            with open(path, "rb") as fh:
+                line = fh.readline(1024)
+        if not line or b'"session_meta"' not in line[:160]:
+            return None
+        # session_meta 常携带 >8 KB 指令正文，直接用正则提取头部 session_id / id，免整行解码。
+        m = _FAST_SID_RX.search(line[:512])
+        if m:
+            return m[1].decode("utf-8", "replace")
+        if path.endswith(".zst"):
+            d = _JDEC(line.lstrip(b"\xef\xbb\xbf").decode("utf-8", "replace"))
+        else:
+            with open(path, "rb") as fh:
+                full = fh.readline()
+            d = _JDEC(full.lstrip(b"\xef\xbb\xbf").decode("utf-8", "replace"))
+        if isinstance(d, dict) and d.get("type") == "session_meta":
+            pl = d.get("payload") or {}
+            sid = pl.get("session_id") or pl.get("id")
+            if isinstance(sid, str) and sid:
+                return sid
+    except Exception:
+        return None
+    return None
 
 
 def _turn_event(pl, timestamp, at):
@@ -393,8 +462,9 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
         for raw in _raw_lines(path):
             if raw.endswith((b"}\n", b"}\r\n", b"}")):
                 is_long = len(raw) > 512
+                hb = raw[:512] if is_long else raw
                 if _try_skip_head(
-                        raw[:512] if is_long else raw,
+                        hb,
                         (lambda: b'"token_count"' in raw) if is_long else None,
                         (lambda: raw[:4096]) if is_long else None):
                     continue
@@ -521,8 +591,20 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
                     pl.get("arguments") or pl.get("input") or "")
                 if pt in ("function_call_output", "custom_tool_call_output"):
                     txt = pl.get("output") or ""
+                lean_metrics = None
                 if not isinstance(txt, str):
-                    txt = json.dumps(txt, ensure_ascii=False)
+                    if lean and k == "tool_result":
+                        lean_metrics = _lean_output_metrics(txt, bloom)
+                    if lean_metrics is None:
+                        txt = json.dumps(txt, ensure_ascii=False)
+                if lean_metrics is not None:
+                    n_txt, e_txt = lean_metrics
+                    ctx.append({"k": k, "l": "工具返回 · %s" % (pl.get("name") or ""), "n": n_txt, "t": "",
+                                "c": "", "ts": _ms(d.get("timestamp")),
+                                "e": e_txt if tokens else 0, "src": "codex",
+                                "tool": pl.get("name") or "", "cid": pl.get("call_id"),
+                                "exit_code": exit_code(pl)})
+                    continue
                 if k == "user" and _CODEX_TAG_RE.match(txt.lstrip()):
                     k = "injected"
                 if want_turns and k == "assistant" and pl.get("role") == "assistant":
@@ -992,9 +1074,14 @@ def candidate_blocks(file_path, needles, fold, *, rows=None, reverse=False, need
             head = raw[:512]
             cm, nm = _FAST_CID_RX.search(head), _FAST_NAME_RX.search(head)
             if len(raw) > 512 and (not cm or not nm):
-                tail = raw[-512:]
-                cm = cm or _FAST_CID_RX.search(tail)
-                nm = nm or _FAST_NAME_RX.search(tail)
+                # encrypted_content 常把 name 推到 512 B 之外（实测 p95≈796 B），先搜前 4 KB 再搜尾部。
+                wide = raw[:4096]
+                cm = cm or _FAST_CID_RX.search(wide)
+                nm = nm or _FAST_NAME_RX.search(wide)
+                if not cm or not nm:
+                    tail = raw[-512:]
+                    cm = cm or _FAST_CID_RX.search(tail)
+                    nm = nm or _FAST_NAME_RX.search(tail)
             if cm and nm:
                 call_names[cm[1].decode("utf-8", "replace")] = nm[1].decode("utf-8", "replace")
                 index += step
@@ -1059,11 +1146,80 @@ def candidate_blocks(file_path, needles, fold, *, rows=None, reverse=False, need
         yield idx, {"k": k, "l": label, "t": txt, "n": len(txt), "ts": ts}
 
 
+_PRESCAN_CHUNK = 512 * 1024
+
+
+def _file_may_match(file_path, needles, fold):
+    """整文件 L2 块级字节预筛（仅 .jsonl）。返回 False 严格保证零假阴性。"""
+    if file_path.endswith((".zst", ".zstd")) or not needles:
+        return True
+    if any(b": " in n or b", " in n for n in needles):
+        return True
+    import mmap
+    all_ascii = all(n.isascii() for n in needles)
+    u_pat = b"\\u00" if all_ascii else b"\\u"
+    single = needles[0] if len(needles) == 1 else None
+    overlap = max(map(len, needles)) - 1
+    try:
+        with open(file_path, "rb") as fh:
+            size = os.fstat(fh.fileno()).st_size
+            if not size:
+                return False
+            with mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+                for off in range(0, size, _PRESCAN_CHUNK):
+                    chunk = mm[off:off + _PRESCAN_CHUNK + overlap]
+                    if u_pat in chunk:
+                        return True
+                    hay = chunk.lower() if fold else chunk
+                    if single is not None:
+                        if single in hay:
+                            return True
+                    elif any(n in hay for n in needles):
+                        return True
+                # 检查极少数多段 message（[{"text":"Nee"},{"text":"dle"}] 可能跨段拼接）。
+                checked, pos = 0, 0
+                last_line_end = -1
+                while True:
+                    hit = mm.find(b'"message"', pos)
+                    if hit < 0:
+                        break
+                    ls = mm.rfind(b"\n", 0, hit) + 1
+                    le = mm.find(b"\n", hit)
+                    if le < 0:
+                        le = size
+                    pos = le + 1
+                    if le <= last_line_end:
+                        continue
+                    last_line_end = le
+                    pt = _response_type(mm[ls:min(ls + 512, le)])
+                    if pt != b"message":
+                        continue
+                    raw = mm[ls:le]
+                    if raw.count(b'"text"') >= 2 or b'"input_text":' in raw:
+                        checked += 1
+                        if checked > 64:
+                            return True
+                        try:
+                            d = json.loads(raw.decode("utf-8", "replace"))
+                            pl = d.get("payload") if isinstance(d, dict) else None
+                            if isinstance(pl, dict):
+                                txt_b = _text(pl).encode("utf-8", "replace")
+                                if _line_may_match(txt_b, needles, fold, overlap):
+                                    return True
+                        except (ValueError, RecursionError):
+                            return True
+                return False
+    except (OSError, ValueError):
+        return True
+
+
 def search_blocks_early(file_path, term, needles, fold, max_rows, hit_fn):
     """Codex JSONL / .jsonl.zst 单趟检索，收满配额即停。"""
     if not file_path or not needles or not term:
         return "fallback", None
     try:
+        if not _file_may_match(file_path, needles, fold):
+            return "empty", []
         rows = []
         may_have_turn = False
         for idx, b in candidate_blocks(file_path, needles, fold, need_ts=False):
@@ -1088,6 +1244,8 @@ def find_blocks_fast(file_path, term, needles, fold, max_hits, max_parts,
     if not file_path or not needles or not term:
         return None
     try:
+        if not _file_may_match(file_path, needles, fold):
+            return []
         rows = []
         for idx, b in candidate_blocks(file_path, needles, fold, need_ts=False):
             txt = b["t"]
