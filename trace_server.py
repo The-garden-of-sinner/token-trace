@@ -3494,53 +3494,57 @@ def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto="", check
     if (not sid and len(uncached_targets) >= 8
             and G._can_spawn_pool()
             and not os.environ.get("TRACE_NO_FIND_PARALLEL")):
-        try:
-            import multiprocessing
-            from concurrent.futures import ProcessPoolExecutor
-            workers = min(8, len(uncached_targets), G._cpu_workers())
-            avail = mem.available_mb()
-            if avail is not None and avail < 1500:
-                workers = min(workers, 2)
-            if workers >= 2 and not multiprocessing.current_process().daemon:
-                qenc = urlencode({"q": term})
-                def _est_sz(s):
-                    sz = s.get("source_bytes") or 0
-                    if not sz and s.get("file"):
-                        try:
-                            sz = os.path.getsize(s["file"])
-                        except OSError:
-                            sz = 0
-                    return sz or (s.get("calls") or 0) * 4096
-                def _job_item(s):
-                    p = s.get("path") or ""
-                    pre_pack = None
-                    if p and "://" not in p:
-                        ent = LINE_CACHE.get(p)
-                        if ent is not None:
-                            pre_pack = (ent[0], ent[1], ent[2].tobytes(), ent[3].tobytes())
-                    return (s["id"], s["ws"], p, s.get("file"), pre_pack)
-                ordered = sorted(uncached_targets, key=lambda s: -_est_sz(s))
-                big = [s for s in ordered if _est_sz(s) >= 512 * 1024]
-                small = [s for s in ordered if _est_sz(s) < 512 * 1024]
-                jobs = []
-                for s in big:
-                    jobs.append(([_job_item(s)],
-                                 term, needles, fold, FIND_MAX_HITS, FIND_MAX_PARTS,
-                                 PART_CHARS, qenc, no_linescan, no_extscan))
-                for i in range(0, len(small), 4):
-                    chunk = [_job_item(s) for s in small[i:i + 4]]
-                    jobs.append((chunk, term, needles, fold, FIND_MAX_HITS, FIND_MAX_PARTS,
-                                 PART_CHARS, qenc, no_linescan, no_extscan))
-                with ProcessPoolExecutor(
-                        workers, mp_context=multiprocessing.get_context("spawn")) as pool:
-                    futs = [pool.submit(G._find_worker, job) for job in jobs]
-                    for fut in futs:
-                        for r_sid, r_rows in fut.result():
-                            if r_rows:
-                                by_sid[r_sid] = r_rows
-                ran_parallel = True
-        except (ImportError, OSError, RuntimeError):
-            ran_parallel = False
+        def _est_sz(s):
+            sz = s.get("source_bytes") or 0
+            if not sz and s.get("file"):
+                try:
+                    sz = os.path.getsize(s["file"])
+                except OSError:
+                    sz = 0
+            return sz or (s.get("calls") or 0) * 4096
+        est_map = {id(s): _est_sz(s) for s in uncached_targets}
+        # 小语料（如稀疏词经 Bloom 剪枝后只剩几 MB）启 spawn 进程池反而多出 ~650 ms 开销；
+        # 仅在待扫字节量足够大（>= 24 MB，与 scan_all 阈值对齐）时切并行。
+        if sum(est_map.values()) >= 24 * 1024 * 1024:
+            try:
+                import multiprocessing
+                from concurrent.futures import ProcessPoolExecutor
+                workers = min(8, len(uncached_targets), G._cpu_workers())
+                avail = mem.available_mb()
+                if avail is not None and avail < 1500:
+                    workers = min(workers, 2)
+                if workers >= 2 and not multiprocessing.current_process().daemon:
+                    qenc = urlencode({"q": term})
+                    def _job_item(s):
+                        p = s.get("path") or ""
+                        pre_pack = None
+                        if p and "://" not in p:
+                            ent = LINE_CACHE.get(p)
+                            if ent is not None:
+                                pre_pack = (ent[0], ent[1], ent[2].tobytes(), ent[3].tobytes())
+                        return (s["id"], s["ws"], p, s.get("file"), pre_pack)
+                    ordered = sorted(uncached_targets, key=lambda s: -est_map[id(s)])
+                    big = [s for s in ordered if est_map[id(s)] >= 512 * 1024]
+                    small = [s for s in ordered if est_map[id(s)] < 512 * 1024]
+                    jobs = []
+                    for s in big:
+                        jobs.append(([_job_item(s)],
+                                     term, needles, fold, FIND_MAX_HITS, FIND_MAX_PARTS,
+                                     PART_CHARS, qenc, no_linescan, no_extscan))
+                    for i in range(0, len(small), 4):
+                        chunk = [_job_item(s) for s in small[i:i + 4]]
+                        jobs.append((chunk, term, needles, fold, FIND_MAX_HITS, FIND_MAX_PARTS,
+                                     PART_CHARS, qenc, no_linescan, no_extscan))
+                    with ProcessPoolExecutor(
+                            workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+                        futs = [pool.submit(G._find_worker, job) for job in jobs]
+                        for fut in futs:
+                            for r_sid, r_rows in fut.result():
+                                if r_rows:
+                                    by_sid[r_sid] = r_rows
+                    ran_parallel = True
+            except (ImportError, OSError, RuntimeError):
+                ran_parallel = False
     if not ran_parallel:
         if spec is None:
             scan_targets, _pruned = _prefilter(uncached_targets, term) if not sid else (uncached_targets, 0)
