@@ -5,7 +5,7 @@ import heapq
 import re
 from collections import Counter
 from core.events import is_windows_path, session_workspace_key, workspace_key
-from . import codex_runs, history
+from . import codex_runs, history, scans
 from .retrieval import (BadQuery, choice, content, dates, event_in_range,
                         number, param, selected)
 
@@ -16,7 +16,7 @@ def _scope(host, q, base=None):
     # 时间过滤以块事件为准，不能用最后一次 usage 时间剪掉尾部工具结果。
     if any(bounds):
         targets = [s for s in targets if s.get("rows_b") is None or
-                   any(event_in_range(host, ts, bounds) for ts in s["rows_b"].ts)]
+                   any(event_in_range(ts, bounds) for ts in s["rows_b"].ts)]
     cap = number(q, "max_sessions", 12, 0, 100000)
     subset = targets[:cap] if cap else targets
     return subset, bounds, {"matched_sessions": len(targets), "selected_sessions": len(subset),
@@ -55,15 +55,45 @@ def query(host, q):
     status = choice(q, "status", ("all", "ok", "failed", "unknown"))
     op = choice(q, "operation", ("all", "read", "write", "shell", "other"))
     size = number(q, "snippet_chars", 180, 0, 4000)
-    rows = []
-    for s in targets:
-        rb = s.get("rows_b")
-        if rb is not None and "tool_call" not in rb.k:
-            continue
-        wanted = _target(s, file) if file else ""
-        ctx = content(host, s, keep_outputs=False)[0]
+    limit = number(q, "limit", 30, 1, host.API_MAX_LIMIT)
+    offset = number(q, "offset", 0, 0, 10000000)
+    options = bounds, name, term, file, suffix, status, op, size, offset + limit
+    targets = [s for s in targets if s.get("rows_b") is None or "tool_call" in s["rows_b"].k]
+    total = missing = 0
+
+    def pages(resolve):
+        nonlocal total, missing
+        for s in targets:
+            def local():
+                return _session_actions(s, content(host, s, keep_outputs=False), options)
+
+            rows, count, gaps = resolve(s, local)
+            total += count
+            missing += gaps
+            yield from rows
+
+    with scans.prefetch(host, targets, _session_actions, options) as resolve:
+        rows = heapq.nlargest(offset + limit, pages(resolve), key=_action_order)[offset:]
+    doc = host.paged(rows, total, offset, limit, "/api/actions", q)
+    doc["meta"].update(scope=scope, missing_results=missing, ts_unit="unix_ms")
+    return doc
+
+
+def _action_order(a):
+    return a["ts"] or 0, a["idx"]
+
+
+def _session_actions(s, values, options):
+    """先数全量命中，只为可能进入当前页的操作提取结果片段。"""
+    ctx = values[0]
+    bounds, name, term, file, suffix, status, op, size, keep = options
+    wanted = _target(s, file) if file else ""
+    count = missing = 0
+
+    def matches():
+        nonlocal count, missing
         for a, final in history.action_evidence(s, ctx):
-            if (not event_in_range(host, a["ts"], bounds) or (name and a["tool"].casefold() != name)
+            if (not event_in_range(a["ts"], bounds) or (name and a["tool"].casefold() != name)
                     or (op != "all" and a["operation"] != op)
                     or (status != "all" and a["status"] != status)):
                 continue
@@ -73,19 +103,24 @@ def query(host, q):
             text = ctx[j]["t"] if j is not None else ""
             if term and not any(term in value.casefold() for value in (a["tool"], ctx[i]["t"], text, final or "")):
                 continue
-            if final is not None:
-                run = a["execution"]
-                run["final_snippet"] = history.evidence(final, size, tail=True) if size else ""
-                run["final_url"] = "/api/s/%s/blocks/%d" % (a["sid"], run["final_idx"])
-            a["command_truncated"] = len(a["command"]) > 800
-            a["command"] = history.excerpt(a["command"], 800)
-            a["result_snippet"] = history.evidence(text, size) if size else ""
-            a["url"] = "/api/s/%s/blocks/%d" % (a["sid"], i)
-            a["result_url"] = "/api/s/%s/blocks/%d" % (a["sid"], j) if j is not None else None
-            rows.append(a)
-    rows.sort(key=lambda a: (a["ts"] or 0, a["idx"]), reverse=True)
-    return _page(host, "/api/actions", q, rows, scope=scope,
-                 missing_results=sum(r["result_idx"] is None for r in rows))
+            count += 1
+            missing += j is None
+            yield a, final, text
+
+    rows = []
+    for a, final, text in heapq.nlargest(keep, matches(), key=lambda item: _action_order(item[0])):
+        i, j = a["idx"], a["result_idx"]
+        if final is not None:
+            run = a["execution"]
+            run["final_snippet"] = history.evidence(final, size, tail=True) if size else ""
+            run["final_url"] = "/api/s/%s/blocks/%d" % (a["sid"], run["final_idx"])
+        a["command_truncated"] = len(a["command"]) > 800
+        a["command"] = history.excerpt(a["command"], 800)
+        a["result_snippet"] = history.evidence(text, size) if size else ""
+        a["url"] = "/api/s/%s/blocks/%d" % (a["sid"], i)
+        a["result_url"] = "/api/s/%s/blocks/%d" % (a["sid"], j) if j is not None else None
+        rows.append(a)
+    return rows, count, missing
 
 
 def carry(host, q):
@@ -156,7 +191,7 @@ def _injection_kind(src, block, text):
     return "unknown"
 
 
-def _injections(host, s, ctx, bounds, boundaries, record):
+def _injections(s, ctx, bounds, boundaries, record):
     """仅认注入块里的显式目录和后续同名 Skill 请求。没有调用凭据时保留未知。"""
     seen, rows, counts = {}, [], Counter()
     catalog, names = None, set()
@@ -167,7 +202,7 @@ def _injections(host, s, ctx, bounds, boundaries, record):
             # 和异步请求凭据一样，排除键重复、无法解析或过长的 JSON。
             args = codex_runs._json(b["t"])
             name = args.get("skill") if isinstance(args, dict) else None
-            if isinstance(name, str) and name in names and event_in_range(host, b["ts"], bounds):
+            if isinstance(name, str) and name in names and event_in_range(b["ts"], bounds):
                 catalog.update(invocation="matched", invocation_basis="listed_skill_name",
                                invocation_idx=catalog["invocation_idx"] or i,
                                invocation_count=(catalog["invocation_count"] or 0) + 1)
@@ -177,7 +212,7 @@ def _injections(host, s, ctx, bounds, boundaries, record):
         if text.startswith("<skills_instructions>"):
             catalog = None
         kind = _injection_kind(s["src"], b, text)
-        if not event_in_range(host, b["ts"], bounds):
+        if not event_in_range(b["ts"], bounds):
             continue
         key = _fingerprint(b["t"])
         if key in seen:
@@ -259,24 +294,27 @@ def _canonical_result(src, tool, text):
     return text
 
 
-def _repeat_lines(text):
+def _repeat_lines(text, *, shape=False):
     """有界抽样，统计重复完整行的字符量，不把原文放入分析结果。"""
     limit = 128 * 1024
     sample = text[:limit]
     clipped = len(text) > limit
     if clipped:
         sample = sample.rpartition("\n")[0]  # 排除截断的最后一行
-    seen = set()
+    lines = sample.splitlines()
+    # 重复日志按每种行内容计一次，避免为每个副本反复 strip。形状统计包含末尾半行。
+    counts = Counter(lines)
     count = chars = 0
-    for line in sample.splitlines():
-        if len(line.strip()) < 12:
-            continue
-        if line in seen:
-            count += 1
-            chars += len(line)
-        else:
-            seen.add(line)
-    return dict(sample_chars=len(sample), partial=clipped, repeated_lines=count, repeated_chars=chars)
+    for line, n in counts.items():
+        if n > 1 and len(line.strip()) >= 12:
+            count += n - 1
+            chars += len(line) * (n - 1)
+    out = dict(sample_chars=len(sample), partial=clipped, repeated_lines=count, repeated_chars=chars)
+    if shape:
+        if clipped:
+            lines = text[:limit].splitlines()
+        out.update(lines=len(lines), max_line_chars=max(map(len, lines if clipped else counts), default=0))
+    return out
 
 
 def _inspect_large_text(src, tool, text):
@@ -286,13 +324,11 @@ def _inspect_large_text(src, tool, text):
     body = text
     if src == "codex" and tool in ("exec", "wait", "exec_command", "write_stdin"):
         body, unwrapped = _strip_codex_envelope(text, limit=limit)
-    dup = _repeat_lines(body)
+    dup = _repeat_lines(body, shape=True)
     sample = body[:limit]
-    lines = sample.splitlines()
-    max_line = max((len(ln) for ln in lines), default=0)
     if dup["repeated_lines"] >= 3 and dup["repeated_chars"] * 4 >= max(1, dup["sample_chars"]):
         shape = "repetitive_log"
-    elif max_line >= 4096 and len(lines) <= 5:
+    elif dup["max_line_chars"] >= 4096 and dup["lines"] <= 5:
         shape = "single_line_blob"
     elif _JSON_SAMPLE_START_RX.match(sample) and any(tok in sample[:512] for tok in ('":', '": ')):
         shape = "json_payload"
@@ -300,16 +336,17 @@ def _inspect_large_text(src, tool, text):
         shape = "diff"
     else:
         shape = "text"
-    dup.update(lines=len(lines), max_line_chars=max_line, unwrapped=unwrapped, shape=shape)
+    dup.update(unwrapped=unwrapped, shape=shape)
     return dup
 
 
-def _candidates(host, s, ctx, calls, meta, bounds, threshold, stats=None, counted=None):
+def _candidates(s, ctx, calls, meta, bounds, threshold, stats=None, counted=None):
     """仅匹配同会话内的相同请求与完整结果。压缩后读取作为单独观察项。"""
+    from gen_trace import _block_uses
     n = len(ctx)
-    uses = host.G._block_uses(calls, n)
+    uses = _block_uses(calls, n)
     if counted is None:
-        counted = host.G._block_uses((c for c in calls if c["pin"]), n)
+        counted = _block_uses((c for c in calls if c["pin"]), n)
     boundaries = [cp["at"] for cp in meta.get("_compactions", ())]
     seen, edits = {}, {}
     previous = None
@@ -338,7 +375,7 @@ def _candidates(host, s, ctx, calls, meta, bounds, threshold, stats=None, counte
         if a["operation"] == "write":
             for p in targets:
                 edits[p] = i
-        in_range = event_in_range(host, a["ts"], bounds)
+        in_range = event_in_range(a["ts"], bounds)
         if j is None and in_range and stats is not None:
             stats["missing_results"] += 1
         if j is None or not ctx[j]["n"] or not in_range:
@@ -346,19 +383,26 @@ def _candidates(host, s, ctx, calls, meta, bounds, threshold, stats=None, counte
             continue
         if ctx[j]["e"] >= threshold:
             yield record("large_result", j, a=a)
-        canon_res = _canonical_result(s["src"], a["tool"], ctx[j]["t"])
-        sig = (a["tool"], _fingerprint(ctx[i]["t"]), _fingerprint(canon_res))
         failed = a["status"] == "failed"
+        comparable = a["operation"] in ("read", "shell") and (targets or a["command"])
+        if not failed and not comparable:
+            previous = None
+            continue
+        text = ctx[j]["t"]
+        canon_res = _canonical_result(s["src"], a["tool"], text)
+        # ctx 已持有所有原文，直接按字符串比对，避免再编码和散列一遍。
+        # 解包衍生的大串只留指纹，避免整份 Codex 输出加倍驻留。
+        sig = (a["tool"], ctx[i]["t"], _fingerprint(canon_res) if s["src"] == "codex" else canon_res)
         if failed and previous and sig == previous[0]:
             yield dict(record("repeated_failure", j, previous[1], a), previous_status_basis=previous[2])
-        elif a["operation"] in ("read", "shell") and (targets or a["command"]):
+        elif comparable:
             prev = seen.get(sig)
             if prev is not None and prev < i and not any(edits.get(p, -1) > prev for p in targets):
                 yield record("repeated_" + a["operation"], j, prev, a)
             seen[sig] = j
         previous = (sig, j, a["status_basis"]) if failed else None
 
-    yield from _injections(host, s, ctx, bounds, set(boundaries), record)
+    yield from _injections(s, ctx, bounds, set(boundaries), record)
 
 
 def _explain(row, threshold):
@@ -438,24 +482,22 @@ def waste_session(host, d, limit=5, min_tokens=2000, reason="all"):
     return waste(host, q, snapshot=d)
 
 
-def _session_waste(host, s, bounds, threshold, priority, snapshot):
+def _session_waste(s, values, options):
     """一次只保留一个会话的上下文。优先级结果可复用，不能含命令或文件路径。"""
-    if snapshot is not None or host.STORE.is_cached(s["id"]):
-        d = snapshot if snapshot is not None else host.STORE.get(s["id"])
-        ctx, calls, meta = d["ctx"], d["calls"], d["meta"]
-    else:
-        ctx, calls, meta, _ = host.G.build(s["path"], full=True, file_hint=s.get("file"), keep_outputs=False)
+    from gen_trace import _block_uses
+    bounds, threshold, priority = options
+    ctx, calls, meta, _ = values
     stats = Counter(skipped_lines=meta.get("_skipped_lines", 0))
     stats["session_pin"] = sum(c["pin"] for c in calls if (c.get("pin") or 0) > 0)
-    counted = host.G._block_uses((c for c in calls if c["pin"]), len(ctx))
+    counted = _block_uses((c for c in calls if c["pin"]), len(ctx))
     for i, b in enumerate(ctx):
         k = b["k"]
-        if k in ("injected", "tool_call") and b["e"] >= threshold and event_in_range(host, b.get("ts"), bounds):
+        if k in ("injected", "tool_call") and b["e"] >= threshold and event_in_range(b.get("ts"), bounds):
             stats[k] += 1
             stats[k + "_carry"] += b["e"] * counted[i]
 
     rows, unique, samples = [], {}, {}
-    for row in _candidates(host, s, ctx, calls, meta, bounds, threshold, stats, counted):
+    for row in _candidates(s, ctx, calls, meta, bounds, threshold, stats, counted):
         stats["observations"] += 1
         i = row["idx"]
         row["reasons"] = [row["reason"]]
@@ -503,15 +545,22 @@ def waste(host, q, *, snapshot=None):
         item["count"] += 1
         item["usage_carry_tokens"] += carry
 
-    def matches():
-        for s in targets:
-            def measure():
-                return _session_waste(host, s, bounds, threshold, priority, snapshot)
+    options = bounds, threshold, priority
+    cache = "waste" if priority and snapshot is None else ""
 
-            if priority and snapshot is None:
-                rows, counts = host.STORE.session_metrics(s, "waste", (bounds, threshold), measure)
+    def matches(resolve):
+        for s in targets:
+            def local():
+                if snapshot is not None:
+                    values = snapshot["ctx"], snapshot["calls"], snapshot["meta"], None
+                else:
+                    values = content(host, s, keep_outputs=False, tokens=True)
+                return _session_waste(s, values, options)
+
+            if cache:
+                rows, counts = host.STORE.session_metrics(s, cache, options, lambda: resolve(s, local))
             else:
-                rows, counts = measure()
+                rows, counts = resolve(s, local)
             stats.update(counts)
             seen = set()
             for row in rows:
@@ -537,8 +586,10 @@ def waste(host, q, *, snapshot=None):
                 yield row
 
     # 分页前累计筛选范围，不把全库结果和工具参数留到最后统一排序。
-    page = heapq.nsmallest(offset + limit, matches(),
-                           key=lambda r: (r["after_compaction"], -r["usage_carry_tokens"]))[offset:]
+    cold = targets if snapshot is None else []
+    with scans.prefetch(host, cold, _session_waste, options, cache=cache, tokens=True) as resolve:
+        page = heapq.nsmallest(offset + limit, matches(resolve),
+                               key=lambda r: (r["after_compaction"], -r["usage_carry_tokens"]))[offset:]
     if len(targets) > 12:
         host.trim_heap()
     doc = host.paged(page, stats["matched"], offset, limit, "/api/waste", q)

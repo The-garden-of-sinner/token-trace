@@ -83,13 +83,17 @@ def _shell_exit(text, reading_log):
     return None
 
 
-def has_failure(text):
+def _failure_match(text):
     """长日志先用必要子串排除不可能命中的正文，再按原规则判断。"""
     if len(text) > 1024:
         low = text.lower()
         if "fa" not in low and "error" not in low and "traceback" not in low:
-            return False
-    return bool(_FAILURE.search(text))
+            return None
+    return _FAILURE.search(text)
+
+
+def has_failure(text):
+    return bool(_failure_match(text))
 
 
 def outcome(b, result, cmd):
@@ -204,7 +208,7 @@ def excerpt(text, n):
 def evidence(text, n, *, tail=False):
     if len(text) <= n:
         return text
-    match = _FAILURE.search(text)
+    match = _failure_match(text)
     if not match:
         if not tail or n == 0:
             return excerpt(text, n)

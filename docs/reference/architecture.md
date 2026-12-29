@@ -34,6 +34,8 @@ WorkBuddy 直接读取 JSONL 与 `workbuddy.db`。其余来源由 `sources/bridg
 
 ### 上下文计算
 
+跨会话的 `actions`、`commands`、`waste` 和 `compare` 先限定公开范围。可直接使用的会话详情和统计在主进程读取。其余会话达到 4 个且估计数据量达到 24 MiB（Windows 为 48 MiB）时，`server/scans.py` 根据可用内存、最大文件和 CPU 数决定是否并行。每次最多使用 4 个临时子进程，最多排入两批任务，按原会话顺序汇总，分页不会改变命中总数。并行会提高短时内存峰值，可在启动服务时设 `TRACE_NO_PARALLEL=1`。
+
 每次调用的可见范围为 `[vf, ctxN)`。压缩可能改变起点 `vf`，已归档的块仍可检索。缓存边界按来源提供的命中量和可见字符比例估算。[统计口径](../guide/features.md#压缩与可见范围)
 
 | 函数 | 结果 | 计算方法 |

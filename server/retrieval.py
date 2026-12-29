@@ -3,6 +3,7 @@ from collections import deque
 import os
 import time
 from urllib.parse import urlencode
+from core.text import day_key
 from core.events import in_dir, session_workspace_key, snippet, workspace_key, workspace_matches
 
 
@@ -60,20 +61,20 @@ def dates(host, q):
     return start, end
 
 
-def event_in_range(host, ts, dates):
+def event_in_range(ts, dates):
     start, end = dates
     if not start and not end:
         return True
-    day = host.G.day_key(ts) if ts else ""
+    day = day_key(ts) if ts else ""
     return bool(day and (not start or day >= start) and (not end or day <= end))
 
 
-def content(host, s, *, keep_outputs=True):
+def content(host, s, *, keep_outputs=True, tokens=False):
     """未缓存的跨会话查询只读一次，不把全库正文装入 LRU。"""
     if host.STORE.is_cached(s["id"]):
         d = host.STORE.get(s["id"])
         return d["ctx"], d["calls"], d["meta"], d["turns"]
-    return host.G.build(s["path"], full=True, tokens=False, file_hint=s.get("file"),
+    return host.G.build(s["path"], full=True, tokens=tokens, file_hint=s.get("file"),
                         keep_outputs=keep_outputs)
 
 
@@ -132,14 +133,14 @@ def _messages(host, s, ctx, calls, turns, scope, term, bounds, reverse, size, ca
     rows = []
     if scope in ("all", "blocks"):
         rows = _blocks(host, s, ctx, term, reverse,
-                       lambda b: event_in_range(host, b["ts"], bounds), size, cap, False)
+                       lambda b: event_in_range(b["ts"], bounds), size, cap, False)
     if scope == "turns":
         for r in host.G.turn_hits(ctx, turns, term, s["id"], s["ws"]):
             idx = r["block_idx"]
             if idx is None:
                 continue
             b = ctx[idx]
-            if event_in_range(host, b["ts"], bounds):
+            if event_in_range(b["ts"], bounds):
                 r.update(ts=b["ts"], snippet=snippet(b["t"], r["pos"], len(term), size))
                 rows.append(r)
     if scope in ("all", "outputs"):
@@ -148,7 +149,7 @@ def _messages(host, s, ctx, calls, turns, scope, term, bounds, reverse, size, ca
                 if scope == "all" and o.get("idx") is not None:
                     continue
                 ts = c["ts"]
-                if not event_in_range(host, ts, bounds):
+                if not event_in_range(ts, bounds):
                     continue
                 pos, _ = host._hit_positions(o["text"], term, 1)
                 if pos:
@@ -201,7 +202,7 @@ def search(host, q, base, find=False):
     rows, scanned, clipped, capped_sessions = [], 0, False, 0
 
     def accept(b):
-        return (not kinds or b["k"] in kinds) and event_in_range(host, b.get("ts"), bounds)
+        return (not kinds or b["k"] in kinds) and event_in_range(b.get("ts"), bounds)
 
     for s in targets:
         if not find and len(rows) >= limit:

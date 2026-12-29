@@ -1196,12 +1196,23 @@ class Store(object):
                         if non_cx:
                             _IC.save_ext_bundle(ext_sig, ext_nr, non_cx, explicit=True)
 
+    @staticmethod
+    def _metrics_stamp(s, options):
+        return s["_rev"], s["path"], s.get("file"), s.get("ws"), options
+
+    def has_metrics(self, s, kind, options):
+        """规划并行任务时不解压。真正读取时仍在锁内重新核对版本与可见性。"""
+        with self.lock:
+            hit = self._metrics.get((s["id"], kind))
+            return bool(hit and s.get("_rev") and hit[0] == self._metrics_stamp(s, options)
+                        and not self.privacy.enabled(s))
+
     def session_metrics(self, s, kind, options, compute):
         """每会话每种分析只缓存最近一组参数。结果按值返回，不保留可变引用。"""
         if not s.get("_rev"):
             return compute()
         key = (s["id"], kind)
-        stamp = (s["_rev"], s["path"], s.get("file"), s.get("ws"), options)
+        stamp = self._metrics_stamp(s, options)
         with self.lock:
             hit = self._metrics.get(key)
             if hit and hit[0] == stamp and not self.privacy.enabled(s):

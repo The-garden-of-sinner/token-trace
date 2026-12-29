@@ -556,7 +556,7 @@ def scan_light(path):
 
 
 def _rows_lean(path, stats=None):
-    """lean 模式的行迭代器：跳过或轻量提取 reasoning / file-history-snapshot。
+    """只需上下文块时跳过或轻量提取 reasoning / file-history-snapshot。
 
     lean=True 时 build() 不收集 reasoning 正文也不消费 file-history-snapshot，
     仅 _scan_acc 可能读它们的 timestamp / providerData：
@@ -572,7 +572,7 @@ def _rows_lean(path, stats=None):
                 m = _TYPE_RX.search(raw, 0, 400)
                 if m is not None:
                     typ = m.group(1)
-                    if typ in _LEAN_SKIP_TYPES:
+                    if typ in _LEAN_SKIP_TYPES and _json_top_depth_one(raw, m.start()):
                         if b'"providerData"' not in raw:
                             continue
                         if len(raw) > 1024:
@@ -712,7 +712,8 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
                 return v
         return 0
 
-    row_iter = rows if rows is not None else (_rows_lean(path, skipped) if lean else _rows(path, skipped))
+    read_rows = _rows_lean if lean or not keep_outputs else _rows
+    row_iter = rows if rows is not None else read_rows(path, skipped)
     for ln, d in row_iter:
         cur_ln = ln
         t = d.get("type")

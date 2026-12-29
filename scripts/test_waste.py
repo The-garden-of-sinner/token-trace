@@ -19,7 +19,7 @@ from core.privacy import PrivacyRules
 from core.text import day_key, est_tokens
 from scripts import test_agent as agent
 from scripts.handoff_cases import edit, sample, shell
-from server import actions
+from server import actions, scans
 
 
 def snapshot(*events, **options):
@@ -243,6 +243,59 @@ class Waste(unittest.TestCase):
         self.assertIn("unused notes", str(full))
         self.assertNotIn("unused notes", str(thin))
         self.assertEqual([dict(c, out=[]) for c in full[1]], thin[1])
+
+        # 嵌套 type 不能让真正的工具结果消失。损坏尾行仍要报告。
+        records[3] = (4, dict(nested={"type": "reasoning"}, **records[3][1]))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"example.jsonl"
+            body = "\r\n".join(json.dumps(r) for _, r in records)
+            path.write_bytes(("\ufeff" + body + '\r\n{"type":').encode())
+            full = g.build(str(path), full=True)
+            thin = g.build(str(path), full=True, keep_outputs=False)
+            self.assertEqual((full[0], full[2:]), (thin[0], thin[2:]))
+            self.assertEqual(thin[2]["_skipped_lines"], 1)
+
+    def test_parallel_and_serial_match_and_use_cached_totals(self):
+        from concurrent.futures import ThreadPoolExecutor
+        def reads():
+            opts = dict(src="workbuddy", max_sessions=0, limit=2, offset=1)
+            return [agent.query("/api/actions", **opts),
+                    agent.query("/api/waste", **opts, min_tokens=25),
+                    agent.query("/api/waste", **opts, min_tokens=25, view="priority")]
+
+        store = agent.T.STORE
+        store.sessions(refresh=True)
+        serial = reads()
+        store.sessions(refresh=True)
+        with patch.object(scans, "_workers", side_effect=lambda g, jobs: 2 if jobs else 0), \
+                patch("concurrent.futures.ProcessPoolExecutor",
+                      side_effect=lambda count, **kw: ThreadPoolExecutor(count)) as pool, \
+                patch.object(actions, "content", side_effect=AssertionError("unexpected reparse")):
+            self.assertEqual(reads(), serial)
+            self.assertEqual(pool.call_count, 3)
+            agent.query("/api/waste", view="priority", src="workbuddy", max_sessions=0,
+                        min_tokens=25, reason="repeated_read")
+            self.assertEqual(pool.call_count, 3)
+        with patch.object(scans, "_workers", return_value=2), \
+                patch("concurrent.futures.ProcessPoolExecutor", side_effect=OSError("no pool")):
+            self.assertEqual(reads(), serial)
+        self.assertFalse(scans._POOL_SLOT.locked())
+
+    def test_budget_and_pagination_before_snippets(self):
+        g = agent.T.G
+        jobs = [dict(_rev=("codex", "a", (0, 30 << 20)))] * 6
+        with patch.object(g, "_can_spawn_pool", return_value=True), \
+                patch.object(g, "_cpu_workers", return_value=16), \
+                patch.object(scans.memory, "live_available_mb", return_value=8192):
+            self.assertEqual(scans._workers(g, jobs), 4)
+            self.assertEqual(scans._workers(g, jobs[:1]), 0)
+            with patch.object(scans.memory, "live_available_mb", return_value=600):
+                self.assertEqual(scans._workers(g, jobs), 0)
+        with patch.object(actions.history, "evidence", wraps=actions.history.evidence) as snippet:
+            page = agent.query("/api/actions", sid="probe-a", limit=1)
+        self.assertEqual(snippet.call_count, 1)
+        self.assertEqual((page["meta"]["total"], page["meta"]["missing_results"]), (4, 1))
+        self.assertEqual(page["data"], agent.query("/api/actions", sid="probe-a")["data"][:1])
 
     def test_web_cost(self):
         s = agent.sid("workbuddy")

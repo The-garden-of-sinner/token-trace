@@ -71,6 +71,7 @@ Windows 源码启动器使用 `-Port`、`-NoBrowser`、`-Token`（别名 `-Shutd
 | `TRACE_NO_TRIM` | 禁用 Linux 清缓存后的 `malloc_trim` |
 | `TRACE_NO_ROWS` | 省去索引中的块行和调用行，部分排行和分析需重新解析 |
 | `TRACE_NO_LIGHT_INDEX` | 等全量索引完成再显示首页 |
+| `TRACE_NO_PARALLEL` | 停用多进程扫描和检索。内存紧张时可用它串行核查全库开销 |
 | `TRACE_WARM_LOCAL` | 仅预热 WorkBuddy 主源，其他来源按需解析 |
 | `TRACE_NO_WARM_PARALLEL` | 外部源预热改为串行 |
 | `TRACE_NO_FIND_PARALLEL` | 禁用 `/api/find` 多文件并行检索 |

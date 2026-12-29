@@ -3,7 +3,8 @@ from datetime import date, timedelta
 import sqlite3
 
 from core.events import command
-from . import history, retrieval
+from core.text import day_key
+from . import history, retrieval, scans
 
 
 _EVIDENCE_LIMIT = 20
@@ -106,7 +107,7 @@ def _result(a):
     return a["execution"]["final_idx"] if "execution" in a else a["result_idx"]
 
 
-def _commands(host, s, ctx, periods):
+def _commands(s, ctx, periods):
     previous = {}
     for a in history.actions(s, ctx):
         if a["operation"] != "shell":
@@ -117,7 +118,7 @@ def _commands(host, s, ctx, periods):
         if cmd:
             previous[cmd] = a
         # 以重试发起日归期。此前同一会话中的失败可以落在另一个日期区间。
-        p = _bucket(periods, host.G.day_key(a["ts"]))
+        p = _bucket(periods, day_key(a["ts"]))
         if p is None:
             continue
         p["commands"] += 1
@@ -140,7 +141,14 @@ def _commands(host, s, ctx, periods):
                     retry_result_idx=_result(a), retry_status=a["status"], retry_basis=a["status_basis"]))
 
 
-def _session(host, s, need_tools, periods, scope):
+def _command_totals(s, values, windows):
+    ctx, _, meta, _ = values
+    counts = [_command_counts(start, end) for start, end in windows]
+    _commands(s, ctx, counts)
+    return counts, meta.get("_skipped_lines", 0)
+
+
+def _session(host, s, need_tools, periods, scope, windows, resolve):
     calls, rb = s.get("rows_c"), s.get("rows_b")
     skipped = s.get("skipped") or 0
     fallback = calls is None or rb is None
@@ -156,16 +164,15 @@ def _session(host, s, need_tools, periods, scope):
         if rb is None:
             scope["undated_tool_calls"] += sum(
                 b["k"] == "tool_call" and not host.G.day_key(b["ts"]) for b in ctx)
-        counts = [_command_counts(p["from"], p["to"]) for p in periods]
         if need_tools:
-            _commands(host, s, ctx, counts)
-        return counts, meta.get("_skipped_lines", 0)
+            return _command_totals(s, (ctx, rows, meta, None), windows)
+        return [], meta.get("_skipped_lines", 0)
 
     if need_tools or calls is None:
         try:
             # 缺少索引时还要从正文取调用记录。完整索引只需复用两期命令计数与引用。
-            bounds = periods[0]["from"], periods[1]["to"]
-            counts, bad = measure() if fallback else host.STORE.session_metrics(s, "compare", bounds, measure)
+            counts, bad = measure() if fallback else host.STORE.session_metrics(
+                s, "compare", windows, lambda: resolve(s, measure))
         except (OSError, sqlite3.Error):
             scope["unreadable_sessions"] += 1
         else:
@@ -221,8 +228,12 @@ def _delta(before, after):
 def query(host, q):
     before, after = _periods(q)
     targets, scope = _candidates(host, q, (before["from"], after["to"]))
-    for s, tools in targets:
-        _session(host, s, tools, (before, after), scope)
+    windows = tuple((p["from"], p["to"]) for p in (before, after))
+    cold = [s for s, tools in targets
+            if tools and s.get("rows_b") is not None and s.get("rows_c") is not None]
+    with scans.prefetch(host, cold, _command_totals, windows, cache="compare") as resolve:
+        for s, tools in targets:
+            _session(host, s, tools, (before, after), scope, windows, resolve)
     _finish(before)
     _finish(after)
     return host.env(dict(before=before, after=after, delta=_delta(before, after)),
