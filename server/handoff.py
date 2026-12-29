@@ -350,10 +350,61 @@ def _operation(a, result, request, raw="", workspace=""):
 _METRIC = re.compile(r"(?i)(?<![a-z])(?:p50|p95|p99|fps|rss|cpu)(?![a-z])")
 
 
+_TEMP_PREFIXES = ("/tmp/", "/var/tmp/", "/private/tmp/")
+_TEMP_PATH_RX = re.compile(r"(?<![\w./-])(/(?:private/)?(?:var/)?tmp/[\w./-]+)")
+_SHELL_SEG_RX = re.compile(r"(?:&&|\|\||[;|\n])")
+_NON_EXEC_HEADS = frozenset((
+    "cat", "head", "tail", "less", "more", "grep", "rg", "egrep", "fgrep", "sed", "awk",
+    "rm", "unlink", "mv", "cp", "ln", "ls", "stat", "wc", "chmod", "chown", "touch",
+    "echo", "printf", "git", "diff", "readlink", "realpath", "dirname", "basename", "file",
+))
+
+
+def _temp_script_paths(files, workspace):
+    """仅当全部写入路径都在工作区外且位于标准临时目录时返回规范化路径集合。"""
+    if not files or not workspace:
+        return ()
+    root = workspace_key(workspace)
+    out = []
+    for raw in files:
+        norm = raw.replace("\\", "/")
+        if not norm.startswith("/") or ".." in norm.split("/"):
+            return ()
+        key = workspace_key(norm)
+        if in_dir(key, root) or not norm.startswith(_TEMP_PREFIXES):
+            return ()
+        out.append(norm)
+    return tuple(out)
+
+
+def _exec_temp_paths(cmd):
+    """提取 shell 命令中实际执行（而非查看/删除/打印）的临时脚本绝对路径。"""
+    if not cmd or "/tmp/" not in cmd:
+        return set()
+    found = set()
+    for seg in _SHELL_SEG_RX.split(cmd):
+        toks = seg.strip().split()
+        while toks and (re.fullmatch(r"[A-Za-z_]\w*=.*", toks[0]) or toks[0] in ("env", "time", "nice", "sudo")):
+            toks = toks[1:]
+        if not toks:
+            continue
+        head = toks[0].rsplit("/", 1)[-1].lower()
+        if head in _NON_EXEC_HEADS:
+            continue
+        for m in _TEMP_PATH_RX.finditer(seg):
+            path = m.group(1)
+            if ".." not in path.split("/"):
+                found.add(path)
+    return found
+
+
 def _observations(d, goal=None, workspace=""):
     ctx, session = d["ctx"], d["s"]
+    actual_ws = workspace or session.get("ws") or ""
     groups = {"completed": [], "failed": [], "pending": []}
-    last_action = last_pass = last_write = None
+    last_action = last_pass = None
+    code_writes, cleared_writes = [], set()
+    failed_tmp_cmds = []
     last_ci_end = local_log = None
     failed_checks = {}
     perf = goal and goal["text"] == "复核性能与实测基线"
@@ -363,6 +414,20 @@ def _observations(d, goal=None, workspace=""):
         j = a["result_idx"]
         raw = ctx[j]["t"] if j is not None else ""
         result = final if final is not None else raw
+        ran_tmp_ok = (a["operation"] == "shell" and a["status"] == "ok" and a["exit_code"] == 0
+                      and _exec_temp_paths(a["command"]))
+        if ran_tmp_ok:
+            for w_item, w_tmps in code_writes:
+                if w_tmps and w_item["refs"][-1] < a["idx"] and set(w_tmps).issubset(ran_tmp_ok):
+                    cleared_writes.add(id(w_item))
+            still_open = []
+            for f_item, f_tmps in failed_tmp_cmds:
+                if f_item["refs"][-1] < a["idx"] and (f_tmps & ran_tmp_ok):
+                    if not f_item.get("retry_refs"):
+                        f_item["retry_refs"] = _refs(a)
+                else:
+                    still_open.append((f_item, f_tmps))
+            failed_tmp_cmds = still_open
         # CI 日志之后的本地提交清单可用于对照。它不能证明 CI 测过其中任何提交。
         if (last_ci_end is not None and a["idx"] > last_ci_end and j is not None
                 and a["operation"] == "shell" and a["status"] != "failed"
@@ -386,7 +451,11 @@ def _observations(d, goal=None, workspace=""):
                 last_ci_end, local_log = item["refs"][-1], None
             if item["kind"] == "write" and section == "completed":
                 if not (a["src"] == "codex" and a["tool"] == "exec" and _is_doc_patch(ctx[a["idx"]]["t"])):
-                    last_write = item
+                    code_writes.append((item, _temp_script_paths(a["files"], actual_ws)))
+            if a["operation"] == "shell" and section == "failed":
+                f_tmps = _exec_temp_paths(a["command"])
+                if f_tmps:
+                    failed_tmp_cmds.append((item, f_tmps))
             if item["kind"] in ("test", "build"):
                 if section == "failed":
                     failed_checks.setdefault(a["command"], []).append(item)
@@ -401,6 +470,7 @@ def _observations(d, goal=None, workspace=""):
                             failed_checks.setdefault(a["command"], []).append(previous)
             elif item["kind"] == "report" and section == "completed":
                 last_pass = item
+    last_write = next((w_item for w_item, _ in reversed(code_writes) if id(w_item) not in cleared_writes), None)
     pending = groups["pending"]
     if local_log:
         pending.append(_fact("ci_revision", "可对照本地提交列表，CI 所测版本仍待核实", "scope", local_log))

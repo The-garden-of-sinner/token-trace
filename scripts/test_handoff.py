@@ -766,6 +766,24 @@ class Layer2Evidence(unittest.TestCase):
         self.assertEqual(len(out_agy["pending"]), 2)  # bad.py pending + recheck for app.py
         self.assertTrue(any(r["kind"] == "write" for r in out_agy["pending"]))
 
+    def test_temp_script_edit_and_retry_closure(self):
+        tmp = "/tmp/tt_rss_probe.py"
+        w1 = ("write", {"file_path": tmp}, "Successfully created and wrote to new file: " + tmp)
+        bad = shell("cd /tmp/work && python3 -B " + tmp + " 4,6,8,4", "SyntaxError", 1)
+        w2 = ("edit", {"file_path": tmp}, "Successfully edited file: " + tmp)
+        ok = shell("cd /tmp/work && python3 -B " + tmp + " 4,6,8", "w=4 done", 0)
+        d = sample(w1, bad, w2, ok, src="workbuddy")
+        out = report(d)["data"]
+        self.assertFalse(any(r["kind"] == "recheck" for r in out["pending"]))
+        failed_cmd = next(r for r in out["failed"] if r["kind"] == "command")
+        self.assertEqual(failed_cmd["retry_refs"], [6, 7])
+        # 若后续仅读取或删除临时脚本，不视为已复测；若改了工作区文件，仍需 recheck。
+        d_cat = sample(w2, shell("cat " + tmp, "print(1)", 0), src="workbuddy")
+        self.assertTrue(any(r["kind"] == "recheck" for r in report(d_cat)["data"]["pending"]))
+        ws_edit = ("edit", {"file_path": "/work/demo/app.py"}, "Successfully edited file: /work/demo/app.py")
+        d_ws = sample(ws_edit, ok, src="workbuddy")
+        self.assertTrue(any(r["kind"] == "recheck" for r in report(d_ws)["data"]["pending"]))
+
 
 
 if __name__ == "__main__":
