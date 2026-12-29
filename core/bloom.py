@@ -6,7 +6,7 @@
 - 只要查询词中包含至少一个 >=3 ASCII 或 >=2 CJK 连续段，该段的所有 n-gram
   必然在包含它的任意原文里出现过 -> 数学上保证零假阴性；
 - 哈希用确定性的 zlib.crc32（不依赖 Python 进程随机 hash seed），单次 32-bit
-  CRC 拆出两个独立 15-bit 位下标（`h & 0x7FFF` 与 `(h >> 15) & 0x7FFF`），
+  CRC 派生两个 17-bit 位下标（16 KB 位图 = 131,072 bit，避免 90–95% 填充造成假阳性），
   既可跨 spawn 子进程 pickle，又可供可选 SQLite 倒排表直接存 uint32；
 - 用 256 字节 C 层 `bytes.translate().split()` 替代全量 Unicode 正则扫描，
   把单会话构建速度提升 3–4×；并对本地 JSONL 提供 `bloom_from_raw_bytes()`
@@ -17,7 +17,7 @@ from array import array
 import re
 import zlib
 
-BLOOM_BYTES = 4096
+BLOOM_BYTES = 16384
 _BLOOM_BITS = BLOOM_BYTES * 8
 _MASK = _BLOOM_BITS - 1
 _RUN_RE = re.compile(r"[a-z0-9_]{3,}|[\u4e00-\u9fff]{2,}")
@@ -138,7 +138,7 @@ def _bloom_from_u32(u32_set):
     mask = _MASK
     for h in u32_set:
         h1 = h & mask
-        h2 = (h >> 15) & mask
+        h2 = ((h * 0x9E3779B1) >> 15) & mask
         buf[h1 >> 3] |= 1 << (h1 & 7)
         buf[h2 >> 3] |= 1 << (h2 & 7)
     return bytes(buf)
@@ -287,7 +287,7 @@ def query_checks(term):
     mask = _MASK
     for h in u32s:
         h1 = h & mask
-        h2 = (h >> 15) & mask
+        h2 = ((h * 0x9E3779B1) >> 15) & mask
         checks.append((h1 >> 3, 1 << (h1 & 7)))
         checks.append((h2 >> 3, 1 << (h2 & 7)))
     return tuple(checks)

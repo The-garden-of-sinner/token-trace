@@ -29,8 +29,8 @@ import zlib
 from core.bloom import query_grams_u32
 from core.privacy import _write_json, settings_lock
 
-# v6 拆分 Codex 外部缓存为按文件/按会话表，消除 ext_bundle 整包重序列化与 128 MB 单包上限。
-SCHEMA_VER = "6"
+# v7 位图扩至 16 KB（131,072 bit），降低大 Codex/WorkBuddy 会话高填充假阳性。
+SCHEMA_VER = "7"
 _CACHE_APP = "token-trace"
 _MAX_DECOMPRESS_BYTES = 128 * 1024 * 1024
 _ALLOWED_ARRAY_CODES = frozenset(("I", "i", "q", "d"))
