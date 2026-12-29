@@ -3334,7 +3334,12 @@ def _find_worker(job):
                     and path.startswith("codex://")
                     and not file_hint.endswith((".zst", ".zstd"))
                     and os.path.isfile(file_hint)):
-                if not _file_may_contain_fast(file_hint, needles, fold):
+                if not no_linescan:
+                    from sources import codex as _codex
+                    rows = _codex.find_blocks_fast(
+                        file_hint, term, needles, fold, max_hits, max_parts,
+                        part_chars, qenc, sid, ws, _hit_positions_fast)
+                elif not _file_may_contain_fast(file_hint, needles, fold):
                     rows = []
         if rows is None:
             try:

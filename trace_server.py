@@ -3549,7 +3549,17 @@ def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto="", check
                     by_sid[s["id"]] = rows
         else:
             for s in uncached_targets:
-                rows = None if no_linescan else _block_rows_line(s, term, needles, fold, rx)
+                path_s = s.get("path") or ""
+                fhint_s = s.get("file") or ""
+                rows = None
+                if not no_linescan:
+                    if path_s.startswith("codex://") and fhint_s:
+                        from sources import codex as _codex
+                        rows = _codex.find_blocks_fast(
+                            fhint_s, term, needles, fold, FIND_MAX_HITS, FIND_MAX_PARTS,
+                            PART_CHARS, urlencode({"q": term}), s["id"], s["ws"], _hit_positions)
+                    else:
+                        rows = _block_rows_line(s, term, needles, fold, rx)
                 if rows is None:
                     rows = _block_rows_ext(s, term, needles, fold, rx)
                 if rows is None:

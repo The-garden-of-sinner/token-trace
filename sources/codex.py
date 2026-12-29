@@ -982,6 +982,119 @@ def search_blocks_early(file_path, term, needles, fold, max_rows, hit_fn):
         return "fallback", None
 
 
+def find_blocks_fast(file_path, term, needles, fold, max_hits, max_parts,
+                     part_chars, qenc, sid, ws, hit_fn):
+    """Codex 非压缩 JSONL 的单趟 mmap 行级 /find：未命中行跳过 json.loads，结果与全解逐字段一致。"""
+    if (not file_path or file_path.endswith((".zst", ".zstd"))
+            or not needles or not term or not os.path.isfile(file_path)):
+        return None
+    import mmap as _mmap
+    try:
+        with open(file_path, "rb") as fh:
+            size = os.fstat(fh.fileno()).st_size
+            if not size:
+                return []
+            mm = _mmap.mmap(fh.fileno(), 0, access=_mmap.ACCESS_READ)
+            try:
+                rows = []
+                blk_idx = 0
+                pos = 0
+                while pos < size:
+                    nl = mm.find(b"\n", pos)
+                    end = nl if nl >= 0 else size
+                    if end == pos or (mm[pos] in (13, 32, 9) and not mm[pos:end].strip()):
+                        pos = end + 1
+                        continue
+                    hb = mm[pos:pos + 512 if end - pos > 512 else end]
+                    p_off = hb.find(b'"payload"')
+                    fast_cnt = None
+                    if p_off > 0:
+                        tm = _FAST_TYPE_RX.search(hb, 0, p_off)
+                        if tm is not None and hb.count(b"{", 0, tm.start()) == 1:
+                            top_t = tm.group(1)
+                            if top_t != b"response_item":
+                                fast_cnt = 0
+                            else:
+                                pm = _FAST_TYPE_RX.search(hb, p_off)
+                                if pm is not None and hb.count(b"{", p_off, pm.start()) == 1:
+                                    fast_cnt = 1 if pm.group(1) in _RESPONSE_BLOCK_TYPES else 0
+                    if fast_cnt == 0:
+                        pos = end + 1
+                        continue
+                    raw_b = mm[pos:end]
+                    if pos == 0 and raw_b.startswith(b"\xef\xbb\xbf"):
+                        raw_b = raw_b[3:]
+                    hay = raw_b.lower() if fold else raw_b
+                    line_hit = any(n in hay for n in needles)
+                    if not line_hit:
+                        if fast_cnt == 1 and raw_b.rstrip(b" \t\r\n").endswith(b"}"):
+                            blk_idx += 1
+                            pos = end + 1
+                            continue
+                    try:
+                        d = json.loads(raw_b)
+                    except UnicodeDecodeError:
+                        try:
+                            d = json.loads(raw_b.decode("utf-8", "replace"))
+                        except (ValueError, RecursionError):
+                            pos = end + 1
+                            continue
+                    except (ValueError, RecursionError):
+                        pos = end + 1
+                        continue
+                    if not isinstance(d, dict) or d.get("type") != "response_item":
+                        pos = end + 1
+                        continue
+                    pl = d.get("payload") or {}
+                    pt = pl.get("type") if isinstance(pl, dict) else None
+                    k = _BLOCK_KIND.get(pt)
+                    if pt == "message":
+                        role = pl.get("role") or "assistant"
+                        k = {"user": "user", "assistant": "assistant"}.get(role, "injected")
+                    if not k:
+                        pos = end + 1
+                        continue
+                    cur_idx = blk_idx
+                    blk_idx += 1
+                    if not line_hit:
+                        pos = end + 1
+                        continue
+                    txt = _text(pl) if pt == "message" else (
+                        pl.get("arguments") or pl.get("input") or "")
+                    if pt in ("function_call_output", "custom_tool_call_output"):
+                        txt = pl.get("output") or ""
+                    if not isinstance(txt, str):
+                        txt = json.dumps(txt, ensure_ascii=False)
+                    if k == "user" and _CODEX_TAG_RE.match(txt.lstrip()):
+                        k = "injected"
+                    mpos, capped = hit_fn(txt, term, max_hits)
+                    if not mpos:
+                        pos = end + 1
+                        continue
+                    parts = sorted(set(mp // part_chars for mp in mpos))
+                    lo = max(0, mpos[0] - 60)
+                    hi = min(len(txt), mpos[0] + len(term) + 90)
+                    label = {"user": "用户输入", "assistant": "助手回复",
+                             "tool_call": "工具参数 · %s" % (pl.get("name") or ""),
+                             "tool_result": "工具返回 · %s" % (pl.get("name") or ""),
+                             "injected": "系统提示"}[k]
+                    rows.append({
+                        "kind": "block", "sid": sid, "ws": ws, "idx": cur_idx,
+                        "label": label, "btype": k, "chars": len(txt),
+                        "count": len(mpos), "capped": capped,
+                        "positions": mpos[:5], "parts": parts[:max_parts],
+                        "parts_total": len(parts), "pos": mpos[0],
+                        "snippet": txt[lo:hi],
+                        "href": "/s/%s/b/%d?part=%d&%s" % (sid, cur_idx, parts[0], qenc),
+                    })
+                    pos = end + 1
+                return rows
+            finally:
+                mm.close()
+    except (OSError, ValueError):
+        return None
+
+
 if __name__ == "__main__":
     ss = scan()
     print("会话 %d  调用 %d  pin %s  hit %s  pout %s"
