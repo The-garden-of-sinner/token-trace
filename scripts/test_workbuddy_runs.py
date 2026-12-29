@@ -170,6 +170,77 @@ class WorkBuddyTests(unittest.TestCase):
         finally:
             Path(tmp_p).unlink(missing_ok=True)
 
+    def test_scan_light_fast_paths_edge_cases(self):
+        import gen_trace, tempfile, json
+        # 1) reasoning 含转义引号/逗号、末尾双反斜杠、其后紧跟整型键 queuePosition 与 model，且行尾补读 cache_read_input_tokens
+        fc_r = {
+            "id": "fc1", "parentId": "p0", "timestamp": 1000, "type": "function_call",
+            "providerData": {
+                "conversationRequestId": "r1", "messageId": "m1", "stepSeq": 1,
+                "reasoning": ('说明 ","model":"fake",\\"not_end\\":1 结尾\\\\' * 40),
+                "queuePosition": 3, "queueTotal": 5, "model": "hy4-flash-free",
+                "requestModelId": "hy4-flash-free", "requestModelName": "Hy4 flash",
+                "traceId": "t1",
+                "rawUsage": {"prompt_tokens": 200, "completion_tokens": 20, "credit": 0},
+                "agent": "coder", "argumentsDisplayText": "echo hi",
+            },
+            "callId": "c1", "name": "Bash",
+            "arguments": '{"command":"' + "a" * 1200 + '"}',
+            "sessionId": "s1",
+            "message": {"usage": {"input_tokens": 200, "cache_read_input_tokens": 120}},
+        }
+        # 2) 无 reasoning，rawUsage 缺 prompt_cache_hit_tokens，从行尾 message.usage 提取缓存命中
+        fc_no_r = {
+            "id": "fc2", "parentId": "fc1", "timestamp": 2000, "type": "function_call",
+            "providerData": {
+                "model": "deepseek-v4.1-flash", "agent": "coder",
+                "rawUsage": {"prompt_tokens": 300, "completion_tokens": 30, "credit": 0.5},
+            },
+            "callId": "c2", "name": "Agent",
+            "arguments": '{"prompt":"' + "b" * 1200 + '"}',
+            "sessionId": "s1",
+            "message": {"usage": {"input_tokens": 300, "cache_read_input_tokens": 150}},
+        }
+        # 3) message 的巨型 content 在 providerData 之前
+        msg_tail = {
+            "id": "m1", "parentId": "fc2", "timestamp": 3000, "type": "message",
+            "role": "user", "content": "x" * 2000,
+            "providerData": {"agent": "coder", "startsNewUserRequest": True},
+            "sessionId": "s1",
+        }
+        # 4) 伪装嵌套 type=reasoning 的合法 function_call 行（depth!=1 不得误跳过）
+        rows = [fc_r, fc_no_r, msg_tail]
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as fh:
+            for r in rows:
+                fh.write(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n")
+            tmp_p = fh.name
+        try:
+            light = gen_trace.scan_light(tmp_p)
+            deep = gen_trace.scan_file(tmp_p)
+            self.assertEqual(light["calls"], 2)
+            self.assertEqual(light["pin"], 500)
+            self.assertEqual(light["hit"], 270)
+            self.assertEqual(light["turns"], 1)
+            self.assertEqual(light["models"], deep["models"])
+            self.assertEqual(light["agent_calls"], [2000000])
+            self.assertEqual(
+                {k: light[k] for k in light if k != "digest"},
+                {k: deep[k] for k in light if k != "digest"},
+            )
+            # 校验非 mmap 回退路径（直接走 _fast_cut_light）
+            raw1 = (json.dumps(fc_r, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+            m = gen_trace._TYPE_RX.search(raw1, 0, 400)
+            self.assertIsNotNone(m)
+            cand = gen_trace._fast_cut_light(raw1, 0, len(raw1), m.group(1), m.end())
+            self.assertEqual(cand["providerData"]["model"], "hy4-flash-free")
+            self.assertEqual(cand["message"]["usage"]["cache_read_input_tokens"], 120)
+            # 校验 depth-1 守卫：嵌套对象内的 "type":"reasoning" 不得被误判跳过
+            nested = b'{"x":{"type":"reasoning"},"type":"message","role":"user","timestamp":4000}\n'
+            mn = gen_trace._TYPE_RX.search(nested, 0, 400)
+            self.assertFalse(gen_trace._json_top_depth_one(nested[:mn.start()], mn.start()))
+        finally:
+            Path(tmp_p).unlink(missing_ok=True)
+
 
 if __name__ == "__main__":
     unittest.main()

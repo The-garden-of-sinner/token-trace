@@ -344,6 +344,7 @@ def _loads_bytes(raw_b):
         return None
 _LINE_END_BRACE = (b"}\n", b"}\r\n", b"}")
 _HEAVY_RX = re.compile(rb',\s*"(?:arguments|content|rawContent|output|snapshot)"\s*:')
+_STR_CLOSE_RX = re.compile(rb'"[,}]')
 _LEAN_SKIP_TYPES = frozenset((b"reasoning", b"file-history-snapshot"))
 
 
@@ -426,6 +427,111 @@ def _buf_ends_brace(buf, pos, end):
     return e > pos and buf[e - 1] == 125
 
 
+def _quote_unescaped(buf, q):
+    """判断 buf[q] 处的引号是否未被奇数个反斜杠转义。"""
+    if q <= 0 or buf[q - 1] != 92:
+        return True
+    bs = 0
+    j = q - 1
+    while j >= 0 and buf[j] == 92:
+        bs += 1
+        j -= 1
+    return (bs & 1) == 0
+
+
+def _extract_tail_cache_read(buf, p_start, end, cand):
+    """仅当 rawUsage 缺少 prompt_cache_hit_tokens 时，从行尾 message.usage 提取缓存命中数。"""
+    pu = cand.get("providerData")
+    ru = pu.get("rawUsage") if isinstance(pu, dict) else None
+    if not (isinstance(ru, dict) and ru.get("prompt_tokens") and ru.get("prompt_cache_hit_tokens") is None):
+        return True
+    t0 = end - 4096 if end - p_start > 4096 else p_start
+    p_cr = buf.rfind(b'"cache_read_input_tokens":', t0, end)
+    if p_cr < 0 and t0 > p_start:
+        p_cr = buf.rfind(b'"cache_read_input_tokens":', p_start, end)
+    if p_cr < 0:
+        return True
+    p_u = buf.rfind(b'"usage":{', p_start if p_cr - 512 < p_start else p_cr - 512, p_cr)
+    if p_u < 0:
+        return False
+    p_m = buf.rfind(b'"message":{', p_start if p_u - 512 < p_start else p_u - 512, p_u)
+    if p_m < 0:
+        return False
+    vstart = p_cr + 26
+    vend = vstart + 32 if end - vstart > 32 else end
+    try:
+        val, _ = _RAW_DECODER.raw_decode(buf[vstart:vend].decode("ascii"))
+    except Exception:
+        return False
+    if type(val) is not int:
+        return False
+    cand["message"] = {"usage": {"cache_read_input_tokens": val}}
+    return True
+
+
+def _fast_cut_fc_reasoning(buf, pos, end, type_end):
+    """跳过真实 WorkBuddy function_call 中位于 providerData 中部的巨型 reasoning 字符串。
+
+    合法 JSON 字符串内不允许出现未转义引号，因此第一个未转义的 `",` 或 `"}` 必为
+    reasoning 的精确闭合引号，不会跳过任何同级键（如 queuePosition / model / agent）。
+    """
+    if not _buf_ends_brace(buf, pos, end):
+        return None
+    lim1k = pos + 1024 if end - pos > 1024 else end
+    p_r = buf.find(b'"reasoning":"', type_end, lim1k)
+    if p_r < 0:
+        return None
+    p_close = -1
+    for m in _STR_CLOSE_RX.finditer(buf, p_r + 13, end):
+        q = m.start()
+        if _quote_unescaped(buf, q):
+            p_close = q
+            break
+    if p_close < 0:
+        return None
+    if buf[p_close + 1] == 44 and (p_close + 2 >= end or buf[p_close + 2] != 34):
+        return None
+    lim_arg = p_close + 4096 if end - p_close > 4096 else end
+    p_arg = buf.find(b',"arguments":', p_close, lim_arg)
+    if p_arg < 0:
+        return None
+    try:
+        cand = _JDEC((buf[pos:p_r + 13] + buf[p_close:p_arg] + b"}").decode("utf-8"))
+    except Exception:
+        return None
+    if not isinstance(cand, dict) or cand.get("type") != "function_call":
+        return None
+    pu = cand.get("providerData")
+    if not isinstance(pu, dict) or "timestamp" not in cand:
+        return None
+    if "name" not in cand and buf.find(b'"Agent"', pos, end) >= 0:
+        return None
+    if not _extract_tail_cache_read(buf, p_arg, end, cand):
+        return None
+    return cand
+
+
+def _fast_cut_msg_tail(buf, pos, end, type_end):
+    """跳过真实 WorkBuddy message 中位于 providerData 之前的巨型 content 字段。"""
+    if not _buf_ends_brace(buf, pos, end):
+        return None
+    lim600 = pos + 600 if end - pos > 600 else end
+    p_cnt = buf.find(b',"content":', type_end, lim600)
+    if p_cnt < 0:
+        return None
+    t0 = end - 4096 if end - p_cnt > 4096 else p_cnt
+    p_pd = buf.rfind(b',"providerData":{', t0, end)
+    if p_pd < 0:
+        return None
+    try:
+        cand = _JDEC((buf[pos:p_cnt] + buf[p_pd:end]).decode("utf-8"))
+    except Exception:
+        return None
+    if not isinstance(cand, dict) or cand.get("type") != "message" or "timestamp" not in cand or "role" not in cand:
+        return None
+    return cand
+
+
 def _fast_cut_head(buf, pos, end, typ, type_end):
     """单次 C json.loads 截断解析大行前部元数据，跳过 arguments/content/snapshot 正文。
 
@@ -442,6 +548,7 @@ def _fast_cut_head(buf, pos, end, typ, type_end):
     dec = _RAW_DECODER.raw_decode
     d = None
     tries = 0
+    cut_end = pos
     for hm in _HEAVY_RX.finditer(buf, type_end, lim4k):
         tries += 1
         try:
@@ -452,6 +559,7 @@ def _fast_cut_head(buf, pos, end, typ, type_end):
             continue
         if isinstance(cand, dict) and cand.get("type") == typ_s:
             d = cand
+            cut_end = hm.start()
             break
         if tries >= 2:
             break
@@ -464,18 +572,26 @@ def _fast_cut_head(buf, pos, end, typ, type_end):
     if typ == b"function_call":
         if "name" not in d and buf.find(b'"Agent"', pos, end) >= 0:
             return None
-        pu = d.get("providerData")
-        if isinstance(pu, dict):
-            ru = pu.get("rawUsage")
-            if (isinstance(ru, dict) and ru.get("prompt_tokens")
-                    and ru.get("prompt_cache_hit_tokens") is None
-                    and buf.find(b'"cache_read_input_tokens"', pos, end) >= 0):
-                return None
+        if not _extract_tail_cache_read(buf, cut_end, end, d):
+            return None
     elif typ == b"message":
         if "role" not in d and (buf.find(b'"role":"user"', pos, end) >= 0
                                 or buf.find(b'"role": "user"', pos, end) >= 0):
             return None
     return d
+
+
+def _fast_cut_light(buf, pos, end, typ, type_end):
+    """scan_light 统一大行快解入口：优先处理 reasoning 居中的 function_call，再走通用前部截断。"""
+    if typ == b"function_call":
+        d = _fast_cut_fc_reasoning(buf, pos, end, type_end)
+        if d is not None:
+            return d
+        return _fast_cut_head(buf, pos, end, typ, type_end)
+    d = _fast_cut_head(buf, pos, end, typ, type_end)
+    if d is not None:
+        return d
+    return _fast_cut_msg_tail(buf, pos, end, type_end)
 
 
 def scan_light(path):
@@ -515,11 +631,12 @@ def scan_light(path):
                     if m is not None:
                         typ = m.group(1)
                         if typ not in _lt:
-                            if sc["first_ts"] and _buf_ends_brace(mm, pos, end):
+                            if (sc["first_ts"] and _buf_ends_brace(mm, pos, end)
+                                    and _json_top_depth_one(mm[pos:m.start()], m.start() - pos)):
                                 pos = end + 1
                                 continue
                         elif end - pos > 1024 and typ in (b"function_call", b"message"):
-                            d = _fast_cut_head(mm, pos, end, typ, m.end())
+                            d = _fast_cut_light(mm, pos, end, typ, m.end())
                             if d is not None:
                                 _acc(sc, d)
                                 pos = end + 1
@@ -540,10 +657,11 @@ def scan_light(path):
             if m is not None:
                 typ = m.group(1)
                 if typ not in _lt:
-                    if sc["first_ts"] and raw.endswith(_LINE_END_BRACE):
+                    if (sc["first_ts"] and raw.endswith(_LINE_END_BRACE)
+                            and _json_top_depth_one(raw, m.start())):
                         continue
                 elif len(raw) > 1024 and typ in (b"function_call", b"message"):
-                    d = _fast_cut_head(raw, 0, len(raw), typ, m.end())
+                    d = _fast_cut_light(raw, 0, len(raw), typ, m.end())
                     if d is not None:
                         _acc(sc, d)
                         continue
