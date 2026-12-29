@@ -1,8 +1,8 @@
 # Token Trace
 
-[English](README.en.md) · [下载最新版](https://github.com/The-garden-of-sinner/token-trace/releases/latest) · [快速开始](#快速开始) · [跨 Agent 接续](#跨-agent-接续) · [回查原文](#回查工具调用与原文) · [用量](#上下文与用量) · [文档](docs/README.md)
+[English](README.en.md) · [下载最新版](https://github.com/The-garden-of-sinner/token-trace/releases/latest) · [快速开始](#快速开始) · [跨 Agent 接续](#跨-agent-接续) · [回查原文](#回查工具调用与原文) · [提示词](#典型场景与提示词) · [用量](#上下文与用量) · [文档](docs/README.md)
 
-**Token Trace（`tt`）是跨会话、跨平台的本地 AI Agent 上下文传递器与详情索引。** 按项目检索对话、工具调用和原始输出，接续开发任务，分析 Token 开销。
+**Token Trace（`tt`）是跨会话、跨平台的本地 AI Agent 会话索引与上下文交接工具。** 按项目检索对话、工具调用和原始输出，接续开发任务，分析 Token 开销。
 
 支持 WorkBuddy、Codex、ZCode、DeepSeek Harness 和 Antigravity。只读本机记录，默认使用内存索引。零第三方 Python 依赖，零 JavaScript。
 
@@ -15,7 +15,7 @@
 
 启动后会自动打开[会话首页](http://127.0.0.1:8765/)，在项目目录新开终端即可使用 `tt`：`tt --help` 列出全部命令。无头启动、源码运行与升级见 [INSTALL.md](docs/INSTALL.md)。
 
-让 Agent 接手前，先装 [Skill](docs/guide/integrations.md#安装-skill)；也可以从本机 `/skill` 下载 [SKILL.md](skills/token-trace/SKILL.md) 放进助手的技能目录。
+让 Agent 接手前，先装 [Skill](docs/guide/integrations.md#安装-skill)；也可以直接取仓库里的 [SKILL.md](skills/token-trace/SKILL.md)，或在服务启动后从 [http://127.0.0.1:8765/skill](http://127.0.0.1:8765/skill) 下载放进助手的技能目录。
 
 ## 跨 Agent 接续
 
@@ -25,7 +25,7 @@
 tt handoff --here
 ```
 
-只有一个匹配时，交接单先给出当前状态、最近用户要求、最后助手结论和下一步，再列出**已完成、曾失败、待验证**的证据；每条都带原文块号，点击或 `tt around` 即可回查。多个会话匹配时，按来源、时间和最近操作选择，再运行 `tt handoff SID`；`tt sessions --here` 可列出当前项目的完整会话 ID。只需要原始上下文、不做完成判定时，用 `tt brief SID`。
+只有一个匹配时，交接单先给出历史目标、当前状态和下一步，再列出**已完成、曾失败、待验证**的证据；每条都带原文块号，点击或 `tt around` 即可回查。多个会话匹配时，按来源、时间和最近操作选择，再运行 `tt handoff SID`（此时和网页交接单默认还会附上最近用户要求与助手最近结论节选，加 `--evidence-only` 可关闭）；`tt sessions --here` 可列出当前项目的完整会话 ID。只需要原始上下文、不做完成判定时，用 `tt brief SID`。
 
 例如，WorkBuddy 修改了订单服务的缓存逻辑，随后由 Codex 排查 CI。在支持命令行的助手中可以直接提出以下要求。
 
@@ -50,45 +50,11 @@ tt block SID 73                          # CI 日志原文
 
 后台任务的首次返回可能只有进程编号。若记录完整，可沿[轮询记录](docs/api-detail/sessions.md#工具执行)核对最终输出和退出码。
 
-## 上下文与用量
-
-![订单服务的会话概览，包含 23 次模型调用、82 个上下文块和一次压缩](docs/figure/demo-session.png)
-
-这段记录经历了一次上下文压缩。按调用浏览可查看当时的上下文，按块检索仍能找到压缩前的原文。工具返回占归档字符数的 **83.5%**，可从单条日志反查哪些调用反复携带了它。
-
-```bash
-tt waste --here --priority    # 按累计携带量定位大段输出和重复读取
-tt compare --here --days 7    # 对照最近两周的输入量、缓存未命中和重试
-```
-
-累计携带量按块的估算 token 数乘以有输入用量的携带次数计算，实际费用还取决于模型价格和缓存命中。[统计口径](docs/reference/data.md) · [用量分析 API](docs/api-detail/analytics.md)
-
-<details>
-<summary>会话索引与全局统计截图</summary>
-
-![按工作区、平台和日期浏览本机会话](docs/figure/demo.png)
-
-![全局统计中的用量和费用构成](docs/figure/demo-stats.png)
-
-</details>
-
-## 隐私与本地边界
-
-`tt` 只读本机已有会话记录，不修改、不回写，也不执行历史命令。默认只在内存建立索引，磁盘缓存需显式开启（`--cache-db`）；隐私会话从公开查询中排除，首页默认保留其汇总用量。真实会话导出的 HTML 与分享图可能含原文，转发给 Agent 或他人前请确认范围。详见[配置与隐私](docs/guide/config.md)。
-
-## 架构
-
-`tt` 将各平台记录解析成**上下文块**和**模型调用**，通过块号关联消息、工具返回和当次用量。服务端按需生成 HTML 和 JSON，长日志按分片加载。
-
-![五个来源经统一解析和索引，供本机网页、命令行及只读 API 查询](docs/figure/architecture.svg)
-
-[架构详解](docs/reference/architecture.md) · [页面体积实测](docs/reference/benchmarks.md#readme-示例的页面体积)
-
 <a id="示例提示词"></a>
 
 ## 典型场景与提示词
 
-以下提示词可直接发给能调用 `tt` 的 Agent。[安装指引](docs/guide/integrations.md#安装-skill) · [SKILL.md](skills/token-trace/SKILL.md) · 本机下载 `/skill`
+以下提示词可直接发给能调用 `tt` 的 Agent。[安装指引](docs/guide/integrations.md#安装-skill) · [SKILL.md](skills/token-trace/SKILL.md) · 服务启动后访问 `http://127.0.0.1:8765/skill`
 
 ### 开发接续与验证
 
@@ -125,6 +91,40 @@ tt compare --here --days 7    # 对照最近两周的输入量、缓存未命中
 - **对比工具开销**
 
   > 用 tt 对比最近七天与前七天的 Bash 调用，列出重复命令、大段输出、失败重试及可查的积分消耗。
+
+## 上下文与用量
+
+![订单服务的会话概览，包含 23 次模型调用、82 个上下文块和一次压缩](docs/figure/demo-session.png)
+
+这段记录经历了一次上下文压缩。按调用浏览可查看当时的上下文，按块检索仍能找到压缩前的原文。工具返回占归档字符数的 **83.5%**，可从单条日志反查哪些调用反复携带了它。
+
+```bash
+tt waste --here --priority    # 按累计携带量定位大段输出和重复读取
+tt compare --here --days 7    # 对照最近两周的输入量、缓存未命中和重试
+```
+
+累计携带量按块的估算 token 数乘以有输入用量的携带次数计算，实际费用还取决于模型价格和缓存命中。[统计口径](docs/reference/data.md) · [用量分析 API](docs/api-detail/analytics.md)
+
+<details>
+<summary>会话索引与全局统计截图</summary>
+
+![按工作区、平台和日期浏览本机会话](docs/figure/demo.png)
+
+![全局统计中的用量和费用构成](docs/figure/demo-stats.png)
+
+</details>
+
+## 隐私与本地边界
+
+`tt` 只读本机已有会话记录，不修改、不回写，也不执行历史命令。默认只在内存建立索引，磁盘缓存需显式开启（`--cache-db`）；隐私会话从公开查询中排除，首页默认保留其汇总用量。内置的携带量分享图只含统计数字，不含原文；但导出的 HTML 与真实界面截图可能含原文，转发给 Agent 或他人前请确认范围。详见[配置与隐私](docs/guide/config.md)。
+
+## 架构
+
+`tt` 将各平台记录解析成**上下文块**和**模型调用**，通过块号关联消息、工具返回和当次用量。服务端按需生成 HTML 和 JSON，长日志按分片加载；命令行与只读 MCP 复用同一本机查询服务。
+
+![五个来源经统一解析和索引，生成本机可视化页面及只读 JSON API](docs/figure/architecture.svg)
+
+[架构详解](docs/reference/architecture.md) · [页面体积实测](docs/reference/benchmarks.md#readme-示例的页面体积)
 
 ## 文档
 
