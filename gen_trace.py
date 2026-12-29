@@ -2709,8 +2709,10 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                 return fs[1]
         elif src == "antigravity":
             asig = sig_maps["antigravity"].get(f)
-            if asig and asig[0] is not None:
-                return asig[0][1]
+            if asig:
+                total = sum(sig[1] for sig in asig if sig)
+                if total:
+                    return total
         try:
             return os.path.getsize(f)
         except OSError:
@@ -2999,7 +3001,11 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                         # 外部源摘要已在 light 阶段拿到：立即按大到小派发未命中缓存的 digest 任务，
                         # 与本地 WorkBuddy 全量扫描真正并行，省去第 2 遍外部重扫。
                         def _ext_weight(s):
-                            return _ext_file_size(s) or (s.get("calls") or 0) * 4096
+                            w = _ext_file_size(s) or (s.get("calls") or 0) * 4096
+                            fp = s.get("file") or ""
+                            if s.get("src") == "codex" and fp.endswith((".zst", ".zstd")):
+                                w *= 3
+                            return w
 
                         _submit_digests(external, _ext_weight)
                     elif need_ext:

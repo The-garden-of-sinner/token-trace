@@ -131,6 +131,39 @@ class AntigravityResults(unittest.TestCase):
         parsed = A.parse(str(dbp), keep_ctx=True, home=str(home))
         self.assertTrue(all(b["k"] != "tool_result" for b in parsed["ctx"]))
 
+    def test_transcript_complete_skips_gen_record_decoding(self):
+        from unittest import mock
+        sid = "aaaa1111-2222-3333-4444-555566667777"
+        home = self._make_home()
+        dbp = self._build(
+            sid, home,
+            [(2, "read_file", json.dumps({"Path": "a.py"}))],
+            [{"type": "PLANNER_RESPONSE", "step_index": 2,
+              "created_at": "2026-12-26T10:00:00+08:00",
+              "input_tokens": 100, "cache_read_tokens": 40, "output_tokens": 20,
+              "model": "gemini-2.5-pro", "tool_calls": [{"name": "read_file"}]}])
+        con = sqlite3.connect(str(dbp))
+        con.execute("insert into gen_metadata values (0, ?)", (b"unused-blob",))
+        con.commit()
+        con.close()
+        with mock.patch.object(A, "_gen_record", side_effect=AssertionError("should not decode")):
+            parsed = A.parse(str(dbp), keep_ctx=False, home=str(home))
+        self.assertEqual(len(parsed["calls"]), 1)
+        self.assertEqual(parsed["calls"][0]["model"], "gemini-2.5-pro")
+        self.assertEqual(parsed["calls"][0]["pin"], 140)
+        self.assertEqual(parsed["calls"][0]["hit"], 40)
+        # 若 transcript 缺模型名，仍应回退解析 gen_metadata
+        trp = home / "brain" / sid / ".system_generated" / "logs" / "transcript_full.jsonl"
+        trp.write_text(json.dumps({
+            "type": "PLANNER_RESPONSE", "step_index": 2,
+            "created_at": "2026-12-26T10:00:00+08:00",
+            "input_tokens": 100, "cache_read_tokens": 40, "output_tokens": 20,
+            "model": "", "tool_calls": [{"name": "read_file"}]}), encoding="utf-8")
+        with mock.patch.object(A, "_gen_record", return_value={"pin": 140, "hit": 40, "pout": 20, "model": "fallback-m"}) as m_gen:
+            parsed2 = A.parse(str(dbp), keep_ctx=False, home=str(home))
+        self.assertTrue(m_gen.called)
+        self.assertEqual(parsed2["calls"][0]["model"], "fallback-m")
+
 
 if __name__ == "__main__":
     try:

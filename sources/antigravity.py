@@ -684,22 +684,32 @@ def parse(path, keep_ctx=True, home=None, tokens=True):
     con = sqlite3.connect(_ro_uri(path), uri=True, timeout=3)
     try:
         cwd = _workspace(con)
-        gen = {}
-        bad = 0
-        for idx, blob in con.execute("select idx, data from gen_metadata order by idx"):
-            try:
-                r = _gen_record(bytes(blob or b""))
-            except Exception:
-                r = None
-            if r:
-                gen[idx] = r
-            else:
-                bad += 1
-
         # 新版 transcript 覆盖全部调用时优先用它：gen_metadata.idx 是调用序号，
         # 不是 step 索引，拿它去 ts_map 查时间会把整段会话压到升级前的那天。
+        # 先走 COUNT(*) + transcript 模型完整性检查，命中时省去全部 gen_metadata
+        # blob 的读取与 protobuf 解码。
         tr, _ = _transcript_calls(sid, home)
-        use_tr = bool(tr) and len(tr) >= len(gen)
+        gen = {}
+        bad = 0
+        if tr and all(r["model"] not in ("", "unknown") for r in tr):
+            gen_cnt = con.execute("select count(*) from gen_metadata").fetchone()[0]
+            if len(tr) >= gen_cnt:
+                use_tr = True
+            else:
+                use_tr = None
+        else:
+            use_tr = None
+        if use_tr is None:
+            for idx, blob in con.execute("select idx, data from gen_metadata order by idx"):
+                try:
+                    r = _gen_record(bytes(blob or b""))
+                except Exception:
+                    r = None
+                if r:
+                    gen[idx] = r
+                else:
+                    bad += 1
+            use_tr = bool(tr) and len(tr) >= len(gen)
         if keep_ctx:
             ts_map = _ts_map(con)
             ctx, block_idxs, user_idxs, s15_tools = _step_context(
