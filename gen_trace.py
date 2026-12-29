@@ -1651,6 +1651,7 @@ _EXT_DEEP_CACHE = {"sig": None, "no_rows": None, "out": None}
 # 当本机有活跃 Codex / Antigravity / DSH 会话持续追加写入时，60 s TTL 到期后
 # 不再整包作废重扫全部 1,000+ 历史文件与 400+ 会话摘要，而是只重扫变更的那一两个文件。
 _EXT_CODEX_FILES = {}   # path -> ((mtime_ns, size), parsed_dict)
+_EXT_CODEX_PENDING = set()  # 轻索引已解析、待全量阶段写入 SQLite 的路径
 _EXT_CODEX_MERGED = {}  # sid -> (group_sig, merged_summary_dict)
 _EXT_AGY_FILES = {}     # path -> (agy_sig, summary_dict)
 _EXT_DSH_FILES = {}     # path -> ((mtime_ns, size), summary_dict)
@@ -2293,6 +2294,7 @@ def _scan_sources(changed, force, light=False, local_ws=None):
 
     if force:
         _EXT_CODEX_FILES.clear()
+        _EXT_CODEX_PENDING.clear()
         _EXT_CODEX_MERGED.clear()
         _EXT_AGY_FILES.clear()
         _EXT_DSH_FILES.clear()
@@ -2431,6 +2433,14 @@ def _scan_sources(changed, force, light=False, local_ws=None):
     codex_changed = []
     codex_sizes = {}
     codex_file_save = []
+    # 轻索引不写盘。全量阶段可能直接复用整个轻索引，也可能只重扫期间追加的文件。
+    # 未变分片从内存补入本批，已删除或签名改变的路径不能沿用旧结果。
+    if not light and _EXT_CODEX_PENDING:
+        for p in _EXT_CODEX_PENDING:
+            hit = _EXT_CODEX_FILES.get(p)
+            if hit is not None and hit[0] == sig_maps["codex"].get(p):
+                codex_file_save.append((p, hit[0], hit[1]))
+        _EXT_CODEX_PENDING.clear()
     dirty_cx_dig_sids = set()
     codex_sigs_removed = False
     agy_changed = []
@@ -2596,11 +2606,15 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                 _EXT_DIGEST_CACHE.pop(old_sid, None)
 
     def _assemble_codex(new_items):
+        defer_write = light and _IC.can_write(explicit=force) and _IC.options()["save_index"]
         for p, r in new_items:
             fsig = sig_maps["codex"].get(p)
             if r is not None and fsig is not None:
                 _EXT_CODEX_FILES[p] = (fsig, r)
-                codex_file_save.append((p, fsig, r))
+                if defer_write:
+                    _EXT_CODEX_PENDING.add(p)
+                elif not light:
+                    codex_file_save.append((p, fsig, r))
             elif r is None:
                 _EXT_CODEX_FILES.pop(p, None)
         groups = {}

@@ -23,8 +23,8 @@ WorkBuddy 直接读取 JSONL 与 `workbuddy.db`。其余来源由 `sources/bridg
 
 ### 会话索引与全文缓存
 
-1. **轻索引**　冷启动时 `gen_trace.scan_light()` 只解码首页需要的记录，使用 `_scan_acc()` 累加会话、模型和逐日用量。工具输出等大段正文暂不解码。
-2. **全量索引**　首屏发出后，后台线程执行 `scan_all(force=True)`，补齐摘要 `digest`、块行 `rows_b`、调用行 `rows_c` 和携带次数 `uses`。统计、排行和工具页通过 `_deep_ev` 等待就绪。`--warm` 或 `TRACE_NO_LIGHT_INDEX=1` 可跳过轻索引阶段。
+1. **轻索引**　没有可复用的磁盘索引时，首页先请求 `scan_all(light=True)`。WorkBuddy 用 `scan_light()` 累加会话、模型和逐日用量。Codex 按文件读取用量，再按会话 ID 合并分片，选出提供原文和块号的文件。
+2. **全量索引**　后台线程执行 `scan_all(force=False)`，复用轻索引中的外部源结果，补齐摘要 `digest`、块行 `rows_b`、调用行 `rows_c` 和携带次数 `uses`。统计、排行和工具页通过 `_deep_ev` 等待就绪。`--warm` 或 `TRACE_NO_LIGHT_INDEX=1` 可跳过轻索引阶段。
 3. **增量刷新**　`Store.sessions()` 使用 60 秒有效期。首页已有索引时可先显示已有数据，再后台更新。`/?refresh=1` 强制刷新。WorkBuddy 按 `(mtime_ns, size)` 识别文件变化。Codex、Antigravity、DSH 按文件更新，ZCode 按来源更新。全库签名不变时复用原索引对象及下游排行缓存。
 4. **全文解析**　`Store.get(sid)` 按需调用 `build(path, full=True)`。`_derive()` 生成字符前缀和 `pref`、各调用的块数 `ctxns`、可见起点 `vfs`、轮次映射 `by_turn` 与冷启动记录。
 
@@ -48,9 +48,13 @@ WorkBuddy 直接读取 JSONL 与 `workbuddy.db`。其余来源由 `sources/bridg
 
 `/find`、`/api/find` 和按块搜索可以使用行级检索。`_line_scan()` 通过 `mmap` 和字节匹配定位候选行，再由 `gen_trace.line_prefix()` 提供行前累计块数。`build(rows=...)` 只解析候选行，块号与完整解析一致。前缀按文件签名更新，独立于全文 LRU。无法确定块号时回退到完整解析。
 
-会话级 Bloom 过滤器用于排除不可能命中的文件。常规预筛上限为 50,000 个不同片段、400,000 次片段生成。构建倒排索引时上限分别为 120,000 和 2,000,000。超过限制的文件回退到扫描，避免遗漏结果。
+Codex 在选定的分片内检索。`.jsonl` 使用 `mmap`，有系统 libzstd 时 `.jsonl.zst` 可逐行解压。`search` 收满配额即可停止，`find` 则要统计各块的命中次数和位置。
 
-**可选磁盘索引**　`core/index_cache.py` 通过 `--cache-db` 或 `TRACE_INDEX_CACHE` 启用独立 SQLite 缓存，默认关闭。格式版本 5 使用受限标签 JSON 和二进制行前缀，限制解压体积。隐私会话仅保存脱敏数值摘要 `_priv_stub`，排除标题、工具明细、命令、行前缀及倒排记录。[缓存与隐私](../guide/config.md)
+会话级 Bloom 过滤器使用 16 KiB 位图排除不可能命中的文件。常规预筛上限为 50,000 个不同片段、400,000 次片段生成。构建倒排索引时上限分别为 120,000 和 2,000,000。超过限制的文件回退到扫描，避免遗漏结果。
+
+**可选磁盘索引**　`core/index_cache.py` 通过 `--cache-db` 或 `TRACE_INDEX_CACHE` 启用独立 SQLite 缓存，默认关闭。格式版本 7 使用受限标签 JSON 和二进制行前缀，限制解压体积。[缓存与隐私](../guide/config.md)
+
+自动更新模式下，Codex 轻索引先在内存中记录新解析的文件，全量阶段再按最新文件签名写入 `ext_codex_files`。会话摘要、明细行和 Bloom 位图单独存入 `ext_codex_digests`。重启时可复用未变分片，仅重新解析有变化的文件。隐私会话不写入这两张表。
 
 ### 交接与等待
 
