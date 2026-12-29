@@ -153,6 +153,35 @@ class CodexPaths(unittest.TestCase):
                         self.assertEqual(query([s], find, args), expected)
         self.assertEqual(query(index, False, {})["data"][1]["idx"], 3)
 
+    def test_slash_and_formatted_object_prefilter_match_full_parse(self):
+        rows = [
+            message("see src/app.py"),
+            record("response_item", type="function_call_output", call_id="c1",
+                   output={"ok": True, "path": "a/b"}),
+            record("response_item", type="custom_tool_call", encrypted_content="e" * 800,
+                   id="id1", status="completed", call_id="c2", name="apply_patch", input="***"),
+            record("token_usage_record", usage={"input_tokens": 10, "cached_input_tokens": 0, "output_tokens": 5}),
+        ]
+        path = self.write("pref", rows)
+        raw = path.read_bytes().replace(b"a/b", b"a\\/b").replace(b'{"ok": true', b'{"ok":true')
+        path.write_bytes(raw)
+        # Keep_ctx=False skips custom_tool_call even when encrypted_content pushes name past 512 B.
+        with patch.object(codex, "_JDEC", wraps=codex._JDEC) as jdec:
+            parsed = codex.parse(str(path), keep_ctx=False)
+        self.assertEqual(parsed["calls"][0]["tool"], "apply_patch")
+        self.assertEqual(jdec.call_count, 2)  # session_meta + token_usage_record only
+        index = T.STORE.sessions()
+        for term in ("src/app.py", "a/b", '"ok": true'):
+            q = dict(q=[term], sort=["latest"], scope=["blocks"], per=["2"])
+            with patch.dict(os.environ, TRACE_NO_PREFILTER="1"):
+                expected = retrieval.search(T, q, index)
+                expected["meta"].pop("scan_ms")
+            with patch.object(T.G, "build", side_effect=AssertionError("unexpected full parse")):
+                actual = retrieval.search(T, q, index)
+                actual["meta"].pop("scan_ms")
+            self.assertEqual(actual, expected, term)
+            self.assertTrue(actual["data"], term)
+
     def test_reverse_stops_and_changed_file_discards_old_count(self):
         path = self.write("test", [message("needle")] * 20)
         index = T.STORE.sessions()
@@ -238,6 +267,7 @@ class Streaming(unittest.TestCase):
             large = b"a" * (_zstd._CHUNK * 4 + 17)
             path.write_bytes(compress(b"first\n" + large) + compress(b"tail\n\nend"))
             self.assertEqual(list(lines(path)), [b"first\n", large + b"tail\n", b"\n", b"end"])
+            self.assertEqual(list(lines(path, strip_nl=True)), [b"first", large + b"tail", b"", b"end"])
 
 
 if __name__ == "__main__":

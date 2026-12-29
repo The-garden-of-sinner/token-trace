@@ -163,7 +163,7 @@ def _bind(lib):
                 break       # 无输入进展也无输出：输入被截断，保留已解部分
         return b"".join(out)
 
-    def stream_lines(path):
+    def stream_lines(path, strip_nl=False):
         st = getattr(_TL, "st", None)
         if st is None or st.lib is not lib:
             st = _DecState(lib)
@@ -206,8 +206,11 @@ def _bind(lib):
                             tail = parts.pop()
                             if tail:
                                 carry.append(tail)
-                            for line in parts:
-                                yield line + b"\n"
+                            if strip_nl:
+                                yield from parts
+                            else:
+                                for line in parts:
+                                    yield line + b"\n"
                     elif inb.pos == prev_in:
                         if eof:
                             rc = 0
@@ -330,3 +333,19 @@ def iter_lines(path):
     with stream:
         for line in stream:
             yield line
+
+
+def iter_lines_raw(path):
+    """同 iter_lines，但免拼行尾 b'\\n'（供不依赖换行符的 JSONL 解析器省去整文件二次拷贝）。"""
+    dec = _load()
+    if not dec:
+        raise RuntimeError(_REASON or "zstd 不可用")
+    sl = _STREAM_LINES
+    if sl is not None:
+        yield from sl(path, strip_nl=True)
+        return
+    with open(path, "rb") as f:
+        stream = io.BytesIO(dec(f.read()))
+    with stream:
+        for line in stream:
+            yield line.rstrip(b"\n")

@@ -2335,7 +2335,7 @@ def _prefilter_needles(term):
     fold=True 表示需要把 haystack 一起转小写（见 _file_may_contain）。
     返回 None 表示这个词不预筛（走原路径）。
     """
-    if not term or any(ch in term for ch in "<>&/\\") or any(ord(ch) < 32 for ch in term):
+    if not term or any(ch in term for ch in "<>&\\") or any(ord(ch) < 32 for ch in term):
         return None
     for ch in term:
         if ord(ch) > 127 and (ch.lower() != ch or ch.upper() != ch):
@@ -2354,6 +2354,17 @@ def _prefilter_needles(term):
         two = json.dumps(one, ensure_ascii=True)[1:-1].encode("ascii")
         if two != esc:
             forms.append(two)
+    # 某些序列化器会把 / 转成 \/（内层再套一层则成 \\/）；同步纳入候选避免误漏路径检索。
+    if "/" in term:
+        extra = []
+        for f in forms:
+            s1 = f.replace(b"/", b"\\/")
+            s2 = f.replace(b"/", b"\\\\/")
+            if s1 not in forms and s1 not in extra:
+                extra.append(s1)
+            if s2 not in forms and s2 not in extra:
+                extra.append(s2)
+        forms.extend(extra)
     # 只用字面 needle：实测 bytes.find 1.4 GB/s，而 re.I 的 bytes 正则是
     # 38 MB/s（逐字节折叠、没有字面量快扫），整库要 14 s —— 比 JSON 解码还慢。
     fold = any(ch.isascii() and ch.isalpha() for ch in term)
@@ -3482,16 +3493,21 @@ def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto="", check
             and not os.environ.get("TRACE_NO_FIND_PARALLEL")):
         def _est_sz(s):
             sz = s.get("source_bytes") or 0
-            if not sz and s.get("file"):
+            fp = s.get("file") or ""
+            if not sz and fp:
                 try:
-                    sz = os.path.getsize(s["file"])
+                    sz = os.path.getsize(fp)
                 except OSError:
                     sz = 0
+            if fp.endswith((".zst", ".zstd")):
+                sz *= 3
             return sz or (s.get("calls") or 0) * 4096
         est_map = {id(s): _est_sz(s) for s in uncached_targets}
         # 小语料（如稀疏词经 Bloom 剪枝后只剩几 MB）启 spawn 进程池反而多出 ~650 ms 开销；
-        # 仅在待扫字节量足够大（>= 24 MB，与 scan_all 阈值对齐）时切并行。
-        if sum(est_map.values()) >= 24 * 1024 * 1024:
+        # 仅当待扫量显著超过行级快扫单核吞吐时才切并行（纯 Codex 快扫阈值更高）。
+        all_codex = all((s.get("path") or "").startswith("codex://") for s in uncached_targets)
+        min_par = (384 if all_codex else 64) * 1024 * 1024
+        if sum(est_map.values()) >= min_par:
             try:
                 import multiprocessing
                 from concurrent.futures import ProcessPoolExecutor

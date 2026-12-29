@@ -27,9 +27,9 @@ import re
 import time
 
 try:                                  # 作为包导入（gen_trace / trace_server）
-    from ._zstd import iter_lines as _zlines
+    from ._zstd import iter_lines_raw as _zlines
 except ImportError:                   # 直接运行本文件自测
-    from _zstd import iter_lines as _zlines
+    from _zstd import iter_lines_raw as _zlines
 
 try:
     from core.text import add_day_usage, est_tokens as _est, _ms, day_key as _day_key
@@ -58,10 +58,14 @@ _CODEX_TAG_RE = re.compile(
 CODEX_HOME = os.environ.get("CODEX_HOME", os.path.expanduser("~/.codex"))
 
 
-# 常见 rollout 行直接读出两层 type。可选数字字段兼容不同版本的时间戳。
+# 常见 rollout 行直接读出顶层 type，仅在 event_msg / response_item 时继续取 payload.type。
+# 常见 rollout 行一次正则读出两层 type；未命中时再用 _FAST_TOP_RX 短路 token_usage_record / world_state 等。
 _FAST_RECORD_RX = re.compile(
     rb'^\{"timestamp":"[0-9TZ+:.-]+",(?:"[a-z_]+":[0-9]+,)?"type":"([a-z_]+)",'
     rb'"payload":\{"type":"([a-z_]+)"')
+_FAST_TOP_RX = re.compile(
+    rb'^\{"timestamp":"[0-9TZ+:.-]+",(?:"[a-z_]+":[0-9]+,)?"type":"([a-z_]+)"')
+_NONSTR_FIELD_RX = re.compile(rb'"(?:output|arguments|input)"\s*:\s*[\[{]')
 _FAST_TYPE_RX = re.compile(rb'"type"\s*:\s*"([a-zA-Z0-9_-]+)"')
 _FAST_ROLE_RX = re.compile(rb'"role"\s*:\s*"([a-zA-Z0-9_-]+)"')
 _FAST_NAME_RX = re.compile(rb'"name"\s*:\s*"([^"\\]+)"')
@@ -86,16 +90,24 @@ def _record_types(head):
     match = _FAST_RECORD_RX.match(head)
     if match:
         return match[1], match[2], match.end()
+    top_m = _FAST_TOP_RX.match(head)
+    if top_m:
+        top_t = top_m[1]
+        if top_t != b"event_msg" and top_t != b"response_item":
+            return top_t, None, 0
     p = head.find(b'"payload"')
     if p <= 0:
         return None, None, 0
     top = _FAST_TYPE_RX.search(head, 0, p)
     if top is None or head.count(b"{", 0, top.start()) != 1:
         return None, None, 0
+    top_t = top[1]
+    if top_t != b"event_msg" and top_t != b"response_item":
+        return top_t, None, 0
     payload = _FAST_TYPE_RX.search(head, p)
     if payload is None or head.count(b"{", p, payload.start()) != 1:
-        return top[1], None, 0
-    return top[1], payload[1], payload.end()
+        return top_t, None, 0
+    return top_t, payload[1], payload.end()
 
 
 def _turn_event(pl, timestamp, at):
@@ -264,6 +276,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
     message / 带简单 name 的 function_call 跳过整行 json.loads（实测提速 10x+），
     任何非常规行自动回退到完整 json.loads 保证零漂移。
     """
+    from core.events import command, exit_code, is_shell
     # 守候跨分片时只需要事件边界和消息指纹。沿用同一读行器和计块规则，
     # 不把多份重放历史、工具返回和正文放进详情缓存。
     if turn_index:
@@ -280,7 +293,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
     reset_pending = False
     bad = 0
 
-    def _try_skip_head(hb, has_token_count=None):
+    def _try_skip_head(hb, has_token_count=None, get_head=None):
         nonlocal nblocks
         top_t, pt, after = _record_types(hb)
         if top_t is None:
@@ -310,9 +323,15 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
                 if not role or role[1] == b"user":
                     return False
         elif pt in (b"function_call", b"custom_tool_call"):
-            name = _FAST_NAME_RX.search(hb, after)
-            if (not name or hb.find(b'"arguments"', after, name.start()) >= 0
-                    or hb.find(b'"input"', after, name.start()) >= 0):
+            src_h = hb
+            name = _FAST_NAME_RX.search(src_h, after)
+            if not name and get_head is not None:
+                # encrypted_content 常把 name 推到 512 B 之外（实测 p95≈796 B），放宽到 4 KB 再搜一次。
+                src_h = get_head()
+                name = _FAST_NAME_RX.search(src_h, after)
+            if (not name or src_h.find(b"{", after, name.start()) >= 0
+                    or src_h.find(b'"arguments"', after, name.start()) >= 0
+                    or src_h.find(b'"input"', after, name.start()) >= 0):
                 return False
             pending.append(name[1].decode("utf-8", "replace"))
         nblocks += 1
@@ -347,7 +366,8 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
                                 hb = mm[pos:pos + 512] if is_long else mm[pos:end]
                                 if _try_skip_head(
                                         hb,
-                                        (lambda: mm.find(b'"token_count"', pos, end) >= 0) if is_long else None):
+                                        (lambda: mm.find(b'"token_count"', pos, end) >= 0) if is_long else None,
+                                        (lambda: mm[pos:min(pos + 4096, end)]) if is_long else None):
                                     pos = end + 1
                                     continue
                             raw_b = mm[pos:end]
@@ -375,7 +395,8 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
                 is_long = len(raw) > 512
                 if _try_skip_head(
                         raw[:512] if is_long else raw,
-                        (lambda: b'"token_count"' in raw) if is_long else None):
+                        (lambda: b'"token_count"' in raw) if is_long else None,
+                        (lambda: raw[:4096]) if is_long else None):
                     continue
             try:
                 row = jdec(raw.decode("utf-8"))
@@ -528,9 +549,9 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
                             "c": "", "ts": _ms(d.get("timestamp")),
                             "e": _est(txt) if tokens else 0, "src": "codex"})
                 if k in ("tool_call", "tool_result"):
-                    from core.events import is_shell, command, exit_code
                     tool = pl.get("name") or ""
-                    ctx[-1].update(tool=tool, cid=pl.get("call_id"), exit_code=exit_code(pl))
+                    ctx[-1].update(tool=tool, cid=pl.get("call_id"),
+                                   exit_code=exit_code(pl) if k == "tool_result" else None)
                     if k == "tool_call" and is_shell(tool):
                         ctx[-1]["c"] = command(txt)
             continue
@@ -867,6 +888,15 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
 
 def _response_type(head):
     """空字节串表示不产块，None 表示格式不确定，须走 JSON 解码。"""
+    match = _FAST_RECORD_RX.match(head)
+    if match:
+        if match[1] != b"response_item":
+            return b""
+        pt = match[2]
+        return pt if pt in _RESPONSE_BLOCK_TYPES else b""
+    top_m = _FAST_TOP_RX.match(head)
+    if top_m and top_m[1] != b"response_item":
+        return b""
     top, pt, _ = _record_types(head)
     if top is None:
         return None
@@ -904,7 +934,10 @@ def _iter_block_lines(file_path, reverse):
                     cursor = end + 1
                 if end <= start:
                     continue
-                head = mm[start:min(start + 512, end)]
+                head_end = start + 512
+                if head_end > end:
+                    head_end = end
+                head = mm[start:head_end]
                 pt = _response_type(head)
                 if pt != b"":
                     yield head if end - start <= 512 else mm[start:end], pt
@@ -917,16 +950,17 @@ def _line_may_match(raw, needles, fold, overlap):
     # 超长工具返回逐段折叠大小写，避免同时保留两份完整行。跨段匹配多看
     # 最长 needle 减一个字节，随后仍在原文中核对命中位置。
     if fold and len(raw) > _FOLD_CHUNK:
+        single = needles[0] if len(needles) == 1 else None
         for start in range(0, len(raw), _FOLD_CHUNK):
             chunk = raw[start:start + _FOLD_CHUNK + overlap].lower()
-            if any(n in chunk for n in needles):
+            if (single in chunk) if single is not None else any(n in chunk for n in needles):
                 return True
         return False
     hay = raw.lower() if fold else raw
     return needles[0] in hay if len(needles) == 1 else any(n in hay for n in needles)
 
 
-def candidate_blocks(file_path, needles, fold, *, rows=None, reverse=False):
+def candidate_blocks(file_path, needles, fold, *, rows=None, reverse=False, need_ts=True):
     """按原始块号给出可能含检索词的块，调用方仍须在解码后的文本上精确匹配。
 
     倒序只用同一文件版本的列式块表定位尾部块号和工具标签。没有块表时正向
@@ -947,8 +981,8 @@ def candidate_blocks(file_path, needles, fold, *, rows=None, reverse=False):
         # 多段消息在 _text 里直接拼接，匹配词可能跨段。
         if not possible and pt_fast == b"message":
             possible = raw.count(b'"text"') >= 2 or b'"input_text":' in raw
-        if not possible and (formatted or b'\\u' in raw):
-            # 中英混写或大小写混合的 Unicode 转义未必覆盖在 needles 中。
+        if not possible and (b'\\u' in raw or (formatted and _NONSTR_FIELD_RX.search(raw))):
+            # 中英混写或大小写混合的 Unicode 转义，及列表/对象形式的工具字段，均须解码核对。
             possible = True
         if not possible and pt_fast and (raw.endswith((b"}", b"}\n", b"}\r\n"))
                                          or raw.rstrip(b" \t\r\n").endswith(b"}")):
@@ -1006,7 +1040,7 @@ def candidate_blocks(file_path, needles, fold, *, rows=None, reverse=False):
             txt = json.dumps(txt, ensure_ascii=False)
         if k == "user" and _CODEX_TAG_RE.match(txt.lstrip()):
             k = "injected"
-        ts = _ms(d.get("timestamp"))
+        ts = _ms(d.get("timestamp")) if need_ts else 0
         if rows is not None:
             if not 0 <= idx < len(rows) or rows.k[idx] != k or rows.n[idx] != len(txt):
                 raise ValueError("rollout block index changed")
@@ -1032,7 +1066,7 @@ def search_blocks_early(file_path, term, needles, fold, max_rows, hit_fn):
     try:
         rows = []
         may_have_turn = False
-        for idx, b in candidate_blocks(file_path, needles, fold):
+        for idx, b in candidate_blocks(file_path, needles, fold, need_ts=False):
             txt = b["t"]
             mpos, _ = hit_fn(txt, term, 1)
             if b["k"] == "user" and not may_have_turn and (mpos or " " in term):
@@ -1055,7 +1089,7 @@ def find_blocks_fast(file_path, term, needles, fold, max_hits, max_parts,
         return None
     try:
         rows = []
-        for idx, b in candidate_blocks(file_path, needles, fold):
+        for idx, b in candidate_blocks(file_path, needles, fold, need_ts=False):
             txt = b["t"]
             mpos, capped = hit_fn(txt, term, max_hits)
             if not mpos:

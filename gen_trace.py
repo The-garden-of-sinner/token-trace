@@ -2773,9 +2773,12 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                         # 多分片会话（实测 134 文件仅 22 会话、112 个非胜出分片）不能对全部分片跑 deep，
                         # 否则浪费数倍 CPU 解码会被丢弃的分片；统一先走轻量 parse_one，再仅对胜出分片算摘要。
                         if codex_changed:
-                            cx_order = sorted(codex_changed, key=lambda p: -codex_sizes.get(p, 0))
-                            cx_big = [p for p in cx_order if codex_sizes.get(p, 0) >= 512 * 1024]
-                            cx_small = [p for p in cx_order if codex_sizes.get(p, 0) < 512 * 1024]
+                            def _cx_weight(p):
+                                sz = codex_sizes.get(p, 0)
+                                return sz * 3 if p.endswith((".zst", ".zstd")) else sz
+                            cx_order = sorted(codex_changed, key=lambda p: -_cx_weight(p))
+                            cx_big = [p for p in cx_order if _cx_weight(p) >= 512 * 1024]
+                            cx_small = [p for p in cx_order if _cx_weight(p) < 512 * 1024]
                             f_codex_single = [pool.submit(_scan_ext_file, ("codex", p)) for p in cx_big]
                             for i in range(0, len(cx_small), 8):
                                 chunk = [("codex", p) for p in cx_small[i:i + 8]]
