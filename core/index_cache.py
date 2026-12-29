@@ -29,15 +29,15 @@ import zlib
 from core.bloom import query_grams_u32
 from core.privacy import _write_json, settings_lock
 
-# v5 补齐逐日缓存命中、输出和积分，旧摘要不能用整段会话的数值代替。
-SCHEMA_VER = "5"
+# v6 拆分 Codex 外部缓存为按文件/按会话表，消除 ext_bundle 整包重序列化与 128 MB 单包上限。
+SCHEMA_VER = "6"
 _CACHE_APP = "token-trace"
 _MAX_DECOMPRESS_BYTES = 128 * 1024 * 1024
 _ALLOWED_ARRAY_CODES = frozenset(("I", "i", "q", "d"))
 _TYPE_TAG = "__tt__"
 _KNOWN_TABLES = frozenset((
-    "meta", "local_sessions", "ext_bundle", "line_prefixes",
-    "sid_map", "sid_grams", "gram_postings",
+    "meta", "local_sessions", "ext_bundle", "ext_codex_files", "ext_codex_digests",
+    "line_prefixes", "sid_map", "sid_grams", "gram_postings",
 ))
 UPDATE_MODES = ("auto", "lazy", "readonly")
 _LOCK = threading.RLock()
@@ -347,8 +347,8 @@ def _init_schema(con):
     con.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
     row = con.execute("SELECT v FROM meta WHERE k='schema_ver'").fetchone()
     if row is not None and row[0] != SCHEMA_VER:
-        for tbl in ("local_sessions", "ext_bundle", "line_prefixes",
-                    "gram_postings", "sid_grams", "sid_map"):
+        for tbl in ("local_sessions", "ext_bundle", "ext_codex_files", "ext_codex_digests",
+                    "line_prefixes", "gram_postings", "sid_grams", "sid_map"):
             con.execute("DROP TABLE IF EXISTS " + tbl)
     con.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('app', ?)", (_CACHE_APP,))
     con.execute("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema_ver', ?)", (SCHEMA_VER,))
@@ -360,6 +360,16 @@ def _init_schema(con):
         "CREATE TABLE IF NOT EXISTS ext_bundle ("
         "key TEXT PRIMARY KEY, sig TEXT NOT NULL, "
         "no_rows INTEGER NOT NULL, payload BLOB NOT NULL)")
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS ext_codex_files ("
+        "path TEXT PRIMARY KEY, sid TEXT NOT NULL, mtime_ns INTEGER NOT NULL, "
+        "size INTEGER NOT NULL, payload BLOB NOT NULL)")
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_ext_codex_files_sid ON ext_codex_files(sid)")
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS ext_codex_digests ("
+        "sid TEXT PRIMARY KEY, win_file TEXT NOT NULL, mtime_ns INTEGER NOT NULL, "
+        "size INTEGER NOT NULL, no_rows INTEGER NOT NULL, payload BLOB NOT NULL)")
     con.execute(
         "CREATE TABLE IF NOT EXISTS line_prefixes ("
         "path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, "
@@ -491,6 +501,9 @@ def has_warm_data():
             if row is not None:
                 return True
             row = con.execute("SELECT 1 FROM ext_bundle LIMIT 1").fetchone()
+            if row is not None:
+                return True
+            row = con.execute("SELECT 1 FROM ext_codex_files LIMIT 1").fetchone()
             return row is not None
         except sqlite3.Error:
             return False
@@ -799,6 +812,195 @@ def save_local_many(items, alive_paths=None, explicit=False):
                     con.executemany("DELETE FROM line_prefixes WHERE path=?", dead)
             con.commit()
         except (sqlite3.Error, ValueError, TypeError):
+            try:
+                con.rollback()
+            except Exception:
+                pass
+
+
+def _codex_row_private(raw_sid, cwd):
+    sid = raw_sid if str(raw_sid).startswith("codex-") else ("codex-" + str(raw_sid))
+    return is_private({"id": sid, "ws": cwd or "", "src": "codex"})
+
+
+def load_codex_files_many(wanted):
+    """按路径批量加载命中 (mtime_ns, size) 的 Codex 轻量解析结果，返回 {path: r_slim}。"""
+    if not _STATE["enabled"] or not _STATE["save_index"] or not wanted:
+        return {}
+    out = {}
+    priv_paths = []
+    with _LOCK:
+        con = _STATE["con"]
+        if con is None:
+            return {}
+        try:
+            keys = list(wanted.keys())
+            for i in range(0, len(keys), 500):
+                chunk = keys[i:i + 500]
+                qmarks = ",".join("?" * len(chunk))
+                rows = con.execute(
+                    "SELECT path, mtime_ns, size, payload FROM ext_codex_files "
+                    "WHERE path IN (" + qmarks + ")", chunk)
+                for p, mt, sz, blob in rows:
+                    sig = wanted.get(p)
+                    if sig is None or sig[0] != mt or sig[1] != sz:
+                        continue
+                    try:
+                        r = _unpack(blob)
+                    except Exception:
+                        continue
+                    if not isinstance(r, dict) or "sid" not in r or "calls" not in r:
+                        continue
+                    if _codex_row_private(r.get("sid") or "", r.get("cwd") or ""):
+                        priv_paths.append((p,))
+                        continue
+                    out[p] = r
+            if priv_paths and can_write(explicit=False):
+                con.executemany("DELETE FROM ext_codex_files WHERE path=?", priv_paths)
+                con.commit()
+        except sqlite3.Error:
+            return {}
+    return out
+
+
+def save_codex_files_many(items, alive_paths=None, explicit=False):
+    """批量写入变更的 Codex rollout 轻量解析结果，并按需清理已删除路径。"""
+    if not _STATE["save_index"] or not can_write(explicit=explicit):
+        return
+    if not items and alive_paths is None:
+        return
+    with _LOCK:
+        con = _STATE["con"]
+        if con is None:
+            return
+        try:
+            if items:
+                upserts = []
+                priv_paths = []
+                for p, sig, r in items:
+                    raw_sid = r.get("sid") or ""
+                    if _codex_row_private(raw_sid, r.get("cwd") or ""):
+                        priv_paths.append((p,))
+                        continue
+                    upserts.append((p, raw_sid, int(sig[0]), int(sig[1]), _pack(r)))
+                if upserts:
+                    con.executemany(
+                        "INSERT OR REPLACE INTO ext_codex_files (path, sid, mtime_ns, size, payload) "
+                        "VALUES (?, ?, ?, ?, ?)", upserts)
+                if priv_paths:
+                    con.executemany("DELETE FROM ext_codex_files WHERE path=?", priv_paths)
+            if alive_paths is not None:
+                existing = [row[0] for row in con.execute("SELECT path FROM ext_codex_files")]
+                dead = [(p,) for p in existing if p not in alive_paths]
+                if dead:
+                    con.executemany("DELETE FROM ext_codex_files WHERE path=?", dead)
+            con.commit()
+        except (sqlite3.Error, ValueError, TypeError):
+            try:
+                con.rollback()
+            except Exception:
+                pass
+
+
+def load_codex_digests_many(wanted, no_rows=False):
+    """按 sid 批量加载命中 (win_file, mtime_ns, size, no_rows) 的 Codex 摘要与列式行。"""
+    if not _STATE["enabled"] or not _STATE["save_index"] or not wanted:
+        return {}
+    nr = 1 if no_rows else 0
+    out = {}
+    priv_sids = []
+    with _LOCK:
+        con = _STATE["con"]
+        if con is None:
+            return {}
+        try:
+            sids = list(wanted.keys())
+            for i in range(0, len(sids), 500):
+                chunk = sids[i:i + 500]
+                qmarks = ",".join("?" * len(chunk))
+                rows = con.execute(
+                    "SELECT sid, win_file, mtime_ns, size, no_rows, payload "
+                    "FROM ext_codex_digests WHERE sid IN (" + qmarks + ")", chunk)
+                for sid, wf, mt, sz, row_nr, blob in rows:
+                    spec = wanted.get(sid)
+                    if spec is None or row_nr != nr:
+                        continue
+                    exp_wf, exp_sig, s_obj = spec
+                    if wf != exp_wf or (mt, sz) != exp_sig:
+                        continue
+                    if is_private(s_obj):
+                        priv_sids.append((sid,))
+                        continue
+                    try:
+                        val = _unpack(blob)
+                    except Exception:
+                        continue
+                    if not isinstance(val, tuple) or len(val) != 3:
+                        continue
+                    out[sid] = val
+            if priv_sids and can_write(explicit=False):
+                con.executemany("DELETE FROM ext_codex_digests WHERE sid=?", priv_sids)
+                con.commit()
+        except sqlite3.Error:
+            return {}
+    return out
+
+
+def save_codex_digests_many(items, alive_sids=None, no_rows=False, explicit=False):
+    """批量写入变更的 Codex 会话摘要/列式行/Bloom，并按需清理已消失会话。"""
+    if not _STATE["save_index"] or not can_write(explicit=explicit):
+        return
+    if not items and alive_sids is None:
+        return
+    nr = 1 if no_rows else 0
+    with _LOCK:
+        con = _STATE["con"]
+        if con is None:
+            return
+        try:
+            if items:
+                upserts = []
+                priv_sids = []
+                for sid, wf, sig, s_obj, d, rows, blm in items:
+                    if is_private(s_obj) or s_obj.get("_priv_stub"):
+                        priv_sids.append((sid,))
+                        continue
+                    upserts.append((sid, wf, int(sig[0]), int(sig[1]), nr, _pack((d, rows, blm))))
+                if upserts:
+                    con.executemany(
+                        "INSERT OR REPLACE INTO ext_codex_digests "
+                        "(sid, win_file, mtime_ns, size, no_rows, payload) "
+                        "VALUES (?, ?, ?, ?, ?, ?)", upserts)
+                if priv_sids:
+                    con.executemany("DELETE FROM ext_codex_digests WHERE sid=?", priv_sids)
+            if alive_sids is not None:
+                existing = [row[0] for row in con.execute("SELECT sid FROM ext_codex_digests")]
+                dead = [(sid,) for sid in existing if sid not in alive_sids]
+                if dead:
+                    con.executemany("DELETE FROM ext_codex_digests WHERE sid=?", dead)
+            con.commit()
+        except (sqlite3.Error, ValueError, TypeError):
+            try:
+                con.rollback()
+            except Exception:
+                pass
+
+
+def drop_codex_sids(sids):
+    """删除指定 Codex 会话的持久化文件摘要与会话摘要（隐私屏蔽或移除时调用）。"""
+    if not _STATE["enabled"] or _STATE["mode"] == "readonly" or not sids:
+        return
+    raw_sids = [s[6:] if s.startswith("codex-") else s for s in sids]
+    pref_sids = [s if s.startswith("codex-") else ("codex-" + s) for s in sids]
+    with _LOCK:
+        con = _STATE["con"]
+        if con is None:
+            return
+        try:
+            con.executemany("DELETE FROM ext_codex_files WHERE sid=?", [(s,) for s in raw_sids])
+            con.executemany("DELETE FROM ext_codex_digests WHERE sid=?", [(s,) for s in pref_sids])
+            con.commit()
+        except sqlite3.Error:
             try:
                 con.rollback()
             except Exception:

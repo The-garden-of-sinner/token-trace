@@ -1158,6 +1158,7 @@ class Store(object):
             if hidden:
                 _IC.drop_sids(hidden)
                 hidden_loc = []
+                hidden_cx = []
                 has_hidden_ext = False
                 hidden_paths = []
                 for sid in hidden:
@@ -1167,11 +1168,15 @@ class Store(object):
                     p = s.get("path") or ""
                     if "://" in p:
                         has_hidden_ext = True
+                        if s.get("src") == "codex":
+                            hidden_cx.append(sid)
                     elif p:
                         hidden_paths.append(p)
                         hit = G._SCAN_FILES.get(p)
                         if hit is not None:
                             hidden_loc.append((p, hit[0], hit[1]))
+                if hidden_cx:
+                    _IC.drop_codex_sids(hidden_cx)
                 if hidden_paths:
                     _IC.drop_line_prefixes(hidden_paths)
                 if hidden_loc:
@@ -1181,7 +1186,9 @@ class Store(object):
                     ext_out = G._EXT_DEEP_CACHE.get("out")
                     ext_nr = bool(G._EXT_DEEP_CACHE.get("no_rows"))
                     if ext_sig is not None and ext_out is not None:
-                        _IC.save_ext_bundle(ext_sig, ext_nr, ext_out, explicit=True)
+                        non_cx = [s for s in ext_out if s.get("src") != "codex"]
+                        if non_cx:
+                            _IC.save_ext_bundle(ext_sig, ext_nr, non_cx, explicit=True)
 
     def is_cached(self, sid):
         """只查内存里有没有现成的派生对象，绝不触发解析。

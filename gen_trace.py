@@ -2311,7 +2311,7 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                 and _EXT_DEEP_CACHE["no_rows"] == no_rows
                 and _EXT_DEEP_CACHE["out"] is not None):
             ext_cached = _EXT_DEEP_CACHE["out"]
-        elif _IC.enabled():
+        elif _IC.enabled() and not (ext_by_src and ext_by_src.get("codex")):
             disk_ext = _IC.load_ext_bundle(ext_sig, no_rows)
             if disk_ext is not None:
                 ext_cached = disk_ext
@@ -2362,7 +2362,11 @@ def _scan_sources(changed, force, light=False, local_ws=None):
         if not light and ext_sig is not None:
             _EXT_DEEP_CACHE.update(sig=ext_sig, no_rows=no_rows, out=ext_list)
             if _IC.enabled():
-                _IC.save_ext_bundle(ext_sig, no_rows, ext_list, explicit=force)
+                # Codex 已由按文件/按会话表增量落盘；ext_bundle 仅存非 Codex 会话，
+                # 避免每次单个 Codex 文件变化都重写整包 BLOB 并撞上 128 MB 单包上限。
+                non_cx = [s for s in ext_list if s.get("src") != "codex"]
+                if non_cx:
+                    _IC.save_ext_bundle(ext_sig, no_rows, non_cx, explicit=force)
 
     def _persist_deep(scanned_paths, ext_list):
         if light or not _IC.enabled():
@@ -2379,11 +2383,35 @@ def _scan_sources(changed, force, light=False, local_ws=None):
             if grams is not None and not summ.get("_priv_stub") and not _IC.is_private(summ):
                 ng_entries.append((summ["id"], sig_p, "blocks", grams))
         if ext_list:
+            cx_dig_save = []
             for s in ext_list:
                 grams = s.pop("_grams", None)
                 if grams is not None and not s.get("_priv_stub") and not _IC.is_private(s):
                     if s.get("_rev"):
                         ng_entries.append((s["id"], s["_rev"], "all", grams))
+                if s.get("src") == "codex" and s.get("digest"):
+                    sid = s.get("id") or ""
+                    if sid in dirty_cx_dig_sids:
+                        wf = s.get("file") or ""
+                        wsig = sig_maps["codex"].get(wf)
+                        if wsig is not None:
+                            rows_pack = (
+                                (s["rows_b"], s["rows_c"], s["uses"])
+                                if ("rows_b" in s and "rows_c" in s and "uses" in s)
+                                else None
+                            )
+                            cx_dig_save.append((sid, wf, wsig, s, s["digest"], rows_pack, s.get("bloom")))
+            if codex_file_save or codex_sigs_removed:
+                _IC.save_codex_files_many(
+                    codex_file_save,
+                    alive_paths=set(sig_maps["codex"]) if codex_sigs_removed else None,
+                    explicit=force)
+            if cx_dig_save or codex_sigs_removed:
+                live_cx_sids = {s.get("id") for s in ext_list if s.get("src") == "codex"}
+                _IC.save_codex_digests_many(
+                    cx_dig_save,
+                    alive_sids=live_cx_sids if codex_sigs_removed else None,
+                    no_rows=no_rows, explicit=force)
         if loc_items:
             _IC.save_local_many(loc_items, explicit=force)
         if ng_entries:
@@ -2407,6 +2435,9 @@ def _scan_sources(changed, force, light=False, local_ws=None):
 
     codex_changed = []
     codex_sizes = {}
+    codex_file_save = []
+    dirty_cx_dig_sids = set()
+    codex_sigs_removed = False
     agy_changed = []
     dsh_changed = []
     dsh_sizes = {}
@@ -2449,6 +2480,16 @@ def _scan_sources(changed, force, light=False, local_ws=None):
         for old_p in list(_EXT_CODEX_FILES):
             if old_p not in live_cx:
                 _EXT_CODEX_FILES.pop(old_p, None)
+                codex_sigs_removed = True
+        missing_cx = {}
+        for cf, fsig in codex_sigs:
+            hit = _EXT_CODEX_FILES.get(cf)
+            if hit is None or hit[0] != fsig:
+                missing_cx[cf] = fsig
+        if missing_cx and not force and _IC.enabled():
+            disk_cx = _IC.load_codex_files_many(missing_cx)
+            for cf, r_disk in disk_cx.items():
+                _EXT_CODEX_FILES[cf] = (missing_cx[cf], r_disk)
         for cf, fsig in codex_sigs:
             hit = _EXT_CODEX_FILES.get(cf)
             if hit is None or hit[0] != fsig:
@@ -2497,6 +2538,38 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                 s["_grams"] = grams
         return bool(d)
 
+    def _load_disk_codex_digests(part):
+        if light or force or not _IC.enabled() or not part:
+            return
+        wanted = {}
+        by_sid = {}
+        for s in part:
+            if s.get("src") != "codex" or s.get("digest"):
+                continue
+            sid = s.get("id") or ""
+            dkey = _ext_digest_key(s, sig_maps, no_rows, keep_g)
+            hit = _EXT_DIGEST_CACHE.get(sid) if dkey is not None else None
+            if hit is not None and hit[0] == dkey:
+                continue
+            wf = s.get("file") or ""
+            wsig = sig_maps["codex"].get(wf)
+            if wsig is not None:
+                wanted[sid] = (wf, wsig, s)
+                by_sid[sid] = (s, dkey)
+        if not wanted:
+            return
+        loaded = _IC.load_codex_digests_many(wanted, no_rows=no_rows)
+        for sid, (d, rows, blm) in loaded.items():
+            s, dkey = by_sid[sid]
+            if dkey is not None:
+                _EXT_DIGEST_CACHE[sid] = (dkey, d, rows, blm, None)
+            s["digest"] = d
+            if rows:
+                s["rows_b"], s["rows_c"], s["uses"] = rows
+            if blm:
+                s["bloom"] = blm
+                s["bloom_scope"] = "all"
+
     def _attach_codex_packs(part, cx_packs):
         if not cx_packs:
             return
@@ -2507,8 +2580,10 @@ def _scan_sources(changed, force, light=False, local_ws=None):
             d, rows, blm, grams = pack
             dkey = _ext_digest_key(s, sig_maps, no_rows, keep_g)
             if d:
+                sid = s.get("id") or ""
                 if dkey is not None:
-                    _EXT_DIGEST_CACHE[s.get("id") or ""] = (dkey, d, rows, blm, grams)
+                    _EXT_DIGEST_CACHE[sid] = (dkey, d, rows, blm, grams)
+                dirty_cx_dig_sids.add(sid)
                 s["digest"] = d
                 if rows:
                     s["rows_b"], s["rows_c"], s["uses"] = rows
@@ -2530,6 +2605,7 @@ def _scan_sources(changed, force, light=False, local_ws=None):
             fsig = sig_maps["codex"].get(p)
             if r is not None and fsig is not None:
                 _EXT_CODEX_FILES[p] = (fsig, r)
+                codex_file_save.append((p, fsig, r))
             elif r is None:
                 _EXT_CODEX_FILES.pop(p, None)
         groups = {}
@@ -2653,6 +2729,7 @@ def _scan_sources(changed, force, light=False, local_ws=None):
 
                     if ext_light_reuse is not None:
                         external = ext_light_reuse
+                        _load_disk_codex_digests(external)
                         # 外部源摘要已在 light 阶段拿到：立即按大到小派发未命中缓存的 digest 任务，
                         # 与本地 WorkBuddy 全量扫描真正并行，省去第 2 遍外部重扫。
                         def _ext_weight(s):
@@ -2747,6 +2824,7 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                             part = _assemble_codex(new_cx)
                             if not light and part:
                                 _attach_codex_packs(part, cx_packs)
+                                _load_disk_codex_digests(part)
                             cx_packs.clear()
                             external.extend(part)
                             if not light and part:
@@ -2840,6 +2918,8 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                                         _EXT_DIGEST_CACHE[sid] = (dkey, d, rows, blm, grams)
                                     s = ext_by_id.get(sid)
                                     if s is not None:
+                                        if s.get("src") == "codex":
+                                            dirty_cx_dig_sids.add(sid)
                                         s["digest"] = d
                                         if rows:
                                             s["rows_b"], s["rows_c"], s["uses"] = rows
@@ -2881,6 +2961,7 @@ def _scan_sources(changed, force, light=False, local_ws=None):
         cx_part = _assemble_codex(new_cx)
         if not light and cx_part:
             _attach_codex_packs(cx_part, cx_packs)
+            _load_disk_codex_digests(cx_part)
         cx_packs.clear()
         out_ext.extend(cx_part)
         new_ag = []
@@ -2923,6 +3004,13 @@ def _scan_sources(changed, force, light=False, local_ws=None):
             external, ext_had_error = ext_light_reuse, False
         else:
             external, ext_had_error = _scan_external_incremental()
+        _load_disk_codex_digests(external)
+        for s in external:
+            if s.get("src") == "codex" and not s.get("digest"):
+                dkey_c = _ext_digest_key(s, sig_maps, no_rows, keep_g)
+                hit_c = _EXT_DIGEST_CACHE.get(s.get("id") or "") if dkey_c is not None else None
+                if hit_c is None or hit_c[0] != dkey_c:
+                    dirty_cx_dig_sids.add(s.get("id") or "")
         _attach_ext_digests(external, sig_maps=sig_maps, no_rows=no_rows, keep_g=keep_g)
         _prune_digest_cache(external)
         if not ext_had_error:
