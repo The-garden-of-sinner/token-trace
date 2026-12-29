@@ -18,17 +18,16 @@ _CJK_RE = re.compile(
 # - ASCII (0x00..0x7F)：translate(None, _ASCII_BYTES) 一次 C 扫描全部剥离；
 # - 必定 100% 落入目标区间的 UTF-8 首字节：
 #     E3..E9 (\u3000-\u9fff)、EB..EC (\ub000-\ucfff)、F0..F4 (\U00010000-\U0010ffff)；
-# - 跨边界的 4 个首字节（E2/EA/ED/EF）仅在出现时做 2 字节 C count（ED 走极短字节正则）。
+# - 跨边界的 4 个首字节（E2/EA/ED/EF）合并为单条字节正则 _BOUND_CJK_RE 一次扫描统计。
 _ASCII_BYTES = bytes(range(128))
 _FULL_CJK_DEL = bytes(
     i for i in range(256)
     if i not in (0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9,
                  0xeb, 0xec, 0xf0, 0xf1, 0xf2, 0xf3, 0xf4)
 )
-_E2_CJK = tuple(bytes((0xe2, b)) for b in range(0xba, 0xc0))
-_EA_CJK = tuple(bytes((0xea, b)) for b in range(0xb0, 0xc0))
-_EF_CJK = tuple(bytes((0xef, b)) for b in range(0xa4, 0xac))
-_ED_CJK = re.compile(rb"\xed(?:[\x80-\x9d][\x80-\xbf]|\x9e[\x80-\xaf])")
+_BOUND_CJK_RE = re.compile(
+    rb"\xe2[\xba-\xbf]|\xea[\xb0-\xbf]|\xef[\xa4-\xab]|\xed(?:[\x80-\x9d][\x80-\xbf]|\x9e[\x80-\xaf])"
+)
 
 # 15 分钟分桶缓存本地日期：全球所有现代 IANA 时区偏移与夏令时切换均为 15 分钟整数倍，
 # 同一 900 秒桶内本地 YYYY-MM-DD 恒等，把 9.5 万块行的日期转换命中率拉到 99.9%。
@@ -89,19 +88,7 @@ def cjk_count(s):
     if not s or s.isascii():
         return 0
     b_na = s.encode("utf-8", "surrogatepass").translate(None, _ASCII_BYTES)
-    cjk = len(b_na.translate(None, _FULL_CJK_DEL))
-    if b"\xe2" in b_na:
-        for pair in _E2_CJK:
-            cjk += b_na.count(pair)
-    if b"\xea" in b_na:
-        for pair in _EA_CJK:
-            cjk += b_na.count(pair)
-    if b"\xef" in b_na:
-        for pair in _EF_CJK:
-            cjk += b_na.count(pair)
-    if b"\xed" in b_na:
-        cjk += len(_ED_CJK.findall(b_na))
-    return cjk
+    return len(b_na.translate(None, _FULL_CJK_DEL)) + len(_BOUND_CJK_RE.findall(b_na))
 
 
 def est_tokens(s):
