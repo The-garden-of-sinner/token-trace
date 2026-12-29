@@ -165,12 +165,60 @@ def _messages(host, s, ctx, calls, turns, scope, term, bounds, reverse, size, ca
     return rows[:cap] if cap else rows
 
 
-FILTERS = ("ws", "ws_mode", "exclude_sid", "sort", "group", "time_by", "snippet_chars", "kind")
+FILTERS = ("ws", "ws_mode", "exclude_sid", "sort", "group", "time_by", "snippet_chars", "kind", "after", "before")
+
+
+def _list_blocks(host, q, base, *, started, mode, reverse, scope, kinds, limit, off, size,
+                 session_bounds, event_bounds, after_idx, before_idx):
+    from . import history
+    if scope not in ("all", "blocks"):
+        raise BadQuery("listing blocks requires scope=blocks or all")
+    if choice(q, "group", ("none", "session")) == "session":
+        raise BadQuery("group=session is not supported when listing blocks without q")
+    targets = selected(host, q, base)
+    if mode == "mtime":
+        targets = host._filter_sessions_mtime(targets, session_bounds[0], session_bounds[1], sorted_desc=True)
+    if not targets:
+        return host.env([], total=0, offset=off, limit=limit, has_more=False, truncated=False,
+                        mode="list", per_session=0, group=False, capped_sessions=0,
+                        scanned=0, sessions=0, time_by=mode,
+                        order="session_mtime_desc, " + ("latest_first" if reverse else "source_order"),
+                        scan_ms=int((time.monotonic() - started) * 1000), ts_unit="unix_ms")
+    s = targets[0]
+    sid = s["id"]
+    ctx, _, _, _ = content(host, s, keep_outputs=False)
+    lo = 0 if after_idx is None else after_idx
+    hi = (len(ctx) - 1) if before_idx is None else min(len(ctx) - 1, before_idx)
+    indices = range(hi, lo - 1, -1) if reverse else range(lo, hi + 1)
+    matched = [i for i in indices
+               if (not kinds or ctx[i]["k"] in kinds) and event_in_range(ctx[i].get("ts"), event_bounds)]
+    total = len(matched)
+    page = matched[off:off + limit]
+    rows = [{"kind": "block", "idx": i, "ts": ctx[i]["ts"], "label": ctx[i]["l"], "btype": ctx[i]["k"],
+             "chars": ctx[i]["n"], "snippet": history.excerpt(ctx[i]["t"], size),
+             "href": "/s/%s/b/%d" % (sid, i), "sid": sid, "ws": s["ws"], "src": s["src"]}
+            for i in page]
+    has_more = off + len(rows) < total
+    return host.env(rows, total=total, offset=off, limit=limit, has_more=has_more, truncated=has_more,
+                    mode="list", per_session=0, group=False, capped_sessions=0,
+                    scanned=1, sessions=1, time_by=mode,
+                    order="session_mtime_desc, " + ("latest_first" if reverse else "source_order"),
+                    scan_ms=int((time.monotonic() - started) * 1000), ts_unit="unix_ms")
 
 
 def search(host, q, base, find=False):
     term = param(q, "q")
-    if not 2 <= len(term) <= 200:
+    sid_arg = param(q, "sid")
+    has_after = "after" in q and param(q, "after") != ""
+    has_before = "before" in q and param(q, "before") != ""
+    after_idx = number(q, "after", 0, 0, 100000000) if has_after else None
+    before_idx = number(q, "before", 0, 0, 100000000) if has_before else None
+    if (has_after or has_before) and not sid_arg:
+        raise BadQuery("after and before require sid")
+    if after_idx is not None and before_idx is not None and after_idx > before_idx:
+        raise BadQuery("after must not exceed before")
+    list_mode = (not find and not term and bool(sid_arg))
+    if not list_mode and not 2 <= len(term) <= 200:
         raise BadQuery("q must contain 2..200 characters")
     reverse = choice(q, "sort", ("default", "latest")) == "latest"
     mode = choice(q, "time_by", ("mtime", "event"))
@@ -182,15 +230,21 @@ def search(host, q, base, find=False):
     if kinds:
         scope = "blocks"
     limit = number(q, "limit", host.FIND_MAX_BLOCKS if find else host.SEARCH_MAX, 1, host.API_MAX_LIMIT)
-    per = number(q, "per", 0 if param(q, "sid") and not group else host.SEARCH_PER_SESSION, 0, host.API_MAX_LIMIT)
+    per = number(q, "per", 0 if sid_arg and not group else host.SEARCH_PER_SESSION, 0, host.API_MAX_LIMIT)
     if group and not per:
         raise BadQuery("group=session requires a positive per-session limit")
     off = number(q, "offset", 0, 0, 10000000)
-    if off and not find:
+    if off and not find and not list_mode:
         raise BadQuery("offset is only supported by /api/find")
     size = number(q, "snippet_chars", max(160, len(term)), 1, 4000)
     start, end = dates(host, q)
     bounds = (start, end) if mode == "event" else ("", "")
+    started = time.monotonic()
+    if list_mode:
+        return _list_blocks(host, q, base, started=started, mode=mode, reverse=reverse, scope=scope,
+                            kinds=kinds, limit=limit, off=off, size=size,
+                            session_bounds=(start, end), event_bounds=bounds,
+                            after_idx=after_idx, before_idx=before_idx)
     targets = selected(host, q, base)
     if mode == "mtime":
         targets = host._filter_sessions_mtime(targets, start, end, sorted_desc=True)
@@ -198,7 +252,9 @@ def search(host, q, base, find=False):
     spec = host._prefilter_needles(term) if use_prefilter else None
     checks = host.bloom_mod.query_checks(term) if use_prefilter else ()
     codex_scan = spec and not (os.environ.get("TRACE_NO_EXTSCAN") or os.environ.get("TRACE_NO_LINESCAN"))
-    started = time.monotonic()
+    use_idx_range = after_idx is not None or before_idx is not None
+    if use_idx_range and scope not in ("all", "blocks"):
+        raise BadQuery("after and before require scope=blocks or all")
     rows, scanned, clipped, capped_sessions = [], 0, False, 0
 
     def accept(b):
@@ -212,7 +268,7 @@ def search(host, q, base, find=False):
         cap = 0 if find else (per if group else min(per or limit, limit - len(rows)))
         sid = s["id"]
         matches = None
-        if not host.STORE.is_cached(sid):
+        if not use_idx_range and not host.STORE.is_cached(sid):
             if checks and s.get("bloom") and (scope in ("blocks", "turns") or s.get("bloom_scope") == "all"):
                 if not host.bloom_mod.may_contain(s["bloom"], checks):
                     continue
@@ -234,7 +290,12 @@ def search(host, q, base, find=False):
                         matches = None
         if matches is None:
             ctx, calls, _, turns = content(host, s)
-            if scope == "blocks":
+            if use_idx_range:
+                lo = 0 if after_idx is None else after_idx
+                hi = (len(ctx) - 1) if before_idx is None else min(len(ctx) - 1, before_idx)
+                indices = range(hi, lo - 1, -1) if reverse else range(lo, hi + 1)
+                matches = _block_hits(host, s, ((i, ctx[i]) for i in indices), term, accept, size, cap, find)
+            elif scope == "blocks":
                 matches = _blocks(host, s, ctx, term, reverse, accept, size, cap, find)
             else:
                 matches = _messages(host, s, ctx, calls, turns, scope, term, bounds, reverse, size, cap)

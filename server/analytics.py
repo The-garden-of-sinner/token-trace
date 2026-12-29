@@ -1748,7 +1748,8 @@ def _route(path, q):
     if path in ("/api/search", "/api/find"):
         if path == "/api/find" or _T.qstr(q, "strict") == "1":
             retrieval.dates(_T, q)
-        if any(_T.qstr(q, key) for key in retrieval.FILTERS):
+        if any(_T.qstr(q, key) for key in retrieval.FILTERS) or (
+                path == "/api/search" and not _T.qstr(q, "q") and _T.qstr(q, "sid")):
             if path == "/api/find" and (_T.qstr(q, "fresh") == "1" or _T.qstr(q, "refresh") == "1"):
                 _T.STORE.fresh(_T.qstr(q, "sid") or None, light_ok=True)
             try:

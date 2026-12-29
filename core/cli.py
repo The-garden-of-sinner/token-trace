@@ -283,7 +283,7 @@ def parser():
         if name == "compare":
             p.add_argument("--from", metavar="YYYY-MM-DD", help="观察期首日，同 --to 一起指定，默认最近 7 天")
             p.add_argument("--to", metavar="YYYY-MM-DD", help="观察期末日，含当天")
-        if name in ("actions", "commands", "waste", "carry", "sessions"):
+        if name in ("actions", "commands", "waste", "carry", "sessions", "search"):
             p.add_argument("--offset", type=int)
         if name in ("actions", "commands", "waste", "carry", "compare"):
             progress = p.add_mutually_exclusive_group()
@@ -304,7 +304,9 @@ def parser():
         if name in ("search", "around", "timeline", "brief"):
             p.add_argument("--kind", help="消息类型，多个用逗号隔开")
         if name == "search":
-            p.add_argument("q")
+            p.add_argument("q", nargs="?", help="检索关键词（2..200 字）；指定 --sid 时可省略以按类型/块号区间列块")
+            p.add_argument("--after", type=int, help="起始块号（含），需配合 --sid")
+            p.add_argument("--before", type=int, help="结束块号（含），需配合 --sid")
             p.add_argument("--per", type=int, help="每会话上限，默认 2。指定 --sid 且不分组时默认只受 --limit 限制")
             p.add_argument("--scope", choices=("blocks", "turns", "outputs", "all"), default="blocks")
             p.add_argument("--group", action="store_const", const="session")
@@ -424,6 +426,13 @@ def build_request(args):
     if cmd == "sessions":
         params.update(fields="title,src,ws,mtime,calls", sort="latest")
     if cmd == "search":
+        if "q" not in params:
+            if "sid" not in params:
+                raise ValueError("不带关键词查询时必须指定 --sid")
+        elif "offset" in params:
+            raise ValueError("--offset 仅支持无关键词的 --sid 列表模式")
+        if ("after" in params or "before" in params) and "sid" not in params:
+            raise ValueError("--after / --before 需要配合 --sid 使用")
         params["sort"] = "latest"
         params.setdefault("per", 0 if "sid" in params and "group" not in params else 2)
     if cmd == "commands":
