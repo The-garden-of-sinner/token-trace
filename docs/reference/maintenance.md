@@ -54,7 +54,7 @@ README 使用的中英文 SVG 放在 `docs/figure/`。
 
 ## 路由声明与自检
 
-`server/routing.py` 定义并由 `trace_server.py` 重导出的 `ROUTE_SPEC` 是 **52 条**（21 HTML + 31 JSON）路由 / 端点的单一事实源。
+`server/routing.py` 定义并由 `trace_server.py` 重导出的 `ROUTE_SPEC` 是 **53 条**（21 HTML + 32 JSON）路由 / 端点的单一事实源。
 每条声明带 `pattern`（HTML 正则）、`view`（处理函数）、`route`（文档路径）、
 `doc`（说明）与 `sample`（自检样例）；`HTML_ROUTES` 分发表和 `/api` 文档页的两张表
 都从它生成。新增 JSON 端点需要同步 `server/analytics.py` 的分发和路由声明，新增模块还需纳入 Windows 打包清单。
@@ -93,7 +93,7 @@ TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 `selftest.py` 起临时服务（默认 8899）后依次核对以下项目。声明无重复且与分发逐条一致、
 全部 view 可调用、21 个 HTML 路由的状态码 / 单页 ≤ 200 KB / 严格零脚本
 （`<script>`、内联事件、`javascript:`、外链资源与 `<link>` 全为 0）/ 页脚体积与
-实际响应一致、31 个 API 的 `{ok:true}` 信封、`/api` 文档覆盖全部声明、
+实际响应一致、32 个 API 的 `{ok:true}` 信封、`/api` 文档覆盖全部声明、
 **压缩感知专项**（方向一致、旧块仍可打开、区间外返回 `None`、
 真实 `pin` 不受影响、未压缩会话 `vf` 全 0）、7 个分页路由 `p=999` 不出现空表、
 首页放大索引 33 / 132 / 400 会话均 ≤ 200 KB、空库首页样式完整、
