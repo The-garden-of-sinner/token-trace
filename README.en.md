@@ -6,6 +6,8 @@
 
 Supports WorkBuddy, Codex, ZCode, DeepSeek Harness and Antigravity. Session files are read-only. The default index lives in memory. No third-party Python packages or JavaScript required.
 
+![Token Trace indexes five local log sources so agents can resume tasks, check original records by block ID and review token usage](docs/figure/overview.en.svg)
+
 ## Quick start
 
 Requires Python 3.8+. Some compressed logs need [zstd](docs/reference/data.md#各平台的统计口径).

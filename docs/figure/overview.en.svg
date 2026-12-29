@@ -1,0 +1,611 @@
+<svg viewBox="0 0 1440 864" width="1440" height="864" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title desc" xml:lang="en">
+  <title id="title">Token Trace · Cross-agent handoffs and session search</title>
+  <desc id="desc">Token Trace indexes messages, tool calls and results from five local sources. Use tt handoff to resume a task, verify evidence by block ID and inspect usage in the web UI. Charts show sample data.</desc>
+  <defs>
+    <style>
+      .f-sans { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", "Liberation Sans", "Noto Sans CJK SC", sans-serif; }
+      .f-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+    </style>
+    <linearGradient id="bgCanvasGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop id="gBg1" offset="0%" stop-color="#F6F1F1" />
+      <stop id="gBg2" offset="100%" stop-color="#EEE7E7" />
+    </linearGradient>
+    <radialGradient id="hazeTopLeft" cx="15%" cy="22%" r="42%">
+      <stop id="gHazeL" offset="0%" stop-color="#D8D4E2" stop-opacity="0.48" />
+      <stop offset="100%" stop-color="#C6D6E4" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="hazeBotRight" cx="86%" cy="78%" r="44%">
+      <stop id="gHazeR" offset="0%" stop-color="#E8CECF" stop-opacity="0.46" />
+      <stop offset="100%" stop-color="#E7CFC2" stop-opacity="0" />
+    </radialGradient>
+    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#BEB7AA" fill-opacity="0.28" />
+    </pattern>
+    <linearGradient id="hubHeaderGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop id="gHub1" offset="0%" stop-color="#63617A" />
+      <stop id="gHub2" offset="100%" stop-color="#7A7894" />
+    </linearGradient>
+    <filter id="shadowZone" x="-6%" y="-6%" width="112%" height="114%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#26323F" flood-opacity="0.055" />
+      <feDropShadow dx="0" dy="1" stdDeviation="2" flood-color="#26323F" flood-opacity="0.03" />
+    </filter>
+    <filter id="shadowHub" x="-5%" y="-5%" width="110%" height="112%">
+      <feDropShadow dx="0" dy="14" stdDeviation="22" flood-color="#2A3C4E" flood-opacity="0.11" />
+      <feDropShadow dx="0" dy="3" stdDeviation="6" flood-color="#26323F" flood-opacity="0.045" />
+    </filter>
+    <filter id="shadowCard" x="-6%" y="-8%" width="112%" height="120%">
+      <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#26323F" flood-opacity="0.045" />
+    </filter>
+    <clipPath id="srcZoneClip"><rect x="36" y="160" width="176" height="416" rx="18" /></clipPath>
+    <clipPath id="parserClip"><rect x="266" y="160" width="196" height="416" rx="18" /></clipPath>
+    <clipPath id="hubClip"><rect x="508" y="152" width="424" height="432" rx="22" /></clipPath>
+    <clipPath id="agentClip"><rect x="984" y="160" width="420" height="200" rx="18" /></clipPath>
+    <clipPath id="webWrapClip"><rect x="984" y="376" width="110" height="200" rx="16" /></clipPath>
+    <clipPath id="humanClip"><rect x="1126" y="376" width="278" height="200" rx="18" /></clipPath>
+  </defs>
+  <g id="layerBg">
+    <rect x="0" y="0" width="1440" height="864" fill="url(#bgCanvasGrad)" />
+    <rect x="0" y="0" width="1440" height="864" fill="url(#hazeTopLeft)" />
+    <rect x="0" y="0" width="1440" height="864" fill="url(#hazeBotRight)" />
+    <rect x="0" y="0" width="1440" height="864" fill="url(#dotGrid)" />
+  </g>
+  <g id="layerHeader" class="f-sans">
+    <g transform="translate(556, 30)">
+      <svg x="0" y="0" width="46" height="46" viewBox="0 0 100 100" filter="url(#shadowCard)">
+        <rect x="0" y="0" width="100" height="100" rx="23" fill="#1A5FA4" />
+        <path d="M 14 63 L 32.5 43 L 52 55 L 70 29 L 86 39" fill="none" stroke="#F5F6F0" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round" />
+        <circle cx="14" cy="63" r="5.8" fill="#F5F6F0" />
+        <circle cx="32.5" cy="43" r="5.8" fill="#F5F6F0" />
+        <circle cx="52" cy="55" r="5.8" fill="#F5F6F0" />
+        <circle cx="70" cy="29" r="5.8" fill="#F5F6F0" />
+        <circle cx="86" cy="39" r="6.8" fill="#F9A842" />
+        <rect x="14" y="75.5" width="29" height="3.8" rx="1" fill="#F3F5EE" />
+        <rect x="14" y="82.5" width="21" height="3.8" rx="1" fill="#F3F5EE" />
+        <rect x="14" y="89.5" width="37" height="3.8" rx="1" fill="#F3F5EE" />
+      </svg>
+      <text x="58" y="36" font-size="36" font-weight="800" fill="#26323F" letter-spacing="-0.6px">Token Trace</text>
+      <rect id="verPillBg" x="268" y="11" width="60" height="25" rx="8" fill="#E6EDF4" stroke="#C8D5E2" stroke-width="1.1" />
+      <text id="verPillTxt" x="298" y="27.5" text-anchor="middle" class="f-mono" font-size="12" font-weight="700" fill="#4B6680">v2.3.1</text>
+    </g>
+    <text id="tSubtitle" x="720" y="114" text-anchor="middle" font-size="16.5" font-weight="500" fill="#52606E" letter-spacing="0.02em">Local session search and context handoffs across AI coding agents</text>
+    <line x1="36" y1="136" x2="1404" y2="136" stroke="#D8D2C6" stroke-width="1" stroke-opacity="0.72" />
+  </g>
+  <g id="colSources" class="f-sans">
+    <rect id="zSrcBg" x="36" y="160" width="176" height="416" rx="18" fill="#EFECEB" stroke="#D5CECB" stroke-width="1.35" filter="url(#shadowZone)" />
+    <g clip-path="url(#srcZoneClip)">
+      <rect id="zSrcHead" x="36" y="160" width="176" height="36" fill="#E4DFDD" />
+      <line x1="36" y1="196" x2="212" y2="196" stroke="#CFD5D0" stroke-width="1" />
+    </g>
+    <text id="tSrcHeader" x="124" y="182.5" text-anchor="middle" font-size="12.5" font-weight="800" fill="#32403C">Local agent logs</text>
+    <g transform="translate(46, 208)">
+      <rect x="0" y="0" width="156" height="58" rx="12" fill="#EAF3EE" stroke="#C2DCD0" stroke-width="1.15" filter="url(#shadowCard)" />
+      <rect x="0" y="11" width="3.5" height="36" rx="1.75" fill="#589E84" />
+      <rect x="11" y="12" width="34" height="34" rx="9" fill="#FFFFFF" stroke="#D5E6DD" stroke-width="0.9" />
+      <svg x="14" y="15" width="28" height="28" viewBox="0 0 280 280" fill="none">
+        <defs>
+          <filter id="wb-filter0" x="-104.414" y="52.1958" width="385.327" height="385.328" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend mode="normal" in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur stdDeviation="47.0486"/></filter>
+          <filter id="wb-filter1" x="56.2884" y="123.233" width="334.191" height="334.192" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend mode="normal" in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur stdDeviation="38.5013"/></filter>
+          <linearGradient id="wb-paint0" x1="140" y1="0" x2="140" y2="280" gradientUnits="userSpaceOnUse"><stop stop-color="#0EC8A9"/><stop offset="1" stop-color="#01C886"/></linearGradient>
+          <linearGradient id="wb-paint1" x1="106.647" y1="62.5482" x2="237.632" y2="289.42" gradientUnits="userSpaceOnUse"><stop stop-color="white" stop-opacity="0.8"/><stop offset="0.437689" stop-color="white"/></linearGradient>
+          <clipPath id="wb-clip0"><rect width="280" height="280" rx="60.4211" fill="white"/></clipPath>
+        </defs>
+        <g clip-path="url(#wb-clip0)">
+          <rect width="280" height="280" rx="60.4211" fill="url(#wb-paint0)"/>
+          <g filter="url(#wb-filter0)"><circle cx="88.2504" cy="244.86" r="98.5668" fill="#32E6B9" fill-opacity="0.4"/></g>
+          <g filter="url(#wb-filter1)"><circle cx="223.384" cy="290.328" r="90.0931" fill="#FFE355" fill-opacity="0.49"/></g>
+          <path fill-rule="evenodd" clip-rule="evenodd" d="M204.15 6.89352C206.896 4.43111 207.061 4.33611 209.074 4.21524C212.336 3.97692 215.324 5.54248 220.41 10.1729C232.291 20.9692 248.834 43.1654 259.119 62.1205L263.093 69.4768L268.707 72.2672C274.126 75.0055 283.015 80.6198 286.728 83.6308C288.407 85.0191 288.642 85.0483 290.388 84.3692C298.267 81.3008 309.553 85.3675 319.508 94.9178C328.47 103.507 337.052 118.181 340.34 130.429C340.82 132.4 341.458 136.638 341.69 139.794C342.44 150.876 338.886 159.726 332.042 163.733C330.644 164.54 330.551 164.759 330.59 168.245C330.905 184.841 326.432 201.406 317.445 217.561C307.301 235.7 289.238 254.464 264.791 272.142C251.663 281.695 220.604 299.792 206.561 306.145C172.92 321.29 145.952 327.1 122.527 324.23C108.554 322.537 92.7397 317.083 83.3819 310.752C80.9182 309.049 80.5286 308.944 78.6462 309.483C68.6285 312.36 55.5086 306.447 44.3628 294.075C39.9174 289.129 32.743 276.986 30.417 270.488C25.0365 255.281 26.1061 241.558 33.273 233.363C35.1245 231.252 35.1835 231.163 34.7791 227.614C34.1112 221.804 33.808 213.206 34.1131 207.656L34.3541 202.472L26.5713 188.706C14.5194 167.262 6.8648 149.255 3.91152 135.497C2.35249 127.954 2.44923 124.607 4.36401 122.131C5.52945 120.635 9.35191 119.087 13.9599 118.236C25.5602 116.199 50.8596 118.043 79.0059 123.012L81.9295 123.517L88.3537 117.834C99.0194 108.386 106.105 103.089 119.168 94.9439C132.783 86.4254 148.148 79.4181 165.452 73.8693L171.004 72.09L174.054 64.0775C184.981 35.233 196.172 13.9675 204.15 6.89352ZM112.625 154.702C100.275 161.832 94.0999 165.397 89.5627 169.393C71.1894 185.572 64.3228 211.198 72.145 234.396C74.0767 240.125 77.642 246.3 84.7719 258.65C91.9018 270.999 95.4667 277.173 99.4619 281.711C115.641 300.084 141.267 306.95 164.466 299.128C170.194 297.197 176.369 293.631 188.719 286.501L259.76 245.486C272.109 238.356 278.284 234.791 282.821 230.796C301.194 214.617 308.061 188.99 300.239 165.792C298.307 160.063 294.742 153.889 287.612 141.54C280.482 129.19 276.917 123.015 272.922 118.478C256.743 100.104 231.116 93.2378 207.918 101.06C202.19 102.992 196.015 106.557 183.666 113.687L112.625 154.702Z" fill="url(#wb-paint1)"/>
+          <rect x="119.473" y="204.341" width="28.0633" height="58.2852" rx="14.0316" transform="rotate(-30 119.473 204.341)" fill="white"/>
+          <rect x="195.186" y="160.627" width="28.0633" height="58.2852" rx="14.0316" transform="rotate(-30 195.186 160.627)" fill="white"/>
+        </g>
+      </svg>
+      <text x="53" y="34" font-size="14" font-weight="700" fill="#233830">WorkBuddy</text>
+    </g>
+    <g transform="translate(46, 278)">
+      <rect x="0" y="0" width="156" height="58" rx="12" fill="#ECEFF3" stroke="#C9D0DA" stroke-width="1.15" filter="url(#shadowCard)" />
+      <rect x="0" y="11" width="3.5" height="36" rx="1.75" fill="#5F6E82" />
+      <rect x="11" y="12" width="34" height="34" rx="9" fill="#FFFFFF" stroke="#D9DFE7" stroke-width="0.9" />
+      <svg x="15" y="16" width="26" height="26" viewBox="0 0 24 24" fill="#111" fill-rule="evenodd">
+        <path clip-rule="evenodd" d="M8.086.457a6.105 6.105 0 013.046-.415c1.333.153 2.521.72 3.564 1.7a.117.117 0 00.107.029c1.408-.346 2.762-.224 4.061.366l.063.03.154.076c1.357.703 2.33 1.77 2.918 3.198.278.679.418 1.388.421 2.126a5.655 5.655 0 01-.18 1.631.167.167 0 00.04.155 5.982 5.982 0 011.578 2.891c.385 1.901-.01 3.615-1.183 5.14l-.182.22a6.063 6.063 0 01-2.934 1.851.162.162 0 00-.108.102c-.255.736-.511 1.364-.987 1.992-1.199 1.582-2.962 2.462-4.948 2.451-1.583-.008-2.986-.587-4.21-1.736a.145.145 0 00-.14-.032c-.518.167-1.04.191-1.604.185a5.924 5.924 0 01-2.595-.622 6.058 6.058 0 01-2.146-1.781c-.203-.269-.404-.522-.551-.821a7.74 7.74 0 01-.495-1.283 6.11 6.11 0 01-.017-3.064.166.166 0 00.008-.074.115.115 0 00-.037-.064 5.958 5.958 0 01-1.38-2.202 5.196 5.196 0 01-.333-1.589 6.915 6.915 0 01.188-2.132c.45-1.484 1.309-2.648 2.577-3.493.282-.188.55-.334.802-.438.286-.12.573-.22.861-.304a.129.129 0 00.087-.087A6.016 6.016 0 015.635 2.31C6.315 1.464 7.132.846 8.086.457zm-.804 7.85a.848.848 0 00-1.473.842l1.694 2.965-1.688 2.848a.849.849 0 001.46.864l1.94-3.272a.849.849 0 00.007-.854l-1.94-3.393zm5.446 6.24a.849.849 0 000 1.695h4.848a.849.849 0 000-1.696h-4.848z" />
+      </svg>
+      <text x="53" y="34" font-size="14" font-weight="700" fill="#26323F">Codex</text>
+    </g>
+    <g transform="translate(46, 348)">
+      <rect x="0" y="0" width="156" height="58" rx="12" fill="#F2EEE8" stroke="#D9CFC2" stroke-width="1.15" filter="url(#shadowCard)" />
+      <rect x="0" y="11" width="3.5" height="36" rx="1.75" fill="#8F7E6B" />
+      <rect x="11" y="12" width="34" height="34" rx="9" fill="#FFFFFF" stroke="#E5DDD2" stroke-width="0.9" />
+      <svg x="15" y="16" width="26" height="26" viewBox="0 0 24 24" fill="#1A222B" fill-rule="evenodd">
+        <path d="M12.105 2L9.927 4.953H.653L2.83 2h9.276zM23.254 19.048L21.078 22h-9.242l2.174-2.952h9.244zM24 2L9.264 22H0L14.736 2H24z" />
+      </svg>
+      <text x="53" y="34" font-size="14" font-weight="700" fill="#332D26">ZCode</text>
+    </g>
+    <g transform="translate(46, 418)">
+      <rect x="0" y="0" width="156" height="58" rx="12" fill="#EAF0F8" stroke="#C2D1E6" stroke-width="1.15" filter="url(#shadowCard)" />
+      <rect x="0" y="11" width="3.5" height="36" rx="1.75" fill="#5E7EC2" />
+      <rect x="11" y="12" width="34" height="34" rx="9" fill="#FFFFFF" stroke="#D4DFEE" stroke-width="0.9" />
+      <svg x="15" y="16" width="26" height="26" viewBox="0 0 24 24">
+        <path fill="#4D6BFE" d="M23.748 4.482c-.254-.124-.364.113-.512.234-.051.039-.094.09-.137.136-.372.397-.806.657-1.373.626-.829-.046-1.537.214-2.163.848-.133-.782-.575-1.248-1.247-1.548-.352-.156-.708-.311-.955-.65-.172-.241-.219-.51-.305-.774-.055-.16-.11-.323-.293-.35-.2-.031-.278.136-.356.276-.313.572-.434 1.202-.422 1.84.027 1.436.633 2.58 1.838 3.393.137.093.172.187.129.323-.082.28-.18.552-.266.833-.055.179-.137.217-.329.14a5.526 5.526 0 0 1-1.736-1.18c-.857-.828-1.631-1.742-2.597-2.458a11.365 11.365 0 0 0-.689-.471c-.985-.957.13-1.743.388-1.836.27-.098.093-.432-.779-.428-.872.004-1.67.295-2.687.684a3.055 3.055 0 0 1-.465.137 9.597 9.597 0 0 0-2.883-.102c-1.885.21-3.39 1.102-4.497 2.623C.082 8.606-.231 10.684.152 12.85c.403 2.284 1.569 4.175 3.36 5.653 1.858 1.533 3.997 2.284 6.438 2.14 1.482-.085 3.133-.284 4.994-1.86.47.234.962.327 1.78.397.63.059 1.236-.03 1.705-.128.735-.156.684-.837.419-.961-2.155-1.004-1.682-.595-2.113-.926 1.096-1.296 2.746-2.642 3.392-7.003.05-.347.007-.565 0-.845-.004-.17.035-.237.23-.256a4.173 4.173 0 0 0 1.545-.475c1.396-.763 1.96-2.015 2.093-3.517.02-.23-.004-.467-.247-.588zM11.581 18c-2.089-1.642-3.102-2.183-3.52-2.16-.392.024-.321.471-.235.763.09.288.207.486.371.739.114.167.192.416-.113.603-.673.416-1.842-.14-1.897-.167-1.361-.802-2.5-1.86-3.301-3.307-.774-1.393-1.224-2.887-1.298-4.482-.02-.386.093-.522.477-.592a4.696 4.696 0 0 1 1.529-.039c2.132.312 3.946 1.265 5.468 2.774.868.86 1.525 1.887 2.202 2.891.72 1.066 1.494 2.082 2.48 2.914.348.292.625.514.891.677-.802.09-2.14.11-3.054-.614zm1-6.44a.306.306 0 0 1 .415-.287.302.302 0 0 1 .2.288.306.306 0 0 1-.31.307.303.303 0 0 1-.304-.308zm3.11 1.596c-.2.081-.399.151-.59.16a1.245 1.245 0 0 1-.798-.254c-.274-.23-.47-.358-.552-.758a1.73 1.73 0 0 1 .016-.588c.07-.327-.008-.537-.239-.727-.187-.156-.426-.199-.688-.199a.559.559 0 0 1-.254-.078.253.253 0 0 1-.114-.358c.028-.054.16-.186.192-.21.356-.202.767-.136 1.146.016.352.144.618.408 1.001.782.391.451.462.576.685.914.176.265.336.537.445.848.067.195-.019.354-.25.452z" />
+      </svg>
+      <text x="53" y="25" font-size="13" font-weight="700" fill="#23314A">DeepSeek</text>
+      <text x="53" y="41" font-size="12.5" font-weight="600" fill="#4B5D7A">Harness</text>
+    </g>
+    <g transform="translate(46, 488)">
+      <rect x="0" y="0" width="156" height="58" rx="12" fill="#F4EEF2" stroke="#DBCBD5" stroke-width="1.15" filter="url(#shadowCard)" />
+      <rect x="0" y="11" width="3.5" height="36" rx="1.75" fill="#A27C93" />
+      <rect x="11" y="12" width="34" height="34" rx="9" fill="#FFFFFF" stroke="#E8DCE3" stroke-width="0.9" />
+      <svg x="14" y="15" width="28" height="28" viewBox="0 0 207 207" fill="none">
+        <defs>
+          <filter id="ag-b" width="146.133" height="129.483" x="-9.663" y="-73.468" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur stdDeviation="8.105"/></filter>
+          <filter id="ag-c" width="284.721" height="282.248" x="47.339" y="-83.913" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur stdDeviation="39.185"/></filter>
+          <filter id="ag-d" width="300.391" height="267.557" x="-146.284" y="-62.669" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur stdDeviation="33.311"/></filter>
+          <filter id="ag-e" width="300.391" height="267.557" x="-146.284" y="-62.669" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur stdDeviation="33.311"/></filter>
+          <filter id="ag-f" width="268.41" height="268.135" x="-125.64" y="-60.353" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur stdDeviation="33.311"/></filter>
+          <filter id="ag-g" width="245.606" height="249.703" x="22.85" y="80.422" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur stdDeviation="31.655"/></filter>
+          <filter id="ag-h" width="263.932" height="258.738" x="-29.964" y="-144.74" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur stdDeviation="28.689"/></filter>
+          <filter id="ag-i" width="331.76" height="342.19" x="-73.126" y="11.985" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur stdDeviation="25.62"/></filter>
+          <filter id="ag-j" width="183.861" height="176.163" x="92.827" y="19.571" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur stdDeviation="22.925"/></filter>
+          <filter id="ag-k" width="246.39" height="220.485" x="58.266" y="-77.093" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur stdDeviation="19.363"/></filter>
+          <filter id="ag-l" width="162.317" height="191.594" x="-46.522" y="-50.342" color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur stdDeviation="23.965"/></filter>
+        </defs>
+        <path fill="#fff" d="M175.277 181.636c9.913 7.435 24.783 2.479 11.152-11.152-40.893-39.654-32.218-148.702-83.025-148.702-50.806 0-42.132 109.048-83.025 148.702-14.87 14.87 1.24 18.587 11.153 11.152 38.415-26.022 35.936-71.872 71.872-71.872s33.458 45.85 71.873 71.872"/>
+        <mask id="ag-a" width="178" height="165" x="14" y="21" maskUnits="userSpaceOnUse" style="mask-type:alpha">
+          <path fill="#fff" d="M175.277 181.636c9.913 7.435 24.783 2.479 11.152-11.152-40.893-39.654-32.218-148.702-83.025-148.702-50.806 0-42.132 109.048-83.025 148.702-14.87 14.87 1.24 18.587 11.153 11.152 38.415-26.022 35.936-71.872 71.872-71.872s33.458 45.85 71.873 71.872"/>
+        </mask>
+        <g mask="url(#ag-a)">
+          <g filter="url(#ag-b)"><ellipse cx="48.407" cy="56.952" fill="#FFE432" rx="48.407" ry="56.952" transform="rotate(96.476 85.227 30.808)"/></g>
+          <g filter="url(#ag-c)"><ellipse cx="189.699" cy="57.211" fill="#FC413D" rx="62.669" ry="64.046" transform="rotate(76.924 189.699 57.211)"/></g>
+          <g filter="url(#ag-d)"><ellipse cx="3.912" cy="71.109" fill="#00B95C" rx="65.497" ry="84.848" transform="rotate(74.126 3.912 71.109)"/></g>
+          <g filter="url(#ag-e)"><ellipse cx="3.912" cy="71.109" fill="#00B95C" rx="65.497" ry="84.848" transform="rotate(74.126 3.912 71.109)"/></g>
+          <g filter="url(#ag-f)"><ellipse cx="8.565" cy="73.714" fill="#00B95C" rx="64.197" ry="70.675" transform="rotate(45.606 8.565 73.714)"/></g>
+          <g filter="url(#ag-g)"><ellipse cx="145.653" cy="205.274" fill="#3186FF" rx="61.642" ry="59.359" transform="rotate(76.924 145.653 205.274)"/></g>
+          <g filter="url(#ag-h)"><ellipse cx="71.305" cy="75.21" fill="#FBBC04" rx="71.305" ry="75.21" transform="rotate(114.176 115.967 39.853)"/></g>
+          <g filter="url(#ag-i)"><path fill="#3186FF" d="M-9.814 300.598c-39.044-15.327 27.681-141.434 44.273-183.699s61.695-64.102 100.739-48.774c39.044 15.327 85.321 99.749 68.729 142.014S29.23 315.926-9.813 300.598"/></g>
+          <g filter="url(#ag-j)"><path fill="#749BFF" d="M226.758 143.638c-10.453 12.2-37.731 5.979-60.927-13.895-23.197-19.875-33.527-45.876-23.074-58.076s37.73-5.979 60.927 13.895c23.196 19.875 33.527 45.876 23.074 58.076"/></g>
+          <g filter="url(#ag-k)"><ellipse cx="181.461" cy="33.149" fill="#FC413D" rx="93.982" ry="58.422" transform="rotate(34.076 181.461 33.15)"/></g>
+          <g filter="url(#ag-l)"><ellipse cx="34.636" cy="45.455" fill="#FFEE48" rx="50.361" ry="29.288" transform="rotate(112.516 34.636 45.455)"/></g>
+        </g>
+      </svg>
+      <text x="53" y="34" font-size="14" font-weight="700" fill="#382A33">Antigravity</text>
+    </g>
+  </g>
+  <g id="colParser" class="f-sans">
+    <rect id="zParserBg" x="266" y="160" width="196" height="416" rx="18" fill="#EBE8F2" stroke="#CCC5DA" stroke-width="1.35" filter="url(#shadowZone)" />
+    <g clip-path="url(#parserClip)">
+      <rect id="zParserHead" x="266" y="160" width="196" height="36" fill="#DFDAE9" />
+      <line x1="266" y1="196" x2="462" y2="196" stroke="#C9D7E4" stroke-width="1" />
+    </g>
+    <text id="tParserTitle" x="364" y="182.5" text-anchor="middle" font-size="12.8" font-weight="800" fill="#2D4358">Log parsing</text>
+    <g transform="translate(278, 208)">
+      <rect x="0" y="0" width="172" height="106" rx="12" fill="#FCFBF8" stroke="#D1DDE8" stroke-width="1.1" filter="url(#shadowCard)" />
+      <text id="tP1T" x="12" y="22" font-size="12" font-weight="800" fill="#26323F">Read local files</text>
+      <g transform="translate(12, 32)">
+        <rect x="0" y="0" width="46" height="20" rx="6" fill="#E9F0F7" />
+        <text x="23" y="13.5" text-anchor="middle" class="f-mono" font-size="9.5" font-weight="700" fill="#46627D">JSONL</text>
+        <rect x="51" y="0" width="50" height="20" rx="6" fill="#E9F0F7" />
+        <text x="76" y="13.5" text-anchor="middle" class="f-mono" font-size="9.5" font-weight="700" fill="#46627D">SQLite</text>
+        <rect x="106" y="0" width="42" height="20" rx="6" fill="#E9F0F7" />
+        <text x="127" y="13.5" text-anchor="middle" class="f-mono" font-size="9.5" font-weight="700" fill="#46627D">zstd</text>
+      </g>
+      <text id="tP1D1" x="12" y="72" font-size="10.8" fill="#546371">Read messages and tools</text>
+      <text id="tP1D2" x="12" y="89" font-size="10.8" fill="#546371">Decompress zstd logs</text>
+    </g>
+    <path d="M 359 321 L 364 326 L 369 321" fill="none" stroke="#7B93AB" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+    <g transform="translate(278, 333)">
+      <rect x="0" y="0" width="172" height="106" rx="12" fill="#FCFBF8" stroke="#D1DDE8" stroke-width="1.1" filter="url(#shadowCard)" />
+      <text id="tP2T" x="12" y="22" font-size="12" font-weight="800" fill="#26323F">Model usage</text>
+      <g transform="translate(12, 32)">
+        <rect x="0" y="0" width="70" height="20" rx="6" fill="#E8F3EE" />
+        <text id="tP2C1" x="35" y="13.5" text-anchor="middle" font-size="9.8" font-weight="700" fill="#3B6858">Deduplicate</text>
+        <rect x="76" y="0" width="72" height="20" rx="6" fill="#E9F0F7" />
+        <text id="tP2C2" x="112" y="13.5" text-anchor="middle" font-size="9.8" font-weight="700" fill="#46627D">Models</text>
+      </g>
+      <text id="tP2D1" x="12" y="72" font-size="10.8" fill="#546371">Per-call or cumulative</text>
+      <text id="tP2D2" x="12" y="89" font-size="10.8" fill="#546371">Group by model and day</text>
+    </g>
+    <path d="M 359 446 L 364 451 L 369 446" fill="none" stroke="#7B93AB" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+    <g transform="translate(278, 458)">
+      <rect x="0" y="0" width="172" height="106" rx="12" fill="#FCFBF8" stroke="#D1DDE8" stroke-width="1.1" filter="url(#shadowCard)" />
+      <text id="tP3T" x="12" y="22" font-size="12" font-weight="800" fill="#26323F">Link blocks to calls</text>
+      <g transform="translate(12, 32)">
+        <rect x="0" y="0" width="70" height="20" rx="6" fill="#F5EAE4" />
+        <text id="tP3C1" x="35" y="13.5" text-anchor="middle" font-size="9.8" font-weight="700" fill="#8C5944">Blocks</text>
+        <rect x="76" y="0" width="72" height="20" rx="6" fill="#E9F0F7" />
+        <text id="tP3C2" x="112" y="13.5" text-anchor="middle" font-size="9.8" font-weight="700" fill="#46627D">Calls</text>
+      </g>
+      <text id="tP3D1" x="12" y="72" font-size="10.8" fill="#546371">Mark compaction points</text>
+      <text id="tP3D2" x="12" y="89" font-size="10.8" fill="#546371">Keep earlier block IDs</text>
+    </g>
+  </g>
+  <g id="colCore" class="f-sans">
+    <rect id="hubOuterBg" x="508" y="152" width="424" height="432" rx="22" fill="#FAF8F4" stroke="#C4D0DC" stroke-width="1.5" filter="url(#shadowHub)" />
+    <g clip-path="url(#hubClip)">
+      <rect x="508" y="152" width="424" height="50" fill="url(#hubHeaderGrad)" />
+      <line x1="508" y1="202" x2="932" y2="202" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1" />
+    </g>
+    <g transform="translate(524, 164)">
+      <svg x="0" y="0" width="26" height="26" viewBox="0 0 100 100">
+        <rect x="0" y="0" width="100" height="100" rx="23" fill="#1A5FA4" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="4" />
+        <path d="M 14 63 L 32.5 43 L 52 55 L 70 29 L 86 39" fill="none" stroke="#F5F6F0" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round" />
+        <circle cx="14" cy="63" r="5.8" fill="#F5F6F0" />
+        <circle cx="32.5" cy="43" r="5.8" fill="#F5F6F0" />
+        <circle cx="52" cy="55" r="5.8" fill="#F5F6F0" />
+        <circle cx="70" cy="29" r="5.8" fill="#F5F6F0" />
+        <circle cx="86" cy="39" r="6.8" fill="#F9A842" />
+        <rect x="14" y="75.5" width="29" height="3.8" rx="1" fill="#F3F5EE" />
+        <rect x="14" y="82.5" width="21" height="3.8" rx="1" fill="#F3F5EE" />
+        <rect x="14" y="89.5" width="37" height="3.8" rx="1" fill="#F3F5EE" />
+      </svg>
+      <text x="36" y="19" font-size="17" font-weight="800" fill="#FCFBF8" letter-spacing="-0.2px">token-trace (tt)</text>
+    </g>
+    <rect x="836" y="166" width="80" height="22" rx="11" fill="#FFFFFF" fill-opacity="0.18" />
+    <text id="tHubBadge" x="876" y="180.5" text-anchor="middle" font-size="10.8" font-weight="700" fill="#FCFBF8">Core</text>
+    <g id="coreInnerLeft">
+      <rect x="520" y="214" width="82" height="358" rx="14" fill="#EFF3F7" stroke="#CDD9E5" stroke-width="1.1" />
+      <text id="tInLeftTitle" x="561" y="236" text-anchor="middle" font-size="11.5" font-weight="800" fill="#3B546C">Inputs</text>
+      <rect x="526" y="248" width="70" height="96" rx="10" fill="#FCFBF8" stroke="#D4DFE9" stroke-width="1" filter="url(#shadowCard)" />
+      <rect x="550" y="260" width="22" height="22" rx="6" fill="#E8F0F7" />
+      <path d="M 556 271 L 560 275 L 567 267" fill="none" stroke="#5C7894" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+      <text id="tIn1T" x="561" y="302" text-anchor="middle" font-size="11.5" font-weight="700" fill="#26323F">Sources</text>
+      <text id="tIn1D" x="561" y="320" text-anchor="middle" font-size="9.5" fill="#606E7B">ID prefixes</text>
+      <rect x="526" y="354" width="70" height="96" rx="10" fill="#FCFBF8" stroke="#D4DFE9" stroke-width="1" filter="url(#shadowCard)" />
+      <rect x="550" y="366" width="22" height="22" rx="6" fill="#E8F0F7" />
+      <path d="M 565 375 A 4.6 4.6 0 1 0 565 379" fill="none" stroke="#5C7894" stroke-width="1.5" stroke-linecap="round" />
+      <path d="M 565 372.5 V 375.5 H 562" fill="none" stroke="#5C7894" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+      <text id="tIn2T" x="561" y="408" text-anchor="middle" font-size="11.5" font-weight="700" fill="#26323F">Refresh</text>
+      <text id="tIn2D" x="561" y="426" text-anchor="middle" font-size="9.5" fill="#606E7B">File changes</text>
+      <rect x="526" y="460" width="70" height="100" rx="10" fill="#FCFBF8" stroke="#D4DFE9" stroke-width="1" filter="url(#shadowCard)" />
+      <rect x="550" y="472" width="22" height="22" rx="6" fill="#EFEBF4" />
+      <path d="M 561 477 L 566 479.5 V 483.5 C 566 486.5 563.8 488.5 561 489.5 C 558.2 488.5 556 486.5 556 483.5 V 479.5 Z" fill="none" stroke="#8A799B" stroke-width="1.5" stroke-linejoin="round" />
+      <text id="tIn3T" x="561" y="514" text-anchor="middle" font-size="11.5" font-weight="700" fill="#26323F">Privacy</text>
+      <text id="tIn3D" x="561" y="532" text-anchor="middle" font-size="9.5" fill="#606E7B">Filter results</text>
+    </g>
+    <g id="coreInnerCenter">
+      <g transform="translate(612, 214)">
+        <rect x="0" y="0" width="216" height="112" rx="14" fill="#F7FAFC" stroke="#B6C9DC" stroke-width="1.35" filter="url(#shadowCard)" />
+        <rect id="sub1Bar" x="0" y="16" width="4" height="80" rx="2" fill="#6F6D88" />
+        <text id="tCore1T" x="14" y="28" font-size="13" font-weight="800" fill="#293A4B">Index and search</text>
+        <text id="tCore1Desc" x="14" y="49" font-size="10.4" fill="#546474">In-memory index · Bloom filter</text>
+        <rect x="12" y="64" width="192" height="34" rx="8" fill="#FCFBF8" stroke="#8FA8C0" stroke-width="1.2" stroke-dasharray="4 3" />
+        <circle cx="22" cy="81" r="2.5" fill="#7D98B2" />
+        <text id="tCore1Opt" x="30" y="84.5" font-size="9.8" font-weight="600" fill="#466078">SQLite cache off by default</text>
+      </g>
+      <g transform="translate(612, 337)">
+        <rect x="0" y="0" width="216" height="112" rx="14" fill="#FCFBF8" stroke="#E2C9BC" stroke-width="1.25" filter="url(#shadowCard)" />
+        <rect id="sub2Bar" x="0" y="16" width="4" height="80" rx="2" fill="#B57276" />
+        <text id="tCore2T" x="14" y="28" font-size="13" font-weight="800" fill="#47322A">Context and usage</text>
+        <text id="tCore2Desc" x="14" y="49" font-size="10.4" fill="#695851">Compaction · Cache · Tool usage</text>
+        <g transform="translate(12, 62)">
+          <rect x="0" y="0" width="192" height="36" rx="8" fill="#F5F0E9" stroke="#E5DDD3" stroke-width="0.9" />
+          <text id="tCore2Hit" x="8" y="14" font-size="9.5" font-weight="700" fill="#3D695A">Cache hits and misses</text>
+          <rect x="8" y="21" width="114" height="7" rx="3" fill="#5A8577" />
+          <rect x="124" y="21" width="12" height="7" rx="3" fill="#C88267" />
+          <g transform="translate(144, 8)">
+            <rect x="0" y="12" width="5" height="8" rx="1.2" fill="#D5B8A8" />
+            <rect x="8" y="8" width="5" height="12" rx="1.2" fill="#C89B84" />
+            <rect x="16" y="4" width="5" height="16" rx="1.2" fill="#5A8577" />
+            <rect x="24" y="9" width="5" height="11" rx="1.2" fill="#5C7894" />
+            <rect x="32" y="2" width="5" height="18" rx="1.2" fill="#B87A62" />
+          </g>
+        </g>
+      </g>
+      <g transform="translate(612, 460)">
+        <rect x="0" y="0" width="216" height="112" rx="14" fill="#FCFBF8" stroke="#C5DBD2" stroke-width="1.25" filter="url(#shadowCard)" />
+        <rect id="sub3Bar" x="0" y="16" width="4" height="80" rx="2" fill="#608278" />
+        <text id="tCore3T" x="14" y="28" font-size="13" font-weight="800" fill="#2A3E37">Handoffs and turn status</text>
+        <text id="tCore3Desc" x="14" y="49" font-size="10.4" fill="#586963">Goal · Current status · Next step</text>
+        <g transform="translate(12, 68)">
+          <rect x="0" y="0" width="60" height="26" rx="8" fill="#E6F2EC" stroke="#C5DDD1" stroke-width="0.9" />
+          <text id="tCore3P1" x="30" y="16.5" text-anchor="middle" font-size="10.2" font-weight="700" fill="#3B6858">Done</text>
+          <rect x="66" y="0" width="60" height="26" rx="8" fill="#F6E9E6" stroke="#E4C8C1" stroke-width="0.9" />
+          <text id="tCore3P2" x="96" y="16.5" text-anchor="middle" font-size="10.2" font-weight="700" fill="#9A5648">Failed</text>
+          <rect x="132" y="0" width="60" height="26" rx="8" fill="#F4EFE2" stroke="#E0D4B8" stroke-width="0.9" />
+          <text id="tCore3P3" x="162" y="16.5" text-anchor="middle" font-size="10.2" font-weight="700" fill="#856B3B">To verify</text>
+        </g>
+      </g>
+    </g>
+    <g id="coreInnerRight">
+      <rect x="838" y="214" width="82" height="358" rx="14" fill="#EFF3F7" stroke="#CDD9E5" stroke-width="1.1" />
+      <text id="tInRightTitle" x="879" y="234" text-anchor="middle" font-size="11.5" font-weight="800" fill="#3B546C">Queries</text>
+      <rect x="844" y="244" width="70" height="102" rx="10" fill="#FCFBF8" stroke="#C5DBD2" stroke-width="1.1" filter="url(#shadowCard)" />
+      <text x="879" y="263" text-anchor="middle" class="f-mono" font-size="12" font-weight="800" fill="#2A3E37">CLI</text>
+      <text id="tCliSub" x="879" y="277" text-anchor="middle" font-size="9.2" font-weight="600" fill="#527468">tt CLI</text>
+      <rect x="850" y="286" width="58" height="15" rx="4.5" fill="#EFF6F3" />
+      <text x="879" y="296.5" text-anchor="middle" class="f-mono" font-size="8.4" font-weight="600" fill="#3E685A">handoff</text>
+      <rect x="850" y="304" width="58" height="15" rx="4.5" fill="#EFF6F3" />
+      <text x="879" y="314.5" text-anchor="middle" class="f-mono" font-size="8.4" font-weight="600" fill="#3E685A">around</text>
+      <rect x="850" y="322" width="58" height="15" rx="4.5" fill="#EFF6F3" />
+      <text x="879" y="332.5" text-anchor="middle" class="f-mono" font-size="8.4" font-weight="600" fill="#3E685A">wait</text>
+      <rect x="844" y="358" width="70" height="202" rx="10" fill="#FCFBF8" stroke="#CFDCE8" stroke-width="1.1" filter="url(#shadowCard)" />
+      <text x="879" y="380" text-anchor="middle" class="f-mono" font-size="11.2" font-weight="800" fill="#293A4B">JSON API</text>
+      <text id="tApiSub" x="879" y="395" text-anchor="middle" font-size="9.2" font-weight="600" fill="#5A728A">GET /api</text>
+      <rect x="850" y="408" width="58" height="22" rx="6" fill="#EEF3F8" />
+      <text x="879" y="422" text-anchor="middle" class="f-mono" font-size="8.8" font-weight="600" fill="#46617B">/sessions</text>
+      <rect x="850" y="438" width="58" height="22" rx="6" fill="#EEF3F8" />
+      <text x="879" y="452" text-anchor="middle" class="f-mono" font-size="8.8" font-weight="600" fill="#46617B">/find</text>
+      <rect x="850" y="468" width="58" height="22" rx="6" fill="#EEF3F8" />
+      <text x="879" y="482" text-anchor="middle" class="f-mono" font-size="8.8" font-weight="600" fill="#46617B">/stats</text>
+      <rect x="850" y="498" width="58" height="22" rx="6" fill="#EEF3F8" />
+      <text x="879" y="512" text-anchor="middle" class="f-mono" font-size="8.8" font-weight="600" fill="#46617B">/handoff</text>
+      <rect x="850" y="528" width="58" height="20" rx="6" fill="#F4F7FA" />
+      <text id="tApiRead" x="879" y="541" text-anchor="middle" font-size="8.8" font-weight="600" fill="#60768C">Read only</text>
+    </g>
+  </g>
+  <g id="colRightTop" class="f-sans">
+    <rect id="zSageBg" x="984" y="160" width="420" height="200" rx="18" fill="#EAF2EF" stroke="#C1D7D0" stroke-width="1.35" filter="url(#shadowZone)" />
+    <g clip-path="url(#agentClip)">
+      <rect id="zSageHead" x="984" y="160" width="420" height="32" fill="#DCEAE5" />
+      <line x1="984" y1="192" x2="1404" y2="192" stroke="#C5DAD0" stroke-width="1" />
+    </g>
+    <circle cx="1000" cy="176" r="3" fill="#D49A84" />
+    <circle cx="1010" cy="176" r="3" fill="#DEC191" />
+    <circle cx="1020" cy="176" r="3" fill="#89B0A0" />
+    <text id="tAgentTitle" x="1032" y="180.5" font-size="13" font-weight="800" fill="#253C34">Next agent</text>
+    <rect x="1282" y="166" width="110" height="20" rx="10" fill="#FCFBF8" stroke="#C0D6CC" stroke-width="0.9" />
+    <text x="1337" y="179.5" text-anchor="middle" class="f-mono" font-size="9" font-weight="700" fill="#3B6355">CLI · API · MCP</text>
+    <g transform="translate(994, 202)">
+      <rect x="0" y="0" width="126" height="146" rx="12" fill="#FCFBF8" stroke="#CBE0D7" stroke-width="1" filter="url(#shadowCard)" />
+      <rect x="10" y="10" width="24" height="4" rx="2" fill="#5A8577" />
+      <text id="tAg1T" x="10" y="31" font-size="12.2" font-weight="800" fill="#263D35">Handoffs</text>
+      <rect x="10" y="40" width="106" height="20" rx="6" fill="#E8F3EE" />
+      <text x="63" y="53" text-anchor="middle" class="f-mono" font-size="9" font-weight="700" fill="#3B6355">handoff / wait</text>
+      <text id="tAg1D1" x="10" y="80" font-size="10.4" fill="#52665F">Find the session</text>
+      <text id="tAg1D2" x="10" y="98" font-size="10.4" fill="#52665F">Check test results</text>
+      <text id="tAg1D3" x="10" y="116" font-size="10.4" fill="#52665F">Wait for a reply</text>
+    </g>
+    <g transform="translate(1131, 202)">
+      <rect x="0" y="0" width="126" height="146" rx="12" fill="#FCFBF8" stroke="#CBE0D7" stroke-width="1" filter="url(#shadowCard)" />
+      <rect x="10" y="10" width="24" height="4" rx="2" fill="#5C7894" />
+      <text id="tAg2T" x="10" y="31" font-size="12.2" font-weight="800" fill="#263D35">Source records</text>
+      <rect x="10" y="40" width="106" height="20" rx="6" fill="#E8F0F7" />
+      <text x="63" y="53" text-anchor="middle" class="f-mono" font-size="9" font-weight="700" fill="#46627D">around / block</text>
+      <text id="tAg2D1" x="10" y="80" font-size="10.4" fill="#52665F">Open a block</text>
+      <text id="tAg2D2" x="10" y="98" font-size="10.4" fill="#52665F">Trace a tool call</text>
+      <text id="tAg2D3" x="10" y="116" font-size="10.4" fill="#52665F">Review CI logs</text>
+    </g>
+    <g transform="translate(1268, 202)">
+      <rect x="0" y="0" width="126" height="146" rx="12" fill="#FCFBF8" stroke="#CBE0D7" stroke-width="1" filter="url(#shadowCard)" />
+      <rect x="10" y="10" width="24" height="4" rx="2" fill="#B87A62" />
+      <text id="tAg3T" x="10" y="31" font-size="12.2" font-weight="800" fill="#263D35">Tool usage</text>
+      <rect x="10" y="40" width="106" height="20" rx="6" fill="#F5EAE4" />
+      <text x="63" y="53" text-anchor="middle" class="f-mono" font-size="9" font-weight="700" fill="#8C5944">waste / compare</text>
+      <text id="tAg3D1" x="10" y="80" font-size="10.4" fill="#52665F">Find repeat reads</text>
+      <text id="tAg3D2" x="10" y="98" font-size="10.4" fill="#52665F">Spot large outputs</text>
+      <text id="tAg3D3" x="10" y="116" font-size="10.4" fill="#52665F">Compare weeks</text>
+    </g>
+  </g>
+  <g id="colRightBot" class="f-sans">
+    <g id="webRendererBox">
+      <rect id="zWrapBg" x="984" y="376" width="110" height="200" rx="16" fill="#F2ECF0" stroke="#D7C7D1" stroke-width="1.3" filter="url(#shadowZone)" />
+      <g clip-path="url(#webWrapClip)">
+        <rect id="zWrapHead" x="984" y="376" width="110" height="34" fill="#E8DEE4" />
+        <line x1="984" y1="410" x2="1094" y2="410" stroke="#D1C8DE" stroke-width="1" />
+      </g>
+      <text id="tWrapTitle" x="1039" y="397" text-anchor="middle" font-size="11.8" font-weight="800" fill="#3E3550">Web UI</text>
+      <g transform="translate(993, 420)">
+        <rect x="0" y="0" width="92" height="44" rx="10" fill="#FCFBF8" stroke="#D7CFE3" stroke-width="1" filter="url(#shadowCard)" />
+        <text x="46" y="18" text-anchor="middle" class="f-mono" font-size="10.2" font-weight="800" fill="#6F5D8C">HTML · SVG</text>
+        <text id="tWrapP1" x="46" y="34" text-anchor="middle" font-size="9.5" fill="#5F5670">Server-side</text>
+      </g>
+      <g transform="translate(993, 471)">
+        <rect x="0" y="0" width="92" height="44" rx="10" fill="#FCFBF8" stroke="#D7CFE3" stroke-width="1" filter="url(#shadowCard)" />
+        <text id="tWrapP2T" x="46" y="18" text-anchor="middle" font-size="10.5" font-weight="800" fill="#3E3550">Log sections</text>
+        <text id="tWrapP2D" x="46" y="34" text-anchor="middle" font-size="9.5" fill="#5F5670">On demand</text>
+      </g>
+      <g transform="translate(993, 522)">
+        <rect x="0" y="0" width="92" height="44" rx="10" fill="#FCFBF8" stroke="#D7CFE3" stroke-width="1" filter="url(#shadowCard)" />
+        <text id="tWrapP3T" x="46" y="18" text-anchor="middle" font-size="10.5" font-weight="800" fill="#3E3550">No JavaScript</text>
+        <text id="tWrapP3D" x="46" y="34" text-anchor="middle" font-size="9.5" fill="#5F5670">Dark and print</text>
+      </g>
+    </g>
+    <g id="humanDashBox">
+      <rect id="zTerraBg" x="1126" y="376" width="278" height="200" rx="18" fill="#F6EBEB" stroke="#E2C8C9" stroke-width="1.35" filter="url(#shadowZone)" />
+      <g clip-path="url(#humanClip)">
+        <rect id="zTerraHead" x="1126" y="376" width="278" height="32" fill="#EEDEDE" />
+        <line x1="1126" y1="408" x2="1404" y2="408" stroke="#E2C9BC" stroke-width="1" />
+      </g>
+      <circle cx="1140" cy="392" r="2.6" fill="#D49A84" />
+      <circle cx="1149" cy="392" r="2.6" fill="#DEC191" />
+      <circle cx="1158" cy="392" r="2.6" fill="#89B0A0" />
+      <rect x="1168" y="383" width="106" height="18" rx="9" fill="#FCFBF8" stroke="#E3CFC4" stroke-width="0.9" />
+      <text x="1221" y="395" text-anchor="middle" class="f-mono" font-size="9.2" font-weight="600" fill="#6F564B">127.0.0.1:8765</text>
+      <text id="tHumanTitle" x="1342" y="396" text-anchor="middle" font-size="11.5" font-weight="800" fill="#47322A">Example view</text>
+      <g transform="translate(1136, 416)">
+        <rect x="0" y="0" width="122" height="69" rx="10" fill="#FCFBF8" stroke="#E4CFC4" stroke-width="1" filter="url(#shadowCard)" />
+        <text id="tW1T" x="9" y="16" font-size="9.8" font-weight="800" fill="#47322A">Activity</text>
+        <g transform="translate(9, 23)">
+          <rect x="0" y="0" width="7.2" height="7.2" rx="1.5" fill="#F0E6DF" /><rect x="9.5" y="0" width="7.2" height="7.2" rx="1.5" fill="#DCE9E2" /><rect x="19" y="0" width="7.2" height="7.2" rx="1.5" fill="#A5C4B6" /><rect x="28.5" y="0" width="7.2" height="7.2" rx="1.5" fill="#F0E6DF" /><rect x="38" y="0" width="7.2" height="7.2" rx="1.5" fill="#E3C4B5" /><rect x="47.5" y="0" width="7.2" height="7.2" rx="1.5" fill="#5A8577" /><rect x="57" y="0" width="7.2" height="7.2" rx="1.5" fill="#A5C4B6" /><rect x="66.5" y="0" width="7.2" height="7.2" rx="1.5" fill="#F0E6DF" /><rect x="76" y="0" width="7.2" height="7.2" rx="1.5" fill="#CF9B85" /><rect x="85.5" y="0" width="7.2" height="7.2" rx="1.5" fill="#B87A62" /><rect x="95" y="0" width="7.2" height="7.2" rx="1.5" fill="#E3C4B5" />
+          <rect x="0" y="9.5" width="7.2" height="7.2" rx="1.5" fill="#DCE9E2" /><rect x="9.5" y="9.5" width="7.2" height="7.2" rx="1.5" fill="#5A8577" /><rect x="19" y="9.5" width="7.2" height="7.2" rx="1.5" fill="#DCE9E2" /><rect x="28.5" y="9.5" width="7.2" height="7.2" rx="1.5" fill="#CF9B85" /><rect x="38" y="9.5" width="7.2" height="7.2" rx="1.5" fill="#F0E6DF" /><rect x="47.5" y="9.5" width="7.2" height="7.2" rx="1.5" fill="#A5C4B6" /><rect x="57" y="9.5" width="7.2" height="7.2" rx="1.5" fill="#B87A62" /><rect x="66.5" y="9.5" width="7.2" height="7.2" rx="1.5" fill="#DCE9E2" /><rect x="76" y="9.5" width="7.2" height="7.2" rx="1.5" fill="#5A8577" /><rect x="85.5" y="9.5" width="7.2" height="7.2" rx="1.5" fill="#CF9B85" /><rect x="95" y="9.5" width="7.2" height="7.2" rx="1.5" fill="#9E5E46" />
+          <rect x="0" y="19" width="7.2" height="7.2" rx="1.5" fill="#F0E6DF" /><rect x="9.5" y="19" width="7.2" height="7.2" rx="1.5" fill="#CF9B85" /><rect x="19" y="19" width="7.2" height="7.2" rx="1.5" fill="#B87A62" /><rect x="28.5" y="19" width="7.2" height="7.2" rx="1.5" fill="#DCE9E2" /><rect x="38" y="19" width="7.2" height="7.2" rx="1.5" fill="#A5C4B6" /><rect x="47.5" y="19" width="7.2" height="7.2" rx="1.5" fill="#5A8577" /><rect x="57" y="19" width="7.2" height="7.2" rx="1.5" fill="#E3C4B5" /><rect x="66.5" y="19" width="7.2" height="7.2" rx="1.5" fill="#CF9B85" /><rect x="76" y="19" width="7.2" height="7.2" rx="1.5" fill="#A5C4B6" /><rect x="85.5" y="19" width="7.2" height="7.2" rx="1.5" fill="#5A8577" /><rect x="95" y="19" width="7.2" height="7.2" rx="1.5" fill="#F0E6DF" />
+          <rect x="0" y="28.5" width="7.2" height="7.2" rx="1.5" fill="#A5C4B6" /><rect x="9.5" y="28.5" width="7.2" height="7.2" rx="1.5" fill="#DCE9E2" /><rect x="19" y="28.5" width="7.2" height="7.2" rx="1.5" fill="#F0E6DF" /><rect x="28.5" y="28.5" width="7.2" height="7.2" rx="1.5" fill="#5A8577" /><rect x="38" y="28.5" width="7.2" height="7.2" rx="1.5" fill="#B87A62" /><rect x="47.5" y="28.5" width="7.2" height="7.2" rx="1.5" fill="#CF9B85" /><rect x="57" y="28.5" width="7.2" height="7.2" rx="1.5" fill="#DCE9E2" /><rect x="66.5" y="28.5" width="7.2" height="7.2" rx="1.5" fill="#5A8577" /><rect x="76" y="28.5" width="7.2" height="7.2" rx="1.5" fill="#E3C4B5" /><rect x="85.5" y="28.5" width="7.2" height="7.2" rx="1.5" fill="#A5C4B6" /><rect x="95" y="28.5" width="7.2" height="7.2" rx="1.5" fill="#B87A62" />
+        </g>
+      </g>
+      <g transform="translate(1136, 493)">
+        <rect x="0" y="0" width="122" height="73" rx="10" fill="#FCFBF8" stroke="#E4CFC4" stroke-width="1" filter="url(#shadowCard)" />
+        <text id="tW2T" x="9" y="15" font-size="9.6" font-weight="800" fill="#47322A">Usage by model</text>
+        <g transform="translate(29, 43)">
+          <circle cx="0" cy="0" r="18.5" fill="none" stroke="#EFE7E0" stroke-width="6.2" />
+          <circle cx="0" cy="0" r="18.5" fill="none" stroke="#5F82A6" stroke-width="6.2" stroke-dasharray="60.4 55.9" stroke-dashoffset="29.1" />
+          <circle cx="0" cy="0" r="18.5" fill="none" stroke="#6B9A84" stroke-width="6.2" stroke-dasharray="36.0 80.3" stroke-dashoffset="-31.3" />
+          <circle cx="0" cy="0" r="18.5" fill="none" stroke="#C68462" stroke-width="6.2" stroke-dasharray="19.8 96.5" stroke-dashoffset="-67.3" />
+          <text x="0" y="3" text-anchor="middle" class="f-mono" font-size="7.6" font-weight="800" fill="#3E4B57">Token</text>
+        </g>
+        <g transform="translate(55, 28)" font-size="8.4" fill="#5B544F">
+          <circle cx="3" cy="3" r="2.4" fill="#5F82A6" />
+          <text id="tW2L1" x="8.5" y="6" font-weight="700" fill="#3D5975">Model A 52%</text>
+          <circle cx="3" cy="17" r="2.4" fill="#6B9A84" />
+          <text id="tW2L2" x="8.5" y="20" font-weight="600" fill="#406B58">Model B 31%</text>
+          <circle cx="3" cy="31" r="2.4" fill="#C68462" />
+          <text id="tW2L3" x="8.5" y="34" font-weight="600" fill="#8C5944">Model C 17%</text>
+        </g>
+      </g>
+      <g transform="translate(1266, 416)">
+        <rect x="0" y="0" width="128" height="150" rx="10" fill="#FCFBF8" stroke="#E4CFC4" stroke-width="1" filter="url(#shadowCard)" />
+        <text id="tW3T" x="9" y="17" font-size="10" font-weight="800" fill="#47322A">Blocks</text>
+        <rect x="82" y="6" width="38" height="15" rx="5" fill="#F4ECE6" />
+        <text id="tW3Badge" x="101" y="16.5" text-anchor="middle" font-size="7" font-weight="700" fill="#8C5944">Compacted</text>
+        <g transform="translate(7, 26)">
+          <rect x="0" y="0" width="114" height="27" rx="6.5" fill="#F7F3EE" />
+          <text x="6" y="11.5" class="f-mono" font-size="8.6" font-weight="700" fill="#5C7894">#62</text>
+          <text id="tW3R1" x="26" y="11.5" font-size="8.6" font-weight="600" fill="#39444F">Run go test</text>
+          <rect x="84" y="14" width="24" height="10" rx="3.5" fill="#E3F1EB" />
+          <text x="96" y="21.5" text-anchor="middle" class="f-mono" font-size="7.2" font-weight="700" fill="#3B6858">RUN</text>
+          <rect x="6" y="18" width="68" height="3.5" rx="1.7" fill="#8FB3A4" />
+        </g>
+        <g transform="translate(7, 57)">
+          <rect x="0" y="0" width="114" height="27" rx="6.5" fill="#F7F3EE" />
+          <text x="6" y="11.5" class="f-mono" font-size="8.6" font-weight="700" fill="#5C7894">#63</text>
+          <text id="tW3R2" x="26" y="11.5" font-size="8.6" font-weight="600" fill="#39444F">Result · PASS</text>
+          <rect x="84" y="14" width="24" height="10" rx="3.5" fill="#E3F1EB" />
+          <text x="96" y="21.5" text-anchor="middle" class="f-mono" font-size="7.2" font-weight="700" fill="#3B6858">PASS</text>
+          <rect x="6" y="18" width="54" height="3.5" rx="1.7" fill="#8FB3A4" />
+        </g>
+        <g transform="translate(7, 88)">
+          <rect x="0" y="0" width="114" height="27" rx="6.5" fill="#FAF0EB" stroke="#E6C9BC" stroke-width="0.8" />
+          <text x="6" y="11.5" class="f-mono" font-size="8.6" font-weight="700" fill="#9E5E46">#73</text>
+          <text id="tW3R3" x="26" y="11.5" font-size="8.6" font-weight="600" fill="#47322A">CI log · FAIL</text>
+          <rect x="82" y="14" width="26" height="10" rx="3.5" fill="#F5DFD6" />
+          <text x="95" y="21.5" text-anchor="middle" class="f-mono" font-size="7.2" font-weight="700" fill="#9E5E46">FAIL</text>
+          <rect x="6" y="18" width="70" height="3.5" rx="1.7" fill="#C88267" />
+        </g>
+        <g transform="translate(8, 123)">
+          <text id="tW3Foot" x="0" y="9" font-size="8.4" font-weight="700" fill="#7D5E51">Tool output 83.5%</text>
+          <rect x="0" y="14" width="112" height="5" rx="2.5" fill="#EFE7E0" />
+          <rect x="0" y="14" width="93.5" height="5" rx="2.5" fill="#B87A62" />
+        </g>
+      </g>
+    </g>
+  </g>
+  <g id="layerArrows">
+    <g fill="none" stroke="#6A839C" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round">
+      <path d="M 205.2 237 H 220 Q 226 237 226 243 V 511 Q 226 517 220 517 H 205.2" />
+      <path d="M 205.2 307 H 226" />
+      <path d="M 205.2 377 H 257" />
+      <path d="M 205.2 447 H 226" />
+    </g>
+    <circle cx="226" cy="377" r="3" fill="#6A839C" />
+    <polygon points="266,377 255.5,372.4 258,377 255.5,381.6" fill="#6A839C" />
+    <g fill="#FCFBF8" stroke="#6A839C" stroke-width="1.8">
+      <circle cx="202" cy="237" r="3.2" />
+      <circle cx="202" cy="307" r="3.2" />
+      <circle cx="202" cy="377" r="3.2" />
+      <circle cx="202" cy="447" r="3.2" />
+      <circle cx="202" cy="517" r="3.2" />
+    </g>
+    <path d="M 465.2 377 H 499" fill="none" stroke="#5C7894" stroke-width="2" stroke-linecap="butt" />
+    <polygon points="508,377 497.5,372.4 500,377 497.5,381.6" fill="#5C7894" />
+    <circle cx="462" cy="377" r="3.2" fill="#FCFBF8" stroke="#5C7894" stroke-width="1.8" />
+    <g fill="#7A94AD">
+      <polygon points="611,270 604.5,266.8 606,270 604.5,273.2" />
+      <polygon points="611,393 604.5,389.8 606,393 604.5,396.2" />
+      <polygon points="611,516 604.5,512.8 606,516 604.5,519.2" />
+      <polygon points="837,270 830.5,266.8 832,270 830.5,273.2" />
+      <polygon points="837,393 830.5,389.8 832,393 830.5,396.2" />
+      <polygon points="837,516 830.5,512.8 832,516 830.5,519.2" />
+    </g>
+    <path d="M 917.2 260 H 975" fill="none" stroke="#5A8577" stroke-width="2" stroke-linecap="butt" />
+    <polygon points="984,260 973.5,255.4 976,260 973.5,264.6" fill="#5A8577" />
+    <circle cx="914" cy="260" r="3.2" fill="#FCFBF8" stroke="#5A8577" stroke-width="1.8" />
+    <path d="M 917.2 460 H 948 Q 954 460 954 454 V 260" fill="none" stroke="#5A8577" stroke-width="2" stroke-linecap="butt" stroke-linejoin="round" />
+    <circle cx="954" cy="260" r="3.2" fill="#5A8577" />
+    <circle cx="914" cy="460" r="3.2" fill="#FCFBF8" stroke="#5A8577" stroke-width="1.8" />
+    <path d="M 917.2 476 H 975" fill="none" stroke="#7A6F94" stroke-width="2" stroke-linecap="butt" />
+    <polygon points="984,476 973.5,471.4 976,476 973.5,480.6" fill="#7A6F94" />
+    <circle cx="914" cy="476" r="3.2" fill="#FCFBF8" stroke="#7A6F94" stroke-width="1.8" />
+    <path d="M 1097.2 476 H 1117" fill="none" stroke="#B87A62" stroke-width="2" stroke-linecap="butt" />
+    <polygon points="1126,476 1115.5,471.4 1118,476 1115.5,480.6" fill="#B87A62" />
+    <circle cx="1094" cy="476" r="3.2" fill="#FCFBF8" stroke="#B87A62" stroke-width="1.8" />
+  </g>
+  <g id="layerFeatures" class="f-sans">
+    <g transform="translate(36, 616)">
+      <rect x="0" y="0" width="324" height="200" rx="16" fill="#FCFBF8" stroke="#CFDCE8" stroke-width="1.2" filter="url(#shadowCard)" />
+      <rect id="fc1Bar" x="18" y="0" width="108" height="4" rx="2" fill="#6F6D88" />
+      <g fill="none" stroke="#5C7894" stroke-opacity="0.14" stroke-width="1.4">
+        <path d="M 278 200 A 46 46 0 0 1 324 154" />
+        <path d="M 294 200 A 30 30 0 0 1 324 170" />
+      </g>
+      <rect x="18" y="18" width="34" height="34" rx="10" fill="#E8F0F7" />
+      <path d="M 28.5 35 L 33 39.5 L 41.5 30.5" fill="none" stroke="#5C7894" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+      <text id="tF1T" x="62" y="40" font-size="15" font-weight="800" fill="#26323F">Read-only local logs</text>
+      <text id="tF1D1" x="18" y="76" font-size="13" fill="#4E5B67">Session files stay unchanged.</text>
+      <text id="tF1D2" x="18" y="98" font-size="13" fill="#4E5B67">Past commands are never run.</text>
+      <text id="tF1D3" x="18" y="120" font-size="13" fill="#4E5B67">Public queries omit private sessions.</text>
+      <g transform="translate(18, 152)">
+        <rect x="0" y="0" width="91" height="28" rx="8" fill="#EDF3F8" />
+        <text id="tF1P1" x="45.5" y="18" text-anchor="middle" font-size="11" font-weight="600" fill="#496580">Read only</text>
+        <rect x="98.5" y="0" width="91" height="28" rx="8" fill="#EDF3F8" />
+        <text id="tF1P2" x="144" y="18" text-anchor="middle" font-size="11" font-weight="600" fill="#496580">Privacy</text>
+        <rect x="197" y="0" width="91" height="28" rx="8" fill="#EDF3F8" />
+        <text id="tF1P3" x="242.5" y="18" text-anchor="middle" font-size="11" font-weight="600" fill="#496580">Local</text>
+      </g>
+    </g>
+    <g transform="translate(384, 616)">
+      <rect x="0" y="0" width="324" height="200" rx="16" fill="#FCFBF8" stroke="#C5DBD2" stroke-width="1.2" filter="url(#shadowCard)" />
+      <rect id="fc2Bar" x="18" y="196" width="108" height="4" rx="2" fill="#608278" />
+      <g fill="#5A8577" fill-opacity="0.20">
+        <circle cx="284" cy="18" r="1.8" /><circle cx="294" cy="18" r="1.8" /><circle cx="304" cy="18" r="1.8" />
+        <circle cx="284" cy="28" r="1.8" /><circle cx="294" cy="28" r="1.8" /><circle cx="304" cy="28" r="1.8" />
+      </g>
+      <rect x="18" y="18" width="34" height="34" rx="10" fill="#E5F0EC" />
+      <circle cx="35" cy="35" r="7" fill="none" stroke="#5A8577" stroke-width="1.8" />
+      <path d="M 35 31.5 V 35.5 L 38 37" fill="none" stroke="#5A8577" stroke-width="1.6" stroke-linecap="round" />
+      <text id="tF2T" x="62" y="40" font-size="15" font-weight="800" fill="#26323F">Session indexing</text>
+      <text id="tF2D1" x="18" y="76" font-size="13" fill="#4E5B67">A light index serves the home page.</text>
+      <text id="tF2D2" x="18" y="98" font-size="13" fill="#4E5B67">Detailed statistics load in the background.</text>
+      <text id="tF2D3" x="18" y="120" font-size="13" fill="#4E5B67">Bloom filters skip irrelevant sessions.</text>
+      <g transform="translate(18, 152)">
+        <rect x="0" y="0" width="91" height="28" rx="8" fill="#EBF4F0" />
+        <text id="tF2P1" x="45.5" y="18" text-anchor="middle" font-size="11" font-weight="600" fill="#3E685A">In memory</text>
+        <rect x="98.5" y="0" width="91" height="28" rx="8" fill="#EBF4F0" />
+        <text id="tF2P2" x="144" y="18" text-anchor="middle" font-size="11" font-weight="600" fill="#3E685A">Bloom filter</text>
+        <rect x="197" y="0" width="91" height="28" rx="8" fill="#EBF4F0" />
+        <text id="tF2P3" x="242.5" y="18" text-anchor="middle" font-size="11" font-weight="600" fill="#3E685A">SQLite</text>
+      </g>
+    </g>
+    <g transform="translate(732, 616)">
+      <rect x="0" y="0" width="324" height="200" rx="16" fill="#FCFBF8" stroke="#E2C9BC" stroke-width="1.2" filter="url(#shadowCard)" />
+      <rect id="fc3Bar" x="198" y="196" width="108" height="4" rx="2" fill="#B57276" />
+      <g fill="#B87A62" fill-opacity="0.20">
+        <circle cx="284" cy="18" r="1.8" /><circle cx="294" cy="18" r="1.8" /><circle cx="304" cy="18" r="1.8" />
+        <circle cx="284" cy="28" r="1.8" /><circle cx="294" cy="28" r="1.8" /><circle cx="304" cy="28" r="1.8" />
+      </g>
+      <rect x="18" y="18" width="34" height="34" rx="10" fill="#F4EAE4" />
+      <circle cx="30" cy="35" r="2.6" fill="#B87A62" />
+      <circle cx="40" cy="35" r="2.6" fill="#B87A62" />
+      <path d="M 32.6 33 H 37.4 M 37.4 37 H 32.6" stroke="#B87A62" stroke-width="1.5" stroke-linecap="round" />
+      <text id="tF3T" x="62" y="40" font-size="15" font-weight="800" fill="#26323F">Cross-agent handoffs</text>
+      <text id="tF3D1" x="18" y="76" font-size="13" fill="#4E5B67">Review completed work, failed attempts</text>
+      <text id="tF3D2" x="18" y="98" font-size="13" fill="#4E5B67">and open checks. Follow block IDs back</text>
+      <text id="tF3D3" x="18" y="120" font-size="13" fill="#4E5B67">to the edits and their test results.</text>
+      <g transform="translate(18, 152)">
+        <rect x="0" y="0" width="91" height="28" rx="8" fill="#F6EDE8" />
+        <text id="tF3P1" x="45.5" y="18" text-anchor="middle" font-size="11" font-weight="600" fill="#8C5944">Evidence</text>
+        <rect x="98.5" y="0" width="91" height="28" rx="8" fill="#F6EDE8" />
+        <text id="tF3P2" x="144" y="18" text-anchor="middle" font-size="11" font-weight="600" fill="#8C5944">Block IDs</text>
+        <rect x="197" y="0" width="91" height="28" rx="8" fill="#F6EDE8" />
+        <text id="tF3P3" x="242.5" y="18" text-anchor="middle" font-size="11" font-weight="600" fill="#8C5944">Turn status</text>
+      </g>
+    </g>
+    <g transform="translate(1080, 616)">
+      <rect x="0" y="0" width="324" height="200" rx="16" fill="#FCFBF8" stroke="#D9CFE2" stroke-width="1.2" filter="url(#shadowCard)" />
+      <rect id="fc4Bar" x="198" y="0" width="108" height="4" rx="2" fill="#A68563" />
+      <g fill="none" stroke="#8A799B" stroke-opacity="0.14" stroke-width="1.4">
+        <path d="M 278 200 A 46 46 0 0 1 324 154" />
+        <path d="M 294 200 A 30 30 0 0 1 324 170" />
+      </g>
+      <rect x="18" y="18" width="34" height="34" rx="10" fill="#EFEBF4" />
+      <path d="M 27 40 L 32 34 L 36 37 L 43 29" fill="none" stroke="#8A799B" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
+      <text id="tF4T" x="62" y="40" font-size="15" font-weight="800" fill="#26323F">Context and token usage</text>
+      <text id="tF4D1" x="18" y="76" font-size="13" fill="#4E5B67">Compare context before and after</text>
+      <text id="tF4D2" x="18" y="98" font-size="13" fill="#4E5B67">compaction. Track repeated tool output,</text>
+      <text id="tF4D3" x="18" y="120" font-size="13" fill="#4E5B67">input tokens and cache hits per call.</text>
+      <g transform="translate(18, 152)">
+        <rect x="0" y="0" width="91" height="28" rx="8" fill="#F2EEF6" />
+        <text id="tF4P1" x="45.5" y="18" text-anchor="middle" font-size="11" font-weight="600" fill="#6D5C7E">Context</text>
+        <rect x="98.5" y="0" width="91" height="28" rx="8" fill="#F2EEF6" />
+        <text id="tF4P2" x="144" y="18" text-anchor="middle" font-size="11" font-weight="600" fill="#6D5C7E">Tool usage</text>
+        <rect x="197" y="0" width="91" height="28" rx="8" fill="#F2EEF6" />
+        <text id="tF4P3" x="242.5" y="18" text-anchor="middle" font-size="11" font-weight="600" fill="#6D5C7E">Cache hits</text>
+      </g>
+    </g>
+  </g>
+  <text id="tFooter" x="720" y="846" text-anchor="middle" class="f-sans" font-size="11.5" font-weight="500" fill="#625E67" letter-spacing="0.03em">Python 3.8+ · No third-party Python packages · Some logs require zstd · No JavaScript</text>
+</svg>

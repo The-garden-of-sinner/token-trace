@@ -45,9 +45,10 @@
 
 更新界面截图时，先用 `scripts/make_demo.py` 在临时目录生成五源数据。按脚本说明将五个数据目录都指向样本，同时隔离 HOME、隐私规则与索引缓存。确认索引中只有虚构订单服务后再截图。交接页使用该项目的 WorkBuddy 主会话和 `?view=handoff`。不要截取日常使用的实例。
 
-运行 `python3 -B scripts/render_readme.py` 生成两组中英文 SVG，输出到 `docs/figure/`。
+README 使用的中英文 SVG 放在 `docs/figure/`。
 
-- **工具执行记录**　`demo-trace.svg` 和 `demo-trace.en.svg` 使用固定虚构样本，工具请求、返回、编辑差异和引用编号须与当前样本一致。
+- **首页总览**　`overview.svg` 和 `overview.en.svg` 是独立的静态图。更新版本号、命令或交接单字段时，同步核对两版文字和示例块号。
+- **工具执行记录**　运行 `python3 -B scripts/render_readme.py` 生成 `demo-trace.svg` 和 `demo-trace.en.svg`。工具请求、返回、编辑差异和引用编号须与固定虚构样本一致。
 
 `docs/demo/demo-handoff.html` 和 `docs/demo/demo-handoff.en.html` 必须来自固定的内存样本。改动交接判定、词表或模板后，在临时目录用 `tt demo --html FILE` 和 `tt demo --lang en --html FILE` 生成两份新文件。比较差异再更新文档目录。`scripts/test_agent.py` 会检查文件内容与运行时一致。不要用真实页面导出来替换练习。
 

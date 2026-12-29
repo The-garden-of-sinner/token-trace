@@ -6,6 +6,8 @@
 
 支持 WorkBuddy、Codex、ZCode、DeepSeek Harness 和 Antigravity。只读本机记录，默认使用内存索引。零第三方 Python 依赖，零 JavaScript。
 
+![Token Trace 从五种本机记录建立会话索引，供 Agent 交接任务、按块号回查原文和分析用量](docs/figure/overview.svg)
+
 ## 快速开始
 
 需要 Python 3.8+。部分压缩记录需要 [zstd](docs/reference/data.md#各平台的统计口径)。
