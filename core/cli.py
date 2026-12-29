@@ -301,7 +301,7 @@ def parser():
             g = p.add_mutually_exclusive_group()
             g.add_argument("--failed", action="store_true")
             g.add_argument("--status", choices=("ok", "failed", "unknown"))
-        if name in ("search", "around", "timeline"):
+        if name in ("search", "around", "timeline", "brief"):
             p.add_argument("--kind", help="消息类型，多个用逗号隔开")
         if name == "search":
             p.add_argument("q")
@@ -312,6 +312,9 @@ def parser():
             p.add_argument("--budget", dest="budget_chars", type=int, help="正文字符预算")
         if name == "brief":
             p.add_argument("--last", type=int)
+            p.add_argument("--no-actions", action="store_true", help="不包含操作记录，预算全留给对话")
+            p.add_argument("--no-background", action="store_true", help="不包含较早背景和压缩摘要")
+            p.add_argument("--per-turn", action="store_true", help="每轮仅保留最后一条助手回复")
         if name == "around":
             p.add_argument("around", type=int, metavar="idx")
             p.add_argument("--before", type=int)
@@ -383,6 +386,13 @@ def build_request(args):
             params["to"] = today.isoformat()
         if cmd == "search":
             params["time_by"] = "event"
+    if cmd == "brief":
+        if params.pop("no_actions", False):
+            params["actions"] = 0
+        if params.pop("no_background", False):
+            params["background"] = 0
+        if params.pop("per_turn", False):
+            params["per_turn"] = 1
     if cmd == "handoff" and "ws" in params:
         return "/api/handoff", params
     if cmd in ("brief", "handoff", "timeline", "around", "tree", "block"):
@@ -459,9 +469,10 @@ def render(doc, cmd, lang="zh"):
                 hints.append("用 --last N 调整条数（最多 20）")
             if meta["truncated_rows"]:
                 hints.append("%d 条截短，用 --budget N 调整字数或按块号回查" % meta["truncated_rows"])
-            print("用户 %d/%d 条 · 助手 %d/%d 条%s" % (
+            print("用户 %d/%d 条 · 助手 %d/%d 条%s%s" % (
                 min(last, meta["user_count"]), meta["user_count"],
                 min(last, meta["reply_count"]), meta["reply_count"],
+                "（按轮取末条助手回复）" if meta.get("per_turn") else "",
                 " · " + " · ".join(hints) if hints else ""))
         if not meta["tool_results"]:
             print("未观察到工具返回，执行结果待核实。")
@@ -743,6 +754,8 @@ def main(argv=None):
                     or doc["data"].get("mode") not in ("handoff", "candidates", "empty"))
                 or args.cmd == "sessions" and doc["meta"].get("sort") != "latest"
                 or args.cmd == "carry" and not doc["meta"].get("estimated")
+                or args.cmd == "brief" and any(k in params for k in ("actions", "background", "per_turn", "kind"))
+                    and "actions_included" not in doc["meta"]
                 or args.cmd == "block" and "idxs" in params and not isinstance(doc["data"], list)):
             raise RuntimeError("当前服务不支持这些筛选条件，请从新版启动器重新启动服务")
         if args.json:

@@ -303,58 +303,100 @@ def timeline(host, d, q):
                     coverage=coverage(d["s"]), budget_chars=budget, ts_unit="unix_ms")
 
 
+def _flag(q, name, default):
+    raw = param(q, name).lower()
+    if not raw:
+        return default
+    if raw in ("1", "true", "yes"):
+        return True
+    if raw in ("0", "false", "no"):
+        return False
+    raise BadQuery("%s must be 0 or 1" % name)
+
+
 def brief(host, d, q):
     last = number(q, "last", 5, 1, 20)
     budget = number(q, "budget_chars", 4000, 100, 100000)
+    actions_on = _flag(q, "actions", True)
+    bg_on = _flag(q, "background", True)
+    per_turn = _flag(q, "per_turn", False)
+    raw_kind = param(q, "kind")
+    if raw_kind:
+        kinds = {x.strip() for x in raw_kind.split(",") if x.strip()}
+        if not kinds or not kinds.issubset({"user", "assistant"}):
+            raise BadQuery("kind expects user and/or assistant")
+    else:
+        kinds = {"user", "assistant"}
     ctx, s = d["ctx"], d["s"]
     sid = s["id"]
     users = [i for i, b in enumerate(ctx) if b["k"] == "user"
              and b.get("origin") not in ("compact", "injected", "task")
              and not is_injected_user(b["t"])]
     replies = [i for i, b in enumerate(ctx) if b["k"] == "assistant" and b["t"]]
-    selected = set(users[-last:] + replies[-last:])
+    if per_turn:
+        last_by_turn = {}
+        replies_pick = []
+        for i in replies:
+            turn = ctx[i].get("turn")
+            if turn:
+                last_by_turn[turn] = i
+            else:
+                replies_pick.append(i)
+        replies_pick = sorted(replies_pick + list(last_by_turn.values()))
+    else:
+        replies_pick = replies
+    selected = set()
+    if "user" in kinds:
+        selected.update(users[-last:])
+    if "assistant" in kinds:
+        selected.update(replies_pick[-last:])
     dialogue = [_row(sid, i, ctx[i], ctx[i]["t"]) for i in sorted(selected)]
-    earlier = set(users[:1])
-    earlier.update([i for i, b in enumerate(ctx) if b.get("origin") == "compact"][-1:])
-    background = [_row(sid, i, ctx[i], ctx[i]["t"]) for i in sorted(earlier - selected)]
+    if bg_on:
+        earlier = set(users[:1])
+        earlier.update([i for i, b in enumerate(ctx) if b.get("origin") == "compact"][-1:])
+        background = [_row(sid, i, ctx[i], ctx[i]["t"]) for i in sorted(earlier - selected)]
+    else:
+        background = []
     # 预留最近的文件操作及验证记录。即使末尾只有 git status/log，也能看到此前的 CI 失败。
-    changes, checks, recent = [], [], []
-    polls = set()
-    for a, final in action_evidence(s, ctx):
-        if a["idx"] in polls:
-            continue
-        if final is not None:
-            polls.update(step["idx"] for step in a["execution"]["steps"][1:])
-        cmd = a["command"]
-        if a["operation"] == "write":
-            changes.append((a, final))
-        elif ((cmd and (_TEST.search(cmd) or "gh run" in cmd or a["status"] == "failed"))
-              or (final is not None and (a["execution"]["exit_code"] or _SUMMARY.search(final)
-                                         or has_failure(final)))):
-            checks.append((a, final))
-        else:
-            recent.append((a, final))
-    # 慢测试可能比后发的任务更晚返回。
-    def completed_at(pair):
-        a = pair[0]
-        return a.get("execution", {}).get("final_idx") or a["idx"]
-
-    chosen = (changes[-last:] + sorted(checks, key=completed_at)[-last:]
-              + sorted(recent, key=completed_at)[-2:])
     records, texts = [], {}
-    for a, final in sorted(chosen, key=lambda x: x[0]["idx"]):
-        i, j = a["idx"], a["result_idx"]
-        msg = a["command"] or ", ".join(a["files"]) or a["tool"]
-        result = final if final is not None else (ctx[j]["t"] if j is not None else "")
-        texts[i] = msg, result
-        text = _operation_text(msg, result, 760, tail=final is not None)
-        row = _row(sid, i, ctx[i], text)
-        if "execution" in a:
-            row["execution"] = a["execution"]
-        row.update(operation=a["operation"], status=a["status"], status_basis=a["status_basis"],
-                   link_basis=a["link_basis"], result_has_failure=has_failure(result),
-                   truncated=len(text) < len(msg) + len(result) + bool(result))
-        records.append(row)
+    if actions_on:
+        changes, checks, recent = [], [], []
+        polls = set()
+        for a, final in action_evidence(s, ctx):
+            if a["idx"] in polls:
+                continue
+            if final is not None:
+                polls.update(step["idx"] for step in a["execution"]["steps"][1:])
+            cmd = a["command"]
+            if a["operation"] == "write":
+                changes.append((a, final))
+            elif ((cmd and (_TEST.search(cmd) or "gh run" in cmd or a["status"] == "failed"))
+                  or (final is not None and (a["execution"]["exit_code"] or _SUMMARY.search(final)
+                                             or has_failure(final)))):
+                checks.append((a, final))
+            else:
+                recent.append((a, final))
+
+        # 慢测试可能比后发的任务更晚返回。
+        def completed_at(pair):
+            a = pair[0]
+            return a.get("execution", {}).get("final_idx") or a["idx"]
+
+        chosen = (changes[-last:] + sorted(checks, key=completed_at)[-last:]
+                  + sorted(recent, key=completed_at)[-2:])
+        for a, final in sorted(chosen, key=lambda x: x[0]["idx"]):
+            i, j = a["idx"], a["result_idx"]
+            msg = a["command"] or ", ".join(a["files"]) or a["tool"]
+            result = final if final is not None else (ctx[j]["t"] if j is not None else "")
+            texts[i] = msg, result
+            text = _operation_text(msg, result, 760, tail=final is not None)
+            row = _row(sid, i, ctx[i], text)
+            if "execution" in a:
+                row["execution"] = a["execution"]
+            row.update(operation=a["operation"], status=a["status"], status_basis=a["status_basis"],
+                       link_basis=a["link_basis"], result_has_failure=has_failure(result),
+                       truncated=len(text) < len(msg) + len(result) + bool(result))
+            records.append(row)
     groups = (dialogue, records, background)
     lengths = [sum(len(item["text"]) for item in group) for group in groups]
     allocations = [min(size, budget * weight // 100) for size, weight in zip(lengths, (50, 35, 15))]
@@ -371,6 +413,9 @@ def brief(host, d, q):
             else:
                 item["text"] = excerpt(item["text"], n)
     used = sum(len(item["text"]) for group in groups for item in group)
+    extra_meta = {"actions_included": actions_on, "background_included": bg_on, "per_turn": per_turn}
+    if raw_kind:
+        extra_meta["kinds"] = sorted(kinds)
     return host.env({"sid": sid, "src": s["src"], "title": s["title"], "ws": s["ws"],
                      "dialogue": dialogue, "actions": records, "background": background},
                     budget_chars=budget, used_chars=used, ts_unit="unix_ms", last=last,
@@ -378,4 +423,4 @@ def brief(host, d, q):
                     truncated_rows=sum(r["truncated"] for group in groups for r in group),
                     last_idx=len(ctx)-1, last_seq=len(d["calls"]), coverage=coverage(s),
                     last_compaction=d["compacts"][-1]["at"] if d["compacts"] else None,
-                    tool_results=any(b["k"] == "tool_result" for b in ctx))
+                    tool_results=any(b["k"] == "tool_result" for b in ctx), **extra_meta)

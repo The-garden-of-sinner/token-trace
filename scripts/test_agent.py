@@ -286,6 +286,14 @@ class AgentTests(unittest.TestCase):
             self.assertNotIn("target", priority_rows[0])
             self.assertNotIn("tool", priority_rows[0])
             self.assertIn("singleflight", run("brief", s))
+            slim = json.loads(run("brief", s, "--no-actions", "--no-background", "--kind", "assistant", "--per-turn", "--json"))
+            self.assertEqual(slim["data"]["actions"], [])
+            self.assertEqual(slim["data"]["background"], [])
+            self.assertTrue(slim["data"]["dialogue"])
+            self.assertTrue(all(r["kind"] == "assistant" for r in slim["data"]["dialogue"]))
+            self.assertFalse(slim["meta"]["actions_included"])
+            self.assertFalse(slim["meta"]["background_included"])
+            self.assertTrue(slim["meta"]["per_turn"])
             self.assertIn("go test", run("around", s, "62"))
             self.assertIn("连接池", run("search", "连接池", "--src", "workbuddy"))
             grouped = json.loads(run("search", "singleflight", "--group", "--json"))
@@ -408,6 +416,30 @@ class AgentTests(unittest.TestCase):
         ag = query("/api/s/"+sid("antigravity")+"/brief")
         self.assertFalse(ag["meta"]["tool_results"])
         self.assertIn("DROP INDEX", str(ag["data"]["dialogue"]))
+        slim = query(p + "/brief", actions=0, background=0, kind="assistant", budget_chars=4000)
+        self.assertEqual((slim["data"]["actions"], slim["data"]["background"]), ([], []))
+        self.assertTrue(slim["data"]["dialogue"])
+        self.assertTrue(all(r["kind"] == "assistant" for r in slim["data"]["dialogue"]))
+        self.assertFalse(slim["meta"]["actions_included"])
+        self.assertFalse(slim["meta"]["background_included"])
+        query(p + "/brief", actions="maybe", expected=400)
+        query(p + "/brief", kind="tool_call", expected=400)
+        # per_turn 每轮仅保留最后一条助手回复，避免中间进度播报挤占 --last 窗口。
+        fake_ctx = [
+            {"k": "user", "t": "q1", "n": 2, "ts": 1, "turn": 1},
+            {"k": "assistant", "t": "prog1", "n": 5, "ts": 2, "turn": 1},
+            {"k": "assistant", "t": "final1", "n": 6, "ts": 3, "turn": 1},
+            {"k": "user", "t": "q2", "n": 2, "ts": 4, "turn": 2},
+            {"k": "assistant", "t": "prog2", "n": 5, "ts": 5, "turn": 2},
+            {"k": "assistant", "t": "final2", "n": 6, "ts": 6, "turn": 2},
+        ]
+        from server import history as _hist
+        pt = _hist.brief(T, {"ctx": fake_ctx, "calls": [], "compacts": [],
+                             "s": {"id": "pt", "src": "workbuddy", "title": "t", "ws": "/w"}},
+                         {"last": ["2"], "kind": ["assistant"], "per_turn": ["1"],
+                          "actions": ["0"], "background": ["0"]})
+        self.assertEqual([r["text"] for r in pt["data"]["dialogue"]], ["final1", "final2"])
+        self.assertTrue(pt["meta"]["per_turn"])
 
     def test_actions(self):
         sid_wb = sid("workbuddy")
