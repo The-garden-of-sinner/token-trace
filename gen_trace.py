@@ -2064,6 +2064,67 @@ def _scan_ext_chunk(jobs):
     return [_scan_ext_file(job) for job in jobs]
 
 
+def _scan_codex_deep_file(job):
+    """子进程：单遍解析单个 Codex rollout，同时产出 merge 摘要与 digest/rows/bloom。
+
+    旧流程先跑一遍 parse(keep_ctx=False) 再对胜出分片重新打开/解压并跑一遍
+    _ext_digest_worker()；合并为单遍后消除第二次 I/O、zstd 解压与 JSON 解码。
+    """
+    path, no_rows, keep_g = job
+    try:
+        from sources import bridge, codex
+        bb = BloomBuilder(keep_grams=keep_g)
+        r = codex.parse(path, keep_ctx=True, tokens=True, lean=True, bloom=bb)
+        calls_raw = r["calls"]
+        cs_d = []
+        for i, c in enumerate(calls_raw):
+            dc = dict(c)
+            dc.setdefault("seq", i + 1)
+            dc.setdefault("out", [])
+            dc.setdefault("vf", 0)
+            dc.setdefault("credit", 0)
+            dc.setdefault("src", "codex")
+            cs_d.append(dc)
+        meta_d = {
+            "aiTitle": r["title"],
+            "_compactions": r["meta"].get("_compactions", []),
+            "_skipped_lines": r["bad"],
+        }
+        for key in ("_turn_events", "_turn_messages", "_turn_other_thread"):
+            if key in r["meta"]:
+                meta_d[key] = r["meta"][key]
+        ctx_d, calls_d, meta_d, turns_d = bridge._turn_objects(r["ctx"], cs_d, meta_d)
+        events.link_tools(ctx_d)
+        for b in ctx_d:
+            if b["t"]:
+                b["t"] = ""
+            if b.get("c"):
+                if (not b.get("p") and b["k"] == "tool_result"
+                        and events.is_shell(b["l"])):
+                    b["p"] = prog_of(b["c"])
+                b["c"] = b["c"][:120]
+        uses = _block_uses(calls_d, len(ctx_d))
+        rows = None if no_rows else session_rows(ctx_d, calls_d, uses=uses)
+        sid = "codex-" + r["sid"]
+        ws = r["cwd"] or "(未知工作区)"
+        dig = session_summary(ctx_d, calls_d, meta_d, turns_d, sid, ws, uses=uses)
+        blm = bb.finish()
+        grams = bb.grams_u32() if keep_g else None
+        r_slim = {
+            "meta": r["meta"], "model": r["model"], "ctx": [],
+            "calls": calls_raw, "sid": r["sid"], "cwd": r["cwd"],
+            "title": r["title"], "bad": r["bad"],
+        }
+        return path, r_slim, (dig, rows, blm, grams)
+    except Exception:
+        return path, None, None
+
+
+def _scan_codex_deep_chunk(jobs):
+    """子进程：批量单遍解析多个小 Codex rollout，减少 IPC 往返。"""
+    return [_scan_codex_deep_file(job) for job in jobs]
+
+
 def _scan_light_chunk(paths):
     """子进程：批量轻量扫描多个小本地文件，减少 IPC 往返。"""
     return [_scan_light_file(p) for p in paths]
@@ -2436,6 +2497,28 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                 s["_grams"] = grams
         return bool(d)
 
+    def _attach_codex_packs(part, cx_packs):
+        if not cx_packs:
+            return
+        for s in part:
+            pack = cx_packs.pop(s.get("file"), None)
+            if pack is None or s.get("digest"):
+                continue
+            d, rows, blm, grams = pack
+            dkey = _ext_digest_key(s, sig_maps, no_rows, keep_g)
+            if d:
+                if dkey is not None:
+                    _EXT_DIGEST_CACHE[s.get("id") or ""] = (dkey, d, rows, blm, grams)
+                s["digest"] = d
+                if rows:
+                    s["rows_b"], s["rows_c"], s["uses"] = rows
+                if blm:
+                    s["bloom"] = blm
+                    s["bloom_scope"] = "all"
+                if grams is not None:
+                    s["_grams"] = grams
+        cx_packs.clear()
+
     def _prune_digest_cache(ext_list):
         live_ids = {s.get("id") for s in ext_list}
         for old_sid in list(_EXT_DIGEST_CACHE):
@@ -2598,10 +2681,18 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                             cx_order = sorted(codex_changed, key=lambda p: -codex_sizes.get(p, 0))
                             cx_big = [p for p in cx_order if codex_sizes.get(p, 0) >= 512 * 1024]
                             cx_small = [p for p in cx_order if codex_sizes.get(p, 0) < 512 * 1024]
-                            f_codex_single = [pool.submit(_scan_ext_file, ("codex", p)) for p in cx_big]
-                            for i in range(0, len(cx_small), 8):
-                                chunk = [("codex", p) for p in cx_small[i:i + 8]]
-                                f_codex_batch.append(pool.submit(_scan_ext_chunk, chunk))
+                            if not light:
+                                f_codex_single = [
+                                    pool.submit(_scan_codex_deep_file, (p, no_rows, keep_g))
+                                    for p in cx_big]
+                                for i in range(0, len(cx_small), 8):
+                                    chunk = [(p, no_rows, keep_g) for p in cx_small[i:i + 8]]
+                                    f_codex_batch.append(pool.submit(_scan_codex_deep_chunk, chunk))
+                            else:
+                                f_codex_single = [pool.submit(_scan_ext_file, ("codex", p)) for p in cx_big]
+                                for i in range(0, len(cx_small), 8):
+                                    chunk = [("codex", p) for p in cx_small[i:i + 8]]
+                                    f_codex_batch.append(pool.submit(_scan_ext_chunk, chunk))
                     order = sorted(paths, key=lambda p: -sigs[p][1])
                     wb_big = [p for p in order if sigs[p][1] >= 512 * 1024]
                     wb_small = [p for p in order if sigs[p][1] < 512 * 1024]
@@ -2624,19 +2715,39 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                         external = []
                         if bridge is not None:
                             new_cx = []
+                            cx_packs = {}
                             for f in f_codex_single:
-                                it = f.result()
-                                if it[1] is None:
-                                    ext_had_error = True
-                                new_cx.append(it)
+                                res_cx = f.result()
+                                if not light:
+                                    p_cx, r_cx, pack_cx = res_cx
+                                    if r_cx is None:
+                                        ext_had_error = True
+                                    elif pack_cx is not None:
+                                        cx_packs[p_cx] = pack_cx
+                                    new_cx.append((p_cx, r_cx))
+                                else:
+                                    if res_cx[1] is None:
+                                        ext_had_error = True
+                                    new_cx.append(res_cx)
                             f_codex_single.clear()
                             for f in f_codex_batch:
-                                for it in f.result():
-                                    if it[1] is None:
-                                        ext_had_error = True
-                                    new_cx.append(it)
+                                for res_cx in f.result():
+                                    if not light:
+                                        p_cx, r_cx, pack_cx = res_cx
+                                        if r_cx is None:
+                                            ext_had_error = True
+                                        elif pack_cx is not None:
+                                            cx_packs[p_cx] = pack_cx
+                                        new_cx.append((p_cx, r_cx))
+                                    else:
+                                        if res_cx[1] is None:
+                                            ext_had_error = True
+                                        new_cx.append(res_cx)
                             f_codex_batch.clear()
                             part = _assemble_codex(new_cx)
+                            if not light and part:
+                                _attach_codex_packs(part, cx_packs)
+                            cx_packs.clear()
                             external.extend(part)
                             if not light and part:
                                 _submit_digests(
@@ -2753,12 +2864,25 @@ def _scan_sources(changed, force, light=False, local_ws=None):
         out_ext = []
         had_err = False
         new_cx = []
+        cx_packs = {}
         for p in codex_changed:
-            it = _scan_ext_file(("codex", p))
-            if it[1] is None:
-                had_err = True
-            new_cx.append(it)
-        out_ext.extend(_assemble_codex(new_cx))
+            if not light and codex_sizes.get(p, 0) >= 1024 * 1024:
+                p_cx, r_cx, pack_cx = _scan_codex_deep_file((p, no_rows, keep_g))
+                if r_cx is None:
+                    had_err = True
+                elif pack_cx is not None:
+                    cx_packs[p_cx] = pack_cx
+                new_cx.append((p_cx, r_cx))
+            else:
+                it = _scan_ext_file(("codex", p))
+                if it[1] is None:
+                    had_err = True
+                new_cx.append(it)
+        cx_part = _assemble_codex(new_cx)
+        if not light and cx_part:
+            _attach_codex_packs(cx_part, cx_packs)
+        cx_packs.clear()
+        out_ext.extend(cx_part)
         new_ag = []
         for p in agy_changed:
             it = _scan_ext_file(("antigravity", p))
