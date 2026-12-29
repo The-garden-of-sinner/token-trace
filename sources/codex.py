@@ -647,9 +647,11 @@ def _merge_calls(parts):
 # 日常只有正在写入的那一两个 rollout 会变，其余直接命中，全库扫描不会
 # 每次都把 100+ MB 历史重新解压一遍。
 _PARSED = {}
+_PARSED_PRUNE_AT = 4096
 
 
 def _parse_cached(p):
+    global _PARSED_PRUNE_AT
     try:
         st = os.stat(p)
     except OSError:
@@ -660,10 +662,13 @@ def _parse_cached(p):
         return hit[1]
     r = parse(p, keep_ctx=False)     # 只要摘要，不构造块列表
     _PARSED[p] = (key, r)
-    if len(_PARSED) > 4096:          # 防止长期运行堆积已删除的路径
+    # 超过阈值时按当前存活文件数动态抬高下次清理水位，避免真实 rollout > 4096 时
+    # 每次未命中都重走全盘 session_files() 退化成 O(N^2)。
+    if len(_PARSED) > _PARSED_PRUNE_AT:
         live = set(session_files())
         for k in [k for k in _PARSED if k not in live]:
             _PARSED.pop(k, None)
+        _PARSED_PRUNE_AT = max(4096, len(_PARSED) + max(1024, len(_PARSED) // 2))
     return r
 
 
