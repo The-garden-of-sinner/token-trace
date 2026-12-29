@@ -13,6 +13,14 @@ from . import scans
 _T = None
 ROUTE_SPEC = []
 HTML_ROUTES = []
+_QUIET = threading.Condition()
+_VISITS = set()
+
+
+def yield_to_queries():
+    """仅后台行索引调用。连续访问也要允许预热缓慢推进。"""
+    with _QUIET:
+        _QUIET.wait_for(lambda: not _VISITS, timeout=2)
 
 
 def H(pattern, view, route, doc, sample):
@@ -459,6 +467,8 @@ class Handler(BaseHTTPRequestHandler):
             url_tok = _T.CURRENT_URL.set(cur_u)
         stream = None
         api_hdrs = ()
+        with _QUIET:
+            _VISITS.add(self)
         try:
             try:
                 if path in ("/update-toggle", "/perf-toggle", "/check", "/download"):
@@ -747,6 +757,10 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     self._reply(status, ctype, payload, headers=extra_hdrs)
         finally:
+            with _QUIET:
+                _VISITS.discard(self)
+                if not _VISITS:
+                    _QUIET.notify_all()
             if url_tok is not None:
                 _T.CURRENT_URL.reset(url_tok)
             if inline_tok is not None:

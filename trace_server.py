@@ -6700,7 +6700,7 @@ def main():
             label += "，外部 %d 个同上" % ext_all
         return label
 
-    def warm_lines():
+    def warm_lines(background=False):
         """预建「行 → 块号」前缀（检索的行级路径要用）。
 
         这段前缀只与文件内容有关、与关键词无关，但要整份扫一遍（本机 536 MB
@@ -6711,9 +6711,17 @@ def main():
         try:
             for s in STORE.sessions():
                 path = s.get("path") or ""
-                if not path or "://" in path or STORE.privacy.enabled(s):
+                if not path or "://" in path:
                     continue
-                _line_prefix_cached(path)
+                # 交接和目录查询常紧跟启动。行前缀可以按需建立，后台每个文件
+                # 开始前给刚到达的交互请求让出一小段 CPU，不影响显式 --warm。
+                if background:
+                    idle = idle_seconds()
+                    if 0 <= idle < .3:
+                        time.sleep(.3 - idle)
+                    _routing.yield_to_queries()
+                if not STORE.privacy.enabled(s):
+                    _line_prefix_cached(path)
         except Exception:
             pass
 
@@ -6884,7 +6892,7 @@ def main():
                 print("后台%s完成 %.2fs" % (warm_label(sessions, targets),
                                          time.time() - t0), file=sys.stderr)
                 trim_heap()
-                warm_lines()
+                warm_lines(background=True)
             except Exception:
                 pass
         threading.Thread(target=_warm_bg, daemon=True,

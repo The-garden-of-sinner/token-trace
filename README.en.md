@@ -113,6 +113,8 @@ tt compare --here --days 7    # Compare input, cache misses and retries across t
 
 `waste` starts with the 12 most recently modified matching sessions. Add `--max-sessions 0` for the entire project or `--reason repeated_read` for repeated reads. By default, `compare` includes all matching sessions across both periods and shows how many contributed to each.
 
+Full scans show progress in the terminal. Press Ctrl+C to cancel. In scripts, add `--progress` to send progress to stderr and keep stdout available for JSON.
+
 Carried tokens multiply a block's estimated tokens by calls that carried it with recorded input usage. Actual costs also depend on model prices and cache hits. [Counting rules](docs/reference/data.md) · [Analytics API](docs/api-detail/analytics.md)
 
 <details>

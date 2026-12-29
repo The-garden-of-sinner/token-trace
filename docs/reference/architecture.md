@@ -50,6 +50,8 @@ WorkBuddy 直接读取 JSONL 与 `workbuddy.db`。其余来源由 `sources/bridg
 
 ### 原文检索
 
+后台预建行前缀时，每个文件开始前会短暂让出 CPU，优先处理刚到达的查询。持续访问时仍定期推进。显式 `--warm` 和查询所需的即时解析不等待这段空闲时间。
+
 `/find`、`/api/find` 和按块搜索可以使用行级检索。`_line_scan()` 通过 `mmap` 和字节匹配定位候选行，再由 `gen_trace.line_prefix()` 提供行前累计块数。`build(rows=...)` 只解析候选行，块号与完整解析一致。前缀按文件签名更新，独立于全文 LRU。无法确定块号时回退到完整解析。
 
 Codex 在选定的分片内检索。`tt search` 默认按最新顺序返回。普通 `.jsonl` 的文件签名与索引一致时，可以从块表取得总块数，倒读文件，收满本会话配额即停。只有轻索引或读取 `.jsonl.zst` 时则从头读，按日期和消息类型筛选后保留最后几条匹配。系统 libzstd 可用时压缩文件按行解压（`iter_lines_raw()` 供 JSONL 解析器免拼行尾换行）。`find_blocks_fast` 与 `search_blocks_early` 在普通 `.jsonl` 上先做 512 KB 块级字节预筛（含 `\u00`/`\u` 守卫与多段 `message` 复核），`candidate_blocks` 的工具名探测窗口扩至 4 KB 以适配 `encrypted_content` 前置的长记录，`parse(lean=True)` 对标准 `input_text` 列表输出免拼 `json.dumps` 直接计算长度、估算 token 并补喂 Bloom。文件变化、块号或工具配对无法核对时回退完整解析。`find` 要统计全部命中次数和位置，不能按页大小提前停止。
