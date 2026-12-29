@@ -3,6 +3,44 @@
 REASONS = {"large_result": "大返回", "repeated_read": "重复读取",
            "repeated_shell": "重复命令", "repeated_failure": "连续失败",
            "repeated_injection": "重复注入"}
+READ_TOOLS = frozenset(("read", "read_file", "view_file", "open_file"))
+INJECTION_KINDS = {
+    "skills_instructions": "技能目录",
+    "recommended_plugins": "插件推荐",
+    "attachment": "附件",
+    "command_sessions": "命令会话状态",
+    "time_context": "客户端时间上下文",
+    "turn_aborted": "轮次中断通知",
+    "instructions": "系统指令",
+    "environment_context": "环境上下文",
+    "collaboration_mode": "协作模式",
+    "unknown": "其他注入",
+}
+
+
+def reason_summary(meta):
+    by_r = meta.get("by_reason") or {}
+    parts = []
+    for k in ("repeated_failure", "repeated_read", "repeated_shell", "repeated_injection", "large_result"):
+        info = by_r.get(k)
+        if info and info.get("count"):
+            parts.append("%s %d" % (REASONS[k], info["count"]))
+    return " · ".join(parts)
+
+
+def injection_summary(meta):
+    groups = meta.get("injection_groups") or []
+    return " · ".join("%s ×%d" % (INJECTION_KINDS.get(g["kind"], g["kind"]), g["count"]) for g in groups[:5])
+
+
+def other_large_summary(meta):
+    other = meta.get("other_large_blocks") or {}
+    parts = []
+    for key, name in (("injected", "系统注入"), ("tool_call", "工具参数")):
+        info = other.get(key)
+        if info and info.get("count"):
+            parts.append("%s %d 块（≈%s token·次）" % (name, info["count"], format(info["usage_carry_tokens"], ",")))
+    return "、".join(parts)
 
 
 def label(row):

@@ -643,11 +643,25 @@ def _cost_page(d):
     sid = d["s"]["id"]
     base = "/s/" + _T.esc_attr(sid)
     body = _session_nav(sid, "cost")
+    summary_bits = []
+    rs = cost_text.reason_summary(meta)
+    if rs:
+        summary_bits.append("按原因：" + rs)
+    if meta.get("session_pin"):
+        warn = "（高于实测输入，边界未知或估算偏高）" if meta.get("carry_exceeds_pin") else ""
+        summary_bits.append("实测总输入 %s token%s" % (_T.nfmt(meta["session_pin"]), warn))
+    inj_s = cost_text.injection_summary(meta)
+    if inj_s:
+        summary_bits.append("重复注入：" + inj_s)
+    other_s = cost_text.other_large_summary(meta)
+    if other_s:
+        summary_bits.append("另有未计入大块：" + other_s)
+    extra_html = "".join('<div>%s</div>' % _T.esc(bit) for bit in summary_bits)
     body += ('<main class="handoff"><section class="focus-step"><div>共 %d 次命中 · 合并为 %d 个块 · '
              '%d 个跨压缩边界</div><strong>累计携带约 <span class="cost-value">%s token·次</span></strong>'
-             '<div>仅统计有正输入用量的调用。点块号查看原文与携带记录。</div></section>'
+             '%s<div>仅统计有正输入用量的调用。点块号查看原文与携带记录。</div></section>'
              % (meta["observations"], meta["unique_blocks"], meta["after_compaction"],
-                _T.nfmt(meta["usage_carry_tokens"])))
+                _T.nfmt(meta["usage_carry_tokens"]), extra_html))
     body += ('<div class="segrow"><a class="btn" href="%s/tools">按工具和命令分析 ↗</a>'
              '<a class="seglink" href="/api/waste?sid=%s&amp;view=priority">查看优先级 JSON ↗</a></div>'
              % (base, _T.esc_attr(sid)))

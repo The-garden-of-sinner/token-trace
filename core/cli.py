@@ -278,6 +278,9 @@ def parser():
             g.add_argument("--around-pos", type=int)
         if name == "waste":
             p.add_argument("--min-tokens", type=int)
+            p.add_argument("--reason", choices=("all", "large_result", "repeated_read",
+                                                "repeated_shell", "repeated_failure", "repeated_injection"),
+                           help="只看指定命中原因")
             p.add_argument("--priority", dest="view", action="store_const", const="priority",
                            help="合并同一块的多个原因，显示核查依据和建议")
         if name == "actions":
@@ -436,15 +439,28 @@ def print_comparison(data, meta):
 
 
 def print_priority(rows, meta):
-    from core.cost_text import label, limits
+    from core.cost_text import injection_summary, label, limits, other_large_summary, reason_summary
     print("%d 次命中 · %d 个不同块 · 其中 %d 个跨压缩边界 · 累计约 %s token·次" %
           (meta["observations"], meta["unique_blocks"], meta["after_compaction"],
            format(meta["usage_carry_tokens"], ",")))
+    rs = reason_summary(meta)
+    if rs:
+        print("按原因：" + rs)
+    if meta.get("session_pin"):
+        extra = "（高于实测输入，系压缩边界未知或估算偏高所致）" if meta.get("carry_exceeds_pin") else ""
+        print("对照实测总输入：%s token%s" % (format(meta["session_pin"], ","), extra))
+    inj_s = injection_summary(meta)
+    if inj_s:
+        print("重复注入汇总：" + inj_s)
+    other_s = other_large_summary(meta)
+    if other_s:
+        print("另有未计入清单的大块：" + other_s)
     if not rows:
         print("本页无匹配记录")
     for row in rows:
-        print("\n%s #%d · %s · ≈%s token·次" %
-              (row["sid"], row["idx"], label(row), format(row["usage_carry_tokens"], ",")))
+        tool_tag = (" · " + row["tool"]) if row.get("tool") else ""
+        print("\n%s #%d%s · %s · ≈%s token·次" %
+              (row["sid"], row["idx"], tool_tag, label(row), format(row["usage_carry_tokens"], ",")))
         print("  " + row["basis"])
         print("  " + row["suggestion"])
         print("  回查  tt around %s %d" % (row["sid"], row["idx"]))

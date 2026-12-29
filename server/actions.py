@@ -5,7 +5,7 @@ import re
 from collections import Counter
 from core.events import is_windows_path, session_workspace_key, workspace_key
 from . import codex_runs, history
-from .retrieval import (choice, content, dates, event_in_range,
+from .retrieval import (BadQuery, choice, content, dates, event_in_range,
                         number, param, selected)
 
 
@@ -131,9 +131,33 @@ def _listed_skills(text):
     return names
 
 
+def _injection_kind(src, block, text):
+    if src == "zcode" and block.get("l", "").startswith("附件 · "):
+        return "attachment"
+    if text.startswith("<skills_instructions>") and text.endswith("</skills_instructions>"):
+        return "skills_instructions"
+    if text.startswith("<recommended_plugins>") and text.endswith("</recommended_plugins>"):
+        return "recommended_plugins"
+    low = text[:64].lower()
+    if low.startswith("<command_sessions"):
+        return "command_sessions"
+    if low.startswith("<codex_apps_client_time_context"):
+        return "time_context"
+    if low.startswith("<turn_aborted"):
+        return "turn_aborted"
+    if low.startswith(("<model_instructions", "<permissions instructions", "<permissions_instructions",
+                       "<user_instructions")):
+        return "instructions"
+    if low.startswith("<environment_context"):
+        return "environment_context"
+    if low.startswith("<collaboration_mode"):
+        return "collaboration_mode"
+    return "unknown"
+
+
 def _injections(host, s, ctx, bounds, boundaries, record):
     """仅认注入块里的显式目录和后续同名 Skill 请求。没有调用凭据时保留未知。"""
-    seen, rows = {}, []
+    seen, rows, counts = {}, [], Counter()
     catalog, names = None, set()
     for i, b in enumerate(ctx):
         if i in boundaries:
@@ -149,22 +173,17 @@ def _injections(host, s, ctx, bounds, boundaries, record):
         if b["k"] != "injected" or not b["n"]:
             continue
         text = b["t"].strip()
-        kind = "unknown"
-        if s["src"] == "zcode" and b.get("l", "").startswith("附件 · "):
-            kind = "attachment"
-        elif text.startswith("<skills_instructions>"):
+        if text.startswith("<skills_instructions>"):
             catalog = None
-            if text.endswith("</skills_instructions>"):
-                kind = "skills_instructions"
-        elif text.startswith("<recommended_plugins>") and text.endswith("</recommended_plugins>"):
-            kind = "recommended_plugins"
+        kind = _injection_kind(s["src"], b, text)
         if not event_in_range(host, b["ts"], bounds):
             continue
         key = _fingerprint(b["t"])
         if key in seen:
+            counts[key] += 1
             row = record("repeated_injection", i, seen[key])
             row.update(injection_kind=kind, invocation="unknown", invocation_basis="unknown",
-                       invocation_idx=None, invocation_count=None)
+                       invocation_idx=None, invocation_count=None, repeat_index=counts[key])
             rows.append(row)
             if kind == "skills_instructions":
                 # 新目录和压缩标记截断匹配区间，一次请求至多归到一处。目录中的示例不作调用。
@@ -172,6 +191,71 @@ def _injections(host, s, ctx, bounds, boundaries, record):
                 catalog = row if names else None
         seen[key] = i
     return rows
+
+
+_WALL_HEADER_RX = re.compile(r"\A(?:Chunk ID: [^\r\n]*\r?\n)?Wall time: [^\r\n]*\r?\n")
+_SCRIPT_HEADER_RX = re.compile(r"\AScript completed\r?\nWall time [\d.]+ seconds\r?\nOutput:\r?\n")
+_CODEX_CHUNK_FIELDS_RX = re.compile(r'"chunk_id"\s*:\s*"[^"]*"\s*,\s*"wall_time_seconds"\s*:\s*[\d.]+\s*,\s*')
+_JSON_SAMPLE_START_RX = re.compile(r'^\s*[\[{]')
+
+
+def _strip_codex_envelope(text, limit=None):
+    """剥开 Codex exec/wait 或 exec_command 外层易变信封（wall time / chunk_id），供去重与抽样。
+
+    超过 256 KB 的巨型 JSON 包装也能在有界前缀内还原换行，避免整段被当成 1 行。
+    """
+    unwrapped = False
+    if text.startswith("["):
+        items = codex_runs._json(text)
+        if isinstance(items, list) and items and all(
+                isinstance(it, dict) and it.get("type") == "input_text" and isinstance(it.get("text"), str)
+                for it in items):
+            parts = [it["text"] for it in items]
+            if _SCRIPT_HEADER_RX.match(parts[0]):
+                parts = parts[1:]
+                unwrapped = True
+            body_parts = []
+            for p in parts:
+                ps = p.strip()
+                obj = codex_runs._json(ps) if ps[:1] == "{" else None
+                if (isinstance(obj, dict) and isinstance(obj.get("chunk_id"), str)
+                        and type(obj.get("wall_time_seconds")) in (int, float)
+                        and isinstance(obj.get("output"), str)):
+                    code = obj.get("exit_code")
+                    body_parts.append(("[exit=%s]\n" % code if type(code) is int else "") + obj["output"])
+                    unwrapped = True
+                else:
+                    body_parts.append(p)
+            text = "\n".join(body_parts)
+        elif limit is not None and text.startswith('[{"type": "input_text", "text": "'):
+            # 超大 (>256 KB) JSON 包装只解有界前缀中的常见转义（含 exec 内层双层 \\n），用于重复行与形状抽样。
+            raw = text[33:33 + limit * 2]
+            raw = raw.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\t", "\t").replace('\\"', '"')
+            raw = _SCRIPT_HEADER_RX.sub("", raw, count=1)
+            raw = _CODEX_CHUNK_FIELDS_RX.sub("", raw, count=1)
+            if raw.count("\n") <= 3 and "\\n" in raw:
+                raw = raw.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\t", "\t")
+            text = raw
+            unwrapped = True
+    else:
+        m = _WALL_HEADER_RX.match(text)
+        if m:
+            text = text[m.end():]
+            unwrapped = True
+        else:
+            m2 = _SCRIPT_HEADER_RX.match(text)
+            if m2:
+                text = text[m2.end():]
+                unwrapped = True
+    return text, unwrapped
+
+
+def _canonical_result(src, tool, text):
+    """仅用于重复判定指纹：去掉易变的 Wall time / chunk_id，不影响展示与原文。"""
+    if src == "codex" and tool in ("exec", "wait", "exec_command", "write_stdin"):
+        body, _ = _strip_codex_envelope(text)
+        return body
+    return text
 
 
 def _repeat_lines(text):
@@ -192,6 +276,31 @@ def _repeat_lines(text):
         else:
             seen.add(line)
     return dict(sample_chars=len(sample), partial=clipped, repeated_lines=count, repeated_chars=chars)
+
+
+def _inspect_large_text(src, tool, text):
+    """抽样大返回的结构形状与重复行，只输出计数和类别，不保留正文。"""
+    limit = 128 * 1024
+    unwrapped = False
+    body = text
+    if src == "codex" and tool in ("exec", "wait", "exec_command", "write_stdin"):
+        body, unwrapped = _strip_codex_envelope(text, limit=limit)
+    dup = _repeat_lines(body)
+    sample = body[:limit]
+    lines = sample.splitlines()
+    max_line = max((len(ln) for ln in lines), default=0)
+    if dup["repeated_lines"] >= 3 and dup["repeated_chars"] * 4 >= max(1, dup["sample_chars"]):
+        shape = "repetitive_log"
+    elif max_line >= 4096 and len(lines) <= 5:
+        shape = "single_line_blob"
+    elif _JSON_SAMPLE_START_RX.match(sample) and any(tok in sample[:512] for tok in ('":', '": ')):
+        shape = "json_payload"
+    elif sample.startswith(("diff --git ", "--- a/", "@@ ")):
+        shape = "diff"
+    else:
+        shape = "text"
+    dup.update(lines=len(lines), max_line_chars=max_line, unwrapped=unwrapped, shape=shape)
+    return dup
 
 
 def _candidates(host, s, ctx, calls, meta, bounds, threshold, stats=None):
@@ -235,7 +344,8 @@ def _candidates(host, s, ctx, calls, meta, bounds, threshold, stats=None):
             continue
         if ctx[j]["e"] >= threshold:
             yield record("large_result", j, a=a)
-        sig = (a["tool"], _fingerprint(ctx[i]["t"]), _fingerprint(ctx[j]["t"]))
+        canon_res = _canonical_result(s["src"], a["tool"], ctx[j]["t"])
+        sig = (a["tool"], _fingerprint(ctx[i]["t"]), _fingerprint(canon_res))
         failed = a["status"] == "failed"
         if failed and previous and sig == previous[0]:
             yield dict(record("repeated_failure", j, previous[1], a), previous_status_basis=previous[2])
@@ -291,10 +401,23 @@ def _explain(row, threshold):
     if "large_result" in row["reasons"]:
         basis += "返回约 %d token，达到 %d token 阈值。" % (row["est"], threshold)
         dup = row.get("line_sample")
-        if dup and dup["repeated_lines"] >= 3 and dup["repeated_chars"] * 4 >= dup["sample_chars"]:
+        if dup and dup.get("unwrapped"):
+            basis += "已剥离脚本包装层后抽样。"
+        tool_low = (row.get("tool") or "").casefold()
+        is_read = tool_low in ("read", "read_file", "view_file", "open_file")
+        if dup and dup["repeated_lines"] >= 3 and dup["repeated_chars"] * 4 >= max(1, dup["sample_chars"]):
             basis += "%s有 %d 行与前文完全相同，重复部分共 %d 字符。" % (
                 "开头样本中" if dup["partial"] else "其中", dup["repeated_lines"], dup["repeated_chars"])
             suggestion += "可先按相同行聚合并保留次数、时间范围与异常行，再回查完整记录。"
+        elif dup and dup.get("shape") == "single_line_blob":
+            basis += "样本含超长单行（最长 %d 字符，共 %d 行）。" % (dup["max_line_chars"], dup["lines"])
+            suggestion += "可能是压缩 JSON、编码数据或单行转储，建议按字段提取、截断或先看摘要统计。"
+        elif dup and dup.get("shape") == "json_payload":
+            suggestion += "返回主要是结构化 JSON，建议用 jq / Python 仅抽取所需字段或计数。"
+        elif dup and dup.get("shape") == "diff":
+            suggestion += "返回主要是 diff 输出，建议先看 --stat 或限定目标文件路径。"
+        elif is_read:
+            suggestion += "建议按行号范围读取（如 StartLine/EndLine 或 offset/limit），或先查大纲/符号再读相关片段。"
         else:
             suggestion += "如只需局部证据，可限定日志时段、行数或返回字段，保留原文供回查。"
     row.update(basis=basis, suggestion=suggestion)
@@ -309,21 +432,40 @@ def waste_session(host, d, limit=5, min_tokens=2000):
 def waste(host, q, *, snapshot=None):
     targets, bounds, scope = _scope(host, q, [snapshot["s"]] if snapshot is not None else None)
     view = choice(q, "view", ("observations", "priority"))
+    reason_filter = choice(q, "reason", ("all", "large_result", "repeated_read",
+                                          "repeated_shell", "repeated_failure", "repeated_injection"))
     threshold = number(q, "min_tokens", 2000, 1, 100000000)
     rows, unique, stats = [], {}, Counter()
+    by_reason = {}
+    inj_groups = {}
+    other_large = {"injected": {"count": 0, "usage_carry_tokens": 0},
+                   "tool_call": {"count": 0, "usage_carry_tokens": 0}}
+    session_pin = 0
     for s in targets:
         if snapshot is not None or host.STORE.is_cached(s["id"]):
             d = snapshot if snapshot is not None else host.STORE.get(s["id"])
             ctx, calls, meta = d["ctx"], d["calls"], d["meta"]
         else:
             ctx, calls, meta, _ = host.G.build(s["path"], full=True, file_hint=s.get("file"))
+        session_pin += sum(c["pin"] for c in calls if (c.get("pin") or 0) > 0)
+        counted = host.G._block_uses((c for c in calls if c["pin"]), len(ctx))
+        for idx_b, b in enumerate(ctx):
+            bk = b["k"]
+            if bk in other_large and b["e"] >= threshold and event_in_range(host, b.get("ts"), bounds):
+                other_large[bk]["count"] += 1
+                other_large[bk]["usage_carry_tokens"] += b["e"] * counted[idx_b]
         stats["skipped_lines"] += meta.get("_skipped_lines", 0)
         for row in _candidates(host, s, ctx, calls, meta, bounds, threshold, stats):
             stats["observations"] += 1
             key = (row["sid"], row["idx"])
             row["reasons"] = [row["reason"]]
+            if row["reason"] == "repeated_injection":
+                ig = inj_groups.setdefault(row["injection_kind"], {"kind": row["injection_kind"],
+                                                                   "count": 0, "usage_carry_tokens": 0})
+                ig["count"] += 1
+                ig["usage_carry_tokens"] += row["usage_carry_tokens"]
             if view == "priority" and row["reason"] == "large_result":
-                row["line_sample"] = _repeat_lines(ctx[row["idx"]]["t"])
+                row["line_sample"] = _inspect_large_text(s["src"], row.get("tool") or "", ctx[row["idx"]]["t"])
             if view == "observations":
                 rows.append(row)
             elif key in unique:
@@ -331,14 +473,29 @@ def waste(host, q, *, snapshot=None):
                 row["reasons"].extend(unique[key]["reasons"])
                 row["line_sample"] = unique[key]["line_sample"]
             unique[key] = row
+    for row in unique.values():
+        for rk in row["reasons"]:
+            info = by_reason.setdefault(rk, {"count": 0, "usage_carry_tokens": 0})
+            info["count"] += 1
+            info["usage_carry_tokens"] += row["usage_carry_tokens"]
     if view == "priority":
         rows = list(unique.values())
+    if reason_filter != "all":
+        rows = [r for r in rows if reason_filter in r["reasons"]]
     rows.sort(key=lambda r: (r["after_compaction"], -r["usage_carry_tokens"]))
     after = sum(r["after_compaction"] for r in rows)
+    total_carry = sum(r["usage_carry_tokens"] for r in unique.values())
+    inj_list = sorted(inj_groups.values(), key=lambda g: (-g["usage_carry_tokens"], -g["count"]))
     doc = _page(host, "/api/waste", q, rows, scope=scope, min_tokens=threshold, view=view,
+                reason=reason_filter,
                 candidates=len(rows)-after, after_compaction=after, estimated=True,
                 observations=stats["observations"], unique_blocks=len(unique),
-                usage_carry_tokens=sum(r["usage_carry_tokens"] for r in unique.values()),
+                usage_carry_tokens=total_carry,
+                session_pin=session_pin,
+                carry_exceeds_pin=bool(session_pin and total_carry > session_pin),
+                by_reason=by_reason,
+                injection_groups=inj_list,
+                other_large_blocks=other_large,
                 coverage_by_src={s["src"]: history.coverage(s) for s in targets},
                 missing_results=stats["missing_results"], skipped_lines=stats["skipped_lines"],
                 multipart_sessions=sum(s.get("_parts", 1) > 1 for s in targets),

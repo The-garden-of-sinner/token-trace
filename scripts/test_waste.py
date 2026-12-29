@@ -249,6 +249,61 @@ class Waste(unittest.TestCase):
         self.assertIn("压缩", row["suggestion"])
         self.assertIn("重试", row["suggestion"])
 
+    def test_codex_envelope_dedup_shapes_injections_and_reason_filter(self):
+        wrap1 = json.dumps([
+            {"type": "input_text", "text": "Script completed\nWall time 0.1 seconds\nOutput:\n"},
+            {"type": "input_text", "text": json.dumps({"chunk_id": "aaa", "wall_time_seconds": 0.1,
+                                                       "exit_code": 0, "output": "clean\n"})},
+        ])
+        wrap2 = json.dumps([
+            {"type": "input_text", "text": "Script completed\nWall time 2.4 seconds\nOutput:\n"},
+            {"type": "input_text", "text": json.dumps({"chunk_id": "bbb", "wall_time_seconds": 2.4,
+                                                       "exit_code": 0, "output": "clean\n"})},
+        ])
+        big_rep = json.dumps([{"type": "input_text", "text": "Script completed\nWall time 0.2 seconds\nOutput:\n"
+                               + "secret-repeated-log-line\n" * 12000}])
+        big_blob = "X" * 6000
+        cmd_sess = ("injected", "<command_sessions>secret-pid-123</command_sessions>")
+        big_inj = ("injected", "S" * 12000)
+        d = snapshot(
+            big_inj,
+            cmd_sess, cmd_sess, cmd_sess,
+            ("exec", "exec_command({cmd:'git status'})", wrap1),
+            ("exec", "exec_command({cmd:'git status'})", wrap2),
+            ("read_file", {"Path": "/secret/path/file.py"}, big_blob),
+            ("exec", "exec_command({cmd:'cat secret.log'})", big_rep),
+            src="codex",
+        )
+        doc = actions.waste_session(agent.T, d, limit=20, min_tokens=500)
+        meta = doc["meta"]
+        self.assertIn("repeated_shell", meta["by_reason"])
+        self.assertIn("repeated_injection", meta["by_reason"])
+        self.assertIn("large_result", meta["by_reason"])
+        self.assertEqual(meta["injection_groups"][0]["kind"], "command_sessions")
+        self.assertEqual(meta["injection_groups"][0]["count"], 2)
+        self.assertEqual(meta["other_large_blocks"]["injected"]["count"], 1)
+        by_idx = {r["idx"]: r for r in doc["data"]}
+        rep_row = next(r for r in doc["data"] if r["reason"] == "large_result" and r["tool"] == "exec")
+        self.assertTrue(rep_row["line_sample"]["unwrapped"])
+        self.assertEqual(rep_row["line_sample"]["shape"], "repetitive_log")
+        self.assertIn("聚合", rep_row["suggestion"])
+        read_row = next(r for r in doc["data"] if r["tool"] == "read_file")
+        self.assertEqual(read_row["line_sample"]["shape"], "single_line_blob")
+        self.assertIn("超长单行", read_row["basis"])
+        self.assertNotIn("secret-", str(doc))
+        # Read-tool advice on multi-line file reads mentions line range / outline.
+        d_read = snapshot(("read_file", {"Path": "/secret/a.py"}, "line\n" * 600), src="antigravity")
+        r_read = actions.waste_session(agent.T, d_read, min_tokens=100)["data"][0]
+        self.assertIn("行号范围", r_read["suggestion"])
+        # Reason filter keeps summary metadata and filters returned data; invalid reason returns 400.
+        filtered = self.query(view="priority", reason="repeated_read")
+        self.assertTrue(all("repeated_read" in r["reasons"] for r in filtered["data"]))
+        self.assertEqual(filtered["meta"]["unique_blocks"], 3)
+        self.query(view="priority", reason="bogus", expected=400)
+        # carry_exceeds_pin is computed accurately.
+        self.assertTrue(self.query(view="priority")["meta"]["carry_exceeds_pin"])
+        self.assertEqual(by_idx[read_row["idx"]]["tool"], "read_file")
+
 
 if __name__ == "__main__":
     unittest.main()
