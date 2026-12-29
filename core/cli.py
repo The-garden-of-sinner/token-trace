@@ -224,9 +224,9 @@ def parser():
             p.add_argument("--limit", type=int, help="候选条数，默认 3，最多 10")
             p.add_argument("--offset", type=int, help="跳过前 N 个候选")
             p.add_argument("--evidence-only", action="store_true",
-                           help="只输出脱敏证据，不附最近用户与助手对话节选（仅 SID 模式）")
+                           help="只输出证据，不附最近对话节选（含 JSON）")
             p.add_argument("--context-chars", type=int,
-                           help="对话节选的字符预算，指定 SID 时默认 1600，0 表示关闭")
+                           help="交接单对话节选预算，含 JSON 默认 1600，0 关闭。候选列表不带原文")
         elif name in ("brief", "around", "timeline", "tree", "block"):
             p.add_argument("sid")
         else:
@@ -307,15 +307,9 @@ def build_request(args):
         raise ValueError("候选筛选和分页参数只能与 --here 同用")
     evidence_only = bool(params.pop("evidence_only", False))
     if cmd == "handoff":
-        if "ws" not in params and params.get("sid"):
-            if evidence_only and params.get("context_chars"):
-                raise ValueError("--evidence-only 与 --context-chars 不能同时指定非零值")
-            if evidence_only:
-                params["context_chars"] = 0
-            elif "context_chars" not in params:
-                params["context_chars"] = 1600
-        elif evidence_only or "context_chars" in params:
-            raise ValueError("--evidence-only 和 --context-chars 只在指定会话 SID 时可用")
+        if evidence_only and params.get("context_chars"):
+            raise ValueError("--evidence-only 与 --context-chars 不能同时指定非零值")
+        params.setdefault("context_chars", 0 if evidence_only else 1600)
     if cmd == "compare":
         if "sid" not in params and "ws" not in params:
             raise ValueError("compare 需要 --here、--ws 或 --sid 指定比较范围")
@@ -379,6 +373,18 @@ def render(doc, cmd, lang="zh"):
     if cmd == "brief":
         print("%s · %s · %s" % (data["src"], data["title"], data["sid"]))
         print("最近块 #%s · 最近压缩 %s" % (meta["last_idx"], meta["last_compaction"]))
+        if "user_count" in meta and (meta["truncated_rows"] or
+                                     max(meta["user_count"], meta["reply_count"]) > meta["last"]):
+            last = meta["last"]
+            hints = []
+            if max(meta["user_count"], meta["reply_count"]) > last:
+                hints.append("用 --last N 调整条数（最多 20）")
+            if meta["truncated_rows"]:
+                hints.append("%d 条截短，用 --budget N 调整字数或按块号回查" % meta["truncated_rows"])
+            print("用户 %d/%d 条 · 助手 %d/%d 条%s" % (
+                min(last, meta["user_count"]), meta["user_count"],
+                min(last, meta["reply_count"]), meta["reply_count"],
+                " · " + " · ".join(hints) if hints else ""))
         if not meta["tool_results"]:
             print("未观察到工具返回，执行结果待核实。")
         for key, title in (("dialogue", "近期对话"), ("actions", "操作记录"), ("background", "较早背景")):
@@ -479,7 +485,7 @@ def print_handoff(data, meta, lang="zh"):
         return
     if data["mode"] == "candidates":
         if en:
-            from core.handoff_en import ACTIONS, REASONS
+            from core.handoff_en import ACTIONS, GOALS, REASONS
         heading = ("Workspace matches %d · showing %d. Choose one with tt handoff SID --lang en" if en else
                    "工作区有 %d 个候选，本页列出 %d 个。选定后用 tt handoff SID 查看。")
         print(heading % (meta["matched_sessions"], len(data["candidates"])))
@@ -496,6 +502,9 @@ def print_handoff(data, meta, lang="zh"):
             else:
                 detail = "最近 %s #%d" % (last["label"], last["idx"]) if last else "无工具记录"
                 reason = row["reason"]
+            if row.get("topic"):
+                topic = GOALS.get(row["topic"], "Review request") if en else row["topic"]
+                reason = topic + " · " + reason
             print("%s · %s · %s · %s\n  %s" % (stamp, row["src"], detail, reason, row["sid"]))
         if meta["next_offset"] is not None:
             print(("For the next page, add --offset %d" if en else "下一页在原命令中使用 --offset %d") % meta["next_offset"])

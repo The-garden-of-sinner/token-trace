@@ -337,7 +337,8 @@ def _text(pl):
 _JDEC = json.JSONDecoder().decode
 
 
-def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_index=False, reply_key=None):
+def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_index=False, reply_key=None,
+          message_keys=None):
     """解析单个 rollout，返回会话摘要 + ctx + calls，字段与 gen_trace 对齐。
 
     keep_ctx=False 供 scan() 用：只数块、只留少量 user 文本做标题，不构造
@@ -351,6 +352,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
     if turn_index:
         keep_ctx = False
     meta, model, matched_reply = {}, "", None
+    matched_messages = {}
     ctx, calls, head = [], [], []
     nblocks = 0
     has_fresh = [False]   # 已出现逐次 token_usage_record → token_count 累积量会被整体丢弃
@@ -576,6 +578,10 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
                                     digest=hashlib.sha256(txt.encode("utf8", "replace")).hexdigest())
                         if reply_key == (item["at"], item["digest"]):
                             matched_reply = txt
+                    if message_keys:
+                        key = (k, item["at"], item["digest"])
+                        if key in message_keys:
+                            matched_messages[key] = txt
                     events.append(item)
                 continue
             if pt in ("function_call", "custom_tool_call"):
@@ -672,6 +678,8 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
               "sid": sid, "cwd": cwd, "title": title, "bad": bad}
     if turn_index and reply_key is not None:
         result["reply"] = matched_reply
+    if turn_index and message_keys:
+        result["messages"] = matched_messages
     return result
 
 

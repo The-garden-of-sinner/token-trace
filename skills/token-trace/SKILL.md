@@ -11,7 +11,8 @@ description: 用本机 Token Trace（简称 tt）查找历史会话、找回压�
 
 - 接手或选定会话：已知完整会话 ID 时用 `tt handoff SID`，保留平台前缀。否则在项目目录运行 `tt handoff --here`。
 - `data.mode=candidates` 时按来源、时间和最近操作选 SID，必要时用 `--offset` 翻页。`empty` 时核对目录和筛选条件，不自动扩大范围。
-- `brief` 与 `handoff` 分工：`tt brief SID` 是纯上下文摘录（最近对话原话与操作记录，不做完成判定），适合只想要原文摘录时用；`tt handoff SID` 是接手简报加证据核验——顶部给当前轮次状态、最近用户要求原话节选、最后助手结论和具体下一步，下半部三栏核验"到底做完没"。CLI 和网页默认带对话节选，`--evidence-only` 只出脱敏证据；`/api/s/<sid>/handoff` 与 `--json` 默认 `context_chars=0`（无对话原话），传 `context_chars=1600` 才返回 `data.context` 对话节选；`--lang en` 只给英文标签与块号，不输出原话。
+- `tt handoff SID` 和 `tt handoff SID --json` 默认带最近用户要求和助手回复节选，`--here` 唯一匹配时相同。转发前检查内容。只查证据可加 `--evidence-only` 或 `--context-chars 0`。英文文本只显示标签和块号。直接 GET 单会话交接接口默认不附对话，需要时传 `context_chars=1600`。
+- 只想读原文时用 `tt brief SID`，留意条数、截短提示和压缩边界。用 `--last 10 --budget 8000` 扩大摘录。工作区只有未核实的历史记录时，先核对最近请求。WorkBuddy 后台命令结束不能证明整轮完成。Codex 跨分片的 `part`、`idx` 只定位对应分片，不要当作主详情块号。
 - `handoff` 中的 `completed`、`failed`、`pending` 只描述当时的记录，助手陈述不算执行证据。按 `refs`、`basis` 回查，并运行交接单末尾给出的只读命令（`git status --short` 等）核对当前工作区。检查 `meta.omitted`、分片和缺失结果。`completed` 里的「工具确认回执」只指工具或 Git 的确认原文，退出码 0 写作「写入进程正常退出」；`claim` 写「可见记录中未见能印证该说法的结果（不表示未发生）」。
 
 ## 按问题取证

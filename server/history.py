@@ -83,6 +83,15 @@ def _shell_exit(text, reading_log):
     return None
 
 
+def has_failure(text):
+    """长日志先用必要子串排除不可能命中的正文，再按原规则判断。"""
+    if len(text) > 1024:
+        low = text.lower()
+        if "fa" not in low and "error" not in low and "traceback" not in low:
+            return False
+    return bool(_FAILURE.search(text))
+
+
 def outcome(b, result, cmd):
     if result is None:
         return "unknown", "none", None
@@ -94,7 +103,7 @@ def outcome(b, result, cmd):
     if code is not None:
         return ("ok" if code == 0 else "failed"), "exit_code", code
     if cmd and not reading_log and _TEST.search(cmd):
-        if _FAILURE.search(text):
+        if has_failure(text):
             return "failed", "heuristic", None
         if _PASS.search(text):
             return "ok", "heuristic", None
@@ -317,7 +326,7 @@ def brief(host, d, q):
             changes.append((a, final))
         elif ((cmd and (_TEST.search(cmd) or "gh run" in cmd or a["status"] == "failed"))
               or (final is not None and (a["execution"]["exit_code"] or _SUMMARY.search(final)
-                                         or _FAILURE.search(final)))):
+                                         or has_failure(final)))):
             checks.append((a, final))
         else:
             recent.append((a, final))
@@ -339,7 +348,7 @@ def brief(host, d, q):
         if "execution" in a:
             row["execution"] = a["execution"]
         row.update(operation=a["operation"], status=a["status"], status_basis=a["status_basis"],
-                   link_basis=a["link_basis"], result_has_failure=bool(_FAILURE.search(result)),
+                   link_basis=a["link_basis"], result_has_failure=has_failure(result),
                    truncated=len(text) < len(msg) + len(result) + bool(result))
         records.append(row)
     groups = (dialogue, records, background)
@@ -360,7 +369,9 @@ def brief(host, d, q):
     used = sum(len(item["text"]) for group in groups for item in group)
     return host.env({"sid": sid, "src": s["src"], "title": s["title"], "ws": s["ws"],
                      "dialogue": dialogue, "actions": records, "background": background},
-                    budget_chars=budget, used_chars=used, ts_unit="unix_ms",
+                    budget_chars=budget, used_chars=used, ts_unit="unix_ms", last=last,
+                    user_count=len(users), reply_count=len(replies),
+                    truncated_rows=sum(r["truncated"] for group in groups for r in group),
                     last_idx=len(ctx)-1, last_seq=len(d["calls"]), coverage=coverage(s),
                     last_compaction=d["compacts"][-1]["at"] if d["compacts"] else None,
                     tool_results=any(b["k"] == "tool_result" for b in ctx))

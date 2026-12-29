@@ -108,6 +108,16 @@ def merge(parts, main):
     starts, ends, invalid = {}, {}, set()
     users, answers, activity = {}, defaultdict(list), defaultdict(int)
     prompts, unbound = {}, defaultdict(list)
+    last_users = {}
+
+    def remember_user(tid, part, user):
+        if part == main:
+            users.setdefault(tid, user["at"])
+        previous = last_users.get(tid)
+        if previous is None or (user["ts"], part == main, user["at"]) > (
+                previous[1]["ts"], previous[0] == main, previous[1]["at"]):
+            last_users[tid] = (part, user)
+
     sequences, orphan, suffixes = [], [], []
     observed_users = set()
     for part, ledger in enumerate(parts):
@@ -127,8 +137,7 @@ def merge(parts, main):
                         seen_users.add(active)
                         if prompts.setdefault(active, e["digest"]) != e["digest"]:
                             invalid.add(active)
-                    if part == main:
-                        users.setdefault(active, e["at"])
+                    remember_user(active, part, e)
                     activity[active] = max(activity[active], ts)
                 continue
             if kind == "assistant":
@@ -182,8 +191,7 @@ def merge(parts, main):
         for user in pending:
             ts = user["ts"]
             if tid in starts and starts[tid]["ts"] <= ts <= ends[tid]["ts"]:
-                if part == main:
-                    users.setdefault(tid, user["at"])
+                remember_user(tid, part, user)
             elif ts and (ts, user["digest"]) in observed_users:
                 continue
             elif tid is None and ts >= lower and (upper is None or ts < upper):
@@ -211,7 +219,8 @@ def merge(parts, main):
                        if start["ts"] <= m["ts"] < upper]
         reply = _answer(matches, end, main) if end else None
         rows.append(dict(start=start, end=end, tid=tid, invalid=tid in invalid,
-                         user_idx=users.get(tid), reply=reply, activity=activity[tid]))
+                         user_idx=users.get(tid), last_user=last_users.get(tid),
+                         reply=reply, activity=activity[tid]))
     return rows, tail
 
 
@@ -253,6 +262,32 @@ def snapshot_change(joined):
         if current[1] != expected:
             change = "growing"
     return change
+
+
+def handoff_messages(joined, ctx):
+    """最新轮的请求和正式回复。跨片只读取指纹匹配的公开消息，不缓存正文。"""
+    from sources import codex
+    latest = joined["rows"][-1]
+    messages, by_part = {}, defaultdict(dict)
+    for role, source in (("user", latest["last_user"]), ("assistant", latest["reply"])):
+        if not source:
+            continue
+        part, event = source
+        idx = event["at"]
+        if part == joined["main"]:
+            if idx >= len(ctx) or ctx[idx]["k"] != role:
+                raise Incomplete("unstable_snapshot")
+            messages[role] = dict(refs=[idx], text=ctx[idx]["t"])
+        else:
+            by_part[part][(role, idx, event["digest"])] = role
+    for part, keys in by_part.items():
+        result = codex.parse(joined["group"][part][0], turn_index=True, message_keys=keys)
+        _verify(joined["target"], result)
+        if result["bad"] or result["messages"].keys() != keys.keys():
+            raise Incomplete("unstable_snapshot")
+        for key, role in keys.items():
+            messages[role] = dict(refs=[], part=part+1, idx=key[1], text=result["messages"][key])
+    return messages
 
 
 def read_reply(s, joined, reply):

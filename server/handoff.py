@@ -1,7 +1,8 @@
 """只从单个公开快照提取可复核的事实。不执行历史命令；默认脱敏证据不含对话正文，简报仅在显式 context_chars>0 时附加。"""
 import re
 
-from . import history, retrieval, turn_status
+from core.events import in_dir, is_windows_path, workspace_key
+from . import codex_parts, history, retrieval, turn_status
 from .workbuddy_runs import STATS as _STAT
 
 
@@ -73,15 +74,32 @@ def compaction_requests(ctx, at):
     return dict(pre_compaction_user_idx=before, post_compaction_user_idx=after)
 
 
-def _file(files):
-    """仅展示普通相对路径的源码文件名，不输出目录、配置、长标识符或绝对路径。"""
+def _file(files, workspace=""):
+    """本机简报仅显示普通文件名并标明工作区外写入。纯证据仍只接受相对路径。"""
     for path in files:
         path = path.replace("\\", "/")
-        if path.startswith("/") or ":" in path or ".." in path.split("/") or _SENSITIVE.search(path):
+        if ".." in path.split("/"):
+            continue
+        outside = False
+        if path.startswith("/") or is_windows_path(path):
+            if not workspace:
+                continue
+            root = workspace_key(workspace)
+            key = workspace_key(path)
+            outside = not in_dir(key, root)
+            # 仓库名本身也可能带 token。只检查根目录之内的部分。
+            relative = key if outside else key[len(root):]
+            if outside and is_windows_path(key):
+                relative = re.sub(r"^[a-z]:/", "", relative)
+            if any(part.startswith(".") for part in relative.split("/")):
+                continue
+        else:
+            relative = path
+        if ":" in relative or _SENSITIVE.search(relative):
             continue
         name = path.rsplit("/", 1)[-1]
         if re.fullmatch(r"[A-Za-z_][\w.-]{0,39}\.(?:py|go|rs|java|[jt]sx?|c|cpp|h|rb|sh|md|css|html)", name):
-            return name
+            return name + ("（工作区外）" if outside else "")
     return "文件"
 
 
@@ -122,12 +140,12 @@ def _check(a, result):
         return
     ci = _CI.search(cmd)
     log = history._LOG_READER.search(cmd)
-    fail = history._FAILURE.search(result)
     if ci or log:
         label = ("CI 运行 " + ci[1] if ci and ci[1] else "CI" if ci else "查询")
         if a["result_idx"] is None:
             yield "pending", _fact("unconfirmed", "查询未见工具返回", "missing", a)
             return
+        fail = history.has_failure(result)
         if fail:
             yield "pending", _fact("ci_log" if ci else "log", label + (" 的" if ci else "") + "输出含失败信息", "log", a)
         if a["status"] == "failed":
@@ -155,7 +173,7 @@ def _check(a, result):
         yield "pending", _fact("unconfirmed", "未见实际运行测试的证据", "missing", a)
     elif status == "unknown":
         yield "pending", _fact("unconfirmed", label + "缺少可判定的结果", "missing", a)
-    elif status == "ok" and (fail or any(int(m[2]) for m in _STAT.finditer(result))):
+    elif status == "ok" and (history.has_failure(result) or any(int(m[2]) for m in _STAT.finditer(result))):
         yield "pending", _fact("conflict", label + "状态与输出中的失败信息冲突", "conflict", a)
     elif status == "failed":
         yield "failed", _fact(kind, label + ("进程失败" if basis == "exit_code" else "输出显示失败"), basis, a)
@@ -181,12 +199,13 @@ def _git_receipt(cmd, result):
     return None
 
 
-def _patch(a, result, raw, request):
+def _patch(a, result, raw, request, workspace):
     """Codex apply_patch 闭环：补丁未捕获异常失败即脚本失败；正常完成且未报错才算写入线索。"""
     m = _PATCH_CALL.search(request)
     if not m:
         return
-    label = _file(history._PATCH_FILE.findall(m.group(1)))
+    a["files"] = history._PATCH_FILE.findall(m.group(1))
+    label = _file(a["files"], workspace)
     raw_s = raw or ""
     res_s = result or ""
     if a["result_idx"] is None and a.get("execution", {}).get("state") != "exited":
@@ -246,14 +265,14 @@ def _agy_edit_receipt(tool, files, result):
     return False
 
 
-def _operation(a, result, request, raw=""):
+def _operation(a, result, request, raw="", workspace=""):
     if a.get("execution", {}).get("state") == "ambiguous":
         yield "pending", _fact("ambiguous", "异步编号冲突，退出结果无法归属", "conflict", a)
     elif a["operation"] == "write":
-        label = _file(a["files"])
+        label = _file(a["files"], workspace)
         if a["status"] == "failed":
             yield "failed", _fact("write", label + " 写入失败", a["status_basis"], a)
-        elif history._FAILURE.search(result):
+        elif history.has_failure(result):
             yield "pending", _fact("write", label + " 返回含失败信息", "conflict", a)
         elif _DIFF.search(result) and re.search(r"(?m)^[+-][^+-]", result):
             yield "completed", _fact("write", label + " 返回修改差异", "diff", a)
@@ -284,7 +303,7 @@ def _operation(a, result, request, raw=""):
     elif a["operation"] == "shell":
         yield from _check(a, result)
     elif a["src"] == "codex" and a["tool"] == "exec" and "apply_patch" in request:
-        yield from _patch(a, result, raw, request)
+        yield from _patch(a, result, raw, request, workspace)
     elif "execution" in a:
         run = a["execution"]
         if run["state"] != "exited":
@@ -310,7 +329,7 @@ def _operation(a, result, request, raw=""):
                 total, failed = stats[0]
                 text = "输出报告 %d 项检查，失败 %d 项" % (total, failed)
                 reported_failure = failed > 0
-                if failed or run["exit_code"] or history._FAILURE.search(result):
+                if failed or run["exit_code"] or history.has_failure(result):
                     section = "failed" if failed else "pending"
                 else:
                     section = "completed"
@@ -328,7 +347,7 @@ def _operation(a, result, request, raw=""):
 _METRIC = re.compile(r"(?i)(?<![a-z])(?:p50|p95|p99|fps|rss|cpu)(?![a-z])")
 
 
-def _observations(d, goal=None):
+def _observations(d, goal=None, workspace=""):
     ctx, session = d["ctx"], d["s"]
     groups = {"completed": [], "failed": [], "pending": []}
     last_action = last_pass = last_write = None
@@ -355,7 +374,10 @@ def _observations(d, goal=None):
                   and re.search(r"(?i)\bp(?:50|95|99)\b", result)
                   and re.search(r"\d+\.\d+", result)):
                 measurement = a
-        for section, item in _operation(a, result, ctx[a["idx"]]["t"], raw):
+        for section, item in _operation(a, result, ctx[a["idx"]]["t"], raw, workspace):
+            if item["kind"] in ("write", "patch", "document"):
+                # 只用于本次请求去重。不可按脱敏后的文案猜测是同一个文件。
+                item["_files"] = tuple(a["files"]) or (a["idx"],)
             groups[section].append(item)
             if item["kind"] == "ci_log":
                 last_ci_end, local_log = item["refs"][-1], None
@@ -385,7 +407,7 @@ def _observations(d, goal=None):
     if last_write and (not last_pass or last_write["refs"][-1] > last_pass["refs"][0]):
         refs = (last_pass["refs"] if last_pass else []) + last_write["refs"]
         overlap = last_pass and last_write["refs"][-1] < last_pass["refs"][-1]
-        text = "测试启动后仍有改动，需核对覆盖范围" if overlap else "最后一次改动后未见测试通过记录"
+        text = "测试启动后仍有改动，需核对覆盖范围" if overlap else "有写入记录，未见改后测试通过"
         pending.append(dict(kind="recheck", text=text, basis="scope",
                             refs=sorted(set(refs))))
     for i in range(len(ctx)-1, -1, -1):
@@ -453,89 +475,91 @@ def _clean_excerpt(text, cap, ws=""):
     root = (ws or "").strip().rstrip("/")
     if len(root) >= 4 and root != ".":
         text = text.replace(root, ".")
-    return history.excerpt(text, max(20, cap))
+    return history.excerpt(text, cap)
 
 
-def _session_status(d, ctx, host=None):
-    """只读取当前快照判断最近轮次状态；原生终态不可用时退回末段公开块信号。"""
-    ts_data = {}
+def _session_status(d, ctx, host, excerpts):
+    """在同一快照上核验状态。跨片时只关联已经归属到最新轮次的消息。"""
+    session = d["s"]
+    multi = session["src"] == "codex" and session.get("_parts", 1) > 1
+    messages = {} if multi else None
+    snapshot = dict(d, meta=d.get("meta", {}))
     try:
-        snapshot = dict(d)
-        s = d["s"]
-        if (s.get("src") == "codex" and s.get("_parts", 1) > 1
-                and host is not None and hasattr(host, "STORE")):
-            from . import codex_parts
-            joined = codex_parts.collect(host.STORE, s)
-            change = codex_parts.snapshot_change(joined)
-            snapshot = dict(snapshot, s=joined["target"], _joined=joined)
-            doc = turn_status.status(snapshot, {}, unstable=bool(change),
-                                     growing=change == "growing")
-        else:
-            doc = turn_status.status(snapshot, {})
-        if isinstance(doc, dict) and isinstance(doc.get("data"), dict):
-            ts_data = doc["data"]
-    except Exception:
-        ts_data = {}
-    key = ts_data.get("status")
-    if key in ("completed", "failed", "aborted", "running", "waiting"):
-        refs = [i for i in ts_data.get("refs", ()) if isinstance(i, int) and 0 <= i < len(ctx)]
-        return {"key": key, "hint": "native", "refs": refs[:2]}
-    last_u = last_a = None
-    for i in range(len(ctx) - 1, -1, -1):
+        if multi and hasattr(host, "STORE"):
+            joined = codex_parts.collect(host.STORE, session)
+            snapshot.update(s=joined["target"], _joined=joined)
+            if codex_parts.snapshot_change(joined):
+                raise codex_parts.Incomplete("unstable_snapshot")
+        doc = turn_status.status(snapshot, {})
+        data = doc["data"]
+        if multi and data["status"] != "unknown":
+            latest = joined["rows"][-1]
+            if excerpts:
+                messages = codex_parts.handoff_messages(joined, ctx)
+            if codex_parts.snapshot_change(joined):
+                raise codex_parts.Incomplete("unstable_snapshot")
+    except codex_parts.Incomplete as exc:
+        data = {"status": "unknown", "reason": str(exc)}
+        messages = {}
+    except (KeyError, ValueError, OSError, RuntimeError):
+        data = {"status": "unknown", "reason": "unstable_snapshot"}
+        messages = {}
+    if data["status"] != "unknown":
+        refs = [i for i in data["refs"] if 0 <= i < len(ctx)]
+        status = dict(key=data["status"], hint="native", refs=refs[:2])
+        if multi:
+            if (not latest["last_user"] or latest["last_user"][0] != joined["main"]
+                    or (latest["reply"] and latest["reply"][0] != joined["main"])):
+                status["other_part"] = True
+        return status, messages
+    reason = data.get("reason") or "no_terminal_signal"
+    status = dict(key="unknown", hint="empty", refs=[], reason=reason)
+    if multi or reason == "unverified_parts":
+        status["other_part"] = True
+        return status, {}
+    for i in range(len(ctx)-1, -1, -1):
         b = ctx[i]
-        if not (b.get("t") or "").strip():
-            continue
-        if last_u is None and b["k"] == "user" and b.get("origin") not in ("compact", "injected", "task"):
-            if not history.is_injected_user(b["t"]):
-                last_u = i
-        if last_a is None and b["k"] == "assistant":
-            last_a = i
-        if last_u is not None and last_a is not None:
+        if b["k"] == "assistant" and b["t"].strip():
+            status.update(hint="assistant_tail", refs=[i])
             break
-    if last_a is not None and (last_u is None or last_a > last_u):
-        return {"key": "unknown", "hint": "assistant_tail", "refs": [last_a]}
-    if last_u is not None:
-        return {"key": "unknown", "hint": "user_tail", "refs": [last_u]}
-    return {"key": "unknown", "hint": "empty", "refs": []}
+        if b["k"] == "user" and _request(ctx, [i])[0] is not None:
+            status.update(hint="user_tail", refs=[i])
+            break
+    return status, messages
 
 
-def _context_block(ctx, status, ws, budget):
-    """独立预算生成最近用户原话节选与最后助手结论；总文本长度不超过 budget。"""
-    status_refs = status["refs"]
-    users = []
-    for i in range(len(ctx) - 1, -1, -1):
-        b = ctx[i]
-        if b["k"] != "user" or b.get("origin") in ("compact", "injected", "task"):
-            continue
-        if history.is_injected_user(b.get("t") or ""):
-            continue
-        users.append(i)
-        if len(users) >= 3:
-            break
-    users.reverse()
-    reply_idx = None
-    for i in range(len(ctx) - 1, -1, -1):
-        b = ctx[i]
-        if b["k"] == "assistant" and (b.get("t") or "").strip():
-            reply_idx = i
-            break
-    user_budget = budget * 3 // 5
-    reply_budget = budget - user_budget
-    per_user = min(240, user_budget // len(users)) if users else 0
-    user_rows = []
-    used = 0
-    for i in users:
-        t = _clean_excerpt(ctx[i]["t"], per_user, ws)
+def _context_block(ctx, status, ws, budget, messages=None):
+    """分片编号只在其所属分片内有效。主详情中的旧答复不补位。"""
+    if messages is not None:
+        users = [messages["user"]] if "user" in messages else []
+        reply = messages.get("assistant")
+    else:
+        users, reply = [], None
+        for i in range(len(ctx)-1, -1, -1):
+            b = ctx[i]
+            if b["k"] == "assistant" and not users and not reply and b["t"].strip():
+                if status["hint"] != "native" or i in status["refs"]:
+                    reply = dict(refs=[i], text=b["t"])
+            if b["k"] == "user" and _request(ctx, [i])[0] is not None:
+                users.append(dict(refs=[i], text=b["t"]))
+                if len(users) == 3:
+                    break
+        users.reverse()
+    # 先给最新请求留空间，短请求未用完的额度留给助手答复。
+    user_budget = budget * 3 // 5 if reply else budget
+    used, rows = 0, []
+    for i, row in enumerate(reversed(users)):
+        remaining = user_budget - used
+        cap = remaining if remaining < len(users)-i else min(240, remaining // (len(users)-i))
+        t = _clean_excerpt(row["text"], cap, ws)
         if t:
-            user_rows.append({"refs": [i], "text": t})
+            rows.append(dict(row, text=t))
             used += len(t)
-    reply = None
-    if reply_idx is not None:
-        t = _clean_excerpt(ctx[reply_idx]["t"], reply_budget, ws)
-        if t and used + len(t) <= budget:
-            reply = {"refs": [reply_idx], "text": t}
-            used += len(t)
-    return user_rows, reply, used
+    if reply:
+        t = _clean_excerpt(reply["text"], budget-used, ws)
+        reply = dict(reply, text=t) if t else None
+        used += len(t)
+    return list(reversed(rows)), reply, used
 
 
 def _file_label(row):
@@ -560,13 +584,11 @@ def _refine_next(item, groups):
         m = re.match(r"^(CI 运行 [0-9]+|CI) 的", row["text"]) if row else None
         return "核对 %s 实际测试的提交是否包含本次改动（日志原文见引用块）" % (m.group(1) if m else "CI")
     if kind == "recheck":
-        names = []
-        for r in completed:
-            label = _file_label(r)
-            if r["kind"] in ("write", "document") and label and label != "目标文件" and label not in names:
-                names.append(label)
-        target = "、".join(names[-2:]) if names else "最后写入的文件"
-        return "核对 %s 的改动是否在最后一次测试通过之后，必要时补跑验证" % target
+        # recheck 还可能含上次测试的引用，不能借用其他写入的文件名。
+        write = next((r for r in completed if r["kind"] == "write"
+                      and set(r["refs"]).issubset(item["refs"])), None)
+        target = _file_label(write) or "最后写入的文件"
+        return "核对 %s 改动后是否已复测，必要时补跑验证" % target
     if kind == "patch":
         row = next((r for r in pending if r["kind"] == "patch"), None)
         label = _file_label(row) or "目标文件"
@@ -616,6 +638,9 @@ def _next(groups, goal):
     if pending and pending[0]["kind"] == "ambiguous":
         return {"text": "按请求和编号核对每次轮询的归属", "refs": pending[0]["refs"], "kind": "missing"}
     failed = next((a for a in groups["failed"] if not a.get("retry_refs")), None)
+    if (push and not pending and (not failed or failed["refs"][-1] < push["refs"][0])
+            and goal and goal["text"] in ("核对 Git 推送", "核对清理和 Git 推送")):
+        return {"text": "已收到推送回执，核对目标分支和提交范围", "kind": "workspace", "refs": push["refs"]}
     if pending and pending[0]["kind"] in _NEXT and not (failed and pending[0]["kind"] == "claim"):
         row = pending[0]
         return {"text": _NEXT[row["kind"]], "refs": row["refs"], "kind": row["kind"]}
@@ -628,14 +653,59 @@ def _next(groups, goal):
     return {"text": "核对任务目标和已有证据", "refs": goal["refs"] if goal else [], "kind": "goal"}
 
 
+_RESUME = re.compile(r"^(?:请|帮我|麻烦你)?(?:继续|接着|接续|复测|重跑|resume\b|continue\b|rerun\b)"
+                     r"|(?:刚才|上次|上一轮|之前的)(?:的)?(?:改动|修改|测试|验证|任务|问题)", re.I)
+
+
+def _focus(ctx, goal, groups):
+    """最近请求优先。明确接续时带上前一段，CI 版本核对保留对应日志。"""
+    if not goal:
+        return groups
+    start = goal["refs"][0]
+    text = history.clean_user_text(ctx[start]["t"])
+    if _RESUME.search(text):
+        start = _request(ctx, range(start-1, -1, -1))[0] or 0
+    current = {name: [r for r in rows if r["refs"][-1] >= start] for name, rows in groups.items()}
+    if (any(r["kind"] == "ci_revision" for r in current["pending"])
+            and not any(r["kind"] == "ci_log" for r in current["pending"])):
+        log = next((r for r in groups["pending"] if r["kind"] == "ci_log"), None)
+        if log:
+            current["pending"].insert(0, log)
+    return current
+
+
+def _recommend(current, goal, status):
+    if status.get("other_part"):
+        if status["key"] == "unknown":
+            return dict(kind="workspace", refs=goal["refs"] if goal else [],
+                        text="分片未核实，先对照主分片记录和当前工作区")
+        return dict(kind="turn", refs=[], text="先核对最新轮次，主分片的操作仅供回查")
+    if status["key"] == "running":
+        return dict(kind="turn", refs=status["refs"], text="本轮尚无结束记录，先确认进展再接手")
+    if status.get("reason") == "unstable_snapshot":
+        return dict(kind="turn", refs=status["refs"], text="记录不完整或正在变化，刷新后再核对")
+    if goal and not any(current.values()):
+        if status["hint"] == "assistant_tail":
+            return dict(kind="reply", refs=status["refs"], text="先看最新回复，核对是否回应了最近请求")
+        if status["key"] == "completed" and len(status["refs"]) > 1:
+            return dict(kind="reply", refs=status["refs"][-1:], text="核对本轮答复与最近请求")
+        return dict(kind="goal", refs=goal["refs"], text="先读最近请求，核对本轮进展")
+    first = _next(current, goal)
+    first["text"] = _refine_next(first, current)
+    return first
+
+
 def report(host, d, q):
     budget = retrieval.number(q, "budget_chars", 900, 100, 100000)
     ctx_budget = retrieval.number(q, "context_chars", 0, 0, 100000)
     ctx, s = d["ctx"], d["s"]
-    goal = _goal(ctx)
-    groups = _observations(d, goal)
+    status, messages = _session_status(d, ctx, host, ctx_budget)
+    goal = None if status.get("other_part") and status["key"] != "unknown" else _goal(ctx)
+    groups = _observations(d, goal, (s.get("ws") or "") if ctx_budget else "")
+    latest = goal["refs"][0] if goal else 0
     for name, rows in groups.items():
-        rows.sort(key=lambda r: (_PRIORITY.get(r["kind"], 1), r["refs"][-1]), reverse=True)
+        rows.sort(key=lambda r: (r["refs"][-1] >= latest, _PRIORITY.get(r["kind"], 1),
+                                 r["refs"][-1]), reverse=True)
         # 多次轮询及连续自检只列最近一条同类记录，旧结果仍可按时间线回查。
         seen = set()
         amb_kept = 0
@@ -647,33 +717,38 @@ def report(host, d, q):
                 if amb_kept > 2:
                     continue
             elif row["kind"] in ("report", "scope", "unconfirmed", "process", "patch", "git_tracking",
-                                 "write", "compound", "log", "ci_log"):
-                key = (row["kind"], row["text"] if row["kind"] in ("patch", "unconfirmed", "write") else "")
-                if row["kind"] in ("compound", "log", "ci_log"):
-                    key = (row["kind"], row["text"])
+                                 "write", "document", "compound", "log", "ci_log"):
+                generic = row["kind"] in ("report", "scope", "process", "git_tracking")
+                key = (row["kind"], "" if generic else row["text"], row.pop("_files", ()))
                 if key in seen:
                     continue
                 seen.add(key)
             groups[name].append(row)
     # omitted 只统计去重后、预算未容纳的不同条目，不能把同一原因的重复出现算作大量待办。
     totals = {name: len(rows) for name, rows in groups.items()}
-    first = _next(groups, goal)
-    first["text"] = _refine_next(first, groups)
-    status = _session_status(d, ctx, host)
+    first = _recommend(_focus(ctx, goal, groups), goal, status)
     context = dict(status=status, check_commands=list(_CHECK_COMMANDS))
     used_ctx = 0
     if ctx_budget:
-        users, reply, used_ctx = _context_block(ctx, status, s.get("ws") or "", ctx_budget)
+        users, reply, used_ctx = _context_block(ctx, status, s.get("ws") or "", ctx_budget, messages)
         context["user_requests"] = users
         context["last_reply"] = reply
     data = dict(mode="handoff", sid=s["id"], src=s["src"], goal=goal, next=first,
                 context=context, completed=[], failed=[], pending=[])
     used = len(first["text"]) + (len(goal["text"]) if goal else 0)
-    # 各栏先给一条，再按证据优先级和时间分配。连续旧日志不能挤掉近期验证。
+    # 各栏先留一条。优先最近请求和建议的直接依据，再给每类证据一次展示机会。
     slots = min(100, max(9, budget // 100))
-    choices = [(i > 0, -_PRIORITY.get(item["kind"], 1), -item["refs"][-1], section, item)
-               for section, rows in groups.items() for i, item in enumerate(rows[:slots])]
-    for _, _, _, section, item in sorted(choices, key=lambda x: x[:3]):
+    choices = []
+    for section, rows in groups.items():
+        counts = {}
+        for i, item in enumerate(rows):
+            kind, at = item["kind"], item["refs"][-1]
+            occurrence = counts.get(kind, 0)
+            counts[kind] = occurrence + 1
+            rank = (i > 0, item["refs"] != first["refs"], at < latest, occurrence,
+                    -_PRIORITY.get(kind, 1), -at)
+            choices.append((rank, section, item))
+    for _, section, item in sorted(choices, key=lambda x: x[0]):
         if slots and used + len(item["text"]) <= budget:
             data[section].append(item)
             used += len(item["text"])
@@ -725,7 +800,11 @@ def _candidate(s, ctx):
         reason = "有 CI 查询"
     else:
         reason = "未识别到修改或验证记录"
-    return dict(sid=s["id"], src=s["src"], mtime=s.get("mtime"), last=last, reason=reason)
+    row = dict(sid=s["id"], src=s["src"], mtime=s.get("mtime"), last=last, reason=reason)
+    goal = _goal(ctx)
+    if goal and goal["text"] != "查看最近用户请求" and s.get("_parts", 1) == 1:
+        row["topic"] = goal["text"]
+    return row
 
 
 def select(host, q):
@@ -735,6 +814,7 @@ def select(host, q):
     limit = retrieval.number(q, "limit", 3, 1, 10)
     offset = retrieval.number(q, "offset", 0, 0, 100000000)
     retrieval.number(q, "budget_chars", 900, 100, 100000)
+    retrieval.number(q, "context_chars", 0, 0, 100000)
     src = retrieval.param(q, "src")
     scope = {"ws_mode": ["here"], "ws": [retrieval.param(q, "ws")],
              "exclude_sid": [retrieval.param(q, "exclude_sid")]}

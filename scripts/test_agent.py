@@ -266,6 +266,13 @@ class AgentTests(unittest.TestCase):
             s = sid("workbuddy")
             self.assertEqual(json.loads(run("handoff", "--here", "--json"))["data"]["mode"], "empty")
             self.assertIn("CI 运行 18427", run("handoff", s))
+            for flags in ([], ["--lang", "en"]):
+                full = json.loads(run("handoff", s, "--json", *flags))
+                self.assertTrue(full["data"]["context"]["user_requests"])
+                self.assertTrue(full["data"]["context"]["last_reply"]["text"])
+                plain = json.loads(run("handoff", s, "--json", "--evidence-only", *flags))
+                self.assertNotIn("last_reply", plain["data"]["context"])
+                self.assertNotIn("user_requests", plain["data"]["context"])
             self.assertIn("每次未命中 token", run("compare", "--sid", s, "--days", "7"))
             periods = json.loads(run("compare", "--here", "--json"))
             self.assertIsNone(periods["data"]["delta"]["pin"])

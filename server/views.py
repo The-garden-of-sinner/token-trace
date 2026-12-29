@@ -568,6 +568,8 @@ def _handoff_page(d, q=None):
     def references(row):
         if not row:
             return ""
+        if "part" in row:
+            return '<span class="proof-refs">%s</span>' % esc(handoff_text.refs(row))
         ids = row["refs"]
         if len(ids) > 8:
             ids = ids[:2] + [None] + ids[-4:]
@@ -580,9 +582,10 @@ def _handoff_page(d, q=None):
     body = _session_nav(sid, "handoff")
     body += ('<main class="handoff"><section class="focus-step"><div>'
              '<span>当前状态 · %s</span> %s</div><div>'
-             '<span>历史目标 · %s</span> %s</div><strong>下一步 · %s</strong> %s</section>'
+             '<span>%s · %s</span> %s</div><strong>下一步 · %s</strong> %s</section>'
              % (esc(handoff_text._status_label(st)), references(st),
-                esc(goal["text"] if goal else "未定位用户请求"), references(goal),
+                "主分片请求主题" if st.get("other_part") else "最近请求主题",
+                esc(goal["text"] if goal else "见分片记录" if st.get("other_part") else "未定位用户请求"), references(goal),
                 esc(first["text"]), references(first)))
 
     users = [r for r in (ctx_info.get("user_requests") or ()) if r.get("text")]
@@ -596,9 +599,11 @@ def _handoff_page(d, q=None):
                          % (esc(r["text"]), references(r)))
             body += '</section>'
         if reply and reply.get("text"):
-            body += ('<section><h2>最后助手结论 · 原文节选</h2>'
+            body += ('<section><h2>最近助手回复 · 原文节选</h2>'
                      '<div class="proof-row"><div><b>%s</b><small>助手陈述不等于执行证据，仍需对照下方记录</small></div>%s</div></section>'
                      % (esc(reply["text"]), references(reply)))
+    if st.get("other_part"):
+        body += '<p class="note">以下为主分片历史证据，可能与最新轮次不同。</p>'
     for key, title in handoff_text.SECTIONS:
         items = data[key]
         subtitle = " · 证据核验（只按历史执行记录判定）" if not users and not reply else ""

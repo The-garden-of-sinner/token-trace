@@ -216,6 +216,33 @@ class MultipartWait(unittest.TestCase):
         self.assertEqual(last["data"]["refs"], [])
         self.completed(self.status(turn=first["meta"]["anchor"], reply=1), "B", None)
 
+    def test_handoff_only_quotes_the_current_turn(self):
+        def handoff(chars):
+            return cli.fetch("/api/s/" + test_wait_e2e.SID + "/handoff",
+                             {"fresh": 1, "context_chars": chars}, self.proc.port,
+                             self.proc.env["TRACE_TOKEN"], start=False, timeout=5)
+        self.old.write_bytes(rollout(turn("A", 0, calls=3)))
+        latest = turn("B", 10)
+        self.new.write_bytes(rollout(latest[:2]))
+        pending = handoff(1600)["data"]["context"]
+        self.assertEqual(pending["status"]["key"], "running")
+        self.assertIsNone(pending["last_reply"])
+        self.assertEqual(pending["user_requests"][0]["text"], "request-B")
+        append(self.new, latest[2:])
+        doc = handoff(1600)
+        context = doc["data"]["context"]
+        self.assertEqual(context["status"]["key"], "completed")
+        self.assertTrue(context["status"]["other_part"])
+        self.assertNotIn("answer-A", str(doc))
+        self.assertNotIn("request-A", str(doc))
+        self.assertEqual(context["last_reply"]["text"], "answer-B")
+        self.assertEqual(context["last_reply"]["refs"], [])
+        self.assertEqual(context["last_reply"]["idx"], 1)
+        self.assertIn("part", context["last_reply"])
+        self.assertFalse(doc["data"]["next"]["refs"])
+        self.assertNotIn("answer-B", str(handoff(0)))
+        self.assertNotIn("request-B", str(handoff(0)))
+
     def test_new_part_finishes_already_pinned_turn(self):
         b = turn("B", 10)
         self.old.write_bytes(rollout(turn("A", 0, calls=3) + b[:2]))

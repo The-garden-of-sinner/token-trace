@@ -27,7 +27,9 @@ From your project directory:
 tt handoff --here --lang en
 ```
 
-A single match opens with the earlier goal, current turn status and next step, followed by **completed work, failed attempts and open checks**, each tied to original block numbers you can open or read with `tt around`. If several sessions match, choose by source, time and last action, then run `tt handoff SID --lang en` (in `SID` mode, `--lang en` adds labels and block numbers for recent requests and the last reply without printing raw text; the web UI and default Chinese `tt handoff SID` include excerpts unless `--evidence-only` is set); `tt sessions --here` lists full session IDs. Use `tt brief SID` when you only want raw context without completion checks.
+A single match shows the latest request, reply and suggested next step. **Completed work, failed attempts and open checks** link to original blocks you can inspect with `tt around`. With several matches, choose by source, time, request topic and last action, then run `tt handoff SID --lang en`.
+
+English text mode shows labels and block numbers. The web view, Chinese text and `tt handoff SID --json` include conversation excerpts by default. Use `--evidence-only` to omit them, or `tt brief SID --last 10` to read more of the exchange.
 
 For example, WorkBuddy edited the order service cache. To investigate a CI failure in Codex, give it this prompt.
 

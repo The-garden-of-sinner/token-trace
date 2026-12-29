@@ -44,28 +44,32 @@
 | `/api/s/<sid>/blocks/<idx>?around_pos=12000&limit=600` | 围绕字符位置取一段原文，不能同时用 `offset` 或 `full=1`。 |
 | `/api/s/<sid>/calls?after_seq=33&fresh=1` | 只返回序号大于 33 的调用。`/turns/<n>` 还给出可确定的 `first_idx/last_idx`、`first_seq/last_seq`、`first_ts/last_ts`。 |
 
-摘录按规则选取，`url` 指向来源块，`result_idx` 指向工具结果。`truncated` 表示只展示部分内容。`result_has_failure` 表示结果文本里有失败信息，与命令退出状态分开判断。工具执行和助手说法分开核对，最终状态由调用方根据后续记录判断。部分来源只保留了助手块，无法准确关联的回答可以通过时间线查看。
+`brief` 的 `meta.last` 是每个角色的条数上限，`user_count`、`reply_count` 为可选消息总数，`truncated_rows` 计入对话、操作及背景中被截短的条目。摘录按规则选取，`url` 指向来源块，`result_idx` 指向工具结果。`truncated` 表示只展示部分内容。`result_has_failure` 表示结果文本里有失败信息，与命令退出状态分开判断。工具执行和助手说法分开核对，最终状态由调用方根据后续记录判断。部分来源只保留了助手块，无法准确关联的回答可以通过时间线查看。
 
 ## 按证据交接
 
 `GET /api/handoff?ws=<当前目录>&ws_mode=here&fresh=1` 先确定最近的公开上级工作区，再按 `exclude_sid` 和 `src` 过滤。缺 `ws`、模式非 `here` 或混入 `sid` 返回 400。
 
 - `data.mode=empty` 表示没有匹配，不扩大范围。唯一匹配且 `offset=0` 时返回下方的 `handoff`。
-- 多个匹配只返回 `data.mode=candidates`。每条候选给出 `sid`、`src`、修改时间 `mtime`（Unix 秒）、最后一次工具请求 `last` 和选择依据 `reason`。无工具请求时 `last=null`。不包含标题、对话、命令或交接正文。
+- 多个匹配只返回 `data.mode=candidates`。每条候选给出 `sid`、`src`、修改时间 `mtime`（Unix 秒）、最后一次工具请求 `last` 和选择依据 `reason`。可识别时 `topic` 为最近请求的固定分类。无工具请求时 `last=null`。不包含标题、对话、命令或交接正文。
 - `meta.matched_sessions` 是筛选后的公开总数。按修改时间降序，`limit` 默认 3，范围 1 至 10。仅为当前页提取线索。翻页使用 `meta.next_offset`，保留原筛选参数。把 `limit` 设为 1 也不会自动选中多个匹配中的第一条。
 
-`GET /api/s/<sid>/handoff?budget_chars=900&fresh=1` 直接选定会话。`data.mode=handoff` 时，用 `data.sid` 和每条记录的 `refs` 定位原文。`text` 是按规则生成的提示，`basis` 给依据，工具保留 `link_basis`、`status_basis` 和可用的 `execution`。默认（`context_chars=0`）不返回对话或日志正文、不附完整命令，结果中可能有文件名；CLI `tt handoff SID` 默认传 `context_chars=1600` 以携带对话节选，传 `--evidence-only` 则回到 0。没有查询当前仓库和远端 CI。
+`GET /api/s/<sid>/handoff?budget_chars=900&fresh=1` 直接选定会话。`data.mode=handoff` 时，用 `data.sid` 和每条记录的 `refs` 定位原文。`text` 是按规则生成的提示，`basis` 给依据，工具保留 `link_basis`、`status_basis` 和可用的 `execution`。默认（`context_chars=0`）不返回对话或日志正文、不附完整命令，结果中可能有文件名；CLI 的 `tt handoff SID`、`--here` 唯一命中和 `--json` 默认传 `context_chars=1600` 以携带对话节选，传 `--evidence-only` 则回到 0。没有查询当前仓库和远端 CI。
 
 | 字段 | 阅读方法 |
 | --- | --- |
 | `goal` | 最近用户请求的主题提示，识别不了时只给回查入口。没有合适的用户消息时为 `null`。 |
-| `context.status` | 最近轮次状态：`key` 为 `completed/failed/aborted/running/waiting/unknown`，`hint` 标明依据（原生终态 `native` 或末段信号 `assistant_tail`/`user_tail`），`refs` 给依据块号。 |
+| `context.status` | 最近轮次状态：`key` 为 `completed/failed/aborted/running/waiting/unknown`，`hint` 标明依据（原生终态 `native` 或末段信号 `assistant_tail`/`user_tail`），`refs` 给依据块号。未核实时的 `reason` 可区分无原生终态信号（`no_terminal_signal`）、无轮次（`no_turn`）或快照不稳定等情况。 |
 | `context.check_commands` | 固定三条当前目录只读核对命令（`git status --short`、`git log -3 --oneline`、`git diff --stat`），只是建议文本，不自动执行。 |
-| `context.user_requests`、`context.last_reply` | 仅当 `context_chars>0` 时存在：最近最多 3 条非注入用户消息节选与最后一条非空助手回复节选（每项含 `refs` 和 `text`），已剥除包装标签、折叠空白并将会话工作区绝对路径替换为 `.`。 |
+| `context.user_requests`、`context.last_reply` | 仅当 `context_chars>0` 时存在：最近最多 3 条非注入用户消息节选与最近请求之后的助手回复节选（每项含 `refs` 和 `text`），已剥除包装标签、折叠空白并将会话工作区绝对路径替换为 `.`。 |
 | `completed` | 已观察到的差异输出、工具确认回执、正常完成未报错的补丁脚本或验证记录。区分进程退出、输出推断和脚本内的检查统计。 |
 | `failed` | 曾失败的尝试（含补丁应用失败和统计到非零失败的输出报告）。只有同一命令在失败结果之后启动并通过，才用 `retry_refs` 指向复测。并行运行的另一进程不算复测。 |
 | `pending` | 缺失结果、矛盾输出、改后未见复测、待核对的 CI 日志，或可见记录中未见能印证助手说法的结果（不表示未发生）。测试启动后仍有修改时，退出码 0 不能确认覆盖最后的改动。 |
-| `next` | 关联到块号的核查建议，中文 `text` 带具体文件名或 CI 编号，`kind` 保持证据分类枚举，`refs` 给核查锚点，不执行任何操作。 |
+| `next` | 优先关联最近请求后的操作，明确接续时可引用上一段。没有对应操作证据时可指向最近请求或答复（`goal`、`reply`），`turn` 提示先核对轮次。只给建议，不执行任何操作。 |
+
+Codex 多分片只摘录最新已核实轮次的请求和正式答复。跨片消息用 `part`（从 1 起）和 `idx`（从 0 起）标明位置，此时 `refs=[]`，不能用该编号查主分片。`context.status.other_part=true` 提示主分片证据不能直接归属于最新轮次。无法核实来源时不补入旧对话。
+
+对话简报也会从绝对路径提取普通源码文件名，工作区外写入单独标记。纯证据只从相对路径提取文件名。写入去重会区分不同文件，改后没有复测记录时，写入与覆盖范围可引用同一块。
 
 「回执」只指工具或 Git 返回的确认原文（如推送范围 `To <url>` 行、`[分支 哈希]` 提交行、`Successfully edited file: <path>`、`Done`/`Success`）；仅有退出码 0 时写「写入进程正常退出，未见错误输出」，不称回执。
 
@@ -79,7 +83,7 @@
 
 CI 日志之后若有可识别的 `git log --oneline` 调用和提交列表，`pending` 可包含 `kind=ci_revision`。它只引用本地对照材料的请求与返回，不附带提交哈希、标题或命令正文。不能由此推断 CI 的实际版本或结果。
 
-- `budget_chars` 只计证据三栏与目标/下一步的 `text`，默认 900，范围 100 至 100000。各栏轮流选取完整条目，默认共 9 条，每增加 100 字可再列 1 条，最多 100 条。重复异步统计只保留最近一条，编号冲突分别保留。`meta.omitted` 按栏报告去重后仍未在预算内列出的条目数（同一原因的重复出现不计为多笔待办）。
+- `budget_chars` 只计证据三栏与目标/下一步的 `text`，默认 900，范围 100 至 100000。各栏轮流选取完整条目，默认共 9 条，每增加 100 字可再列 1 条，最多 100 条。重复异步统计只保留最近一条，编号冲突最多保留两条。优先展示本轮依据，并给不同类型的操作留位置。`meta.omitted` 按栏报告去重后仍未在预算内列出的条目数（同一原因的重复出现不计为多笔待办）。
 - `context_chars` 单独控制 `context` 对话节选的预算，默认 0（关闭），范围 0 至 100000；实际节选字符数记在 `meta.used_context_chars`，与 `meta.used_chars` 互不占用。CLI 的 `--lang en` 只改变显示，英文文本永不输出对话原话，只保留标签与块号。
 - `meta.parts`、`skipped_lines`、`tool_results`、`last_compaction` 和 `coverage` 描述可见范围。`pre_compaction_user_idx`、`post_compaction_user_idx` 定位最近压缩前最后一条及压缩后第一条可识别的用户请求。跳过已知注入、包装和摘要，缺失为 `null`。Codex 压缩标记不占块，可能与下条请求同号。相邻请求未必属于同一任务。
 

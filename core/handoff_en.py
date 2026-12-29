@@ -36,6 +36,8 @@ NEXT = {
     "missing": "Locate the missing execution result",
     "workspace": "Compare the current working tree with the earlier results",
     "goal": "Review the request and the available evidence",
+    "turn": "Check the latest turn before resuming",
+    "reply": "Compare the latest reply with the latest request",
 }
 
 BASIS = {"exit_code": "exit code", "heuristic": "inferred from output", "diff": "diff output",
@@ -75,7 +77,7 @@ _FACTS = {
     "工具返回非零退出码": "The tool returned a nonzero exit code",
     "历史指标与后续测量需核对版本和条件": "Check the versions and conditions of the two measurements",
     "测试启动后仍有改动，需核对覆盖范围": "Edits continued after testing began. Check coverage",
-    "最后一次改动后未见测试通过记录": "No passing test recorded after the last edit",
+    "有写入记录，未见改后测试通过": "Edit recorded. No passing test found afterwards",
     "助手提到旧版本，需核实提交关联": "The assistant mentioned an older version. Verify the commit",
     "助手声称已完成，需另查执行证据": "The assistant claimed success. Check execution evidence",
     "助手报告已完成，可见记录中未见能印证该说法的结果（不表示未发生）": "Assistant reported completion; no supporting result visible in the record (does not prove it did not happen)",
@@ -114,9 +116,10 @@ def fact(row):
     for prefix, label in (("本地测试", "Local test"), ("构建", "Build")):
         if text.startswith(prefix) and text[len(prefix):] in _CHECKS:
             return label + " " + _CHECKS[text[len(prefix):]]
-    match = re.fullmatch(r"(文件|[A-Za-z_][\w.-]{0,39}\.\w+) (.+)", text)
-    if row["kind"] in ("write", "patch") and match and match[2] in _WRITES:
-        return ("File" if match[1] == "文件" else match[1]) + " · " + _WRITES[match[2]]
+    match = re.fullmatch(r"(文件|[A-Za-z_][\w.-]{0,39}\.\w+)(（工作区外）)? (.+)", text)
+    if row["kind"] in ("write", "patch") and match and match[3] in _WRITES:
+        label = "File" if match[1] == "文件" else match[1]
+        return label + (" (outside workspace)" if match[2] else "") + " · " + _WRITES[match[3]]
     match = re.fullmatch(r"CI(?: 运行 ([0-9]{1,14}))? 的(输出含失败信息|验证范围待核对)", text)
     if match:
         label = "CI run " + match[1] if match[1] else "CI"

@@ -33,6 +33,76 @@ def report(d, budget=900, context_chars=0):
 
 
 class Evidence(unittest.TestCase):
+    def test_request_boundary_and_followup(self):
+        from scripts.test_workbuddy_runs import bash
+        events = [("user", "修复文件"), edit(), ("assistant", "已修改")]
+        d = sample(*events, ("user", "切到桌面"), src="workbuddy")
+        hand = report(d, context_chars=1600)["data"]
+        self.assertEqual(hand["next"]["refs"], [4])
+        self.assertIsNone(hand["context"]["last_reply"])
+        self.assertEqual(hand["context"]["status"]["reason"], "no_terminal_signal")
+        self.assertEqual(hand["pending"][0]["kind"], "recheck")
+        d = sample(*events, ("user", "切到桌面"), ("assistant", "已切换"), src="workbuddy")
+        self.assertEqual(report(d)["data"]["next"]["refs"], [5])
+        noise = [("Read", {"file_path": "a"}, "ok")] * 35
+        d = sample(*events, *noise, ("user", "继续复测刚才的改动"))
+        self.assertEqual(report(d)["data"]["next"]["refs"], [1, 2])
+        d = sample(*events, ("user", "push 一下"),
+                   bash("git push", "To example:repo\n   1234567..0123456  main -> main"), src="workbuddy")
+        self.assertEqual(report(d)["data"]["next"]["refs"], [5, 6])
+        self.assertEqual(report(sample())["data"]["context"]["status"]["reason"], "no_turn")
+
+    def test_distinct_writes_safe_labels_and_refs(self):
+        for root, files in (("/work/token-trace", ["a.py", "b.py", "c.py"]),
+                            ("C:/repo", ["a.py", "b.py", "c.py"])):
+            def event(f):
+                path = root + "/src/" + f
+                return ("Edit", {"file_path": path}, "Successfully edited file: " + path)
+            d = sample(("user", "修复"), *(event(f) for f in files), src="workbuddy")
+            d["s"]["ws"] = root
+            hand = report(d, context_chars=1600)["data"]
+            self.assertEqual(hand["next"]["refs"], [5, 6])
+            self.assertIn("c.py", hand["next"]["text"])
+            self.assertNotIn("a.py", hand["next"]["text"])
+            plain = report(d)
+            self.assertNotIn("c.py", str(plain))
+            self.assertEqual(len(plain["data"]["completed"]), 3)
+            self.assertNotIn(root, str(hand) + str(plain))
+            for path in ("secret.py", "../private.py", "dir/.env", "pass/token.py"):
+                d = sample(event("a.py"), event(path), src="workbuddy")
+                d["s"]["ws"] = root
+                result = report(d, context_chars=1600)["data"]
+                self.assertNotIn("a.py", result["next"]["text"])
+                self.assertNotIn(path.split("/")[-1], str(result))
+        self.assertEqual(handoff._file(["/work/demo2/other.py"], "/work/demo"), "other.py（工作区外）")
+        self.assertEqual(handoff._file(["/tmp/other.py"]), "文件")
+        self.assertEqual(handoff._file(["/home/person/.config/other.py"], "/work/demo"), "文件")
+        self.assertEqual(handoff._file([r"C:\Repo\lib\Name.py"], "c:/repo"), "Name.py")
+
+    def test_recent_records_do_not_lose_to_old_pushes(self):
+        from scripts.test_workbuddy_runs import bash
+        push = bash("git push", "To host:repo\n   1234567..2345678  main -> main")
+        d = sample(*([push] * 12), ("user", "检查工作区"), bash("git status -sb", "## main...origin/main"),
+                   bash("ls", "bad", 2), src="workbuddy")
+        r = report(d)["data"]
+        self.assertEqual(r["completed"][0]["kind"], "git_tracking")
+        self.assertEqual(r["next"]["kind"], "failure")
+        self.assertEqual(r["next"]["refs"], [27, 28])
+        for cap in (1, 4, 13, 100):
+            doc = report(d, context_chars=cap)
+            self.assertLessEqual(doc["meta"]["used_context_chars"], cap)
+
+    def test_brief_explains_limits(self):
+        d = sample(*([("user", "需求" * 80), ("assistant", "答复" * 100)] * 8))
+        doc = history.brief(analytics, d, {"budget_chars": ["100"]})
+        self.assertEqual((doc["meta"]["user_count"], doc["meta"]["reply_count"]), (8, 8))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            cli.render(doc, "brief")
+        self.assertIn("5/8", out.getvalue())
+        self.assertIn("--last", out.getvalue())
+        self.assertIn("--budget", out.getvalue())
+
     def test_english_preserves_evidence_without_another_query(self):
         from core import handoff_en
         from scripts.benchmark_handoff import cases
@@ -433,6 +503,10 @@ class PublicAPI(unittest.TestCase):
 
     def test_cli_selection(self):
         parser = cli.parser()
+        for args in (["--here"], ["--here", "--json"], ["demo", "--json"]):
+            self.assertEqual(cli.build_request(parser.parse_args(["handoff"] + args))[1]["context_chars"], 1600)
+            plain = parser.parse_args(["handoff", "--evidence-only"] + args)
+            self.assertEqual(cli.build_request(plain)[1]["context_chars"], 0)
         for args in (["handoff"], ["handoff", "x", "--here"]):
             with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
                 parser.parse_args(args)
