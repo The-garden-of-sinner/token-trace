@@ -1,0 +1,244 @@
+"""Codex 无磁盘缓存路径。用隔离样本验证输出和重复工作，不设机器相关的时间阈值。"""
+from contextlib import closing, ExitStack
+import ctypes
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import trace_server as T
+from core import bloom
+from scripts.handoff_cases import edit, sample, shell
+from scripts.test_codex_turns import message, record, rollout
+from scripts.test_turn_status import begin, done
+from server import codex_runs, handoff, history, retrieval, turn_status
+from sources import _zstd, bridge, codex
+
+
+class CodexPaths(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.logs = root / "sessions" / "2026" / "12" / "26"
+        self.logs.mkdir(parents=True)
+        with closing(sqlite3.connect(root / "workbuddy.db")) as con:
+            con.execute("CREATE TABLE sessions(id, cwd, title, custom_title, model)")
+        stack.enter_context(patch.dict(os.environ, WORKBUDDY_HOME=str(root), TRACE_NO_PARALLEL="1",
+                                      TRACE_NO_ROWS="", TRACE_NO_PREFILTER="", TRACE_NO_LINESCAN="",
+                                      TRACE_NO_EXTSCAN="", TRACE_INDEX_CACHE=""))
+        stack.enter_context(patch.object(codex, "CODEX_HOME", str(root)))
+        stack.enter_context(patch.object(bridge, "source_sigs",
+                                         side_effect=lambda: {"codex": codex.session_file_sigs()}))
+        stack.enter_context(patch.object(T, "FIRST_HOME", threading.Event()))
+        stack.enter_context(patch.object(T, "LIGHT_OFF", False))
+        stack.enter_context(patch.object(T, "STORE", T.Store()))
+        self.assertFalse(T._IC.enabled())
+        self.addCleanup(self.finish_scan)
+
+    def finish_scan(self):
+        T.FIRST_HOME.set()
+        if T.STORE._deep_thread:
+            T.STORE._deep_thread.join(timeout=10)
+            self.assertFalse(T.STORE._deep_thread.is_alive())
+
+    def write(self, name, events):
+        path = self.logs / ("rollout-" + name + ".jsonl")
+        path.write_bytes(rollout(events, name))
+        return path
+
+    def test_pinned_wait_rechecks_each_target(self):
+        self.write("one", begin("A"))
+        self.write("two", begin("B"))
+        a = turn_status.query(T.STORE, "codex-one", {})["meta"]["anchor"]
+        b = turn_status.query(T.STORE, "codex-two", {})["meta"]["anchor"]
+        self.write("two", begin("B") + done("B"))
+        with patch.object(T.STORE, "fresh", wraps=T.STORE.fresh) as fresh:
+            self.assertEqual(turn_status.query(T.STORE, "codex-one", {"turn": [a]})["data"]["status"],
+                             "running")
+            fresh.assert_not_called()
+            doc = turn_status.query(T.STORE, "codex-two", {"turn": [b], "reply": ["1"]})
+            self.assertEqual(doc["data"]["final_reply"], "answer-B")
+            self.assertEqual(fresh.call_count, 1)
+            self.write("third", begin("C"))
+            turn_status.query(T.STORE, "codex-one", {"turn": [a]})
+            self.assertEqual(fresh.call_count, 2)
+
+    def test_handoff_refreshes_light_index_then_finishes_statistics(self):
+        self.write("one", [message("first", "user")])
+        q = {"ws": ["/project"], "ws_mode": ["here"], "fresh": ["1"]}
+        with patch.object(T.G, "scan_all", wraps=T.G.scan_all) as scan:
+            first = json.loads(T.api_route("/api/handoff", q)[2])
+            self.assertEqual(first["data"]["mode"], "handoff")
+            thread = T.STORE._deep_thread
+            self.assertIsNotNone(thread)
+            self.write("two", [message("second", "user")])
+            again = json.loads(T.api_route("/api/handoff", q)[2])
+            self.assertEqual(again["meta"]["matched_sessions"], 2)
+            self.assertIs(thread, T.STORE._deep_thread)
+            self.assertFalse(T.FIRST_HOME.is_set())
+            self.assertTrue(all(c.kwargs.get("light") for c in scan.call_args_list))
+            self.finish_scan()
+            index = T.STORE.sessions()
+            self.assertEqual(len(index), 2)
+            self.assertTrue(all(s["digest"] for s in index))
+            self.assertEqual(sum(not c.kwargs.get("light") for c in scan.call_args_list), 1)
+
+    def test_light_recheck_evicts_removed_session(self):
+        path = self.write("gone", [message("old message", "user")])
+        store = T.STORE
+        store.get("codex-gone")
+        self.assertIn("codex-gone", store._cache)
+        path.unlink()
+        store.fresh(light_ok=True)
+        self.assertNotIn("codex-gone", store._cache)
+        with self.assertRaises(KeyError):
+            store.get("codex-gone")
+
+    def test_candidate_reason_and_last_action(self):
+        d = sample(shell("unneeded", "text"), edit(), shell("pytest", "1 passed", 0),
+                   ("read", {"file_path": "README.md"}, "text"))
+        with patch.object(history, "operation", wraps=history.operation) as operation:
+            item = handoff._candidate(d["s"], d["ctx"])
+        self.assertEqual(item["last"], {"idx": 6, "label": "读取"})
+        self.assertEqual(item["reason"], "有修改和验证记录")
+        self.assertLess(operation.call_count, 4)
+
+    def test_filtered_search_and_find_match_full_parse(self):
+        rows = [
+            message("Needle 中文", "user"),
+            record("response_item", type="reasoning", text="Needle ignored"),
+            record("response_item", type="function_call", name="exec_command",
+                   arguments="a"*1600, call_id="x"),
+            record("response_item", type="function_call_output", call_id="x", output="Needle 中文 Needle"),
+            record("response_item", type="message", role="assistant",
+                   content=[{"text": "Nee"}, {"text": "dle"}]),
+            message("Needle " + "x"*1024 + " Needle"),
+        ]
+        path = self.write("test", rows)
+        path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes().rstrip().replace(b"\n", b"\r\n"))
+        index = T.STORE.sessions()
+
+        def query(base, find, args):
+            q = dict(q=["needle"], sort=["latest"], scope=["blocks"], per=["2"])
+            q.update(args)
+            out = retrieval.search(T, q, base, find=find)
+            out["meta"].pop("scan_ms")
+            return out
+
+        for find, args in [(False, {}), (False, dict(group=["session"])),
+                           (False, dict(kind=["tool_result"], snippet_chars=["12"])),
+                           (False, dict(q=["中文"], time_by=["event"], to=["1990-01-01"])),
+                           (True, dict(limit=["2"], offset=["1"]))]:
+            with self.subTest(find=find, args=args):
+                with patch.dict(os.environ, TRACE_NO_PREFILTER="1"):
+                    expected = query(index, find, args)
+                with patch.object(T.G, "build", side_effect=AssertionError("unexpected full parse")):
+                    for base in (index, [dict(index[0], rows_b=None)]):
+                        self.assertEqual(query(base, find, args), expected)
+                    compressed = str(path) + ".zst"
+                    Path(compressed).write_bytes(path.read_bytes())
+                    st = os.stat(compressed)
+                    s = dict(index[0], file=compressed,
+                             _rev=("codex", compressed, (st.st_mtime_ns, st.st_size)))
+                    with patch.object(codex, "_zlines", side_effect=lambda p: path.read_bytes().splitlines(True)):
+                        self.assertEqual(query([s], find, args), expected)
+        self.assertEqual(query(index, False, {})["data"][1]["idx"], 3)
+
+    def test_reverse_stops_and_changed_file_discards_old_count(self):
+        path = self.write("test", [message("needle")] * 20)
+        index = T.STORE.sessions()
+        q = dict(q=["needle"], sort=["latest"], scope=["blocks"], per=["2"])
+        with patch.object(codex, "_response_type", wraps=codex._response_type) as head:
+            result = retrieval.search(T, q, index)
+        self.assertEqual([r["idx"] for r in result["data"]], [19, 18])
+        self.assertEqual(head.call_count, 2)
+        with path.open("ab") as stream:
+            stream.write(json.dumps(message("needle new")).encode() + b"\n")
+        with patch.object(T.G, "build", wraps=T.G.build) as full:
+            result = retrieval.search(T, q, index)
+        self.assertEqual(full.call_count, 1)
+        self.assertEqual(result["data"][0]["idx"], 20)
+
+
+class Streaming(unittest.TestCase):
+    def test_keyword_split_across_chunks_and_json_escapes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.jsonl"
+            raw = rollout([message("x" * 50 + "NeEdLe"), message("needle")])
+            raw = raw.replace(b"needle", b"n\\u0065edle")
+            path.write_bytes(raw)
+            with patch.object(codex, "_FOLD_CHUNK", 7):
+                self.assertTrue(codex._line_may_match(b"12345NEedle", [b"needle"], True, 5))
+                status, rows = codex.search_blocks_early(
+                    str(path), "needle", [b"needle"], True, 2, T._hit_positions)
+            self.assertEqual(status, "full")
+            self.assertEqual([(r[0], r[-1]) for r in rows], [(0, 50), (1, 0)])
+
+    def test_no_call_id_defers_to_ordered_pairing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.jsonl"
+            path.write_bytes(rollout([
+                record("response_item", type="function_call", name="exec_command", arguments="{}"),
+                record("response_item", type="function_call_output", output="unique-result"),
+            ]))
+            result = codex.search_blocks_early(
+                str(path), "unique-result", [b"unique-result"], True, 1, T._hit_positions)
+            self.assertEqual(result, ("fallback", None))
+
+    def test_saturation_stops_collecting_and_never_excludes(self):
+        bb = bloom.BloomBuilder()
+        bb.add("a" * (1 << 20))
+        self.assertFalse(bb._seen_b)
+        bb.add("needle 之后的文本")
+        self.assertFalse(bb._acc)
+        self.assertTrue(bloom.may_contain(bb.finish(), bloom.query_checks("needle")))
+        kept = bloom.BloomBuilder(keep_grams=True)
+        kept.add("a" * (1 << 20))
+        self.assertIsNotNone(kept.grams_u32())
+        repeated = bloom.BloomBuilder()
+        repeated.add("repeat " * 160000)
+        self.assertNotEqual(repeated.finish(), b"\xff" * bloom.BLOOM_BYTES)
+
+    def test_long_literal_and_interpolation(self):
+        body = "s" * 40000
+        self.assertEqual(codex_runs._js_literal('"' + body + r'\n\t\""', 0)[0], body + '\n\t"')
+        self.assertIsNone(codex_runs._js_literal("`" + body + "${value}`", 0)[0])
+        self.assertEqual(codex_runs._js_literal(r"`\${value}`", 0)[0], "${value}")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux libzstd SONAME")
+    def test_zstd_long_line_crosses_chunks_and_frames(self):
+        with patch.object(_zstd.ctypes.util, "find_library", side_effect=AssertionError):
+            self.assertEqual(next(_zstd._candidates()), "libzstd.so.1")
+        try:
+            lib = ctypes.CDLL("libzstd.so.1")
+        except OSError:
+            self.skipTest("libzstd not available")
+        _, lines = _zstd._bind(lib)
+        lib.ZSTD_compress.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p,
+                                      ctypes.c_size_t, ctypes.c_int]
+        lib.ZSTD_compress.restype = ctypes.c_size_t
+
+        def compress(raw):
+            out = ctypes.create_string_buffer(len(raw) * 2 + 1024)
+            size = lib.ZSTD_compress(out, len(out), raw, len(raw), 1)
+            self.assertFalse(lib.ZSTD_isError(size))
+            return out.raw[:size]
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(_zstd, "_IN_CHUNK", 17):
+            path = Path(tmp) / "test.jsonl.zst"
+            large = b"a" * (_zstd._CHUNK * 4 + 17)
+            path.write_bytes(compress(b"first\n" + large) + compress(b"tail\n\nend"))
+            self.assertEqual(list(lines(path)), [b"first\n", large + b"tail\n", b"\n", b"end"])
+
+
+if __name__ == "__main__":
+    unittest.main()

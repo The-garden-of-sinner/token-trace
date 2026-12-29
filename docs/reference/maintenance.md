@@ -70,6 +70,7 @@ python3 -B scripts/test_wheel.py                  # 离线构建白名单、内�
 python3 -B scripts/test_mcp.py                    # stdio 握手、消息边界、绑定会话与隐私切换
 python3 -B scripts/test_codex_turns.py            # Codex 事件、消息阶段与索引兼容
 python3 -B scripts/test_codex_cache.py            # Codex 两阶段建库、跨进程复用、增量刷新与隐私
+python3 -B scripts/test_codex_performance.py      # 无磁盘缓存的检索、交接、交错等待与 zstd 回归
 python3 -B scripts/test_dsh_turns.py              # DSH 终态、工具审批与继承记录
 python3 -B scripts/test_turn_status.py            # 轮次关联、游标、权限和未变快照复用
 python3 -B scripts/test_wait_sources.py           # 三种弱信号来源的候选与阻断条件

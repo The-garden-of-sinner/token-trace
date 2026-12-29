@@ -199,33 +199,38 @@ _STORE_RE = re.compile(r'\bstore\(\s*["\']([A-Za-z_$][\w$-]*)["\']\s*,\s*')
 _LOAD_RE = re.compile(r'(?:eval\(\s*)?load\(\s*["\']([A-Za-z_$][\w$-]*)["\']\s*\)\s*\)?\s*\(\s*')
 _EXEC_OPEN_RE = re.compile(r'\bexec_command\s*\(\s*\{')
 _CMD_KEY_RE = re.compile(r'\bcmd\s*:\s*')
+_LITERAL_SPECIAL = {
+    "'": re.compile(r"['\\]"),
+    '"': re.compile(r'["\\]'),
+    "`": re.compile(r"[`\\]|\$\{"),
+}
+_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "\n": ""}
 
 
 def _js_literal(text, pos):
-    """解析一个静态字符串字面量，返回 (值, 结束位置)。模板插值或变量不作字面量。"""
+    """仅解静态字面量，普通字符按段复制，不求值模板插值或变量。"""
     n = len(text)
     while pos < n and text[pos].isspace():
         pos += 1
-    if pos >= n or text[pos] not in ("'", '"', "`"):
+    if pos >= n or text[pos] not in _LITERAL_SPECIAL:
         return None, pos
-    quote, out, i = text[pos], [], pos + 1
-    mapping = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\", "'": "'", '"': '"', "`": "`"}
-    while i < n:
-        ch = text[i]
-        if ch == quote:
+    quote, out, start = text[pos], [], pos + 1
+    special = _LITERAL_SPECIAL[quote]
+    while start < n:
+        m = special.search(text, start)
+        if not m:
+            break
+        i = m.start()
+        out.append(text[start:i])
+        if text[i] == quote:
             return "".join(out), i + 1
-        if ch == "\\" and i + 1 < n:
-            nxt = text[i + 1]
-            if nxt == "\n":
-                i += 2
-                continue
-            out.append(mapping.get(nxt, nxt))
-            i += 2
-            continue
-        if quote == "`" and ch == "$" and i + 1 < n and text[i + 1] == "{":
+        if text[i] == "$":
             return None, i
-        out.append(ch)
-        i += 1
+        if i + 1 >= n:
+            break
+        nxt = text[i + 1]
+        out.append(_ESCAPES.get(nxt, nxt))
+        start = i + 2
     return None, pos
 
 
@@ -263,6 +268,8 @@ def shell_wrappers(ctx):
         if b.get("k") != "tool_call" or b.get("tool") != "exec":
             continue
         t = b.get("t") or ""
+        if "store(" not in t:
+            continue
         for m in _STORE_RE.finditer(t):
             val, _ = _js_literal(t, m.end())
             if val and "exec_command" in val:
@@ -272,6 +279,8 @@ def shell_wrappers(ctx):
 
 def commands_in(js_text, wrappers=()):
     """提取脚本中静态字面量的 shell 命令：exec_command({cmd}) 或已验证包装器的首个字面量参数。"""
+    if "exec_command" not in js_text and (not wrappers or "load(" not in js_text):
+        return []
     found = []
     for m in _EXEC_OPEN_RE.finditer(js_text):
         body = _object_body(js_text, m.end())[:6000]

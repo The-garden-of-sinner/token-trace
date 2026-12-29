@@ -4153,7 +4153,7 @@ def main():
                       "输出详情页支持 ?raw=1 纯文本与 ?q= 关键词高亮及跳片")
             else:
                 check(st_oraw == 200, "输出详情页支持 ?raw=1 纯文本")
-        # 9) 4 KB 会话级 Bloom 过滤器（零写盘 / 零假阴性 / 不泄露到 API）+ 外部源早停
+        # 9) 16 KiB 会话级 Bloom 过滤器（零写盘 / 零假阴性 / 不泄露到 API）+ 外部源早停
         from core import bloom as _blm
         _ss_deep = T.STORE.sessions()
         # 外部源（SQLite/.zst/Codex）在 deep 阶段即带 Bloom；本地 .jsonl 已有 mmap 行级早停，
@@ -4163,14 +4163,14 @@ def main():
         _loc_deep = [x for x in _ss_deep if not T.is_ext_summary(x)]
         check(all(isinstance(x.get("bloom"), bytes) and len(x["bloom"]) == _blm.BLOOM_BYTES
                   for x in _ext_deep),
-              "深索引为全部外部源会话构建 4 KB Bloom 过滤器（%d 个外部源）" % len(_ext_deep))
+              "深索引为全部外部源会话构建 16 KiB Bloom 过滤器（%d 个外部源）" % len(_ext_deep))
         check(all(x.get("bloom") is None for x in _loc_deep),
               "默认 deep 索引不为本地 .jsonl 构 Bloom（零额外 CPU 开销，%d 个本地会话）" % len(_loc_deep))
         _loc_sample = [dict(x) for x in _loc_deep[:3]]
         T.warm_local_blooms(_loc_sample, keep_grams=False)
         check(all(isinstance(x.get("bloom"), bytes) and len(x["bloom"]) == _blm.BLOOM_BYTES
                   for x in _loc_sample),
-              "按需 warm_local_blooms 可为本地会话生成 4 KB Bloom（抽检 %d 个）" % len(_loc_sample))
+              "按需 warm_local_blooms 可为本地会话生成 16 KiB Bloom（抽检 %d 个）" % len(_loc_sample))
         _api_ss = json.loads(get("/api/sessions")[1])["data"]
         check(all("bloom" not in x and "bloom_scope" not in x and "file" not in x for x in _api_ss),
               "/api/sessions 剥离 bloom / bloom_scope / file 内部字段")

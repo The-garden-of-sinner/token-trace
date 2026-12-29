@@ -1,7 +1,7 @@
 """只从单个公开快照提取可复核的事实。不执行历史命令；默认脱敏证据不含对话正文，简报仅在显式 context_chars>0 时附加。"""
 import re
 
-from . import codex_runs, history, retrieval, turn_status
+from . import history, retrieval, turn_status
 from .workbuddy_runs import STATS as _STAT
 
 
@@ -308,16 +308,11 @@ def _observations(d, goal=None):
     failed_checks = {}
     perf = goal and goal["text"] == "复核性能与实测基线"
     historical = measurement = None
-    for a, final in history.action_evidence(session, ctx):
+    for a, final in history.action_evidence(session, ctx, unwrap=True):
         last_action = a
         j = a["result_idx"]
-        if final is not None:
-            result = final
-        elif j is not None and a["src"] == "codex" and a["tool"] in ("exec", "wait"):
-            result = codex_runs.unwrap_script(ctx[j]["t"])["text"]
-        else:
-            result = ctx[j]["t"] if j is not None else ""
         raw = ctx[j]["t"] if j is not None else ""
+        result = final if final is not None else raw
         # CI 日志之后的本地提交清单可用于对照。它不能证明 CI 测过其中任何提交。
         if (last_ci_end is not None and a["idx"] > last_ci_end and j is not None
                 and a["operation"] == "shell" and a["status"] != "failed"
@@ -655,7 +650,8 @@ def _candidate(s, ctx):
     """候选只提供来源、时间和操作类型，不预展开交接正文。"""
     last = None
     labels = set()
-    for a, final in history.action_evidence(s, ctx):
+    # 异步启动与轮询仍按原顺序配对。候选只需要末次操作及最高优先级的理由。
+    for a, final in history.action_evidence(s, ctx, newest_first=True):
         if a["operation"] == "write" or (a["tool"] == "exec" and _PATCH.match(ctx[a["idx"]]["t"])):
             label = "修改请求"
         elif a["operation"] == "read":
@@ -672,7 +668,10 @@ def _candidate(s, ctx):
         else:
             label = "其他工具"
         labels.add(label)
-        last = {"idx": a["idx"], "label": label}
+        if last is None:
+            last = {"idx": a["idx"], "label": label}
+        if "修改请求" in labels and "验证记录" in labels:
+            break
     if "修改请求" in labels and "验证记录" in labels:
         reason = "有修改和验证记录"
     elif "修改请求" in labels:
@@ -696,7 +695,7 @@ def select(host, q):
     src = retrieval.param(q, "src")
     scope = {"ws_mode": ["here"], "ws": [retrieval.param(q, "ws")],
              "exclude_sid": [retrieval.param(q, "exclude_sid")]}
-    matches = retrieval.selected(host, scope, host.STORE.sessions())
+    matches = retrieval.selected(host, scope, host.STORE.sessions(light_ok=True))
     if src:
         matches = [s for s in matches if s["src"] == src]
     total = len(matches)

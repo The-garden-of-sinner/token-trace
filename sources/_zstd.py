@@ -14,6 +14,7 @@ import io
 import os
 import shutil
 import subprocess
+import sys
 import threading
 
 
@@ -96,6 +97,11 @@ def _win_hints():
 
 def _candidates():
     seen = set()
+    # Linux 动态链接器可直接解析 SONAME。先尝试常用库，避免每个新 worker
+    # 都由 find_library 启动 ldconfig / gcc / ld。加载失败仍按原顺序探测。
+    if sys.platform.startswith("linux"):
+        seen.add("libzstd.so.1")
+        yield "libzstd.so.1"
     for n in _NAMES:
         try:
             found = ctypes.util.find_library(n)
@@ -166,7 +172,7 @@ def _bind(lib):
         rc = lib.ZSTD_initDStream(ds)
         if lib.ZSTD_isError(rc):
             raise RuntimeError("ZSTD_initDStream 失败")
-        carry = b""
+        carry = []
         with open(path, "rb") as fh:
             eof = False
             while not eof:
@@ -190,12 +196,16 @@ def _bind(lib):
                         data = buf.raw if ob.pos == _CHUNK else ctypes.string_at(buf, ob.pos)
                         nl = data.find(b"\n")
                         if nl < 0:
-                            carry += data
+                            carry.append(data)
                         else:
                             parts = data.split(b"\n")
                             if carry:
-                                parts[0] = carry + parts[0]
-                            carry = parts.pop()
+                                carry.append(parts[0])
+                                parts[0] = b"".join(carry)
+                                carry.clear()
+                            tail = parts.pop()
+                            if tail:
+                                carry.append(tail)
                             for line in parts:
                                 yield line + b"\n"
                     elif inb.pos == prev_in:
@@ -203,7 +213,7 @@ def _bind(lib):
                             rc = 0
                         break
         if carry:
-            yield carry
+            yield b"".join(carry)
 
     return dec, stream_lines
 

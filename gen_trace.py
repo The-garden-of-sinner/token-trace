@@ -1933,7 +1933,7 @@ def session_rows(ctx, calls, uses=None):
 
 
 def scan_file(f):
-    """读一个会话 jsonl，返回索引摘要 + 全库统计摘要 + 4 KB Bloom 过滤器。
+    """读一个会话 jsonl，返回索引摘要 + 全库统计摘要 + 16 KiB Bloom 过滤器。
 
     走 build(lean=True, scan=True)：一次遍历同时产出「索引要的字段」与「统计要的
     块 / 调用信息」，正文留空（lean），所以峰值内存只有几十 KB/会话。
@@ -2127,7 +2127,7 @@ def _scan_light_chunk(paths):
 
 
 def _ext_digest_worker(s):
-    """子进程：给一个外部源会话算 /stats 摘要 + /rank 行 + 4 KB Bloom，返回 (sid, digest, rows, bloom)。
+    """子进程：给一个外部源会话算 /stats 摘要 + /rank 行 + 16 KiB Bloom，返回 (sid, digest, rows, bloom)。
 
     外部源（Codex / AGY / ZCode）没有「索引扫描」这一步，摘要只能靠完整解析。
     放在索引扫描的同一个进程池里跑，启动时一次做完，后台就不必再有一个
@@ -2152,7 +2152,7 @@ def _ext_digest_worker(s):
 
 
 def warm_local_bloom(path, keep_grams=False):
-    """从本地 .jsonl 原始字节构建 4 KB Bloom（scope='all'，不走 json.loads，含 \\uXXXX 兜底）。"""
+    """从本地 .jsonl 原始字节构建 16 KiB Bloom（scope='all'，不走 json.loads，含 \\uXXXX 兜底）。"""
     try:
         with open(path, "rb") as fh:
             data = fh.read()
@@ -3754,7 +3754,7 @@ def summarize_sessions(stats, meta, meta_ok):
             "rows_b": s.get("rows_b"),
             "rows_c": s.get("rows_c"),
             "uses": s.get("uses"),
-            # 外部源主文件路径与 4 KB Bloom 过滤器（API 输出由 _PUBLIC_SESSION_SKIP 剥离）
+            # 外部源主文件路径与 16 KiB Bloom 过滤器（API 输出由 _PUBLIC_SESSION_SKIP 剥离）
             "file": s.get("file"),
             "_rev": s.get("_rev"),
             "bloom": s.get("bloom"),

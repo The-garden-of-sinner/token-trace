@@ -1603,7 +1603,7 @@ def _route(path, q):
         }))
     if path in ("/api/sessions", "/api/search", "/api/tools") and (
             _T.qstr(q, "fresh") == "1" or _T.qstr(q, "refresh") == "1"):
-        _T.STORE.fresh(_T.qstr(q, "sid") or None)
+        _T.STORE.fresh(_T.qstr(q, "sid") or None, light_ok=path != "/api/tools")
     if path == "/api/sessions":
         sessions = _T.STORE.sessions(light_ok=True)
         src = _T.qstr(q, "src").strip()
@@ -1750,7 +1750,7 @@ def _route(path, q):
             retrieval.dates(_T, q)
         if any(_T.qstr(q, key) for key in retrieval.FILTERS):
             if path == "/api/find" and (_T.qstr(q, "fresh") == "1" or _T.qstr(q, "refresh") == "1"):
-                _T.STORE.fresh(_T.qstr(q, "sid") or None)
+                _T.STORE.fresh(_T.qstr(q, "sid") or None, light_ok=True)
             try:
                 return _filtered_search(path, q)
             except KeyError:
@@ -1780,7 +1780,7 @@ def _route(path, q):
     if path == "/api/find":
         sid = _T.qstr(q, "sid") or None
         if _T.qstr(q, "fresh") == "1" or _T.qstr(q, "refresh") == "1":
-            _T.STORE.fresh(sid)
+            _T.STORE.fresh(sid, light_ok=True)
         if sid:
             try:
                 _T.STORE.by_id(sid)
@@ -1806,7 +1806,7 @@ def _route(path, q):
     if path in ("/api/actions", "/api/waste", "/api/handoff", "/api/compare") or (
             path == "/api/tools" and _T.qstr(q, "view") == "carry"):
         if path != "/api/tools" and _T.qstr(q, "fresh") == "1":
-            _T.STORE.fresh(_T.qstr(q, "sid") or None)
+            _T.STORE.fresh(_T.qstr(q, "sid") or None, light_ok=path == "/api/handoff")
         handler = {"/api/actions": actions.query, "/api/waste": actions.waste,
                    "/api/handoff": handoff.select, "/api/compare": comparison.query, "/api/tools": actions.carry}
         try:
@@ -1847,7 +1847,7 @@ def _route(path, q):
         except KeyError:
             return json_bytes({"ok": False, "error": "unknown session"}, 404)
     if _T.qstr(q, "fresh") == "1" or _T.qstr(q, "refresh") == "1":
-        _T.STORE.fresh(sid)
+        _T.STORE.fresh(sid, light_ok=rest in ("/handoff", "/brief", "/timeline"))
     if rest == "/tree":
         try:
             return json_bytes(actions.tree(_T, sid))

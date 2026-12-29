@@ -1067,8 +1067,7 @@ class Store(object):
         self._public_by_id = {}
         self._cache = OrderedDict()
         self._wait_parts = OrderedDict()   # 仅缓存按签名验证的事件编号与指纹
-        self._wait_catalog = None
-        self._wait_catalog_map = None
+        self._wait_catalog = None  # 最近核对过的 Codex 文件集合，不替代单会话签名
         # sid -> 全库统计摘要（约 1 KB/会话）。与 _cache 分开存：/stats 只要摘要，
         # 不必为了聚合把每个会话的 ctx 全文塞进 LRU（那是 400 MB 的来源）。
         self._digests = {}
@@ -1367,7 +1366,7 @@ class Store(object):
             digested = sum(1 for s in sessions if s.get("digest") or s["id"] in self._digests)
             return sessions, bool(self._deep), cached, digested, self.cap, dict(self.plan)
 
-    def fresh(self, sid=None):
+    def fresh(self, sid=None, *, light_ok=False):
         """绕过 TTL 核对变动，不清空未变会话。多分片/共享库需枚举增量签名。"""
         s = self.peek_by_id(sid) if sid else None
         if s and s.get("_rev"):
@@ -1384,7 +1383,20 @@ class Store(object):
                         return
             except OSError:
                 pass
-        self.sessions(recheck=True)
+        self.sessions(recheck=True, light_ok=light_ok)
+
+    def _replace_index_locked(self, index):
+        """轻索引重查、全量替换和后台刷新使用相同的会话淘汰规则。"""
+        if index is self._index:
+            return
+        self._index = index
+        self._by_id = {s["id"]: s for s in index}
+        for cache in (self._cache, self._digests):
+            for sid in cache.keys() - self._by_id.keys():
+                del cache[sid]
+        self._public_base = None
+        # 释放持有旧 rows_b / rows_c 的概览与 API 缓存。
+        _drop_derived_caches()
 
     def sessions(self, refresh=False, *, all_sessions=False, light_ok=False, stale_ok=False,
                  recheck=False):
@@ -1396,14 +1408,11 @@ class Store(object):
             FIRST_HOME.set()
             self._deep_ev.wait(timeout=DEEP_WAIT_SEC)
         need_scan = False
-        need_light = False
         need_bg_refresh = False
         with self.lock:
             expired = self._index is not None and time.time() - self._index_at > 60
             if refresh or recheck or self._index is None:
                 need_scan = True
-                need_light = (self._index is None and not refresh and light_ok
-                              and not LIGHT_OFF and not _IC.has_warm_data())
             elif expired:
                 if stale_ok:
                     need_bg_refresh = True
@@ -1417,37 +1426,29 @@ class Store(object):
             with self._scan_lock:
                 with self.lock:
                     still_need = refresh or recheck or self._index is None or time.time() - self._index_at > 60
-                    need_light = (self._index is None and not refresh and light_ok
+                    need_light = ((self._index is None or (recheck and not self._deep))
+                                  and not refresh and light_ok
                                   and not LIGHT_OFF and not _IC.has_warm_data())
                 if still_need:
                     if need_light:
-                        # 冷启动快路径：轻索引先把首页顶出去，全量转后台线程补明细。
+                        # 首页和交接只需轻索引。等待全量期间的 fresh 也要看到新追加，
+                        # 在同一代内换入新快照，已排队的 deep 线程继续负责补齐明细。
                         index = G.scan_all(light=True)
                         with self.lock:
-                            if self._index is None:
-                                self._index = index
-                                self._by_id = {s["id"]: s for s in index}
-                                self._index_at = time.time()
+                            first = self._index is None
+                            self._replace_index_locked(index)
+                            self._index_at = time.time()
+                            if first:
                                 self._deep = False
                                 self._deep_ev.clear()
                                 self._gen += 1
                                 self._start_deep(self._gen)
-                                if self.auto:
-                                    self._replan_cap()
+                            if self.auto:
+                                self._replan_cap()
                     else:
                         index = G.scan_all(force=refresh)
                         with self.lock:
-                            if index is not self._index:
-                                self._index = index
-                                self._by_id = {s["id"]: s for s in index}
-                                for sid in self._cache.keys() - self._by_id.keys():
-                                    del self._cache[sid]
-                                for sid in self._digests.keys() - self._by_id.keys():
-                                    del self._digests[sid]
-                                self._public_base = None
-                                # 旧索引对象已换代：把钉住它的衍生缓存一并丢掉，否则
-                                # 90 MB 的 rows_b/rows_c 会被 60 s TTL 缓存拖住不回收。
-                                _drop_derived_caches()
+                            self._replace_index_locked(index)
                             self._index_at = time.time()
                             self._deep = True
                             self._gen += 1
@@ -1502,16 +1503,9 @@ class Store(object):
                     with self.lock:
                         # 若扫描期间已有显式刷新完成了全量更新，不再用旧快照覆盖
                         if self._gen == expected_gen:
-                            self._index = idx
-                            self._by_id = {s["id"]: s for s in idx}
-                            for sid in self._cache.keys() - self._by_id.keys():
-                                del self._cache[sid]
-                            for sid in self._digests.keys() - self._by_id.keys():
-                                del self._digests[sid]
+                            self._replace_index_locked(idx)
                             self._index_at = time.time()
                             self._deep = True
-                            self._public_base = None      # 强制重算公开索引
-                            _drop_derived_caches()        # 释放钉住旧轻索引的概览/API 缓存
                             self._drop_privacy_from_cache_locked()
                             swapped = True
             except Exception:
@@ -1564,15 +1558,7 @@ class Store(object):
                         with self.lock:
                             if self._gen != expected_gen:
                                 return
-                            if idx is not self._index:
-                                self._index = idx
-                                self._by_id = {s["id"]: s for s in idx}
-                                for sid in self._cache.keys() - self._by_id.keys():
-                                    del self._cache[sid]
-                                for sid in self._digests.keys() - self._by_id.keys():
-                                    del self._digests[sid]
-                                self._public_base = None
-                                _drop_derived_caches()
+                            self._replace_index_locked(idx)
                             self._index_at = time.time()
                             self._deep = True
                             self._gen += 1
@@ -3429,7 +3415,7 @@ def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto="", check
     key = full_key if (not dfrom and not dto) else (term, sid or "", src or "", dfrom, dto)
     now = time.time()
     if refresh and not checked:
-        STORE.fresh(sid)
+        STORE.fresh(sid, light_ok=True)
     base = STORE.sessions(light_ok=True)
     _idx_fp = [None]
     def _get_fp():
@@ -3482,7 +3468,7 @@ def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto="", check
             # 可选持久化 SQLite n-gram 倒排表精确剪枝：确定不含该词，直接跳过
             continue
         elif bchecks and s.get("bloom") and not bloom_mod.may_contain(s["bloom"], bchecks):
-            # 4 KB 会话级 3-gram/2-gram Bloom 确定不含该词：直接跳过，零 I/O（覆盖 SQLite / .zst）
+            # 16 KiB 会话级 3-gram/2-gram Bloom 确定不含该词：直接跳过，零 I/O（覆盖 SQLite / .zst）
             continue
         else:
             uncached_targets.append(s)
@@ -6259,7 +6245,7 @@ def rank_sorted(what, sort, order="desc"):
 
 
 def warm_local_blooms(sessions, keep_grams=False):
-    """在 deep 之后为本地 .jsonl 会话后台构建 4 KB Bloom（零 json.loads，不拖慢 deep 与 /stats）。
+    """在 deep 之后为本地 .jsonl 会话后台构建 16 KiB Bloom（零 json.loads，不拖慢 deep 与 /stats）。
 
     返回 [(sid, fsig, 'all', grams_u32_bytes)]（仅 keep_grams=True 时非空）。
     """

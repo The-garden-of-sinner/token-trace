@@ -83,14 +83,16 @@ def actions(s, ctx):
         yield row
 
 
-def action_evidence(s, ctx):
+def action_evidence(s, ctx, *, newest_first=False, unwrap=False):
     """最终进程输出只供搜索和摘录，不能把整段正文放进操作元数据。"""
     sid = s["id"]
     adapter = {"codex": codex_runs, "workbuddy": workbuddy_runs}.get(s["src"])
     runs = adapter.executions(ctx) if adapter else {}
     chain_polls = {step["idx"] for run, _ in runs.values() for step in run["steps"][1:]}
     codex_wraps = codex_runs.shell_wrappers(ctx) if s["src"] == "codex" else set()
-    for i, b in enumerate(ctx):
+    order = range(len(ctx) - 1, -1, -1) if newest_first else range(len(ctx))
+    for i in order:
+        b = ctx[i]
         if b["k"] != "tool_call":
             continue
         j = b.get("result_idx")
@@ -121,6 +123,8 @@ def action_evidence(s, ctx):
         # 摘掉卡在 pending 的伪异步标记；多步轮询链保持 codex_runs 的原判定不动。
         if s["src"] == "codex" and b.get("tool") in ("exec", "wait") and result is not None:
             info = codex_runs.unwrap_script(result["t"])
+            if unwrap and output is None:
+                output = info["text"]
             if (b.get("tool") == "exec" and info["state"] in ("completed", "failed")
                     and (run is None or (run["state"] == "pending" and len(run["steps"]) == 1))):
                 cmds = codex_runs.commands_in(b["t"], codex_wraps)

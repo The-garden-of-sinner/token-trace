@@ -1,4 +1,6 @@
 """Agent 的消息检索和取数范围。只接收 Store 提供的公开会话。"""
+from collections import deque
+import os
 import time
 from urllib.parse import urlencode
 from core.events import in_dir, session_workspace_key, snippet, workspace_key, workspace_matches
@@ -75,10 +77,13 @@ def content(host, s):
 
 
 def _blocks(host, s, ctx, term, reverse, accept, size, cap, find):
-    rows = []
     order = range(len(ctx) - 1, -1, -1) if reverse else range(len(ctx))
-    for i in order:
-        b = ctx[i]
+    return _block_hits(host, s, ((i, ctx[i]) for i in order), term, accept, size, cap, find)
+
+
+def _block_hits(host, s, blocks, term, accept, size, cap, find, keep_last=False):
+    rows = deque(maxlen=cap or None) if keep_last else []
+    for i, b in blocks:
         if not accept(b):
             continue
         pos, capped = host._hit_positions(b["t"], term, host.FIND_MAX_HITS if find else 1)
@@ -91,9 +96,34 @@ def _blocks(host, s, ctx, term, reverse, accept, size, cap, find):
                "positions": pos[:5], "snippet": snippet(b["t"], pos[0], len(term), size),
                "href": "/s/%s/b/%d?%s" % (s["id"], i, urlencode({"part": parts[0], "q": term}))}
         rows.append(row)
-        if cap and len(rows) >= cap:
+        if not keep_last and cap and len(rows) >= cap:
             break
-    return rows
+    return list(reversed(rows)) if keep_last else rows
+
+
+def _codex_blocks(host, s, spec, term, reverse, accept, size, cap, find):
+    """普通文件用已校验的块数倒读。压缩文件及轻索引顺读，只保留本页末 N 条。"""
+    from sources import codex
+    path = s["file"]
+    rev = s.get("_rev") or ()
+    if len(rev) < 3 or rev[:2] != ("codex", path) or s.get("skipped"):
+        return None
+
+    def unchanged():
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size) == rev[2]
+
+    try:
+        if not unchanged():
+            return None
+        rows = s.get("rows_b")
+        backward = reverse and rows is not None and not path.endswith((".zst", ".zstd"))
+        blocks = codex.candidate_blocks(path, *spec, rows=rows, reverse=backward)
+        result = _block_hits(host, s, blocks, term, accept, size, cap, find,
+                             keep_last=reverse and not backward)
+        return result if unchanged() else None
+    except (OSError, ValueError, RuntimeError):
+        return None
 
 
 def _messages(host, s, ctx, calls, turns, scope, term, bounds, reverse, size, cap):
@@ -162,8 +192,10 @@ def search(host, q, base, find=False):
     targets = selected(host, q, base)
     if mode == "mtime":
         targets = host._filter_sessions_mtime(targets, start, end, sorted_desc=True)
-    spec = host._prefilter_needles(term)
-    checks = host.bloom_mod.query_checks(term)
+    use_prefilter = not os.environ.get("TRACE_NO_PREFILTER")
+    spec = host._prefilter_needles(term) if use_prefilter else None
+    checks = host.bloom_mod.query_checks(term) if use_prefilter else ()
+    codex_scan = spec and not (os.environ.get("TRACE_NO_EXTSCAN") or os.environ.get("TRACE_NO_LINESCAN"))
     started = time.monotonic()
     rows, scanned, clipped, capped_sessions = [], 0, False, 0
 
@@ -182,7 +214,12 @@ def search(host, q, base, find=False):
             if checks and s.get("bloom") and (scope in ("blocks", "turns") or s.get("bloom_scope") == "all"):
                 if not host.bloom_mod.may_contain(s["bloom"], checks):
                     continue
-            if spec and s["src"] == "workbuddy":
+            if codex_scan and s["src"] == "codex" and s.get("file") and scope in ("blocks", "all"):
+                # Codex 的所有助手输出都有块号。保留 all 模式先限额再按时间排序的语义。
+                matches = _codex_blocks(host, s, spec, term, reverse, accept, size, cap, find)
+                if matches and scope == "all" and reverse:
+                    matches.sort(key=lambda r: -r["ts"])
+            elif spec and s["src"] == "workbuddy":
                 # 有有效行前缀时直接从尾部扫，避免先从头读完整份文件。
                 if scope != "blocks" or (reverse and s["path"] not in host.LINE_CACHE):
                     if not host._file_may_contain(s["path"], *spec):

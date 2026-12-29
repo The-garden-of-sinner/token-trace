@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""会话级轻量 3-gram/2-gram Bloom Filter（4 KB/会话，零写盘、零假阴性）。
+"""会话级轻量 3-gram/2-gram Bloom Filter（16 KiB/会话，零写盘、零假阴性）。
 
 设计要点：
 - 仅提取 `[a-z0-9_]{3,}`（ASCII 3-gram）与 `[\\u4e00-\\u9fff]{2,}`（CJK 2-gram）；
@@ -36,10 +36,7 @@ for _c in range(256):
 _T256 = bytes(_T256)
 
 # 饱和上限（双闸门，零假阴性不变）：
-# 1) 唯一 gram 上限 GRAM_CAP = 50,000：4 KB = 32768 bit、每唯一 gram 置 2 位，
-#    50,000 个去重 gram 对应真实填充率 ~95.3%（纯 ASCII 3-gram 全集仅 37^3 = 50,653），
-#    只在真正接近饱和（大块随机 base64 / 超大规模语料）时落为全 1 位图，不再误把
-#    400 KB–1.3 MB 的常规代码会话（填充仅 47–82%）提前判满。
+# 1) 唯一 gram 上限限制构建开销。纯 ASCII 3-gram 全集为 37^3 = 50,653。
 # 2) 原始发射量保护上限 RAW_GRAM_CAP = 400,000：在进入逐 3-gram 切片循环前先做 O(|tokens|)
 #    极速预估，超大会话（几百 MB Codex rollout 含数百万 token，曾枚举 3200 万 3-gram 耗时 29 s）
 #    可在 ~1 ms 内零分配直接退出。
@@ -152,7 +149,7 @@ def pack_u32(u32_iter):
 
 class BloomBuilder(object):
     """单会话构建器：分块攒批做 C 层字节切词去重，finish() 一次性生成位图与 uint32 gram。"""
-    __slots__ = ("_acc", "_acc_len", "_seen_b", "_keep_grams", "_u32", "_bloom")
+    __slots__ = ("_acc", "_acc_len", "_seen_b", "_keep_grams", "_u32", "_bloom", "_next_check")
 
     def __init__(self, keep_grams=False):
         self._acc = []
@@ -161,6 +158,7 @@ class BloomBuilder(object):
         self._keep_grams = bool(keep_grams)
         self._u32 = None
         self._bloom = None
+        self._next_check = 0
 
     def _flush(self):
         if not self._acc:
@@ -171,12 +169,25 @@ class BloomBuilder(object):
         self._seen_b.update(raw.translate(_T256).split())
 
     def add(self, text):
-        if not text:
+        if not text or self._bloom is not None:
             return
         self._acc.append(text)
         self._acc_len += len(text)
         if self._acc_len >= 1048576:
             self._flush()
+            # 只数去重后的纯 ASCII token，得到最终发射量的下界。超过上限后
+            # 必然回退全 1 位图，此后不再为大段工具输出切词或持有 token。
+            # 检查间隔按集合大小倍增，避免重复日志导致反复遍历同一集合。
+            if len(self._seen_b) >= self._next_check:
+                self._next_check = max(1, len(self._seen_b) * 2)
+                remaining = KEEP_RAW_GRAM_CAP if self._keep_grams else RAW_GRAM_CAP
+                for tok in self._seen_b:
+                    if tok.isascii() and len(tok) > 2:
+                        remaining -= len(tok) - 2
+                        if remaining < 0:
+                            self._bloom = b"\xff" * BLOOM_BYTES
+                            self._seen_b.clear()
+                            break
 
     def _finalize(self):
         if self._bloom is not None:
@@ -208,7 +219,7 @@ class BloomBuilder(object):
 
 
 def bloom_from_raw_bytes(raw_bytes, keep_grams=False):
-    """直接从本地 JSONL 原始 UTF-8 字节构建 4 KB Bloom（数学零假阴性，含 \\uXXXX 兜底）。
+    """直接从本地 JSONL 原始 UTF-8 字节构建 16 KiB Bloom（数学零假阴性，含 \\uXXXX 兜底）。
 
     若 `keep_grams=True`，返回 `(bloom_bytes, packed_u32_bytes)`；否则返回 `bloom_bytes`。
     """
