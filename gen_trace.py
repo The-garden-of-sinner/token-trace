@@ -2120,11 +2120,6 @@ def _scan_codex_deep_file(job):
         return path, None, None
 
 
-def _scan_codex_deep_chunk(jobs):
-    """子进程：批量单遍解析多个小 Codex rollout，减少 IPC 往返。"""
-    return [_scan_codex_deep_file(job) for job in jobs]
-
-
 def _scan_light_chunk(paths):
     """子进程：批量轻量扫描多个小本地文件，减少 IPC 往返。"""
     return [_scan_light_file(p) for p in paths]
@@ -2760,23 +2755,17 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                             for i in range(0, len(ds_order), step):
                                 chunk = [("dsh", p) for p in ds_order[i:i + step]]
                                 f_dsh_batch.append(pool.submit(_scan_ext_chunk, chunk))
-                        # LPT 调度：大文件排最前单独派发，避免尾部慢任务；<512 KB 小文件按 8 个打包减少 IPC 往返
+                        # LPT 调度：大文件排最前单独派发，避免尾部慢任务；<512 KB 小文件按 8 个打包减少 IPC 往返。
+                        # 多分片会话（实测 134 文件仅 22 会话、112 个非胜出分片）不能对全部分片跑 deep，
+                        # 否则浪费数倍 CPU 解码会被丢弃的分片；统一先走轻量 parse_one，再仅对胜出分片算摘要。
                         if codex_changed:
                             cx_order = sorted(codex_changed, key=lambda p: -codex_sizes.get(p, 0))
                             cx_big = [p for p in cx_order if codex_sizes.get(p, 0) >= 512 * 1024]
                             cx_small = [p for p in cx_order if codex_sizes.get(p, 0) < 512 * 1024]
-                            if not light:
-                                f_codex_single = [
-                                    pool.submit(_scan_codex_deep_file, (p, no_rows, keep_g))
-                                    for p in cx_big]
-                                for i in range(0, len(cx_small), 8):
-                                    chunk = [(p, no_rows, keep_g) for p in cx_small[i:i + 8]]
-                                    f_codex_batch.append(pool.submit(_scan_codex_deep_chunk, chunk))
-                            else:
-                                f_codex_single = [pool.submit(_scan_ext_file, ("codex", p)) for p in cx_big]
-                                for i in range(0, len(cx_small), 8):
-                                    chunk = [("codex", p) for p in cx_small[i:i + 8]]
-                                    f_codex_batch.append(pool.submit(_scan_ext_chunk, chunk))
+                            f_codex_single = [pool.submit(_scan_ext_file, ("codex", p)) for p in cx_big]
+                            for i in range(0, len(cx_small), 8):
+                                chunk = [("codex", p) for p in cx_small[i:i + 8]]
+                                f_codex_batch.append(pool.submit(_scan_ext_chunk, chunk))
                     order = sorted(paths, key=lambda p: -sigs[p][1])
                     wb_big = [p for p in order if sigs[p][1] >= 512 * 1024]
                     wb_small = [p for p in order if sigs[p][1] < 512 * 1024]
@@ -2799,40 +2788,21 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                         external = []
                         if bridge is not None:
                             new_cx = []
-                            cx_packs = {}
                             for f in f_codex_single:
-                                res_cx = f.result()
-                                if not light:
-                                    p_cx, r_cx, pack_cx = res_cx
-                                    if r_cx is None:
-                                        ext_had_error = True
-                                    elif pack_cx is not None:
-                                        cx_packs[p_cx] = pack_cx
-                                    new_cx.append((p_cx, r_cx))
-                                else:
-                                    if res_cx[1] is None:
-                                        ext_had_error = True
-                                    new_cx.append(res_cx)
+                                it = f.result()
+                                if it[1] is None:
+                                    ext_had_error = True
+                                new_cx.append(it)
                             f_codex_single.clear()
                             for f in f_codex_batch:
-                                for res_cx in f.result():
-                                    if not light:
-                                        p_cx, r_cx, pack_cx = res_cx
-                                        if r_cx is None:
-                                            ext_had_error = True
-                                        elif pack_cx is not None:
-                                            cx_packs[p_cx] = pack_cx
-                                        new_cx.append((p_cx, r_cx))
-                                    else:
-                                        if res_cx[1] is None:
-                                            ext_had_error = True
-                                        new_cx.append(res_cx)
+                                for it in f.result():
+                                    if it[1] is None:
+                                        ext_had_error = True
+                                    new_cx.append(it)
                             f_codex_batch.clear()
                             part = _assemble_codex(new_cx)
                             if not light and part:
-                                _attach_codex_packs(part, cx_packs)
                                 _load_disk_codex_digests(part)
-                            cx_packs.clear()
                             external.extend(part)
                             if not light and part:
                                 _submit_digests(
@@ -2952,8 +2922,12 @@ def _scan_sources(changed, force, light=False, local_ws=None):
         had_err = False
         new_cx = []
         cx_packs = {}
+        known_cx_winners = (
+            {v[1].get("file") for v in _EXT_CODEX_MERGED.values() if v[1].get("file")}
+            if (not light and len(codex_changed) == 1) else set()
+        )
         for p in codex_changed:
-            if not light and codex_sizes.get(p, 0) >= 1024 * 1024:
+            if not light and len(codex_changed) == 1 and p in known_cx_winners and codex_sizes.get(p, 0) >= 1024 * 1024:
                 p_cx, r_cx, pack_cx = _scan_codex_deep_file((p, no_rows, keep_g))
                 if r_cx is None:
                     had_err = True
