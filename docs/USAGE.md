@@ -58,6 +58,7 @@
 | 按工具汇总累计携带量 | `tt carry --here` |
 | 查重复操作 | `tt waste --sid SID --min-tokens 2000` |
 | 按累计携带量核查开销（v2.3.0） | `tt waste --here --days 7 --priority --limit 5` |
+| 只看某类开销命中 | `tt waste --sid SID --priority --reason repeated_injection` |
 | 对比最近七天与前七天（v2.3.0） | `tt compare --here --days 7` |
 | 对比指定日期及其前一等长区间 | `tt compare --sid SID --from 2026-12-20 --to 2026-12-26 --json` |
 | 合计主会话和子代理的用量 | `tt tree SID` |
@@ -115,7 +116,7 @@ tt commands --sid SID --q "go test"
 
 ### 用量对照
 
-`tt waste --sid SID --priority` 合并同一返回块的多种命中原因，按累计携带量排查。跨压缩重读可能是恢复上下文所需。重复行和大返回的估算值不能直接折算为可节省费用。[计算规则](api-detail/sessions.md#开销核查优先级)
+`tt waste --sid SID --priority` 合并同一返回块的多种命中原因，按累计携带量排查，并给出按原因计数、实测总输入对照（若累计携带估算高于实测总输入会直接提示）、重复注入分类汇总以及未计入清单的大段系统注入/工具参数块。可用 `--reason` 按 `large_result`、`repeated_read`、`repeated_shell`、`repeated_failure`、`repeated_injection` 筛选。跨压缩重读可能是恢复上下文所需。重复行和大返回的估算值不能直接折算为可节省费用。[计算规则](api-detail/sessions.md#开销核查优先级)
 
 `tt compare` 需要 `--here`、`--ws 目录` 或 `--sid SID`。默认将最近 7 天（含今天）与前 7 天对照。用 `--days N` 或成对的 `--from`、`--to` 调整区间。核对任务量、模型和覆盖范围后，再比较每次输入、未命中和失败后重试。
 

@@ -114,16 +114,16 @@ CI 日志之后若有可识别的 `git log --oneline` 调用和提交列表，`p
 
 ## 开销核查优先级
 
-- `/api/waste?min_tokens=2000` 提供大返回、相同读取、相同命令、连续失败和重复注入的位置。重复判定按会话比较请求及完整结果指纹，排除中间观察到文件写入的重读。`after_compaction=true` 单列。命中项可能重叠，不能相加当作节省费用。
+- `/api/waste?min_tokens=2000` 提供大返回、相同读取、相同命令、连续失败和重复注入的位置。重复判定按会话比较请求及完整结果指纹，排除中间观察到文件写入的重读；对 Codex `exec`、`wait`、`exec_command`、`write_stdin` 的指纹比较会先剥离易变的 `Wall time` / `chunk_id` 包装头（不影响展示与原文）。支持 `reason` 参数筛选（`all`、`large_result`、`repeated_read`、`repeated_shell`、`repeated_failure`、`repeated_injection`）。`after_compaction=true` 单列。命中项可能重叠，不能相加当作节省费用。
 - `actions` 与 `waste` 都按 `from/to` 筛选事件日期，默认对最近 12 个匹配会话解析正文。`meta.scope.partial` 表示范围受限。`max_sessions=0` 可显式查询全部匹配会话。结果支持 `offset/limit` 分页。
 - `/api/tools?view=carry` 按平台和工具统计结果块的 `est`、`max_est`、`uses`、`usage_uses`、`carry_tokens`、`usage_carry_tokens`。后两项分别是每块估算 token 乘全部携带次数、有输入 usage 的携带次数（`pin > 0`）后求和。`sid/idx` 定位最大的单块。缺少工具结果的平台可能没有对应行，参考 `meta.missing_results_by_src`。
 
 `GET /api/waste?view=priority&sid=<sid>` 在分页前按会话与结果块合并同一位置的多种原因。默认的 `view=observations` 仍可逐项查看。两种视图均将跨压缩边界的重复项单列在后，组内按估算累计携带量降序。优先级视图不返回原命令或文件路径的 `target` 字段。
 
 - `reasons`、`basis`、`suggestion` 给出触发条件和核查建议。`url`、`request_url`、`previous_url`、`previous_request_url` 和 `uses_url` 回查本次、前次和携带调用。缺少对应块时为 `null`。
-- 大返回的 `line_sample` 最多读取前 131072 个字符，排除末尾残行。去除两端空白不足 12 个字符的行不参与匹配。按未修剪的整行精确比较，仅统计首次之后的重复部分，不保存行内容。重复至少 3 行且达到样本字符数的四分之一时建议先聚合核查。
-- `compaction_idx` 是两次记录之间的首个压缩边界。重复技能目录的 `invocation_count` 仅计算下一份目录或压缩前、时间范围内可见且与目录名称精确匹配的 Skill 请求。未找到可验证匹配时为 `null`，不能推出未使用。插件推荐和附件也不推断调用次数。
-- `meta.observations` 为命中总数，`unique_blocks`、`usage_carry_tokens` 在所选会话内按块去重。`missing_results`、`skipped_lines`、`multipart_sessions` 提示缺失。估算只计有正输入用量的调用，无法直接换算为可节省费用。
+- 大返回的 `line_sample` 最多读取前 131072 个字符，排除末尾残行。去除两端空白不足 12 个字符的行不参与匹配。按未修剪的整行精确比较，仅统计首次之后的重复部分，不保存行内容。对 Codex 脚本 JSON 包装（含超过 256 KB 的巨型输出与内层双层 `\n` 转义）会先在有界前缀内剥壳并还原换行再抽样，并附 `lines`、`max_line_chars`、`unwrapped` 与 `shape`（`repetitive_log` / `single_line_blob` / `json_payload` / `diff` / `text`）。建议文案按工具类型与 `shape` 区分（如文件读取工具提示行号范围与大纲，重复行至少 3 行且达到样本字符数四分之一时建议先聚合核查）。
+- `compaction_idx` 是两次记录之间的首个压缩边界。重复注入按起始标签归类为 `skills_instructions`、`recommended_plugins`、`attachment`、`command_sessions`、`time_context`、`turn_aborted`、`instructions`、`environment_context`、`collaboration_mode` 或 `unknown`，不保留正文。重复技能目录的 `invocation_count` 仅计算下一份目录或压缩前、时间范围内可见且与目录名称精确匹配的 Skill 请求。未找到可验证匹配时为 `null`，不能推出未使用。插件推荐和附件也不推断调用次数。
+- `meta.observations` 为命中总数，`unique_blocks`、`usage_carry_tokens` 在所选会话内按块去重。`meta.by_reason` 按原因给出命中块数与携带估算（同一块多原因分别计入），`meta.injection_groups` 按类型汇总重复注入次数与携带量，`meta.session_pin` 与 `meta.carry_exceeds_pin` 对照实测正输入总量提示潜在高估，`meta.other_large_blocks` 单独统计达到阈值的大段 `injected` 与 `tool_call` 块（不计入 `observations`/`unique_blocks`）。`missing_results`、`skipped_lines`、`multipart_sessions` 提示缺失。估算只计有正输入用量的调用，无法直接换算为可节省费用。
 
 ## 用量前后对照
 

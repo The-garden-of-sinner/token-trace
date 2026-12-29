@@ -73,6 +73,8 @@ Windows 源码启动器使用 `-Port`、`-NoBrowser`、`-Token`（别名 `-Shutd
 | `TRACE_NO_LIGHT_INDEX` | 等全量索引完成再显示首页 |
 | `TRACE_WARM_LOCAL` | 仅预热 WorkBuddy 主源，其他来源按需解析 |
 | `TRACE_NO_WARM_PARALLEL` | 外部源预热改为串行 |
+| `TRACE_NO_FIND_PARALLEL` | 禁用 `/api/find` 多文件并行检索 |
+| `TRACE_FORCE_SPAWN` | Linux 上禁用 `fork` / `forkserver`，强制回退 `spawn` 进程上下文 |
 | `TRACE_NO_WARM_BG` | 禁用启动后的后台预热 |
 | `TRACE_WARM_FULL` | 将完整派生对象放进 LRU，增加常驻内存 |
 
