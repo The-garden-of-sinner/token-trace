@@ -93,6 +93,7 @@ class Compare(unittest.TestCase):
         with patch("os.getcwd", return_value=WS):
             p, relative = cli.build_request(cli.parser().parse_args(["compare", "--here"]))
             self.assertEqual(relative["ws_mode"], "here")
+            self.assertEqual(relative["max_sessions"], 0)
             self.assertEqual((datetime.fromisoformat(relative["to"])-datetime.fromisoformat(relative["from"])).days, 6)
         for args in ([], ["--days", "7"], ["--here", "--from", DATES["from"]],
                      ["--here", "--days", "1", "--from", DATES["from"], "--to", DATES["to"]]):
@@ -115,6 +116,21 @@ class Compare(unittest.TestCase):
         bad = agent.T.v_session(dict(q, to=["<script>alert(1)</script>"]), "cmp-a")
         self.assertEqual(bad[0], 400)
         self.assertNotIn(b"alert(1)", bad[2])
+        # 从另一会话切到工作区，重试必须指向原始会话的块。
+        project = agent.T.v_session(dict(q, scope=["workspace"]), "cmp-b")
+        self.assertIn('value="workspace" selected', project)
+        self.assertIn("整个工作区 · 2 个匹配会话", project)
+        self.assertIn('href="/s/cmp-a/b/4"', project)
+        self.assertNotIn('href="/s/cmp-b/b/4"', project)
+        self.assertIn("/api/compare?ws=", project)
+        from core.privacy import PrivacyRules
+        token = agent.T.PUBLIC_VIEW.set({"rules": PrivacyRules(sessions={"cmp-a": True}), "display": {}})
+        try:
+            private = agent.T.v_session(dict(q, scope=["workspace"]), "cmp-b")
+            self.assertNotIn("cmp-a", private)
+            self.assertIn("整个工作区 · 1 个匹配会话", private)
+        finally:
+            agent.T.PUBLIC_VIEW.reset(token)
 
     def test_local_dates_usage_and_retry(self):
         doc = compare(sid="cmp-a")
@@ -150,6 +166,7 @@ class Compare(unittest.TestCase):
 
     def test_scope_before_parse(self):
         args = dict(ws=WS + "/src", ws_mode="here")
+        agent.T.STORE.sessions(refresh=True)
         with patch.object(agent.T.STORE, "is_cached", return_value=False), \
                 patch.object(agent.T.STORE, "get", side_effect=AssertionError("polluted LRU")), \
                 patch.object(retrieval, "content", wraps=retrieval.content) as read:
@@ -166,7 +183,9 @@ class Compare(unittest.TestCase):
             self.assertEqual(all_rows["data"]["after"]["pin"], 220)
             self.assertEqual(all_rows["data"]["after"]["retries"], 1)
             self.assertEqual(compare(**args, exclude_sid="cmp-a,cmp-b")["data"]["after"]["calls"], 0)
-            self.assertEqual(read.call_count, 3)
+            self.assertEqual(read.call_count, 2)  # 首个会话的命令统计直接复用。
+            self.assertEqual(compare(**args), all_rows)
+            self.assertEqual(read.call_count, 2)
         child = agent.T.STORE.by_id("cmp-b")
         parent = dict(child, id="parent", src="codex", ws="/compare")
         with patch.object(agent.T.STORE, "sessions", return_value=[child, parent]):
@@ -187,7 +206,7 @@ class Compare(unittest.TestCase):
             with self.assertRaises(retrieval.BadQuery):
                 compare(sid="cmp-a", ws_mode="here")
 
-    def test_default_cap_and_command_only_index(self):
+    def test_whole_window_and_explicit_cap_on_command_only_index(self):
         d = sample(shell("pytest", "failed", 1), shell("pytest", None))
         for i, b in enumerate(d["ctx"]):
             b["ts"] = ms("2024-02-29" if i < 2 else "2024-03-01")
@@ -195,14 +214,42 @@ class Compare(unittest.TestCase):
         sessions = [dict(d["s"], id="command-%d" % i, ws=WS, rows_b=rb, rows_c=rc) for i in range(14)]
         with patch.object(agent.T.STORE, "sessions", return_value=sessions), \
                 patch.object(retrieval, "content", return_value=(d["ctx"], [], {}, [])) as read:
-            doc = compare(ws=WS)
+            doc = compare(ws=WS, max_sessions=12)
             self.assertEqual(read.call_count, 12)
+            full = compare(ws=WS)
+            self.assertEqual(read.call_count, 12 + 14)
+            self.assertEqual(full["data"]["after"]["retries"], 14)
+            self.assertFalse(full["meta"]["scope"]["partial"])
+            self.assertEqual(full["meta"]["scope"]["max_sessions"], 0)
         scope = doc["meta"]["scope"]
         self.assertEqual((scope["matched_sessions"], scope["max_sessions"], scope["partial"]), (14, 12, True))
         after, delta = doc["data"]["after"], doc["data"]["delta"]
         self.assertEqual((after["sessions"], after["calls"], after["unknown_status"]), (12, 0, 12))
         self.assertIsNone(delta["calls"])
         self.assertEqual(delta["retries"], 12)
+
+    def test_default_compares_older_sessions_and_warns_on_partial_base(self):
+        base = agent.T.STORE.by_id("cmp-a")
+        sessions = []
+        for index in range(13):
+            ts = ms("2024-02-29" if index == 0 else "2024-03-01")
+            rb, rc, _ = agent.T.G.session_rows([], [dict(
+                seq=1, ts=ts, turn=1, model="test", tool="最终回答", credit=0, ctxN=0,
+                pin=100, hit=60, pout=5, vf=0, out=[])])
+            sessions.append(dict(base, id="period-%s" % index, rows_b=rb, rows_c=rc, mtime=index))
+        with patch.object(agent.T.STORE, "sessions", return_value=sessions):
+            default = compare(ws=WS)
+            limited = compare(ws=WS, max_sessions=12)
+            self.assertEqual(default, compare(ws=WS, max_sessions=0))
+        self.assertEqual(default["data"]["before"]["calls"], 1)
+        self.assertEqual(default["data"]["after"]["calls"], 12)
+        self.assertEqual(limited["data"]["before"]["calls"], 0)
+        self.assertIsNone(limited["data"]["delta"]["calls"])
+        out = io.StringIO()
+        with redirect_stdout(out):
+            cli.render(limited, "compare")
+        self.assertIn("12 / 13", out.getvalue())
+        self.assertIn("未覆盖两期", out.getvalue())
 
     def test_privacy(self):
         from core.privacy import PrivacyRules
@@ -287,6 +334,7 @@ class Compare(unittest.TestCase):
         self.assertNotIn(SECRET, str(doc))
 
     def test_index_only_and_missing_file(self):
+        agent.T.STORE.sessions(refresh=True)
         with patch.object(retrieval, "content", side_effect=AssertionError("unexpected parse")):
             doc = compare(sid="cmp-a", **{"from": "2024-03-04", "to": "2024-03-04"})
             self.assertEqual(doc["data"]["before"]["pin"], 999)

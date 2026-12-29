@@ -1,16 +1,20 @@
 """开销诊断回归。仅使用内存样本和临时目录中的虚构记录，不连接运行中的服务。"""
 from copy import deepcopy
+from contextlib import redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+import zlib
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from core import cli
 from core.privacy import PrivacyRules
 from core.text import day_key, est_tokens
 from scripts import test_agent as agent
@@ -133,6 +137,113 @@ class Waste(unittest.TestCase):
         self.query(view="unsupported", expected=400)
         self.query(view="priority", limit=0, expected=400)
 
+    def test_filtered_totals_and_top_groups_precede_pagination(self):
+        def rendered(doc):
+            output = io.StringIO()
+            with redirect_stdout(output):
+                cli.render(doc, "waste")
+            return output.getvalue()
+        page = self.query(view="priority", limit=1, reason="repeated_read")
+        meta = page["meta"]
+        self.assertEqual(meta["total"], 2)
+        self.assertEqual(meta["observations"], 5)
+        self.assertEqual(meta["filtered"], dict(observations=2, unique_blocks=2, usage_carry_tokens=50,
+                                                repeated_reads=1, reads_after_compaction=1))
+        self.assertEqual(meta["top_sessions"], [dict(sid="probe-a", count=2, usage_carry_tokens=50)])
+        self.assertEqual(meta["top_tools"], [dict(tool="Read", count=2, usage_carry_tokens=50)])
+        line = rendered(page).splitlines()[0]
+        self.assertIn("2 次命中", line)
+        self.assertIn("50 token·次", line)
+        self.assertIn("同一压缩区间 1 块 · 跨压缩 1 块", rendered(page))
+        empty = self.query(view="priority", reason="repeated_failure")
+        self.assertEqual(empty["meta"]["top_sessions"], [])
+        self.assertEqual(empty["meta"]["filtered"]["usage_carry_tokens"], 0)
+        self.assertIn("0 次命中", rendered(empty).splitlines()[0])
+        self.assertIn("全部原因合计 5 次命中", rendered(empty))
+        legacy = deepcopy(page)
+        del legacy["meta"]["filtered"]
+        self.assertEqual(rendered(legacy).splitlines()[0], line)
+        all_rows = self.query(view="priority")
+        all_meta = all_rows["meta"]
+        self.assertEqual(all_meta["filtered"]["unique_blocks"], 3)
+        self.assertEqual(all_meta["filtered"]["usage_carry_tokens"], 75)
+        self.assertEqual(all_meta["by_reason"]["large_result"]["count"], 3)
+        self.assertEqual(self.query()["meta"]["by_reason"], all_meta["by_reason"])
+        multi = agent.query("/api/waste", view="priority", limit=1, reason="repeated_read",
+                            min_tokens=25, max_sessions=0)
+        self.assertTrue({"probe-a", "probe-b"} <= {r["sid"] for r in multi["meta"]["top_sessions"]})
+
+    def test_cached_metrics_version_filter_visibility_and_budget(self):
+        store = agent.T.STORE
+        store.sessions(refresh=True)
+        with patch.object(actions, "_session_waste", wraps=actions._session_waste) as run:
+            page = self.query(view="priority", limit=1)
+            again = self.query(view="priority", reason="repeated_read", offset=1)
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(again["meta"]["total"], 2)
+            self.assertEqual(page["meta"]["total"], 3)
+            self.query(view="priority", **{"from": day_key(1797800000000)})
+            agent.query("/api/waste", sid="probe-a", view="priority", min_tokens=26)
+            self.assertEqual(run.call_count, 3)
+        payload = zlib.decompress(store._metrics[("probe-a", "waste")][1])
+        for private in (b"example.py", b"target", b"X"*100):
+            self.assertNotIn(private, payload)
+        original = store.by_id("probe-a")
+        different = dict(original, _rev=("changed",))
+        self.assertEqual(store.session_metrics(different, "waste", (("", ""), 26), lambda: 42), 42)
+        store.session_metrics(original, "large", (), lambda: "Z"*4200000)
+        self.assertNotIn(("probe-a", "large"), store._metrics)
+        with store.lock:
+            rules, stamp = store.privacy, store._privacy_stamp
+            try:
+                store._use_privacy(PrivacyRules(sessions={"probe-a": True}), None)
+                self.assertEqual(store._metrics_bytes, 0)
+                self.assertFalse(store._metrics)
+            finally:
+                store._use_privacy(rules, stamp)
+
+    def test_changed_session_replaces_cached_summary(self):
+        path = agent.HOME / "projects" / "diagnosis" / "growth.jsonl"
+        write_sample(path)
+        try:
+            def counts():
+                doc = agent.query("/api/waste", sid="growth", view="priority", min_tokens=25, fresh=1)
+                return doc["meta"]["unique_blocks"]
+            self.assertEqual(counts(), 3)
+            with path.open("a", encoding="utf-8") as f:
+                for row in [dict(type="function_call", callId="extra", name="Bash", arguments='{"command":"ls"}'),
+                            dict(type="function_call_result", callId="extra", name="Bash", output={"text": "Y"*400})]:
+                    f.write(json.dumps(row) + "\n")
+            self.assertEqual(counts(), 4)
+        finally:
+            path.unlink()
+            agent.T.STORE.sessions(refresh=True)
+
+    def test_repeated_large_result_is_inspected_once_per_session(self):
+        for tool, advice in (("WebFetch", "章节"), ("DeferExecuteTool", "实际调用")):
+            value = "".join("different result line %d\n" % i for i in range(900))
+            row = (tool, {"path": "a"}, value)
+            with patch.object(actions, "_inspect_large_text", wraps=actions._inspect_large_text) as inspect:
+                report_data = report(row, row, row)
+                self.assertEqual(inspect.call_count, 1)
+            self.assertIn(advice, report_data["data"][0]["suggestion"])
+            self.assertNotIn(value, str(report_data))
+
+    def test_workbuddy_context_without_reasoning(self):
+        g = agent.T.G
+        records = [(1, dict(type="message", role="user", content=[{"text": "task"}])),
+                   (2, dict(type="reasoning", content=[{"text": "unused notes"}])),
+                   (3, dict(type="function_call", name="Bash", arguments='{"command":"ls"}', callId="a")),
+                   (4, dict(type="function_call_result", callId="a", output={"text": "file"})),
+                   (5, dict(type="message", role="assistant", content=[{"text": "answer"}]))]
+        full = g.build("sample", full=True, rows=records)
+        thin = g.build("sample", full=True, rows=records, keep_outputs=False)
+        self.assertEqual((full[0], full[2:]), (thin[0], thin[2:]))
+        self.assertTrue(all(not c["out"] for c in thin[1]))
+        self.assertIn("unused notes", str(full))
+        self.assertNotIn("unused notes", str(thin))
+        self.assertEqual([dict(c, out=[]) for c in full[1]], thin[1])
+
     def test_web_cost(self):
         s = agent.sid("workbuddy")
         doc = agent.T.v_session({"view": ["cost"]}, s)
@@ -140,6 +251,12 @@ class Waste(unittest.TestCase):
         self.assertIn("55,040", doc)
         self.assertIn("/s/"+s+"/b/3", doc)
         self.assertIn("view=priority", doc)
+        self.assertIn("reason=large_result", doc)
+        empty = agent.T.v_session({"view": ["cost"], "reason": ["repeated_failure"]}, s)
+        self.assertIn("共 0 次命中", empty)
+        self.assertNotIn("55,040", empty)
+        self.assertIn("全部原因合计 1 次命中", empty)
+        self.assertIn("reason=repeated_failure", empty)
         self.assertNotIn("kubectl", doc)
         self.assertNotIn("<script", doc.lower())
         self.assertLess(len(doc.encode()), 200*1024)

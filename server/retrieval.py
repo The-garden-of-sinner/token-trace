@@ -68,12 +68,13 @@ def event_in_range(host, ts, dates):
     return bool(day and (not start or day >= start) and (not end or day <= end))
 
 
-def content(host, s):
+def content(host, s, *, keep_outputs=True):
     """未缓存的跨会话查询只读一次，不把全库正文装入 LRU。"""
     if host.STORE.is_cached(s["id"]):
         d = host.STORE.get(s["id"])
         return d["ctx"], d["calls"], d["meta"], d["turns"]
-    return host.G.build(s["path"], full=True, tokens=False, file_hint=s.get("file"))
+    return host.G.build(s["path"], full=True, tokens=False, file_hint=s.get("file"),
+                        keep_outputs=keep_outputs)
 
 
 def _blocks(host, s, ctx, term, reverse, accept, size, cap, find):

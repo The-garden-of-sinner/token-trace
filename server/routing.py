@@ -131,7 +131,7 @@ def _build_routes():
         A("/api/waste?sid=&ws=&ws_mode=&src=&from=&to=&view=&reason=&min_tokens=&max_sessions=&offset=&limit=&fresh=",
           "大返回和重复操作。view=priority 按块去重后给出核查依据、汇总与建议，支持 reason 筛选", "/api/waste?sid={sid}"),
         A("/api/compare?sid=&ws=&ws_mode=&src=&from=&to=&exclude_sid=&max_sessions=&fresh=",
-          "指定会话或工作区，按本机自然日对照前一等长区间的实际用量与重试",
+          "指定会话或工作区，默认覆盖两期全部匹配会话，按自然日对照用量与重试",
           "/api/compare?sid={sid}&from=2026-12-20&to=2026-12-26"),
         A("/api/tools?sid=&src=&view=&tool=&offset=&limit=&refresh=", "工具聚合 / Shell 程序频次 / view=carry 工具结果持续携带量", "/api/tools?limit=3"),
         A("/api/s/<sid>/trend?g=&offset=&limit=", "逐调用上下文演化与相邻 delta", "/api/s/{sid}/trend?limit=3"),

@@ -28,6 +28,20 @@ def reason_summary(meta):
     return " · ".join(parts)
 
 
+def top_summary(meta, group):
+    items = meta.get("top_" + group) or []
+    if not items or (group == "sessions" and len(items) == 1):
+        return ""
+    parts = []
+    for row in items[:3]:
+        if group == "sessions":
+            name = row["sid"]
+        else:
+            name = row.get("tool") or "注入"
+        parts.append("%s %d 块 / %s" % (name, row["count"], format(row["usage_carry_tokens"], ",")))
+    return " · ".join(parts)
+
+
 def injection_summary(meta):
     groups = meta.get("injection_groups") or []
     return " · ".join("%s ×%d" % (INJECTION_KINDS.get(g["kind"], g["kind"]), g["count"]) for g in groups[:5])

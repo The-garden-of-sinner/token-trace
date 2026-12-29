@@ -120,11 +120,13 @@ tt commands --sid SID --q "go test"
 
 ### 用量对照
 
-`tt waste --sid SID --priority` 合并同一返回块的多种命中原因，按累计携带量排查，并给出按原因计数、实测总输入对照（若累计携带估算高于实测总输入会直接提示）、重复注入分类汇总以及未计入清单的大段系统注入/工具参数块。可用 `--reason` 按 `large_result`、`repeated_read`、`repeated_shell`、`repeated_failure`、`repeated_injection` 筛选。跨压缩重读可能是恢复上下文所需。重复行和大返回的估算值不能直接折算为可节省费用。[计算规则](api-detail/sessions.md#开销核查优先级)
+`tt waste --here --priority` 先列扫描范围、命中次数、去重块数、估算携带量和开销集中的会话与工具，再按块给出依据与建议。默认查最近 12 个匹配会话。`--limit` 只改每页条数，要查全部匹配会话加 `--max-sessions 0`。范围很大时可先用 `--days 7` 或 `--sid SID` 缩小范围。
 
-`tt compare` 需要 `--here`、`--ws 目录` 或 `--sid SID`。默认将最近 7 天（含今天）与前 7 天对照。用 `--days N` 或成对的 `--from`、`--to` 调整区间。核对任务量、模型和覆盖范围后，再比较每次输入、未命中和失败后重试。
+切换到网页「工具开销」可按原因筛选。CLI 用 `--reason` 选择 `large_result`、`repeated_read`、`repeated_shell`、`repeated_failure` 或 `repeated_injection`。例如 `tt waste --here --priority --reason repeated_read` 会分别标记同一压缩区间和跨压缩的重读。读 JSON 时看 `meta.filtered` 核对当前筛选合计，`meta.top_sessions` 和 `meta.top_tools` 给出分页前的分组统计。跨压缩重读可能是恢复上下文所需，累计估算不能直接折算为可节省费用。[计算规则](api-detail/sessions.md#开销核查优先级)
 
-在会话概览选择「用量对照」可以只看当前会话。默认以最近一次有时间的调用或工具请求日为截止日，便于检查历史会话。改动开始、结束日期后点「对照前一期」，下方的重试块号可回查前后请求与结果。跨会话分析请使用 `tt compare --here`。
+`tt compare` 需要 `--here`、`--ws 目录` 或 `--sid SID`。默认将最近 7 天（含今天）与前 7 天对照，覆盖两期全部匹配会话。用 `--days N` 或成对的 `--from`、`--to` 调整区间。显式设 `--max-sessions 12` 会在两期候选中只取最近修改的 12 个，可能排除整个前期。核对任务量、模型和覆盖范围后，再比较每次输入、未命中和失败后重试。
+
+网页「用量对照」默认只查当前会话，以最近一次有时间的调用或工具请求日为截止日。要对照项目历史，将范围切到「整个工作区」再点「对照前一期」。日期保持不变，工作区路径精确匹配，涵盖该路径下各来源的可见会话。重试块号链接到发生重试的原始会话。
 
 <a id="等待一轮工作结束"></a>
 

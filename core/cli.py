@@ -247,7 +247,9 @@ def parser():
         if name in ("actions", "commands", "waste", "carry", "sessions"):
             p.add_argument("--offset", type=int)
         if name in ("actions", "commands", "waste", "compare"):
-            p.add_argument("--max-sessions", type=int, help="默认 12，0 表示全部匹配会话")
+            p.add_argument("--max-sessions", type=int, help=(
+                "默认 0，覆盖两期全部匹配会话。正数按最近修改时间限量" if name == "compare" else
+                "默认 12，0 表示全部匹配会话"))
         if name in ("actions", "commands"):
             p.add_argument("--q", help="匹配工具名、参数或结果正文")
             p.add_argument("--tool")
@@ -313,6 +315,8 @@ def build_request(args):
     if cmd == "compare":
         if "sid" not in params and "ws" not in params:
             raise ValueError("compare 需要 --here、--ws 或 --sid 指定比较范围")
+        if "ws" in params:
+            params.setdefault("max_sessions", 0)  # 复用旧服务时也覆盖整个日期区间。
         if "from" in params or "to" in params:
             if "days" in params or not ("from" in params and "to" in params):
                 raise ValueError("--from 与 --to 必须成对出现，不能与 --days 同用")
@@ -359,8 +363,9 @@ def render(doc, cmd, lang="zh"):
         return print_handoff(data, meta, lang)
     scope = meta.get("scope", {})
     if scope.get("partial"):
-        print("仅查了最近 %d / %d 个匹配会话。用 --max-sessions 0 查全部。" %
-              (scope["selected_sessions"], scope["matched_sessions"]))
+        selected, matched = scope["selected_sessions"], scope["matched_sessions"]
+        print("仅查了最近 %d / %d 个匹配会话（%.1f%%）。用 --max-sessions 0 查全部。" %
+              (selected, matched, 100 * selected / matched))
     if cmd == "waste" and meta.get("view") == "priority":
         return print_priority(data, meta)
     if cmd == "compare":
@@ -433,6 +438,11 @@ def print_comparison(data, meta):
     from core.cost_text import comparison_rows, comparison_notes
     before, after = data["before"], data["after"]
     print("前期 %s 至 %s  →  观察期 %s 至 %s" % (before["from"], before["to"], after["from"], after["to"]))
+    scope = meta["scope"]
+    print("两期共选 %d / %d 个会话 · 前期 %d 个 · 观察期 %d 个" % (
+        scope["selected_sessions"], scope["matched_sessions"], before["sessions"], after["sessions"]))
+    if scope["partial"] and not (before["calls"] and after["calls"]):
+        print("样本未覆盖两期调用，显示为 0 的一侧可能被会话上限截掉。")
     for title, left, right, diff in comparison_rows(data):
         print("%s  %s → %s  （差值 %s）" % (title, left, right, diff))
     for name, p in (("前期", before), ("观察期", after)):
@@ -445,10 +455,49 @@ def print_comparison(data, meta):
 
 
 def print_priority(rows, meta):
-    from core.cost_text import injection_summary, label, limits, other_large_summary, reason_summary
-    print("%d 次命中 · %d 个不同块 · 其中 %d 个跨压缩边界 · 累计约 %s token·次" %
-          (meta["observations"], meta["unique_blocks"], meta["after_compaction"],
-           format(meta["usage_carry_tokens"], ",")))
+    from core.cost_text import REASONS, label, limits, top_summary
+    reason = meta.get("reason", "all")
+    summary = meta.get("filtered", meta)
+    if reason != "all" and "filtered" not in meta:
+        # 旧版服务按原因筛选行，但累计值仍按全部原因返回。
+        info = meta.get("by_reason", {}).get(reason, {})
+        summary = dict(observations=meta["total"], unique_blocks=meta["total"],
+                       usage_carry_tokens=info.get("usage_carry_tokens", 0))
+    scope = meta.get("scope", {})
+    heading = "所选 %d 个会话" % scope.get("selected_sessions", 1)
+    if reason != "all":
+        heading += " · 当前筛选 " + REASONS[reason]
+    print("%s · %d 次命中 · %d 个不同块 · 其中 %d 个跨压缩边界 · 累计约 %s token·次" %
+          (heading, summary["observations"], summary["unique_blocks"], meta["after_compaction"],
+           format(summary["usage_carry_tokens"], ",")))
+    for group, title in (("sessions", "会话"), ("tools", "工具")):
+        top = top_summary(meta, group)
+        if top:
+            print("%s（按 token·次）  %s" % (title, top))
+    if summary.get("repeated_reads") or summary.get("reads_after_compaction"):
+        print("重复读取  同一压缩区间 %d 块 · 跨压缩 %d 块，可能需要恢复上下文" %
+              (summary["repeated_reads"], summary["reads_after_compaction"]))
+    if reason == "all":
+        _print_waste_totals(meta)
+    else:
+        print("所选会话全部原因合计 %d 次命中，约 %s token·次" %
+              (meta["observations"], format(meta["usage_carry_tokens"], ",")))
+    if not rows:
+        print("本页无匹配记录" if meta["total"] else "没有符合当前条件的记录")
+    for row in rows:
+        tool_tag = (" · " + row["tool"]) if row.get("tool") else ""
+        print("\n%s #%d%s · %s · ≈%s token·次" %
+              (row["sid"], row["idx"], tool_tag, label(row), format(row["usage_carry_tokens"], ",")))
+        print("  " + row["basis"])
+        print("  " + row["suggestion"])
+        print("  回查  tt around %s %d" % (row["sid"], row["idx"]))
+    if meta.get("next"):
+        print("保留当前筛选并加 --offset %d 继续。" % (meta["offset"] + meta["limit"]))
+    print(limits(meta))
+
+
+def _print_waste_totals(meta):
+    from core.cost_text import injection_summary, other_large_summary, reason_summary
     rs = reason_summary(meta)
     if rs:
         print("按原因：" + rs)
@@ -461,18 +510,6 @@ def print_priority(rows, meta):
     other_s = other_large_summary(meta)
     if other_s:
         print("另有未计入清单的大块：" + other_s)
-    if not rows:
-        print("本页无匹配记录")
-    for row in rows:
-        tool_tag = (" · " + row["tool"]) if row.get("tool") else ""
-        print("\n%s #%d%s · %s · ≈%s token·次" %
-              (row["sid"], row["idx"], tool_tag, label(row), format(row["usage_carry_tokens"], ",")))
-        print("  " + row["basis"])
-        print("  " + row["suggestion"])
-        print("  回查  tt around %s %d" % (row["sid"], row["idx"]))
-    if meta.get("next"):
-        print("保留当前筛选并加 --offset %d 继续。" % (meta["offset"] + meta["limit"]))
-    print(limits(meta))
 
 
 def print_handoff(data, meta, lang="zh"):

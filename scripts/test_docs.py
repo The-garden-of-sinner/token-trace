@@ -20,6 +20,17 @@ def anchors(text):
 
 
 class DocumentationTests(unittest.TestCase):
+    def test_skill_and_usage_cover_query_defaults(self):
+        for path in ("skills/token-trace/SKILL.md", "docs/USAGE.md"):
+            with self.subTest(path=path):
+                text = (ROOT / path).read_text(encoding="utf-8")
+                for flag in ("--evidence-only", "--context-chars 0", "--max-sessions 0",
+                             "--reason", "meta.filtered", "meta.top_sessions", "meta.top_tools"):
+                    self.assertIn(flag, text)
+                self.assertRegex(text, r"(?m)^.*compare.*默认.*两期全部匹配会话")
+                self.assertRegex(text, r"(?m)^.*waste.*最近 12 个匹配会话")
+                self.assertNotIn("`--json` 默认不返回", text)
+
     def setUp(self):
         manifest = (ROOT / "scripts/docs.list").read_text(encoding="utf-8")
         self.assertTrue(manifest.endswith("\n"))

@@ -107,6 +107,8 @@ tt waste --here --priority    # 按累计携带量定位大段输出和重复读
 tt compare --here --days 7    # 对照最近两周的输入量、缓存未命中和重试
 ```
 
+`waste` 先查最近 12 个匹配会话。看完整项目加 `--max-sessions 0`，只查重复读取加 `--reason repeated_read`。`compare` 默认覆盖两期的全部匹配会话，结果会列出每期的会话数。
+
 累计携带量按块的估算 token 数乘以有输入用量的携带次数计算，实际费用还取决于模型价格和缓存命中。[统计口径](docs/reference/data.md) · [用量分析 API](docs/api-detail/analytics.md)
 
 <details>

@@ -31,6 +31,7 @@ import sys
 import threading
 import time
 import traceback
+import zlib
 from collections import Counter, OrderedDict, deque
 from contextvars import ContextVar
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1066,6 +1067,9 @@ class Store(object):
         self._public_rules = None
         self._public_by_id = {}
         self._cache = OrderedDict()
+        # 跨会话查询只复用计数、分类和块号，避免把全文装进详情缓存。
+        self._metrics = OrderedDict()
+        self._metrics_bytes = 0
         self._wait_parts = OrderedDict()   # 仅缓存按签名验证的事件编号与指纹
         self._wait_catalog = None  # 最近核对过的 Codex 文件集合，不替代单会话签名
         # sid -> 全库统计摘要（约 1 KB/会话）。与 _cache 分开存：/stats 只要摘要，
@@ -1122,6 +1126,8 @@ class Store(object):
     def _use_privacy(self, rules, stamp):
         self.privacy = rules
         self._wait_parts.clear()
+        self._metrics.clear()
+        self._metrics_bytes = 0
         self._privacy_stamp = stamp
         is_global = (self is globals().get("STORE"))
         if is_global:
@@ -1189,6 +1195,42 @@ class Store(object):
                         non_cx = [s for s in ext_out if s.get("src") != "codex"]
                         if non_cx:
                             _IC.save_ext_bundle(ext_sig, ext_nr, non_cx, explicit=True)
+
+    def session_metrics(self, s, kind, options, compute):
+        """每会话每种分析只缓存最近一组参数。结果按值返回，不保留可变引用。"""
+        if not s.get("_rev"):
+            return compute()
+        key = (s["id"], kind)
+        stamp = (s["_rev"], s["path"], s.get("file"), s.get("ws"), options)
+        with self.lock:
+            hit = self._metrics.get(key)
+            if hit and hit[0] == stamp and not self.privacy.enabled(s):
+                self._metrics.move_to_end(key)
+                payload = hit[1]
+            else:
+                payload = None
+        if payload is not None:
+            return json.loads(zlib.decompress(payload))
+        result = compute()
+        if result is None:
+            return None
+        payload = json.dumps(result, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+        if len(payload) > 4 * 1024 * 1024:
+            return result
+        # 同一分析里大量重复的是字段名。压缩后，小会话不必让全量扫描挤出缓存。
+        payload = zlib.compress(payload, 1)
+        if len(payload) > 1024 * 1024:
+            return result
+        with self.lock:
+            if self._by_id.get(s["id"]) is not s or self.privacy.enabled(s):
+                return result
+            old = self._metrics.pop(key, None)
+            self._metrics[key] = stamp, payload
+            self._metrics_bytes += len(payload) - (len(old[1]) if old else 0)
+            while self._metrics_bytes > 4 * 1024 * 1024 or len(self._metrics) > 512:
+                _, (_, dropped) = self._metrics.popitem(last=False)
+                self._metrics_bytes -= len(dropped)
+        return result
 
     def is_cached(self, sid):
         """只查内存里有没有现成的派生对象，绝不触发解析。
@@ -1391,6 +1433,10 @@ class Store(object):
             return
         self._index = index
         self._by_id = {s["id"]: s for s in index}
+        for key, (stamp, payload) in list(self._metrics.items()):
+            if self._by_id.get(key[0], {}).get("_rev") != stamp[0]:
+                self._metrics_bytes -= len(payload)
+                del self._metrics[key]
         for cache in (self._cache, self._digests):
             for sid in cache.keys() - self._by_id.keys():
                 del cache[sid]
@@ -1457,6 +1503,8 @@ class Store(object):
                                 # 显式刷新同时丢弃会话全文缓存：宽表 / 调用明细走 STORE.get()
                                 # 首次解析的快照，源 jsonl 追加新行后不会自动更新。
                                 self._cache.clear()
+                                self._metrics.clear()
+                                self._metrics_bytes = 0
                             if self.auto:
                                 self._replan_cap()
                             self._drop_privacy_from_cache_locked()

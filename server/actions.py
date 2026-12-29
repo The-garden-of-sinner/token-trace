@@ -1,6 +1,7 @@
 """只读操作记录及重复携带分析。所有字数及次数均来自选中的可见会话。"""
 import bisect
 import hashlib
+import heapq
 import re
 from collections import Counter
 from core.events import is_windows_path, session_workspace_key, workspace_key
@@ -60,7 +61,7 @@ def query(host, q):
         if rb is not None and "tool_call" not in rb.k:
             continue
         wanted = _target(s, file) if file else ""
-        ctx = content(host, s)[0]
+        ctx = content(host, s, keep_outputs=False)[0]
         for a, final in history.action_evidence(s, ctx):
             if (not event_in_range(host, a["ts"], bounds) or (name and a["tool"].casefold() != name)
                     or (op != "all" and a["operation"] != op)
@@ -303,11 +304,12 @@ def _inspect_large_text(src, tool, text):
     return dup
 
 
-def _candidates(host, s, ctx, calls, meta, bounds, threshold, stats=None):
+def _candidates(host, s, ctx, calls, meta, bounds, threshold, stats=None, counted=None):
     """仅匹配同会话内的相同请求与完整结果。压缩后读取作为单独观察项。"""
     n = len(ctx)
     uses = host.G._block_uses(calls, n)
-    counted = host.G._block_uses((c for c in calls if c["pin"]), n)
+    if counted is None:
+        counted = host.G._block_uses((c for c in calls if c["pin"]), n)
     boundaries = [cp["at"] for cp in meta.get("_compactions", ())]
     seen, edits = {}, {}
     previous = None
@@ -416,6 +418,10 @@ def _explain(row, threshold):
             suggestion += "返回主要是结构化 JSON，建议用 jq / Python 仅抽取所需字段或计数。"
         elif dup and dup.get("shape") == "diff":
             suggestion += "返回主要是 diff 输出，建议先看 --stat 或限定目标文件路径。"
+        elif tool_low == "webfetch":
+            suggestion += "网页较长，可先限定章节或检索关键词，只保留需要核实的段落和来源链接。"
+        elif tool_low == "deferexecutetool":
+            suggestion += "先回查请求块，定位实际调用的工具。可缩小单次查询范围，或只返回需要核实的字段。"
         elif is_read:
             suggestion += "建议按行号范围读取（如 StartLine/EndLine 或 offset/limit），或先查大纲/符号再读相关片段。"
         else:
@@ -423,89 +429,140 @@ def _explain(row, threshold):
     row.update(basis=basis, suggestion=suggestion)
 
 
-def waste_session(host, d, limit=5, min_tokens=2000):
+def waste_session(host, d, limit=5, min_tokens=2000, reason="all"):
     """会话页复用本次已读的公开快照，避免跨版本拼接块号。"""
-    return waste(host, {"sid": [d["s"]["id"]], "view": ["priority"], "limit": [str(limit)],
-                        "min_tokens": [str(min_tokens)]}, snapshot=d)
+    q = {"sid": [d["s"]["id"]], "view": ["priority"], "limit": [str(limit)],
+         "min_tokens": [str(min_tokens)]}
+    if reason != "all":
+        q["reason"] = [reason]
+    return waste(host, q, snapshot=d)
+
+
+def _session_waste(host, s, bounds, threshold, priority, snapshot):
+    """一次只保留一个会话的上下文。优先级结果可复用，不能含命令或文件路径。"""
+    if snapshot is not None or host.STORE.is_cached(s["id"]):
+        d = snapshot if snapshot is not None else host.STORE.get(s["id"])
+        ctx, calls, meta = d["ctx"], d["calls"], d["meta"]
+    else:
+        ctx, calls, meta, _ = host.G.build(s["path"], full=True, file_hint=s.get("file"), keep_outputs=False)
+    stats = Counter(skipped_lines=meta.get("_skipped_lines", 0))
+    stats["session_pin"] = sum(c["pin"] for c in calls if (c.get("pin") or 0) > 0)
+    counted = host.G._block_uses((c for c in calls if c["pin"]), len(ctx))
+    for i, b in enumerate(ctx):
+        k = b["k"]
+        if k in ("injected", "tool_call") and b["e"] >= threshold and event_in_range(host, b.get("ts"), bounds):
+            stats[k] += 1
+            stats[k + "_carry"] += b["e"] * counted[i]
+
+    rows, unique, samples = [], {}, {}
+    for row in _candidates(host, s, ctx, calls, meta, bounds, threshold, stats, counted):
+        stats["observations"] += 1
+        i = row["idx"]
+        row["reasons"] = [row["reason"]]
+        if not priority:
+            rows.append(row)
+        else:
+            row.pop("target", None)
+            if row["reason"] == "large_result":
+                tool, text = row.get("tool") or "", ctx[i]["t"]
+                key = tool, text
+                if key not in samples:
+                    samples[key] = _inspect_large_text(s["src"], tool, text)
+                row["line_sample"] = samples[key]
+            elif i in unique:
+                # 同一块先命中大返回，后续重复项保留上次请求与压缩边界。
+                row["reasons"].extend(unique[i]["reasons"])
+                row["line_sample"] = unique[i]["line_sample"]
+        unique[i] = row
+    stats["unique_blocks"] = len(unique)
+    stats["usage_carry_tokens"] = sum(r["usage_carry_tokens"] for r in unique.values())
+    return (list(unique.values()) if priority else rows), stats
+
+
+def _top(groups, name):
+    ordered = sorted(groups.items(), key=lambda pair: (-pair[1]["usage_carry_tokens"], -pair[1]["count"]))
+    return [{name: key, **value} for key, value in ordered[:5]]
 
 
 def waste(host, q, *, snapshot=None):
     targets, bounds, scope = _scope(host, q, [snapshot["s"]] if snapshot is not None else None)
     view = choice(q, "view", ("observations", "priority"))
+    priority = view == "priority"
     reason_filter = choice(q, "reason", ("all", "large_result", "repeated_read",
                                           "repeated_shell", "repeated_failure", "repeated_injection"))
     threshold = number(q, "min_tokens", 2000, 1, 100000000)
-    rows, unique, stats = [], {}, Counter()
-    by_reason = {}
-    inj_groups = {}
-    other_large = {"injected": {"count": 0, "usage_carry_tokens": 0},
-                   "tool_call": {"count": 0, "usage_carry_tokens": 0}}
-    session_pin = 0
-    for s in targets:
-        if snapshot is not None or host.STORE.is_cached(s["id"]):
-            d = snapshot if snapshot is not None else host.STORE.get(s["id"])
-            ctx, calls, meta = d["ctx"], d["calls"], d["meta"]
-        else:
-            ctx, calls, meta, _ = host.G.build(s["path"], full=True, file_hint=s.get("file"))
-        session_pin += sum(c["pin"] for c in calls if (c.get("pin") or 0) > 0)
-        counted = host.G._block_uses((c for c in calls if c["pin"]), len(ctx))
-        for idx_b, b in enumerate(ctx):
-            bk = b["k"]
-            if bk in other_large and b["e"] >= threshold and event_in_range(host, b.get("ts"), bounds):
-                other_large[bk]["count"] += 1
-                other_large[bk]["usage_carry_tokens"] += b["e"] * counted[idx_b]
-        stats["skipped_lines"] += meta.get("_skipped_lines", 0)
-        for row in _candidates(host, s, ctx, calls, meta, bounds, threshold, stats):
-            stats["observations"] += 1
-            key = (row["sid"], row["idx"])
-            row["reasons"] = [row["reason"]]
-            if row["reason"] == "repeated_injection":
-                ig = inj_groups.setdefault(row["injection_kind"], {"kind": row["injection_kind"],
-                                                                   "count": 0, "usage_carry_tokens": 0})
-                ig["count"] += 1
-                ig["usage_carry_tokens"] += row["usage_carry_tokens"]
-            if view == "priority" and row["reason"] == "large_result":
-                row["line_sample"] = _inspect_large_text(s["src"], row.get("tool") or "", ctx[row["idx"]]["t"])
-            if view == "observations":
-                rows.append(row)
-            elif key in unique:
-                # 大返回先产生。后续重复记录有完整的前次请求、结果和压缩依据。
-                row["reasons"].extend(unique[key]["reasons"])
-                row["line_sample"] = unique[key]["line_sample"]
-            unique[key] = row
-    for row in unique.values():
-        for rk in row["reasons"]:
-            info = by_reason.setdefault(rk, {"count": 0, "usage_carry_tokens": 0})
-            info["count"] += 1
-            info["usage_carry_tokens"] += row["usage_carry_tokens"]
-    if view == "priority":
-        rows = list(unique.values())
-    if reason_filter != "all":
-        rows = [r for r in rows if reason_filter in r["reasons"]]
-    rows.sort(key=lambda r: (r["after_compaction"], -r["usage_carry_tokens"]))
-    after = sum(r["after_compaction"] for r in rows)
-    total_carry = sum(r["usage_carry_tokens"] for r in unique.values())
-    inj_list = sorted(inj_groups.values(), key=lambda g: (-g["usage_carry_tokens"], -g["count"]))
-    doc = _page(host, "/api/waste", q, rows, scope=scope, min_tokens=threshold, view=view,
-                reason=reason_filter,
-                candidates=len(rows)-after, after_compaction=after, estimated=True,
-                observations=stats["observations"], unique_blocks=len(unique),
-                usage_carry_tokens=total_carry,
-                session_pin=session_pin,
+    limit = number(q, "limit", 30, 1, host.API_MAX_LIMIT)
+    offset = number(q, "offset", 0, 0, 10000000)
+    stats = Counter()
+    by_reason, injections, sessions, tools = {}, {}, {}, {}
+    filtered = dict(observations=0, unique_blocks=0, usage_carry_tokens=0,
+                    repeated_reads=0, reads_after_compaction=0)
+
+    def add(groups, key, carry):
+        item = groups.setdefault(key, dict(count=0, usage_carry_tokens=0))
+        item["count"] += 1
+        item["usage_carry_tokens"] += carry
+
+    def matches():
+        for s in targets:
+            def measure():
+                return _session_waste(host, s, bounds, threshold, priority, snapshot)
+
+            if priority and snapshot is None:
+                rows, counts = host.STORE.session_metrics(s, "waste", (bounds, threshold), measure)
+            else:
+                rows, counts = measure()
+            stats.update(counts)
+            seen = set()
+            for row in rows:
+                carry = row["usage_carry_tokens"]
+                for reason in row["reasons"]:
+                    add(by_reason, reason, carry)
+                if row["reason"] == "repeated_injection":
+                    add(injections, row["injection_kind"], carry)
+                if reason_filter != "all" and reason_filter not in row["reasons"]:
+                    continue
+                stats["matched"] += 1
+                stats["after_compaction"] += row["after_compaction"]
+                filtered["observations"] += len(row["reasons"]) if reason_filter == "all" else 1
+                if "repeated_read" in row["reasons"] and reason_filter in ("all", "repeated_read"):
+                    key = "reads_after_compaction" if row["after_compaction"] else "repeated_reads"
+                    filtered[key] += 1
+                if row["idx"] not in seen:
+                    seen.add(row["idx"])
+                    filtered["unique_blocks"] += 1
+                    filtered["usage_carry_tokens"] += carry
+                    add(sessions, s["id"], carry)
+                    add(tools, row["tool"], carry)
+                yield row
+
+    # 分页前累计筛选范围，不把全库结果和工具参数留到最后统一排序。
+    page = heapq.nsmallest(offset + limit, matches(),
+                           key=lambda r: (r["after_compaction"], -r["usage_carry_tokens"]))[offset:]
+    if len(targets) > 12:
+        host.trim_heap()
+    doc = host.paged(page, stats["matched"], offset, limit, "/api/waste", q)
+    other_large = {k: dict(count=stats[k], usage_carry_tokens=stats[k + "_carry"])
+                   for k in ("injected", "tool_call")}
+    inj_list = [dict(kind=key, **value) for key, value in injections.items()]
+    inj_list.sort(key=lambda g: (-g["usage_carry_tokens"], -g["count"]))
+    session_pin, total_carry = stats["session_pin"], stats["usage_carry_tokens"]
+    doc["meta"].update(scope=scope, ts_unit="unix_ms", min_tokens=threshold, view=view,
+                reason=reason_filter, filtered=filtered,
+                top_sessions=_top(sessions, "sid"), top_tools=_top(tools, "tool"),
+                candidates=stats["matched"]-stats["after_compaction"],
+                after_compaction=stats["after_compaction"], estimated=True,
+                observations=stats["observations"], unique_blocks=stats["unique_blocks"],
+                usage_carry_tokens=total_carry, session_pin=session_pin,
                 carry_exceeds_pin=bool(session_pin and total_carry > session_pin),
-                by_reason=by_reason,
-                injection_groups=inj_list,
-                other_large_blocks=other_large,
+                by_reason=by_reason, injection_groups=inj_list, other_large_blocks=other_large,
                 coverage_by_src={s["src"]: history.coverage(s) for s in targets},
                 missing_results=stats["missing_results"], skipped_lines=stats["skipped_lines"],
                 multipart_sessions=sum(s.get("_parts", 1) > 1 for s in targets),
                 note="重复和大返回仅供核查，观察项可能重叠。累计携带量按块去重，估算仅计有输入 usage 的调用，不能推算节省费用。"
                      "压缩后重读单列。Codex 只有标记，边界未知时可能高估，缺少返回或 usage 时可能低估。")
-    for row in doc["data"]:
+    for row in page:
         _explain(row, threshold)
-        if view == "priority":
-            # 优先级视图只提供可复核的引用，不复制原始命令或文件路径。
-            row.pop("target", None)
     return doc
 
 

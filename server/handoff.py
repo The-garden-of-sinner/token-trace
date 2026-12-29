@@ -826,7 +826,8 @@ def select(host, q):
         doc = report(host, host.STORE.get(matches[0]["id"]), q)
         doc["meta"]["matched_sessions"] = total
         return doc
-    candidates = [_candidate(s, retrieval.content(host, s)[0]) for s in matches[offset:offset+limit]]
+    candidates = [_candidate(s, retrieval.content(host, s, keep_outputs=False)[0])
+                  for s in matches[offset:offset+limit]]
     end = offset + len(candidates)
     return host.env({"mode": "candidates" if total else "empty", "candidates": candidates},
                     matched_sessions=total, offset=offset, limit=limit, ts_unit="unix_s",

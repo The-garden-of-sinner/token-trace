@@ -76,7 +76,7 @@ curl --noproxy '*' "$BASE/api/sessions?sort=latest&fields=id,src,mtime&limit=3"
 | --- | --- |
 | `GET /api/tools` | 按工具汇总，`view=carry` 看结果累计携带量 |
 | `GET /api/waste` | 定位重复操作、大返回和压缩后重读，`view=priority` 按块合并，支持 `reason` 筛选与汇总 |
-| `GET /api/compare` | 同一范围两个等长日期区间的调用、输入和重试差值 |
+| `GET /api/compare` | 默认覆盖两期全部匹配会话，比较等长日期区间的调用、输入和重试 |
 | `GET /api/s/<sid>/diagnose` | 缓存骤降和数据质量，`detail=1` 加载全文诊断 |
 | `GET /api/s/<sid>/trend` | 逐调用的上下文组成、命中率与变化量 |
 | `GET /api/s/<sid>/compact` | 压缩事件、可见字数及一致性 |

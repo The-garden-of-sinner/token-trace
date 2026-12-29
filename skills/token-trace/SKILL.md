@@ -23,7 +23,10 @@ description: 用本机 Token Trace（简称 tt）查找历史会话、找回压�
 | 前后文 | `tt around SID 62` 看相邻块，`tt block SID 63` 读原文。数字换成实际块号。压缩前后优先查 `meta.pre_compaction_user_idx` 和 `meta.post_compaction_user_idx` |
 | 工具执行 | `tt actions --sid SID --json` 把 `idx` 与 `result_idx` 配对。按 `link_basis` 检查关联方式，按 `status_basis` 区分退出码和输出推断 |
 | 后台任务和重试 | `tt commands --sid SID --json` 沿 `execution.steps` 查到最后一次轮询。只有启动记录不能算完成。交接单里的 `retry_refs` 指向后续通过的同一命令 |
-| 开销 | `tt waste --here --priority --json` 定位重复或过长的输出。`tt compare --here --days 7` 对照相邻两周，核对任务量和扫描范围。累计携带量不能直接折算为节省金额 |
+| 开销 | 用 `tt waste --here --priority --json` 找开销集中的会话和工具。`tt waste --here --priority --reason repeated_read` 区分同段和跨压缩重读。筛选合计看 `meta.filtered`，按会话和工具看 `meta.top_sessions`、`meta.top_tools`。估算不能直接折算为节省金额 |
+| 前后对照 | `tt compare --here --days 7` 默认查两期全部匹配会话。核对每期会话数、任务量、模型和缺失记录，差值为 `null` 时不能推算变化 |
+
+`actions`、`commands`、`waste` 默认查最近 12 个匹配会话。看 `meta.scope.partial` 判断是否截断，加 `--max-sessions 0` 查全部。`--limit` 只改分页。
 
 ## 与另一位 Agent 协作
 

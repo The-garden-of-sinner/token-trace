@@ -9,12 +9,17 @@ from . import history, retrieval
 _EVIDENCE_LIMIT = 20
 
 
+_COMMAND_FIELDS = ("commands", "failed_commands", "unknown_status", "first_commands",
+                   "unidentified_commands", "unknown_previous", "retries", "heuristic_retries")
+
+
+def _command_counts(start, end):
+    return {"from": start, "to": end, "retry_evidence": [], **dict.fromkeys(_COMMAND_FIELDS, 0)}
+
+
 def _period(start, end):
-    return {"from": start.isoformat(), "to": end.isoformat(), "sessions": set(),
-            "calls": 0, "usage_calls": 0, "pin": 0, "hit": 0,
-            "commands": 0, "failed_commands": 0, "unknown_status": 0,
-            "first_commands": 0, "unidentified_commands": 0, "unknown_previous": 0,
-            "retries": 0, "heuristic_retries": 0, "retry_evidence": []}
+    return dict(_command_counts(start.isoformat(), end.isoformat()), sessions=set(),
+                calls=0, usage_calls=0, pin=0, hit=0)
 
 
 def _periods(q):
@@ -69,7 +74,8 @@ def _in_window(host, stamps, bounds, scope, undated):
 def _candidates(host, q, bounds):
     # 工具请求和 usage 可以在不同日期。按两类事件的并集取候选，再限制会话数。
     # 缺索引行时保留候选，只对入选的会话解析一次正文。
-    cap = retrieval.number(q, "max_sessions", 12, 0, 100000)
+    # 两期共用一个候选集。默认按最近修改时间截断会系统性排除前期。
+    cap = retrieval.number(q, "max_sessions", 0, 0, 100000)
     scope = dict(max_sessions=cap, selection="session mtime desc", time_by="event",
                  matched_sessions=0, fallback_sessions=0, skipped_lines=0,
                  unreadable_sessions=0, undated_calls=0, undated_tool_calls=0)
@@ -114,7 +120,6 @@ def _commands(host, s, ctx, periods):
         p = _bucket(periods, host.G.day_key(a["ts"]))
         if p is None:
             continue
-        p["sessions"].add(s["id"])
         p["commands"] += 1
         p["failed_commands"] += a["status"] == "failed"
         p["unknown_status"] += a["status"] == "unknown"
@@ -138,24 +143,40 @@ def _commands(host, s, ctx, periods):
 def _session(host, s, need_tools, periods, scope):
     calls, rb = s.get("rows_c"), s.get("rows_b")
     skipped = s.get("skipped") or 0
-    if calls is None or rb is None:
+    fallback = calls is None or rb is None
+    if fallback:
         scope["fallback_sessions"] += 1
+
+    def measure():
+        nonlocal calls
+        ctx, rows, meta, _ = retrieval.content(host, s, keep_outputs=False)
+        if calls is None:
+            calls = rows
+            scope["undated_calls"] += sum(not host.G.day_key(c["ts"]) for c in rows)
+        if rb is None:
+            scope["undated_tool_calls"] += sum(
+                b["k"] == "tool_call" and not host.G.day_key(b["ts"]) for b in ctx)
+        counts = [_command_counts(p["from"], p["to"]) for p in periods]
+        if need_tools:
+            _commands(host, s, ctx, counts)
+        return counts, meta.get("_skipped_lines", 0)
+
     if need_tools or calls is None:
         try:
-            ctx, rows, meta, _ = retrieval.content(host, s)
+            # 缺少索引时还要从正文取调用记录。完整索引只需复用两期命令计数与引用。
+            bounds = periods[0]["from"], periods[1]["to"]
+            counts, bad = measure() if fallback else host.STORE.session_metrics(s, "compare", bounds, measure)
         except (OSError, sqlite3.Error):
-            # 文件在建立索引后可能被移动。保留可用的索引计数，明确标出缺口。
             scope["unreadable_sessions"] += 1
         else:
-            skipped = max(skipped, meta.get("_skipped_lines", 0))
-            if calls is None:
-                calls = rows
-                scope["undated_calls"] += sum(not host.G.day_key(c["ts"]) for c in rows)
-            if rb is None:
-                scope["undated_tool_calls"] += sum(
-                    b["k"] == "tool_call" and not host.G.day_key(b["ts"]) for b in ctx)
-            if need_tools:
-                _commands(host, s, ctx, periods)
+            skipped = max(skipped, bad)
+            for p, item in zip(periods, counts):
+                if item["commands"]:
+                    p["sessions"].add(s["id"])
+                for key in _COMMAND_FIELDS:
+                    p[key] += item[key]
+                left = _EVIDENCE_LIMIT - len(p["retry_evidence"])
+                p["retry_evidence"].extend(item["retry_evidence"][:left])
     scope["skipped_lines"] += skipped
     for c in calls or ():
         p = _bucket(periods, host.G.day_key(c["ts"]))

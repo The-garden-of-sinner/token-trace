@@ -1110,7 +1110,7 @@ CSS_NAV = """
 .cost-value{white-space:nowrap}
 .period-form,.period-dates{display:flex;flex-wrap:wrap;align-items:end;gap:10px;margin:12px 0}
 .period-form label{display:grid;gap:4px;flex:1;min-width:135px;max-width:220px;font-size:12px;color:var(--muted)}
-.period-form input{font:inherit;background:var(--panel);color:var(--fg);border:1px solid var(--border);border-radius:7px;padding:7px;width:100%;min-width:0}
+.period-form input,.period-form select{font:inherit;background:var(--panel);color:var(--fg);border:1px solid var(--border);border-radius:7px;padding:7px;width:100%;min-width:0}
 .period-form button{background:var(--accent);color:var(--bg);padding:8px 14px}
 .period-form a{align-self:flex-end;padding:8px 0}
 .period-dates>div{flex:1;min-width:min(230px,100%);padding:12px 16px;border-radius:10px;background:var(--track)}

@@ -587,7 +587,8 @@ def _rows_lean(path, stats=None):
                 stats["skipped"] += 1
 
 
-def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file_hint=None, bloom=None):
+def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file_hint=None, bloom=None,
+          keep_outputs=True):
     """返回 (ctx, calls, meta, turns)。
 
     path 支持伪路径 codex:// / zcode:// / dsh:// / antigravity://<sid>，交给 sources.bridge 解析；
@@ -607,6 +608,8 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
     lean=True：块只留 k/l/n/ts/e，正文与命令摘要留空。统计派生只用长度与类型，
     所以摘要扫描可以不背正文（46 MB 会话的 ctx 从几十 MB 降到几十 KB）。此时
     calls 的 out 也不再收集 —— 拿它去渲染页面会得到空正文，只能用于统计。
+
+    keep_outputs=False：WorkBuddy 操作分析仅需完整 ctx，不留调用输出中的思考等正文。
 
     scan=True：顺带算索引摘要（原来 scan_file() 的那套字段），塞进
     meta["_scan"]。索引与统计共用同一次遍历，省掉第二遍全量解析
@@ -729,7 +732,7 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
                 "hit": val((ru, "prompt_cache_hit_tokens"), (u, "cache_read_input_tokens")),
                 "ctxN": len(ctx),
                 "vf": vf,
-                "out": [] if lean else out_buf[:],
+                "out": [] if lean or not keep_outputs else out_buf[:],
                 "credit": val((ru, "credit")),
                 "turn": cur["i"] if cur else 0,
             }
@@ -765,7 +768,7 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
                 if not lean:
                     ctx[-1]["seq"] = rec["seq"]
         elif t == "reasoning":
-            if not lean:
+            if not lean and keep_outputs:
                 out_buf.append({"kind": "reasoning", "label": "思考", "text": keep(text_of(d))})
         elif t == "function_call_result":
             cmd = call_cmd.get(d.get("callId") or "", "")
@@ -813,7 +816,7 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
                 "hit": val((ru, "prompt_cache_hit_tokens"), (u, "cache_read_input_tokens")),
                 "ctxN": len(ctx),
                 "vf": vf,
-                "out": [] if lean else out_buf + [{"kind": "assistant", "label": "回答",
+                "out": [] if lean or not keep_outputs else out_buf + [{"kind": "assistant", "label": "回答",
                                                    "text": keep(txt)}],
                 "credit": val((ru, "credit")),
                 "turn": cur["i"] if cur else 0,
@@ -824,7 +827,8 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
             push("assistant", "助手的回答", txt)
             if not lean:
                 ctx[-1]["seq"] = len(calls)
-                calls[-1]["out"][-1]["idx"] = len(ctx) - 1
+                if keep_outputs:
+                    calls[-1]["out"][-1]["idx"] = len(ctx) - 1
 
     if not lean:
         events.link_tools(ctx)

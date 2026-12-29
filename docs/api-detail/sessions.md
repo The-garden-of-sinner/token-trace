@@ -127,7 +127,10 @@ CI 日志之后若有可识别的 `git log --oneline` 调用和提交列表，`p
 - `reasons`、`basis`、`suggestion` 给出触发条件和核查建议。`url`、`request_url`、`previous_url`、`previous_request_url` 和 `uses_url` 回查本次、前次和携带调用。缺少对应块时为 `null`。
 - 大返回的 `line_sample` 最多读取前 131072 个字符，排除末尾残行。去除两端空白不足 12 个字符的行不参与匹配。按未修剪的整行精确比较，仅统计首次之后的重复部分，不保存行内容。对 Codex 脚本 JSON 包装（含超过 256 KB 的巨型输出与内层双层 `\n` 转义）会先在有界前缀内剥壳并还原换行再抽样，并附 `lines`、`max_line_chars`、`unwrapped` 与 `shape`（`repetitive_log` / `single_line_blob` / `json_payload` / `diff` / `text`）。建议文案按工具类型与 `shape` 区分（如文件读取工具提示行号范围与大纲，重复行至少 3 行且达到样本字符数四分之一时建议先聚合核查）。
 - `compaction_idx` 是两次记录之间的首个压缩边界。重复注入按起始标签归类为 `skills_instructions`、`recommended_plugins`、`attachment`、`command_sessions`、`time_context`、`turn_aborted`、`instructions`、`environment_context`、`collaboration_mode` 或 `unknown`，不保留正文。重复技能目录的 `invocation_count` 仅计算下一份目录或压缩前、时间范围内可见且与目录名称精确匹配的 Skill 请求。未找到可验证匹配时为 `null`，不能推出未使用。插件推荐和附件也不推断调用次数。
-- `meta.observations` 为命中总数，`unique_blocks`、`usage_carry_tokens` 在所选会话内按块去重。`meta.by_reason` 按原因给出命中块数与携带估算（同一块多原因分别计入），`meta.injection_groups` 按类型汇总重复注入次数与携带量，`meta.session_pin` 与 `meta.carry_exceeds_pin` 对照实测正输入总量提示潜在高估，`meta.other_large_blocks` 单独统计达到阈值的大段 `injected` 与 `tool_call` 块（不计入 `observations`/`unique_blocks`）。`missing_results`、`skipped_lines`、`multipart_sessions` 提示缺失。估算只计有正输入用量的调用，无法直接换算为可节省费用。
+- `meta.observations` 为所选会话全部原因的命中总数，`unique_blocks`、`usage_carry_tokens` 在所选会话内按块去重。`meta.by_reason` 按原因给出命中块数与携带估算（同一块多原因分别计入），`meta.injection_groups` 按类型汇总重复注入次数与携带量，`meta.session_pin` 与 `meta.carry_exceeds_pin` 对照实测正输入总量提示潜在高估，`meta.other_large_blocks` 单独统计达到阈值的大段 `injected` 与 `tool_call` 块（不计入 `observations`/`unique_blocks`）。`missing_results`、`skipped_lines`、`multipart_sessions` 提示缺失。估算只计有正输入用量的调用，无法直接换算为可节省费用。
+
+- `meta.filtered` 在分页前统计当前原因筛选的 `observations`、`unique_blocks` 和 `usage_carry_tokens`。重复读取分为同段的 `repeated_reads` 与跨压缩的 `reads_after_compaction`。原有顶层汇总、`by_reason` 仍覆盖全部原因。`meta.total` 和 `after_compaction` 按筛选后的清单计数，返回条数另受 `offset/limit` 影响。
+- `meta.top_sessions`、`meta.top_tools` 分别按 `sid` 和 `tool` 统计当前筛选下的去重块数 `count`、估算携带量 `usage_carry_tokens`，各取携带量最大的 5 组。注入项的 `tool` 为 `null`。CLI 最多列出前 3 组。
 
 ## 用量前后对照
 
@@ -136,7 +139,9 @@ CI 日志之后若有可识别的 `git log --oneline` 调用和提交列表，`p
 - `data.before`、`after` 为前期和观察期，`delta` 为观察期减前期。`calls` 是调用数，`usage_calls` 是有正输入记录的调用数，`missing_usage` 为两者之差。输入 `pin`、命中 `hit`、未命中 `miss` 由实际记录汇总。`pin_per_call`、`miss_per_call` 的分母是 `usage_calls`，`miss_rate` 是未命中占输入的比例。缺少可比用量时均值、比率或差值返回 `null`，终端用“—”表示，比例差换算成百分点。
 - 命令按发起日计入。只有同一会话内前一次完全相同的 Shell 命令已经返回失败，才将本次请求计为 `retries`。上次失败可以早于观察期，结果未返回的并发请求不计。失败依据为文本推断的重试另计入 `heuristic_retries`。只有未知状态时不据此判断优化前后差值。
 - 每期 `retry_evidence` 最多列出 20 组 SID 与前后请求、结果块号，含失败依据和重试状态。`retry_evidence_truncated` 表示证据列表被截断。不会返回完整命令或会话正文。
-- `meta.scope` 记录两期合并后的候选和实际处理数，默认最多分析最近 12 个候选。`max_sessions=0` 可放开限制。留意 `partial`、`unreadable_sessions`、`skipped_lines`、`undated_calls` 和 `undated_tool_calls`。任务量或模型有变化时，不能直接将用量差额归因于某次优化。
+- `meta.scope` 记录两期合并后的候选和实际处理数，默认 `max_sessions=0`，包含两期全部匹配会话。正数按两期合并后的会话修改时间降序截断，可能漏掉前期会话。留意 `partial`、`unreadable_sessions`、`skipped_lines`、`undated_calls` 和 `undated_tool_calls`。任务量或模型有变化时，不能直接将用量差额归因于某次优化。
+
+服务在内存复用版本未变的命令统计和开销优先级结果。缓存不含命令正文、文件参数或工具返回，压缩数据合计上限 4 MiB，最多 512 项。会话修订、筛选时间或阈值变更会重新计算，隐私设置变化时清空。
 
 ## 会话诊断
 
