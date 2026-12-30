@@ -209,6 +209,40 @@ class AntigravityResults(unittest.TestCase):
         self.assertEqual(parsed["calls"][0]["tool"], "read_file")
         self.assertEqual(parsed["calls"][1]["tool"], "")
 
+    def test_error_invalid_and_canceled_results_pair_as_failed(self):
+        sid = "cccc1111-2222-3333-4444-555566667777"
+        home = self._make_home()
+        dbp = self._build(
+            sid, home,
+            [(2, "mcp_fast_outline", json.dumps({"paths": ["a.py"]})),
+             (3, "mcp_fast_checks", json.dumps({"commands": []})),
+             (4, "mcp_fast_search", json.dumps({"queries": []}))],
+            [{"type": "GENERIC", "step_index": 2, "status": "INVALID",
+              "content": "Created At: 2026-12-29T14:42:50+08:00\nCompleted At: 2026-12-29T14:42:52+08:00\nmissing property 'toolSummary'\n"},
+             {"type": "GENERIC", "step_index": 3, "status": "ERROR",
+              "content": "Created At: 2026-12-29T14:43:00+08:00\nCompleted At: 2026-12-29T14:43:00+08:00\nconnection closed\n"},
+             {"type": "GENERIC", "step_index": 4, "status": "CANCELED",
+              "content": "user canceled tool call\n"}])
+        parsed = A.parse(str(dbp), keep_ctx=True, home=str(home))
+        ctx = parsed["ctx"]
+        s = {"id": "antigravity-" + sid, "src": "antigravity"}
+        acts = list(history.actions(s, ctx))
+        self.assertEqual(
+            [(a["status"], a["status_basis"], a.get("tool_status")) for a in acts],
+            [("failed", "tool_status", "invalid"),
+             ("failed", "tool_status", "error"),
+             ("failed", "tool_status", "canceled")])
+        self.assertIn("connection closed", ctx[acts[1]["result_idx"]]["t"])
+        self.assertNotIn("Created At:", ctx[acts[0]["result_idx"]]["t"])
+
+        def hit_fn(text, term, cap):
+            pos = text.find(term)
+            return ([pos] if pos >= 0 else []), 1
+
+        st, rows = A.search_blocks_early(str(dbp), "connection closed", 5, hit_fn)
+        self.assertIn(st, ("complete", "done", "full"))
+        self.assertEqual(rows[0][0], acts[1]["result_idx"])
+
 
 if __name__ == "__main__":
     try:

@@ -106,7 +106,7 @@ def outcome(b, result, cmd):
         code = _shell_exit(text, reading_log)
     if code is not None:
         return ("ok" if code == 0 else "failed"), "exit_code", code
-    if result.get("tool_status") == "incomplete":
+    if result.get("tool_status") in ("incomplete", "error", "invalid", "canceled"):
         return "failed", "tool_status", None
     if cmd and not reading_log and _TEST.search(cmd):
         if has_failure(text):
