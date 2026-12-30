@@ -5200,6 +5200,9 @@ def main():
                   and "urllib.request" not in _deb_sh
                   and "exit 2" in _deb_sh,
                   "deb 启动器委托 desktop.py 并拒绝未知参数")
+            check('compileall -q -f /usr/share/token-trace' in _deb_sh
+                  and 'find /usr/share/token-trace -type d -name __pycache__' in _deb_sh,
+                  "deb 安装期预编译字节码并在卸载时清理 __pycache__")
             if os.name == "posix":
                 _bad_deb_sh = subprocess.run(["bash", "scripts/build_deb.sh", "../evil"],
                                              cwd=ROOT, capture_output=True, timeout=15)

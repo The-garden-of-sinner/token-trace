@@ -294,19 +294,26 @@ class AgentTests(unittest.TestCase):
             self.assertIsInstance(hl["child_count"], int)
             self.assertGreaterEqual(hl["child_count"], 0)
             self.assertTrue(hl["tree_pss_mb"] is None or isinstance(hl["tree_pss_mb"], (int, float)))
-            # 自动启动且索引为空时，在 stderr 和 meta 中显式提示（普通查询走 _loopback_get）。
+            # 自动启动且索引为空时，在 stderr 和 meta 中显式提示（响应走 _loopback_response）。
             calls = [0]
 
-            def _empty_get(port, url, headers, timeout):
+            class _EmptyResp:
+                status = 200
+                headers = {"server": "TokenTrace/2.3.1", "content-type": "application/json"}
+                def read(self):
+                    return b'{"ok":true,"data":[],"meta":{"total":0}}'
+                def close(self):
+                    pass
+
+            def _empty_open(port, url, headers, timeout):
                 calls[0] += 1
                 if calls[0] == 1:
                     raise ConnectionRefusedError()
-                return 200, {"server": "TokenTrace/2.3.1", "content-type": "application/json"}, \
-                    b'{"ok":true,"data":[],"meta":{"total":0}}'
+                return _EmptyResp()
 
             err_empty = _io.StringIO()
             with patch.object(_cli, "ready", return_value=True) as mock_ready, \
-                    patch.object(_cli, "_loopback_get", _empty_get), \
+                    patch.object(_cli, "_loopback_response", _empty_open), \
                     _redir_err(err_empty):
                 empty_doc = _cli.fetch("/api/sessions", {}, int(port), "")
             self.assertEqual(mock_ready.call_count, 1)
@@ -314,7 +321,7 @@ class AgentTests(unittest.TestCase):
             self.assertIn("索引为空", err_empty.getvalue())
             # 热态直接请求成功时不再预发 /health 探活（mock_ready 不被调用）
             with patch.object(_cli, "ready", side_effect=AssertionError("should not probe")) as mock_ready_warm, \
-                    patch.object(_cli, "_loopback_get", _empty_get):
+                    patch.object(_cli, "_loopback_response", _empty_open):
                 warm_doc = _cli.fetch("/api/sessions", {}, int(port), "")
             self.assertEqual(mock_ready_warm.call_count, 0)
             self.assertNotIn("auto_started", warm_doc.get("meta", {}))

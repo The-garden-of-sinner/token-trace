@@ -14,7 +14,7 @@ sudo dpkg -i token-trace_all.deb
 token-trace
 ```
 
-`token-trace` 启动服务并打开浏览器。`token-trace status` 探活，`token-trace stop` 停止，`token-trace privacy-password` 管理隐私密码，`token-trace help` 查看用法，`TRACE_PORT=9000 token-trace` 换端口（未知参数会打印用法并以退出码 2 拒绝）。deb 附带 Agent 技能文件 `/usr/share/token-trace/skills/token-trace/SKILL.md`。
+`token-trace` 启动服务并打开浏览器。`token-trace status` 探活，`token-trace stop` 停止，`token-trace privacy-password` 管理隐私密码，`token-trace help` 查看用法，`TRACE_PORT=9000 token-trace` 换端口（未知参数会打印用法并以退出码 2 拒绝）。deb 附带 Agent 技能文件 `/usr/share/token-trace/skills/token-trace/SKILL.md`。安装时预编译字节码（`compileall`），运行期不写盘且无需每次重新编译。
 
 在源码目录也可以直接启动。
 

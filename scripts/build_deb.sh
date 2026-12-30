@@ -163,6 +163,12 @@ CONTROL
 cat > "$STAGE/DEBIAN/postinst" <<'POSTINST'
 #!/bin/sh
 set -e
+# 安装期预编译字节码（运行期启动器带 -B 只读不写）：避免每次 tt/token-trace 重新编译源码。
+PYBIN=/usr/bin/python3
+[ -x "$PYBIN" ] || PYBIN="$(command -v python3 2>/dev/null || true)"
+if [ -n "$PYBIN" ]; then
+    "$PYBIN" -m compileall -q -f /usr/share/token-trace >/dev/null 2>&1 || true
+fi
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database -q /usr/share/applications || true
 fi
@@ -177,6 +183,7 @@ cat > "$STAGE/DEBIAN/postrm" <<'POSTRM'
 #!/bin/sh
 set -e
 if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+    find /usr/share/token-trace -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
     if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database -q /usr/share/applications || true
     fi

@@ -82,12 +82,171 @@ def _read_scan(response, show):
             print(file=sys.stderr)
 
 
-def _loopback_get(port, url, headers, timeout):
-    """本机 loopback 的最小 HTTP/1.1 GET，返回 (状态码, 小写响应头, 响应体)。
+class _LoopbackResponse:
+    """本机 loopback 的最小 HTTP/1.1 响应读取器（支持 Content-Length 与 chunked）。
 
     命令行每次启动都为 http.client 及其 email/ssl 依赖付约 40 ms 的导入成本；
-    本机查询只需要一条短连接，直接走 socket 解析状态行、响应头和定长/分块正文。
+    本机查询只需要一条短连接，直接走 socket 解析状态行/响应头并按需读取正文，
+    readline()/read() 接口同样支持扫描进度（NDJSON 分块流）。
     """
+
+    def __init__(self, sock, status, headers, initial):
+        self._sock = sock
+        self.status = status
+        self.headers = headers
+        self._buf = bytearray()
+        self._raw = bytearray()
+        encoding = headers.get("transfer-encoding", "").lower()
+        if "chunked" in encoding:
+            self._mode = "chunked"
+            self._raw += initial
+            self._state = 0
+            self._chunk_left = 0
+            self._done = False
+        elif "content-length" in headers:
+            try:
+                length = int(headers["content-length"])
+            except ValueError:
+                raise RuntimeError("服务返回了异常的 Content-Length")
+            if length < 0:
+                raise RuntimeError("服务返回了异常的 Content-Length")
+            self._mode = "length"
+            self._left = length
+            self._buf += initial[:length]
+            self._left -= len(self._buf)
+            self._done = self._left <= 0
+        else:
+            self._mode = "eof"
+            self._buf += initial
+            self._done = False
+
+    def getheader(self, name, default=None):
+        return self.headers.get(name.lower(), default)
+
+    def close(self):
+        sock, self._sock = self._sock, None
+        if sock is not None:
+            sock.close()
+
+    def _decode_chunked(self):
+        while not self._done:
+            if self._state == 0:
+                idx = self._raw.find(b"\r\n")
+                if idx < 0:
+                    if len(self._raw) > 8192:
+                        raise RuntimeError("服务返回了异常的响应分块")
+                    return
+                line = bytes(self._raw[:idx])
+                del self._raw[:idx + 2]
+                try:
+                    size = int(line.split(b";", 1)[0].strip(), 16)
+                except ValueError:
+                    raise RuntimeError("服务返回了异常的响应分块")
+                if size < 0:
+                    raise RuntimeError("服务返回了异常的响应分块")
+                if not size:
+                    self._state = 3
+                else:
+                    self._chunk_left = size
+                    self._state = 1
+            elif self._state == 1:
+                if not self._raw:
+                    return
+                take = min(len(self._raw), self._chunk_left)
+                self._buf += self._raw[:take]
+                del self._raw[:take]
+                self._chunk_left -= take
+                if not self._chunk_left:
+                    self._state = 2
+            elif self._state == 2:
+                if len(self._raw) < 2:
+                    return
+                if self._raw[:2] != b"\r\n":
+                    raise RuntimeError("服务返回了异常的响应分块")
+                del self._raw[:2]
+                self._state = 0
+            else:
+                if self._raw[:2] == b"\r\n":
+                    del self._raw[:2]
+                    self._done = True
+                    return
+                idx = self._raw.find(b"\r\n")
+                if idx < 0:
+                    if len(self._raw) > 8192:
+                        raise RuntimeError("服务返回了异常的响应分块")
+                    return
+                del self._raw[:idx + 2]
+
+    def _read_more(self):
+        sock = self._sock
+        if sock is None:
+            return False
+        if self._mode == "chunked":
+            if self._done:
+                return False
+            before = len(self._buf)
+            self._decode_chunked()
+            if len(self._buf) > before or self._done:
+                return len(self._buf) > before
+            while not self._done:
+                data = sock.recv(65536)
+                if not data:
+                    raise ConnectionResetError("服务响应被截断")
+                self._raw += data
+                self._decode_chunked()
+                if len(self._buf) > before or self._done:
+                    return len(self._buf) > before
+            return False
+        if self._mode == "length":
+            if self._left <= 0:
+                self._done = True
+                return False
+            data = sock.recv(min(65536, self._left))
+            if not data:
+                raise ConnectionResetError("服务响应被截断")
+            self._left -= len(data)
+            self._buf += data
+            if self._left == 0:
+                self._done = True
+            return True
+        if self._done:
+            return False
+        data = sock.recv(65536)
+        if not data:
+            self._done = True
+            return False
+        self._buf += data
+        return True
+
+    def readline(self, limit=0):
+        while True:
+            idx = self._buf.find(b"\n")
+            if idx >= 0:
+                end = idx + 1
+                if limit > 0 and end > limit:
+                    end = limit
+                out = bytes(self._buf[:end])
+                del self._buf[:end]
+                return out
+            if limit > 0 and len(self._buf) >= limit:
+                out = bytes(self._buf[:limit])
+                del self._buf[:limit]
+                return out
+            if self._done:
+                out = bytes(self._buf)
+                self._buf.clear()
+                return out
+            self._read_more()
+
+    def read(self):
+        while not self._done:
+            self._read_more()
+        out = bytes(self._buf)
+        self._buf.clear()
+        return out
+
+
+def _loopback_response(port, url, headers, timeout):
     import socket
 
     head = ["GET %s HTTP/1.1" % url, "Host: 127.0.0.1:%d" % port, "Connection: close"]
@@ -99,103 +258,63 @@ def _loopback_get(port, url, headers, timeout):
     sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
     try:
         sock.sendall(request)
-        reader = sock.makefile("rb")
-        try:
-            status_line = reader.readline(1024)
-            if not status_line:
-                raise ConnectionResetError("服务在返回状态行前关闭了连接")
-            parts = status_line.decode("latin-1").split(None, 2)
-            if len(parts) < 2 or not parts[0].startswith("HTTP/") or not parts[1].isdigit():
-                raise RuntimeError("服务返回了异常的 HTTP 状态行")
-            status = int(parts[1])
-            response_headers = {}
-            while True:
-                line = reader.readline(16384)
-                if not line or line in (b"\r\n", b"\n"):
-                    break
-                name, sep, value = line.decode("latin-1").partition(":")
-                if sep:
-                    response_headers[name.strip().lower()] = value.strip()
-            if "chunked" in response_headers.get("transfer-encoding", "").lower():
-                chunks = []
-                while True:
-                    size_line = reader.readline(1024)
-                    if not size_line:
-                        raise ConnectionResetError("服务响应被截断")
-                    try:
-                        size = int(size_line.split(b";", 1)[0].strip(), 16)
-                    except ValueError:
-                        raise RuntimeError("服务返回了异常的响应分块")
-                    if not size:
-                        while True:
-                            tail = reader.readline(16384)
-                            if not tail or tail in (b"\r\n", b"\n"):
-                                break
-                        break
-                    chunk = reader.read(size)
-                    if len(chunk) != size:
-                        raise ConnectionResetError("服务响应被截断")
-                    chunks.append(chunk)
-                    reader.read(2)  # 每块末尾的 CRLF
-                body = b"".join(chunks)
-            elif "content-length" in response_headers:
-                try:
-                    length = int(response_headers["content-length"])
-                except ValueError:
-                    raise RuntimeError("服务返回了异常的 Content-Length")
-                body = reader.read(length)
-                if len(body) != length:
-                    raise ConnectionResetError("服务响应被截断")
-            else:
-                body = reader.read()
-            return status, response_headers, body
-        finally:
-            reader.close()
-    finally:
+        raw = bytearray()
+        marker = -1
+        while marker < 0:
+            chunk = sock.recv(65536)
+            if not chunk:
+                raise ConnectionResetError("服务在返回响应头前关闭了连接")
+            raw += chunk
+            marker = raw.find(b"\r\n\r\n")
+            if marker < 0 and len(raw) > 65536:
+                raise RuntimeError("服务返回了异常的 HTTP 响应头")
+        head_bytes = bytes(raw[:marker])
+        initial = bytearray(raw[marker + 4:])
+        lines = head_bytes.split(b"\r\n")
+        parts = lines[0].decode("latin-1").split(None, 2)
+        if len(parts) < 2 or not parts[0].startswith("HTTP/") or not parts[1].isdigit():
+            raise RuntimeError("服务返回了异常的 HTTP 状态行")
+        status = int(parts[1])
+        response_headers = {}
+        for line in lines[1:]:
+            name, sep, value = line.decode("latin-1").partition(":")
+            if sep:
+                response_headers[name.strip().lower()] = value.strip()
+        return _LoopbackResponse(sock, status, response_headers, initial)
+    except BaseException:
         sock.close()
+        raise
 
 
 def fetch(path, params, port, token, *, timeout=120, start=True, no_start=False, scan=False, progress=None):
     # 热态直发业务请求，仅在 ConnectionRefusedError 时才走 ready() 拉起服务并重试一次，省去一趟 /health RTT。
-    # 普通查询走 _loopback_get，不导入 http.client；仅扫描进度（NDJSON 流）保留 http.client。
     auto_started = False
     url, headers = desktop._auth_req(path + "?" + desktop._encode_query(params), token)
     if scan:
         headers["X-Token-Trace-Progress"] = "1"
     for attempt in range(2):
+        response = None
         try:
-            if scan:
-                import http.client
-
-                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
-                try:
-                    conn.request("GET", url, headers=headers)
-                    response = conn.getresponse()
-                    server = response.getheader("Server") or ""
-                    source = response.getheader(desktop.SOURCE_HEADER) or ""
-                    status = response.status
-                    ctype = response.getheader("Content-Type", "")
-                    if not server.lower().startswith("tokentrace/"):
-                        raise RuntimeError("端口上的服务未通过 TokenTrace 校验")
-                    _check_stale_source(port, source)
-                    if ctype.split(";")[0] == "application/x-ndjson":
-                        if progress is None and sys.stderr.isatty() and params.get("max_sessions") == 0:
-                            progress = True
-                        status, body = _read_scan(response, progress)
-                    else:
-                        if progress and status == 200:
-                            print("当前服务不支持扫描进度，已按普通查询返回。", file=sys.stderr)
-                        body = json.loads(response.read())
-                except http.client.HTTPException as exc:
-                    raise RuntimeError("HTTP 响应异常：%s" % exc) from None
-                finally:
-                    conn.close()
+            try:
+                response = _loopback_response(port, url, headers, timeout)
+            except ConnectionRefusedError:
+                if not start or attempt > 0:
+                    raise
+                auto_started = ready(port, token, no_start=no_start)
+                continue
+            server = response.headers.get("server", "")
+            if not server.lower().startswith("tokentrace/"):
+                raise RuntimeError("端口上的服务未通过 TokenTrace 校验")
+            _check_stale_source(port, response.headers.get(desktop.SOURCE_HEADER.lower(), ""))
+            status = response.status
+            if scan and response.headers.get("content-type", "").split(";")[0] == "application/x-ndjson":
+                if progress is None and sys.stderr.isatty() and params.get("max_sessions") == 0:
+                    progress = True
+                status, body = _read_scan(response, progress)
             else:
-                status, response_headers, payload = _loopback_get(port, url, headers, timeout)
-                if not response_headers.get("server", "").lower().startswith("tokentrace/"):
-                    raise RuntimeError("端口上的服务未通过 TokenTrace 校验")
-                _check_stale_source(port, response_headers.get(desktop.SOURCE_HEADER.lower(), ""))
-                body = json.loads(payload)
+                if scan and progress and status == 200:
+                    print("当前服务不支持扫描进度，已按普通查询返回。", file=sys.stderr)
+                body = json.loads(response.read())
             if status != 200 or not body.get("ok"):
                 msg = body.get("error", "查询失败")
                 if status == 404:
@@ -210,11 +329,9 @@ def fetch(path, params, port, token, *, timeout=120, start=True, no_start=False,
                     print("提示：未检测到运行中的服务，已自动启动本机服务；当前索引为空，请核对数据目录或目标端口。",
                           file=sys.stderr)
             return body
-        except ConnectionRefusedError:
-            if not start or attempt > 0:
-                raise
-            auto_started = ready(port, token, no_start=no_start)
-            continue
+        finally:
+            if response is not None:
+                response.close()
 
 
 def _wait_reader(port, token, *, start=True):
