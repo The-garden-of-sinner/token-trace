@@ -576,12 +576,18 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
             tname = tool_names.get(tid) or last_tool
             if keep_ctx:
                 from core.events import exit_code
-                ctx.append({"k": "tool_result", "tool": tname, "cid": tid,
-                            "exit_code": exit_code(data),
-                            "l": ("工具返回 · %s" % tname) if tname else "工具返回",
-                            "n": len(txt), "t": txt,
-                            "c": "", "ts": ts,
-                            "e": _est(txt) if tokens else 0, "src": "dsh"})
+                rblk = {"k": "tool_result", "tool": tname, "cid": tid,
+                        "exit_code": exit_code(data),
+                        "l": ("工具返回 · %s" % tname) if tname else "工具返回",
+                        "n": len(txt), "t": txt,
+                        "c": "", "ts": ts,
+                        "e": _est(txt) if tokens else 0, "src": "dsh"}
+                err = data.get("error")
+                if result.get("isError") is True or data.get("isError") is True or err:
+                    rblk["tool_status"] = "error"
+                    if isinstance(err, dict) and err.get("code"):
+                        rblk["tool_error_code"] = str(err["code"])
+                ctx.append(rblk)
             nblocks += 1
             continue
 

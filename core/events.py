@@ -124,6 +124,13 @@ def tool_error_code(data):
     return None
 
 
+def is_tool_error(data):
+    prov = data.get("providerData") if isinstance(data, dict) else None
+    tr = prov.get("toolResult") if isinstance(prov, dict) else None
+    rr = tr.get("rawResponse") if isinstance(tr, dict) else None
+    return bool(isinstance(rr, dict) and rr.get("is_error") is True)
+
+
 def link_tools(ctx):
     """保留并行调用的身份。无 ID 时只在有唯一兼容候选时按顺序关联。"""
     pending, ids = {}, {}

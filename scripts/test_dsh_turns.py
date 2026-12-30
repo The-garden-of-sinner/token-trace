@@ -195,6 +195,26 @@ class DshTurns(unittest.TestCase):
             last = dsh.parse(str(path))["meta"]["_turn_events"][-1]
         self.assertEqual((last["kind"], last["reply_idx"]), ("completed", 1))
 
+    def test_tool_result_is_error_and_error_code(self):
+        from core import events
+        from server import history
+        rows = [start(), user(),
+                event("tool/call", turn=1, step=1, callId="c1", name="read_file", arguments="{}"),
+                event("tool/result", turn=1, step=1,
+                      error={"name": "ImageInputError", "code": "MODEL_DOES_NOT_SUPPORT_IMAGES"},
+                      message={"role": "tool", "toolCallId": "c1", "isError": True,
+                               "content": [{"type": "text", "text": "Error: unsupported image"}]})]
+        raw = "".join(lines(rows)).encode()
+        with patch.object(dsh, "_read_raw", return_value=raw):
+            r = dsh.parse("sample.jsonl")
+        ctx = r["ctx"]
+        events.link_tools(ctx)
+        acts = list(history.actions({"id": "dsh-sample", "src": "dsh"}, ctx))
+        self.assertEqual((acts[0]["status"], acts[0]["status_basis"],
+                          acts[0].get("tool_status"), acts[0].get("tool_error_code")),
+                         ("failed", "tool_status", "error", "MODEL_DOES_NOT_SUPPORT_IMAGES"))
+        self.assertIn("unsupported image", ctx[acts[0]["result_idx"]]["t"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -170,6 +170,38 @@ class WorkBuddyTests(unittest.TestCase):
         finally:
             Path(tmp_p).unlink(missing_ok=True)
 
+    def test_list_output_and_completed_is_error(self):
+        from core import events
+        import gen_trace, tempfile, json
+        rows_in = [
+            {"id": "c1", "timestamp": 1000, "type": "function_call", "callId": "k1",
+             "name": "present_files", "arguments": '{"paths":["a.md"]}'},
+            {"id": "r1", "timestamp": 1001, "type": "function_call_result", "callId": "k1",
+             "name": "present_files", "status": "completed",
+             "output": [{"type": "input_text", "text": "presented ok"}]},
+            {"id": "c2", "timestamp": 1002, "type": "function_call", "callId": "k2",
+             "name": "DeferExecuteTool", "arguments": '{"tool":"edit"}'},
+            {"id": "r2", "timestamp": 1003, "type": "function_call_result", "callId": "k2",
+             "name": "DeferExecuteTool", "status": "completed",
+             "output": {"type": "text", "text": "edit failed"},
+             "providerData": {"toolResult": {"rawResponse": {"is_error": True}}}},
+        ]
+        self.assertTrue(events.is_tool_error(rows_in[3]))
+        self.assertFalse(events.is_tool_error(rows_in[1]))
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as fh:
+            for r in rows_in:
+                fh.write(json.dumps(r) + "\n")
+            tmp_p = fh.name
+        try:
+            ctx, _, _, _ = gen_trace.build(tmp_p, full=True)
+            events.link_tools(ctx)
+            acts = list(history.actions({"id": "s2", "src": "workbuddy"}, ctx))
+            self.assertEqual(ctx[acts[0]["result_idx"]]["t"], "presented ok")
+            self.assertEqual((acts[1]["status"], acts[1]["status_basis"], acts[1].get("tool_status")),
+                             ("failed", "tool_status", "error"))
+        finally:
+            Path(tmp_p).unlink(missing_ok=True)
+
     def test_scan_light_fast_paths_edge_cases(self):
         import gen_trace, tempfile, json
         # 1) reasoning 含转义引号/逗号、末尾双反斜杠、其后紧跟整型键 queuePosition 与 model，且行尾补读 cache_read_input_tokens

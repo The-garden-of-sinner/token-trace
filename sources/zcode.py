@@ -163,15 +163,21 @@ def blocks(con, sid, tokens=True):
                         "src": "zcode"})
             if st.get("status") not in (None, "completed", "success", "ok"):
                 ctx[-1]["_wait_unsafe"] = True
+            raw_status = st.get("status")
+            failed_status = raw_status in ("error", "failed", "cancelled", "canceled")
             out = st.get("output")
-            if out:
-                if not isinstance(out, str):
-                    out = json.dumps(out, ensure_ascii=False)
+            if not out and st.get("error"):
+                out = st.get("error")
+            if out or failed_status:
+                out_s = "" if out is None else (out if isinstance(out, str) else json.dumps(out, ensure_ascii=False))
                 from core.events import exit_code
-                ctx.append({"k": "tool_result", "tool": name, "cid": r["id"], "exit_code": exit_code(st),
-                            "l": "工具返回 · %s" % name,
-                            "n": len(out), "t": out, "c": cmd_s, "ts": ts,
-                            "e": _est(out) if tokens else 0, "src": "zcode"})
+                rblk = {"k": "tool_result", "tool": name, "cid": r["id"], "exit_code": exit_code(st),
+                        "l": "工具返回 · %s" % name,
+                        "n": len(out_s), "t": out_s, "c": cmd_s, "ts": ts,
+                        "e": _est(out_s) if tokens else 0, "src": "zcode"}
+                if failed_status:
+                    rblk["tool_status"] = raw_status
+                ctx.append(rblk)
         elif t == "file":
             fn = p.get("filename") or "附件"
             ctx.append({"k": "injected", "l": "附件 · %s" % fn, "n": len(fn), "t": fn,

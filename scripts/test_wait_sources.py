@@ -92,6 +92,33 @@ class WeakSources(unittest.TestCase):
             finally:
                 db.close()
 
+    def test_zcode_error_tool_result_preserved(self):
+        from core import events
+        from server import history
+        with tempfile.TemporaryDirectory() as tmp, patch.object(make_demo, "OUT", Path(tmp)):
+            db = sqlite3.connect(str(make_demo.write_zcode()))
+            try:
+                db.row_factory = sqlite3.Row
+                sid = db.execute("select id from session").fetchone()[0]
+                mid = db.execute("select id from message limit 1").fetchone()[0]
+                db.execute(
+                    "insert into part (id, message_id, session_id, time_created, sequence, data) "
+                    "values (?,?,?,?,?,?)",
+                    ("p-err", mid, sid, 9999999999999, 99,
+                     json.dumps({"type": "tool", "tool": "Skill",
+                                 "state": {"status": "error", "input": {"skill": "missing"},
+                                           "error": "Skill not found: missing"}})))
+                ctx, _, _, _ = zcode.build(db, sid)
+                events.link_tools(ctx)
+                acts = [a for a in history.actions({"id": "zcode-" + sid, "src": "zcode"}, ctx)
+                        if a["tool"] == "Skill"]
+                self.assertEqual(len(acts), 1)
+                self.assertEqual((acts[0]["status"], acts[0]["status_basis"], acts[0].get("tool_status")),
+                                 ("failed", "tool_status", "error"))
+                self.assertEqual(ctx[acts[0]["result_idx"]]["t"], "Skill not found: missing")
+            finally:
+                db.close()
+
     def test_ag_tool_steps_and_transcript(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(make_demo, "OUT", Path(tmp)):
             p = make_demo.write_antigravity()

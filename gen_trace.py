@@ -287,6 +287,10 @@ def text_of(msg):
     o = msg.get("output")
     if isinstance(o, dict) and o.get("text"):
         out.append(o["text"])
+    elif isinstance(o, list):
+        for it in o:
+            if isinstance(it, dict) and it.get("text"):
+                out.append(it["text"])
     return "\n".join(out)
 
 
@@ -813,6 +817,8 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
                     ctx[-1]["exit_code"] = events.exit_code(d)
                     if d.get("status") == "incomplete":
                         ctx[-1]["tool_status"] = "incomplete"
+                    elif events.is_tool_error(d):
+                        ctx[-1]["tool_status"] = "error"
                     tec = events.tool_error_code(d)
                     if tec:
                         ctx[-1]["tool_error_code"] = tec
