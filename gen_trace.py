@@ -1222,7 +1222,7 @@ def _json_top_depth_one(buf, limit):
     return (not in_str) and depth == 1
 
 
-def _args_blocks(raw):
+def _args_blocks(raw, partial=False):
     """function_call 是否产出块：arguments 是非空字符串就 1，否则 0。
 
     arguments 是本机语料里最大的一块内容（约 130 MB），为算块数去 json.loads
@@ -1230,12 +1230,13 @@ def _args_blocks(raw):
     引号就精确解码这一小段，找不到就说明字符串至少 64 字，绝不可能是纯空白。
 
     raw 是该行的字节切片（平均 4.3 KB）：在切片上用 bytes.find 比在 mmap 上
-    反复 find 快一个量级（后者实测 114 MB/s，全库要 1.1 s）。
+    反复 find 快一个量级（后者实测 114 MB/s，全库要 1.1 s）。partial=True 时
+    表示仅传入行头片段，边界截断或未找到键返回 None 交由调用方回退整行。
     """
     n = len(raw)
     k = raw.find(b'"arguments"')
     if k < 0:
-        return 0                       # build(): args 不是非空字符串 → 不出块
+        return None if partial else 0  # build(): args 不是非空字符串 → 不出块
     # 确认 "arguments" 处于顶层 JSON 对象键位置，避免误匹配嵌套对象或字符串内文本
     if k > 0 and raw[k - 1] == 92:
         return None
@@ -1261,6 +1262,8 @@ def _args_blocks(raw):
     q = p + 1
     if q < n and raw[q] == 34:         # ""
         return 0
+    if partial and q + 64 >= n:
+        return None
     seg = raw[q:q + 64]
     close = -1
     has_non_ws = False
@@ -1323,6 +1326,10 @@ def _line_blocks(mm, start, end):
         return None
     t = m.group(1)
     if t == b"function_call":
+        if end - start > 4096:
+            res = _args_blocks(mm[start:start + 4096], partial=True)
+            if res is not None:
+                return res
         return _args_blocks(mm[start:end])
     if t == b"function_call_result":
         return 1

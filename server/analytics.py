@@ -193,60 +193,49 @@ def _analytics_calls_env(q, max_limit=ANALYTICS_MAX_LIMIT, default_limit=200,
     picked_sessions = _pick_sessions()
     day_fn = _T.G.day_key
 
-    def _build_from_rc(s, rc, i):
+    def _build_from_rc_all(s, rc, i):
         pin = rc.pin[i]
         hit = rc.hit[i]
         ts = rc.ts[i]
+        return {
+            "sid": s["id"], "seq": rc.seq[i], "ts": ts,
+            "date": day_fn(ts), "model": _mod_info(rc.model[i])[0],
+            "tool": rc.tool[i], "pin": pin, "hit": hit, "miss": pin - hit,
+            "pout": rc.pout[i], "credit": rc.credit[i],
+            "cost": round(rc.cost[i] or 0.0, 4),
+            "rate": (hit / pin) if pin else None,
+            "turn": rc.turn[i], "ws": s.get("ws") or "",
+            "src": s.get("src") or "workbuddy",
+            "is_sub": bool(s.get("is_sub")), "root": s.get("root") or "",
+        }
+
+    # 预绑定投影列提取器：避免自定义 fields 导出时每行跑 18 次 cols_set 判断并二次重建字典。
+    _rc_getters = {
+        "sid": lambda s, rc, i: s["id"],
+        "seq": lambda s, rc, i: rc.seq[i],
+        "ts": lambda s, rc, i: rc.ts[i],
+        "date": lambda s, rc, i: day_fn(rc.ts[i]),
+        "model": lambda s, rc, i: _mod_info(rc.model[i])[0],
+        "tool": lambda s, rc, i: rc.tool[i],
+        "pin": lambda s, rc, i: rc.pin[i],
+        "hit": lambda s, rc, i: rc.hit[i],
+        "miss": lambda s, rc, i: rc.pin[i] - rc.hit[i],
+        "pout": lambda s, rc, i: rc.pout[i],
+        "credit": lambda s, rc, i: rc.credit[i],
+        "cost": lambda s, rc, i: round(rc.cost[i] or 0.0, 4),
+        "rate": lambda s, rc, i: (rc.hit[i] / rc.pin[i]) if rc.pin[i] else None,
+        "turn": lambda s, rc, i: rc.turn[i],
+        "ws": lambda s, rc, i: s.get("ws") or "",
+        "src": lambda s, rc, i: s.get("src") or "workbuddy",
+        "is_sub": lambda s, rc, i: bool(s.get("is_sub")),
+        "root": lambda s, rc, i: s.get("root") or "",
+    }
+    _rc_proj = tuple((k, _rc_getters[k]) for k in cols)
+
+    def _build_from_rc(s, rc, i):
         if all_cols:
-            return {
-                "sid": s["id"], "seq": rc.seq[i], "ts": ts,
-                "date": day_fn(ts), "model": _mod_info(rc.model[i])[0],
-                "tool": rc.tool[i], "pin": pin, "hit": hit, "miss": pin - hit,
-                "pout": rc.pout[i], "credit": rc.credit[i],
-                "cost": round(rc.cost[i] or 0.0, 4),
-                "rate": (hit / pin) if pin else None,
-                "turn": rc.turn[i], "ws": s.get("ws") or "",
-                "src": s.get("src") or "workbuddy",
-                "is_sub": bool(s.get("is_sub")), "root": s.get("root") or "",
-            }
-        full = {}
-        if "sid" in cols_set:
-            full["sid"] = s["id"]
-        if "seq" in cols_set:
-            full["seq"] = rc.seq[i]
-        if "ts" in cols_set:
-            full["ts"] = ts
-        if "date" in cols_set:
-            full["date"] = day_fn(ts)
-        if "model" in cols_set:
-            full["model"] = _mod_info(rc.model[i])[0]
-        if "tool" in cols_set:
-            full["tool"] = rc.tool[i]
-        if "pin" in cols_set:
-            full["pin"] = pin
-        if "hit" in cols_set:
-            full["hit"] = hit
-        if "miss" in cols_set:
-            full["miss"] = pin - hit
-        if "pout" in cols_set:
-            full["pout"] = rc.pout[i]
-        if "credit" in cols_set:
-            full["credit"] = rc.credit[i]
-        if "cost" in cols_set:
-            full["cost"] = round(rc.cost[i] or 0.0, 4)
-        if "rate" in cols_set:
-            full["rate"] = (hit / pin) if pin else None
-        if "turn" in cols_set:
-            full["turn"] = rc.turn[i]
-        if "ws" in cols_set:
-            full["ws"] = s.get("ws") or ""
-        if "src" in cols_set:
-            full["src"] = s.get("src") or "workbuddy"
-        if "is_sub" in cols_set:
-            full["is_sub"] = bool(s.get("is_sub"))
-        if "root" in cols_set:
-            full["root"] = s.get("root") or ""
-        return {k: full[k] for k in cols}
+            return _build_from_rc_all(s, rc, i)
+        return {k: fn(s, rc, i) for k, fn in _rc_proj}
 
     def _build_from_dict(s, c):
         ts = c.get("ts") or 0
@@ -304,43 +293,42 @@ def _analytics_calls_env(q, max_limit=ANALYTICS_MAX_LIMIT, default_limit=200,
             full["root"] = s.get("root") or ""
         return {k: full[k] for k in cols}
 
-    def _sort_val_rc(s, rc, i):
-        if sort_col == "credit":
-            return rc.credit[i]
+    _sort_rc_attr = {
+        "credit": "credit", "pin": "pin", "hit": "hit", "pout": "pout",
+        "ts": "ts", "seq": "seq", "turn": "turn", "tool": "tool",
+    }.get(sort_col)
+
+    def _sort_val_rc_fn(s, rc):
+        """为当前会话的 CallRows 预绑定单列提取器，消除内层循环 18 路分支判断。"""
+        if _sort_rc_attr is not None:
+            arr = getattr(rc, _sort_rc_attr)
+            return lambda i, _a=arr: _a[i]
         if sort_col == "cost":
-            return round(rc.cost[i] or 0.0, 4)
-        if sort_col == "pin":
-            return rc.pin[i]
-        if sort_col == "hit":
-            return rc.hit[i]
+            arr = rc.cost
+            return lambda i, _a=arr: round(_a[i] or 0.0, 4)
         if sort_col == "miss":
-            return rc.pin[i] - rc.hit[i]
-        if sort_col == "pout":
-            return rc.pout[i]
-        if sort_col == "ts":
-            return rc.ts[i]
+            pa, ha = rc.pin, rc.hit
+            return lambda i, _p=pa, _h=ha: _p[i] - _h[i]
         if sort_col == "rate":
-            pin = rc.pin[i]
-            return (rc.hit[i] / pin) if pin else None
-        if sort_col == "seq":
-            return rc.seq[i]
-        if sort_col == "turn":
-            return rc.turn[i]
+            pa, ha = rc.pin, rc.hit
+            return lambda i, _p=pa, _h=ha: (_h[i] / _p[i]) if _p[i] else None
         if sort_col == "model":
-            return _mod_info(rc.model[i])[0]
-        if sort_col == "tool":
-            return rc.tool[i]
+            arr = rc.model
+            return lambda i, _a=arr: _mod_info(_a[i])[0]
         if sort_col == "date":
-            return _T.G.day_key(rc.ts[i])
+            arr = rc.ts
+            return lambda i, _a=arr: day_fn(_a[i])
         if sort_col == "sid":
-            return s["id"]
-        if sort_col == "ws":
-            return s.get("ws") or ""
-        if sort_col == "src":
-            return s.get("src") or "workbuddy"
-        if sort_col == "is_sub":
-            return bool(s.get("is_sub"))
-        return s.get("root") or ""
+            v = s["id"]
+        elif sort_col == "ws":
+            v = s.get("ws") or ""
+        elif sort_col == "src":
+            v = s.get("src") or "workbuddy"
+        elif sort_col == "is_sub":
+            v = bool(s.get("is_sub"))
+        else:
+            v = s.get("root") or ""
+        return lambda i, _v=v: _v
 
     def _sort_val_dict(s, c):
         if sort_col == "credit":
@@ -506,6 +494,7 @@ def _analytics_calls_env(q, max_limit=ANALYTICS_MAX_LIMIT, default_limit=200,
             if isinstance(rc, _T.G.CallRows):
                 n_calls = len(rc)
                 c_ts, c_mod, c_tool = rc.ts, rc.model, rc.tool
+                sort_get = _sort_val_rc_fn(s, rc)
                 for i in range(n_calls):
                     if not no_row_filter:
                         ts = c_ts[i]
@@ -515,7 +504,7 @@ def _analytics_calls_env(q, max_limit=ANALYTICS_MAX_LIMIT, default_limit=200,
                             continue
                         if tf and tf not in c_tool[i].lower():
                             continue
-                    sv = _sort_val_rc(s, rc, i)
+                    sv = sort_get(i)
                     if sv is None:
                         null_refs.append((True, s, rc, i))
                     else:
@@ -854,9 +843,18 @@ def analytics_aggregate(q):
     unpriced_cache = {}
     week_cache = {}
     hour_cache = {}
+    dk_cache = {}
+    tool_low_cache = {}
     canon_fn = _T.G.canon_model
     disp_fn = _T.display_model
     cost_fn = _T.pricing.cost_cny
+    day_fn = _T.G.day_key
+    n_dims = len(by_dims)
+    dim_codes = tuple({"day": 0, "week": 1, "hour": 2, "model": 3,
+                       "ws": 4, "tool": 5, "src": 6, "is_sub": 7}[d] for d in by_dims)
+    is_day_model = (n_dims == 2 and dim_codes == (0, 3))
+    d0 = dim_codes[0] if n_dims >= 1 else -1
+    d1 = dim_codes[1] if n_dims >= 2 else -1
 
     def _hour_fast(ts):
         if type(ts) is int and 100_000_000_000 < ts < 32_503_680_000_000:
@@ -912,8 +910,12 @@ def analytics_aggregate(q):
                 else:
                     dm = None
                 tool = c_tool[i]
-                if tf and tf not in tool.lower():
-                    continue
+                if tf:
+                    tl = tool_low_cache.get(tool)
+                    if tl is None:
+                        tl = tool_low_cache[tool] = tool.lower()
+                    if tf not in tl:
+                        continue
                 cr = c_cr[i]
                 cost = c_cost[i]
                 if billed_only and not (cr > 0 or cost > 0):
@@ -925,32 +927,32 @@ def analytics_aggregate(q):
                     unpriced_cache[raw_m] = unp
                 if need_model and dm is None:
                     dm = _mod_info(raw_m)[0]
-                dk = _T.G.day_key(ts) if (need_day or need_week) else ""
-                wk = ""
-                if need_week:
-                    wk = week_cache.get(dk)
-                    if wk is None:
-                        wk = week_cache[dk] = _agg_week_key(dk)
-                hr = _hour_fast(ts) if need_hour else ""
-                parts = []
-                for d in by_dims:
-                    if d == "day":
-                        parts.append(dk)
-                    elif d == "week":
-                        parts.append(wk)
-                    elif d == "hour":
-                        parts.append(hr)
-                    elif d == "model":
-                        parts.append(dm)
-                    elif d == "ws":
-                        parts.append(s_ws)
-                    elif d == "tool":
-                        parts.append(tool)
-                    elif d == "src":
-                        parts.append(s_src)
+                if need_day or need_week:
+                    if type(ts) is int and 100_000_000_000 < ts < 32_503_680_000_000:
+                        bk = ts // 900_000
+                        dk = dk_cache.get(bk)
+                        if dk is None:
+                            dk = dk_cache[bk] = day_fn(ts)
                     else:
-                        parts.append(s_sub)
-                gk = tuple(parts)
+                        dk = day_fn(ts)
+                else:
+                    dk = ""
+                if is_day_model:
+                    gk = (dk, dm)
+                else:
+                    wk = ""
+                    if need_week:
+                        wk = week_cache.get(dk)
+                        if wk is None:
+                            wk = week_cache[dk] = _agg_week_key(dk)
+                    hr = _hour_fast(ts) if need_hour else ""
+                    vals = (dk, wk, hr, dm, s_ws, tool, s_src, s_sub)
+                    if n_dims == 1:
+                        gk = (vals[d0],)
+                    elif n_dims == 2:
+                        gk = (vals[d0], vals[d1])
+                    else:
+                        gk = tuple(vals[c] for c in dim_codes)
                 g = groups.get(gk)
                 if g is None:
                     g = groups[gk] = [0, 0, 0, 0, 0.0, 0.0, 0]

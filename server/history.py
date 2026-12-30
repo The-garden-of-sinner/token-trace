@@ -1,4 +1,5 @@
 """只摘录可定位的历史消息与操作，保留执行结果与助手说法的区别。"""
+import json
 import re
 from core.events import arguments, is_shell
 from . import codex_runs, workbuddy_runs
@@ -56,16 +57,36 @@ def operation(b):
     return "other"
 
 
+_FAST_PATH_TOOLS = frozenset((
+    "write", "write_file", "edit", "edit_file",
+    "replace_file_content", "write_to_file", "read", "read_file", "view_file",
+))
+_HEAD_PATH_RE = re.compile(
+    r'^\s*\{\s*"(?:file_path|path|Path|filePath|notebook_path|TargetFile|AbsolutePath|target_file)"'
+    r'\s*:\s*"((?:[^"\\]|\\.)*)"'
+)
+
+
 def paths(b):
-    args = arguments(b["t"])
+    raw = b["t"]
+    if len(raw) > 2048 and b.get("tool", "").casefold() in _FAST_PATH_TOOLS:
+        m = _HEAD_PATH_RE.match(raw[:512])
+        if m:
+            try:
+                val = json.loads('"' + m.group(1) + '"')
+                if isinstance(val, str) and val.strip():
+                    return [val.strip()]
+            except ValueError:
+                pass
+    args = arguments(raw)
     files = [args.get(k) for k in ("file_path", "path", "Path", "filePath", "notebook_path", "TargetFile",
                                    "AbsolutePath", "target_file")]
     if b.get("tool") == "apply_patch":
-        patch = args.get("patch") or args.get("input") or b["t"]
+        patch = args.get("patch") or args.get("input") or raw
         if isinstance(patch, str):
             files.extend(_PATCH_FILE.findall(patch))
     if b.get("src") == "antigravity" and not args and operation(b) in ("read", "write"):
-        files.append(b["t"])
+        files.append(raw)
     return list(dict.fromkeys(x.strip() for x in files if isinstance(x, str) and x.strip()))
 
 

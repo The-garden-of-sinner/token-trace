@@ -2699,7 +2699,8 @@ def _line_search_blocks_early(s, term, needles, fold, max_rows=0, hit_cap=FIND_M
             mm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
             try:
                 cached_pre = None
-                ent = LINE_CACHE.get(path)
+                with LINE_CACHE_LOCK:
+                    ent = LINE_CACHE.get(path)
                 if ent is not None and ent[0] == st.st_mtime_ns and ent[1] == size:
                     cached_pre = (ent[2], ent[3])
                 if reverse and cached_pre is None:
@@ -2754,6 +2755,7 @@ def _line_search_blocks_early(s, term, needles, fold, max_rows=0, hit_cap=FIND_M
                             nnl = mm.find(b"\n", h, chunk_end)
                             b = nnl if nnl >= 0 else chunk_end
                             spans.add((a, b))
+                        cands = []
                         for a, b in sorted(spans, reverse=reverse):
                             raw = mm[a:b].strip()
                             if not raw:
@@ -2771,69 +2773,79 @@ def _line_search_blocks_early(s, term, needles, fold, max_rows=0, hit_cap=FIND_M
                             if typ not in ("function_call", "function_call_result", "message"):
                                 continue
                             role = d.get("role") if typ == "message" else ""
-                            if typ == "message":
-                                if role not in ("user", "assistant"):
-                                    continue
-                            ctx_line, _c_line, _m_line, turns_line = G.build(
-                                path, full=True, tokens=False, rows=[(1, d)])
-                            if role == "user" and not may_have_other:
-                                for tl in turns_line:
+                            if typ == "message" and role not in ("user", "assistant"):
+                                continue
+                            cands.append((a, b, role, d))
+                        if cands:
+                            # 分块内批量送入一次 G.build，免去逐行重建闭包与 link_tools。
+                            build_rows = [(ci + 1, item[3]) for ci, item in enumerate(cands)]
+                            ctx_all, _c_all, _m_all, turns_all = G.build(
+                                path, full=True, tokens=False, rows=build_rows)
+                            by_ln = {}
+                            for blk in ctx_all:
+                                ln_no = blk.get("ln") or 0
+                                if ln_no:
+                                    by_ln.setdefault(ln_no, []).append(blk)
+                            if not may_have_other and any(item[2] == "user" for item in cands):
+                                for tl in turns_all:
                                     if _hit_positions(tl["q"], term, 1)[0]:
                                         may_have_other = True
                                         break
-                            if not ctx_line:
-                                continue
-                            matched = []
-                            for k, blk in enumerate(ctx_line):
-                                if accept and not accept(blk):
+                            for ci, (a, b, role, _d) in enumerate(cands):
+                                ctx_line = by_ln.get(ci + 1)
+                                if not ctx_line:
                                     continue
-                                pos, capped = _hit_positions(blk["t"], term, hit_cap)
-                                if pos:
-                                    matched.append((k, blk, pos, capped))
-                            if not matched:
-                                continue
-                            if role == "assistant":
-                                may_have_other = True
-                            if cached_pre is not None:
-                                st2, cum = cached_pre
-                                li = bisect.bisect_left(st2, a)
-                                if li >= len(st2) or st2[li] != a:
-                                    return "fallback", None
-                                base_idx = cum[li]
-                            else:
-                                while pref_pos < a:
-                                    nl = mm.find(b"\n", pref_pos, a)
-                                    end = nl if nl >= 0 else a
-                                    nb = G._line_blocks(mm, pref_pos, end)
-                                    if nb is None:
+                                matched = []
+                                for k, blk in enumerate(ctx_line):
+                                    if accept and not accept(blk):
+                                        continue
+                                    pos, capped = _hit_positions(blk["t"], term, hit_cap)
+                                    if pos:
+                                        matched.append((k, blk, pos, capped))
+                                if not matched:
+                                    continue
+                                if role == "assistant":
+                                    may_have_other = True
+                                if cached_pre is not None:
+                                    st2, cum = cached_pre
+                                    li = bisect.bisect_left(st2, a)
+                                    if li >= len(st2) or st2[li] != a:
                                         return "fallback", None
-                                    pref_total += nb
-                                    pref_pos = end + 1
-                                if pref_pos != a:
-                                    return "fallback", None
-                                base_idx = pref_total
-                                pref_total += len(ctx_line)
-                                pref_pos = b + 1 if b < size else size
-                            for k, blk, pos, capped in (reversed(matched) if reverse else matched):
-                                idx = base_idx + k
-                                parts = sorted(set(p // PART_CHARS for p in pos))
-                                lo = max(0, pos[0] - 60)
-                                hi = min(len(blk["t"]), pos[0] + len(term) + 90)
-                                rows.append({
-                                    "kind": "block", "sid": sid, "ws": ws, "idx": idx,
-                                    "label": blk["l"], "btype": blk["k"], "chars": blk["n"],
-                                    "count": len(pos), "capped": capped,
-                                    "positions": pos[:5], "parts": parts[:FIND_MAX_PARTS],
-                                    "parts_total": len(parts), "pos": pos[0],
-                                    "snippet": blk["t"][lo:hi],
-                                    "href": "/s/%s/b/%d?part=%d&%s" % (sid, idx, parts[0], qenc),
-                                })
-                                if accept:
-                                    rows[-1]["ts"] = blk["ts"]
-                                    if snippet_chars:
-                                        rows[-1]["snippet"] = G.events.snippet(blk["t"], pos[0], len(term), snippet_chars)
-                                if max_rows and len(rows) >= max_rows:
-                                    return "full", rows
+                                    base_idx = cum[li]
+                                else:
+                                    while pref_pos < a:
+                                        nl = mm.find(b"\n", pref_pos, a)
+                                        end = nl if nl >= 0 else a
+                                        nb = G._line_blocks(mm, pref_pos, end)
+                                        if nb is None:
+                                            return "fallback", None
+                                        pref_total += nb
+                                        pref_pos = end + 1
+                                    if pref_pos != a:
+                                        return "fallback", None
+                                    base_idx = pref_total
+                                    pref_total += len(ctx_line)
+                                    pref_pos = b + 1 if b < size else size
+                                for k, blk, pos, capped in (reversed(matched) if reverse else matched):
+                                    idx = base_idx + k
+                                    parts = sorted(set(p // PART_CHARS for p in pos))
+                                    lo = max(0, pos[0] - 60)
+                                    hi = min(len(blk["t"]), pos[0] + len(term) + 90)
+                                    rows.append({
+                                        "kind": "block", "sid": sid, "ws": ws, "idx": idx,
+                                        "label": blk["l"], "btype": blk["k"], "chars": blk["n"],
+                                        "count": len(pos), "capped": capped,
+                                        "positions": pos[:5], "parts": parts[:FIND_MAX_PARTS],
+                                        "parts_total": len(parts), "pos": pos[0],
+                                        "snippet": blk["t"][lo:hi],
+                                        "href": "/s/%s/b/%d?part=%d&%s" % (sid, idx, parts[0], qenc),
+                                    })
+                                    if accept:
+                                        rows[-1]["ts"] = blk["ts"]
+                                        if snippet_chars:
+                                            rows[-1]["snippet"] = G.events.snippet(blk["t"], pos[0], len(term), snippet_chars)
+                                    if max_rows and len(rows) >= max_rows:
+                                        return "full", rows
                     if reverse:
                         chunk_end = chunk_pos
                     else:
@@ -3586,7 +3598,8 @@ def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto="", check
                         p = s.get("path") or ""
                         pre_pack = None
                         if p and "://" not in p:
-                            ent = LINE_CACHE.get(p)
+                            with LINE_CACHE_LOCK:
+                                ent = LINE_CACHE.get(p)
                             if ent is not None:
                                 pre_pack = (ent[0], ent[1], ent[2].tobytes(), ent[3].tobytes())
                         return (s["id"], s["ws"], p, s.get("file"), pre_pack)
