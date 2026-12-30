@@ -182,7 +182,7 @@ def blocks(con, sid, tokens=True, lean=False, bloom=None):
             cmd = inp.get("command") or inp.get("file_path") or ""
             cmd_s = cmd if isinstance(cmd, str) else str(cmd)
             ctx.append({"k": "tool_call", "tool": name, "cid": r["id"], "mid": r["message_id"], "l": "工具参数 · %s" % name, "n": len(args),
-                        "t": "" if lean else args, "c": "" if lean else cmd_s, "ts": ts,
+                        "t": "" if lean else args, "c": cmd_s[:120] if lean else cmd_s, "ts": ts,
                         "e": _est(args) if tokens else 0,
                         "src": "zcode"})
             if (st.get("status") not in (None, "completed", "success", "ok")
@@ -204,8 +204,15 @@ def blocks(con, sid, tokens=True, lean=False, bloom=None):
                 ec = tu_ec if tu_ec is not None else exit_code(st)
                 rblk = {"k": "tool_result", "tool": name, "cid": r["id"], "exit_code": ec,
                         "l": "工具返回 · %s" % name,
-                        "n": len(out_s), "t": "" if lean else out_s, "c": "" if lean else cmd_s, "ts": ts,
+                        "n": len(out_s), "t": "" if lean else out_s, "c": cmd_s[:120] if lean else cmd_s, "ts": ts,
                         "e": _est(out_s) if tokens else 0, "src": "zcode"}
+                if lean and cmd_s:
+                    from core.events import is_shell
+                    if is_shell(rblk["l"]):
+                        from gen_trace import prog_of
+                        _p = prog_of(cmd_s)
+                        if _p:
+                            rblk["p"] = _p
                 if failed_status:
                     rblk["tool_status"] = (raw_status if raw_status in fail_states
                                            else "canceled" if tu_cancelled else tu_st)

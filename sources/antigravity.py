@@ -692,8 +692,8 @@ def _step_context(con, ts_map, tokens=True, sid=None, home=None, lean=False, blo
             ctx.append(blk)
             if name:
                 ctx[-1]["tool"] = name
-                if not lean and name == "run_command" and args and not args.lstrip().startswith("{"):
-                    ctx[-1]["c"] = args
+                if name == "run_command" and args and not args.lstrip().startswith("{"):
+                    ctx[-1]["c"] = args[:120] if lean else args
             block_idxs.append(idx)
             if st == 132 and idx in results:
                 req_idx = len(ctx) - 1
