@@ -26,9 +26,9 @@ import os
 import re
 
 try:                                  # 作为包导入（gen_trace / trace_server）
-    from ._zstd import decompress as _zdec
+    from ._zstd import decompress as _zdec, iter_lines_raw as _zlines
 except ImportError:                   # 直接运行本文件自测
-    from _zstd import decompress as _zdec
+    from _zstd import decompress as _zdec, iter_lines_raw as _zlines
 
 try:
     from core.text import add_day_usage, _ms, day_key, est_tokens as _est
@@ -188,6 +188,23 @@ def _read_raw(path):
     return raw
 
 
+_ORIG_READ_RAW = _read_raw
+
+
+def _iter_raw_lines(path):
+    """流式按行读取 .jsonl / .jsonl.zstd（峰值 ~1 MB）；单测 patch _read_raw 时自动回退兼容。"""
+    if _read_raw is not _ORIG_READ_RAW:
+        import io
+        with io.BytesIO(_read_raw(path)) as stream:
+            yield from stream
+        return
+    if path.endswith((".zstd", ".zst")):
+        yield from _zlines(path)
+        return
+    with open(path, "rb") as fh:
+        yield from fh
+
+
 def _parse_json_bytes(line):
     if line.startswith(b"\xef\xbb\xbf"):
         line = line[3:]
@@ -202,12 +219,10 @@ def _parse_json_bytes(line):
 
 
 def rows(path, *, track_turns=False, ctx_events=False):
-    import io
-    raw = _read_raw(path)
     want = _DSH_CTX_WANT_B if ctx_events else _WANT_B
     used = _DSH_CTX_USED_TYPES if ctx_events else _DSH_USED_TYPES
     type_rx = _DSH_TYPE_RX
-    for raw_line in io.BytesIO(raw):
+    for raw_line in _iter_raw_lines(path):
         line = raw_line.strip()
         if not line:
             continue
@@ -493,13 +508,11 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
             for item in rows(path, track_turns=tracker is not None, ctx_events=True):
                 yield item
             return
-        import io
-        raw = _read_raw(path)
         want = _WANT_B
         used = _DSH_USED_TYPES
         type_rx = _DSH_TYPE_RX
         name_rx = _DSH_NAME_RX
-        for raw_line in io.BytesIO(raw):
+        for raw_line in _iter_raw_lines(path):
             line = raw_line.strip()
             if not line:
                 continue

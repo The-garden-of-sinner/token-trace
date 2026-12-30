@@ -143,13 +143,13 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
     elif path.startswith("zcode://"):
         con = zcode.connect()
         try:
-            ctx, calls, meta, _ = zcode.build(con, path.split("://", 1)[1], tokens=tokens)
+            ctx, calls, meta, _ = zcode.build(con, path.split("://", 1)[1], tokens=tokens, lean=lean, bloom=bloom)
         finally:
             con.close()
     elif path.startswith("dsh://"):
         ctx, calls, meta, _ = dsh.build(path, file_hint=file_hint, tokens=tokens, lean=lean, bloom=bloom)
     elif path.startswith("antigravity://"):
-        ctx, calls, meta, _ = antigravity.build(path, tokens=tokens)
+        ctx, calls, meta, _ = antigravity.build(path, tokens=tokens, lean=lean, bloom=bloom)
     else:
         raise KeyError(path)
     return _turn_objects(ctx, calls, meta)

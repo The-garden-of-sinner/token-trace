@@ -106,7 +106,7 @@ def calls(con, sid=None):
     return out
 
 
-def blocks(con, sid, tokens=True):
+def blocks(con, sid, tokens=True, lean=False, bloom=None):
     """按 message.sequence / part.sequence 还原 ctx 块。
     text 按角色分 user/assistant（<task-notification> 归为 injected）；
     tool 拆成 tool_call + tool_result，并从 tool_usage 补齐退出码、状态与错误码；
@@ -151,11 +151,13 @@ def blocks(con, sid, tokens=True):
         if t == "text":
             txt = p.get("text") or ""
             if txt:
+                if bloom is not None:
+                    bloom.add(txt)
                 is_inj = role == "user" and txt.lstrip().startswith("<task-notification")
                 ctx.append({"k": "injected" if is_inj else ("user" if role == "user" else "assistant"),
                             "mid": r["message_id"],
                             "l": "系统提示" if is_inj else ("用户输入" if role == "user" else "助手回复"),
-                            "n": len(txt), "t": txt, "c": "", "ts": ts,
+                            "n": len(txt), "t": "" if lean else txt, "c": "", "ts": ts,
                             "e": _est(txt) if tokens else 0, "src": "zcode"})
                 if role not in ("user", "assistant"):
                     ctx[-1]["_wait_unsafe"] = True
@@ -174,11 +176,13 @@ def blocks(con, sid, tokens=True):
             inp = st.get("input")
             if not isinstance(inp, dict):
                 inp = {} if inp is None else {"value": inp}
-            args = json.dumps(inp, ensure_ascii=False, indent=1)
+            args = json.dumps(inp, ensure_ascii=False, separators=(",", ":"))
+            if bloom is not None:
+                bloom.add(args)
             cmd = inp.get("command") or inp.get("file_path") or ""
             cmd_s = cmd if isinstance(cmd, str) else str(cmd)
             ctx.append({"k": "tool_call", "tool": name, "cid": r["id"], "mid": r["message_id"], "l": "工具参数 · %s" % name, "n": len(args),
-                        "t": args, "c": cmd_s, "ts": ts,
+                        "t": "" if lean else args, "c": "" if lean else cmd_s, "ts": ts,
                         "e": _est(args) if tokens else 0,
                         "src": "zcode"})
             if (st.get("status") not in (None, "completed", "success", "ok")
@@ -194,11 +198,13 @@ def blocks(con, sid, tokens=True):
                 out = tu_err_msg
             if out or failed_status or (tu_ec is not None and tu_ec != 0):
                 out_s = "" if out is None else (out if isinstance(out, str) else json.dumps(out, ensure_ascii=False))
+                if bloom is not None and out_s:
+                    bloom.add(out_s)
                 from core.events import exit_code
                 ec = tu_ec if tu_ec is not None else exit_code(st)
                 rblk = {"k": "tool_result", "tool": name, "cid": r["id"], "exit_code": ec,
                         "l": "工具返回 · %s" % name,
-                        "n": len(out_s), "t": out_s, "c": cmd_s, "ts": ts,
+                        "n": len(out_s), "t": "" if lean else out_s, "c": "" if lean else cmd_s, "ts": ts,
                         "e": _est(out_s) if tokens else 0, "src": "zcode"}
                 if failed_status:
                     rblk["tool_status"] = (raw_status if raw_status in fail_states
@@ -208,7 +214,9 @@ def blocks(con, sid, tokens=True):
                 ctx.append(rblk)
         elif t == "file":
             fn = p.get("filename") or p.get("mime") or "附件"
-            ctx.append({"k": "injected", "l": "附件 · %s" % fn, "n": len(fn), "t": fn,
+            if bloom is not None:
+                bloom.add(fn)
+            ctx.append({"k": "injected", "l": "附件 · %s" % fn, "n": len(fn), "t": "" if lean else fn,
                         "c": "", "ts": ts, "e": _est(fn) if tokens else 0, "src": "zcode"})
     return ctx
 
@@ -249,14 +257,14 @@ def modelio_files(home=None):
                                          "model-io-*.jsonl")))
 
 
-def build(con, sid, tokens=True):
+def build(con, sid, tokens=True, lean=False, bloom=None):
     """伪路径 zcode://<sid> → (ctx, calls, meta, turns)。
 
     ctxN（本次请求带上的块数）按时间戳推进：model_usage 没有块序列号；
     part.sequence 与 message.sequence 已在 blocks() 中用于保证同毫秒块序。
     用 <= 而不是 <，才能把「工具刚跑完、同一毫秒发起下一次调用」的那条结果算进去。
     """
-    ctx = blocks(con, sid, tokens=tokens)
+    ctx = blocks(con, sid, tokens=tokens, lean=lean, bloom=bloom)
     cs = calls(con, sid)
     j = 0
     for c in cs:
@@ -285,7 +293,7 @@ def build(con, sid, tokens=True):
             blocked.append(idx)
         if c:
             b["seq"] = c["seq"]
-            if b["k"] == "assistant":
+            if b["k"] == "assistant" and not lean:
                 c["out"].append({"kind": "assistant", "label": "回答", "text": b["t"], "idx": idx})
     row = con.execute("select title from session where id = ?", (sid,)).fetchone()
     title = (row["title"] if row else "") or sid[:8]

@@ -21,7 +21,7 @@ BLOOM_BYTES = 16384
 _BLOOM_BITS = BLOOM_BYTES * 8
 _MASK = _BLOOM_BITS - 1
 _RUN_RE = re.compile(r"[a-z0-9_]{3,}|[\u4e00-\u9fff]{2,}")
-_UESC_RE = re.compile(rb"(?:\\u[0-9a-fA-F]{4})+")
+_HEX_B = frozenset(b"0123456789abcdefABCDEF")
 
 # 256 字节映射表：A-Z -> a-z，保留 a-z0-9_ 与 UTF-8 多字节（>=0x80），其余 ASCII 变空格。
 # C 层 bytes.translate + split() 运行在 ~400 MB/s，远快于逐块 Unicode 正则。
@@ -236,17 +236,42 @@ def bloom_from_raw_bytes(raw_bytes, keep_grams=False):
         for off in range(0, n, chunk):
             lo = max(0, off - 64) if off else 0
             seen_b.update(raw_bytes[lo:off + chunk].translate(_T256).split())
-    # JSON 里若含 \uXXXX 转义的中文/ASCII，连同邻接上下文单独解码补入，确保严格零假阴性
+    # JSON 里若含 \uXXXX 转义的中文/ASCII，用 C 层 bytes.find 定位并跳过 \u0000-\u002f
+    # （含海量 ANSI \u001b 颜色码）等非词字符区间，避免 Python 正则全文件逐字节扫描。
     if b"\\u" in raw_bytes:
         extra = []
-        for m in _UESC_RE.finditer(raw_bytes):
-            try:
-                pre = raw_bytes[max(0, m.start() - 6):m.start()].decode("utf-8", "ignore")
-                mid = m.group(0).decode("unicode_escape")
-                suf = raw_bytes[m.end():min(n, m.end() + 6)].decode("utf-8", "ignore")
-                extra.append(pre + mid + suf)
-            except UnicodeDecodeError:
-                pass
+        find = raw_bytes.find
+        hexset = _HEX_B
+        pos = find(b"\\u")
+        while pos >= 0:
+            start = pos
+            cur = pos
+            any_keep = False
+            while cur + 6 <= n and raw_bytes[cur] == 92 and raw_bytes[cur + 1] == 117:
+                h0 = raw_bytes[cur + 2]
+                h1 = raw_bytes[cur + 3]
+                h2 = raw_bytes[cur + 4]
+                h3 = raw_bytes[cur + 5]
+                if h0 in hexset and h1 in hexset and h2 in hexset and h3 in hexset:
+                    if (52 <= h0 <= 57) or (h0 == 48 and h1 == 48 and 51 <= h2 <= 55):
+                        any_keep = True
+                        cur += 6
+                        continue
+                    if not any_keep:
+                        cur += 6
+                    break
+                break
+            if any_keep:
+                try:
+                    pre = raw_bytes[max(0, start - 6):start].decode("utf-8", "ignore")
+                    mid = raw_bytes[start:cur].decode("unicode_escape")
+                    suf = raw_bytes[cur:min(n, cur + 6)].decode("utf-8", "ignore")
+                    extra.append(pre + mid + suf)
+                except UnicodeDecodeError:
+                    pass
+                pos = find(b"\\u", cur)
+            else:
+                pos = find(b"\\u", cur if cur > pos else pos + 2)
         if extra:
             seen_b.update(" ".join(extra).encode("utf-8", "ignore").translate(_T256).split())
     u32 = _hashes_from_tokens(

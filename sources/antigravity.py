@@ -305,13 +305,14 @@ def _tool_label(names):
     return clean[0] if len(clean) == 1 else "%s×%d" % (clean[0], len(clean))
 
 
-def _step15_tools(pl):
-    """提取 step_type=15（PLANNER_RESPONSE）里 f20.f7[].f2 的工具名列表。"""
+def _step15_info(pl, want_text=True):
+    """单遍解析 step_type=15 的 f20，同时提取工具名（f7[].f2）与回复正文（f1 或 f3）。"""
     e20 = _proto_pick(pl, _F_20).get(20)
     if not e20 or e20[0] != "b":
-        return ""
+        return "", ""
     d = e20[1]
     p, n_d = 0, len(d)
+    f1 = f3 = None
     names = []
     while p < n_d:
         b = d[p]
@@ -363,7 +364,11 @@ def _step15_tools(pl):
             end = p + ln
             if end > n_d:
                 break
-            if fld == 7:
+            if want_text and fld == 1 and f1 is None:
+                f1 = d[p:end].decode("utf-8", "replace").strip()
+            elif want_text and fld == 3 and f3 is None:
+                f3 = d[p:end].decode("utf-8", "replace").strip()
+            elif fld == 7:
                 e2 = _proto_pick(d[p:end], _F_2).get(2)
                 if e2 and e2[0] == "b":
                     nm = e2[1].decode("utf-8", "replace").strip()
@@ -372,7 +377,12 @@ def _step15_tools(pl):
             p = end
         else:
             break
-    return _tool_label(names)
+    return _tool_label(names), (f1 or f3 or "")
+
+
+def _step15_tools(pl):
+    """提取 step_type=15（PLANNER_RESPONSE）里 f20.f7[].f2 的工具名列表。"""
+    return _step15_info(pl, want_text=False)[0]
 
 
 def _gen_record(blob):
@@ -645,7 +655,7 @@ def _step_error_text(blob):
     return e2[1].decode("utf-8", "replace").strip() if e2 and e2[0] == "b" else ""
 
 
-def _step_context(con, ts_map, tokens=True, sid=None, home=None):
+def _step_context(con, ts_map, tokens=True, sid=None, home=None, lean=False, bloom=None):
     ctx, block_idxs, user_idxs, s15_tools = [], [], [], {}
     results, running_steps, result_statuses, result_exit_codes = (
         _generic_entries(sid, home) if sid else ({}, set(), {}, {})
@@ -666,24 +676,35 @@ def _step_context(con, ts_map, tokens=True, sid=None, home=None):
             txt = _step_text(pl, 19, 2)
             kind, label, name = "user", "用户输入", ""
         elif st == 15:
-            s15_tools[idx] = _step15_tools(pl)
-            txt = _step_text(pl, 20, 1) or _step_text(pl, 20, 3)
+            s15_tools[idx], txt = _step15_info(pl)
             kind, label, name = "assistant", "助手回复", ""
         else:
             name, args = _tool(pl)
             txt = args or name
             kind, label = "tool_call", "工具参数 · %s" % (name or "工具")
         if txt:
-            ctx.append(_block(kind, label, txt, "", ts, tokens=tokens))
+            if bloom is not None:
+                bloom.add(txt)
+            blk = _block(kind, label, "" if lean else txt, "", ts, tokens=tokens)
+            if lean:
+                blk["n"] = len(txt)
+                blk["e"] = _est(txt) if tokens else 0
+            ctx.append(blk)
             if name:
                 ctx[-1]["tool"] = name
-                if name == "run_command" and args and not args.lstrip().startswith("{"):
+                if not lean and name == "run_command" and args and not args.lstrip().startswith("{"):
                     ctx[-1]["c"] = args
             block_idxs.append(idx)
             if st == 132 and idx in results:
                 req_idx = len(ctx) - 1
                 ctx[-1]["result_idx"] = len(ctx)
-                rblk = _block("tool_result", "工具结果", results[idx], "", ts, tokens=tokens)
+                rtxt = results[idx]
+                if bloom is not None and rtxt:
+                    bloom.add(rtxt)
+                rblk = _block("tool_result", "工具结果", "" if lean else rtxt, "", ts, tokens=tokens)
+                if lean:
+                    rblk["n"] = len(rtxt)
+                    rblk["e"] = _est(rtxt) if tokens else 0
                 rblk["request_idx"] = req_idx
                 rblk["link_basis"] = "id"
                 db_fail = _DB_TERMINAL_STATUSES.get(db_status)
@@ -703,7 +724,12 @@ def _step_context(con, ts_map, tokens=True, sid=None, home=None):
                 req_idx = len(ctx) - 1
                 ctx[-1]["result_idx"] = len(ctx)
                 err_txt = _step_error_text(err_details)
-                rblk = _block("tool_result", "工具结果", err_txt, "", ts, tokens=tokens)
+                if bloom is not None and err_txt:
+                    bloom.add(err_txt)
+                rblk = _block("tool_result", "工具结果", "" if lean else err_txt, "", ts, tokens=tokens)
+                if lean:
+                    rblk["n"] = len(err_txt)
+                    rblk["e"] = _est(err_txt) if tokens else 0
                 rblk["request_idx"] = req_idx
                 rblk["link_basis"] = "id"
                 rblk["tool_status"] = _DB_TERMINAL_STATUSES[db_status]
@@ -745,7 +771,7 @@ def _ro_uri(path):
     return Path(path).resolve().as_uri() + "?mode=ro"
 
 
-def parse(path, keep_ctx=True, home=None, tokens=True):
+def parse(path, keep_ctx=True, home=None, tokens=True, lean=False, bloom=None):
     """解析单个会话库，返回 {sid, title, cwd, ctx, calls, bad, block_idxs, user_idxs}。"""
     sid = os.path.basename(path)[:-3] if path.endswith(".db") else os.path.basename(path)
     con = sqlite3.connect(_ro_uri(path), uri=True, timeout=3)
@@ -780,7 +806,7 @@ def parse(path, keep_ctx=True, home=None, tokens=True):
         if keep_ctx:
             ts_map = _ts_map(con)
             ctx, block_idxs, user_idxs, s15_tools = _step_context(
-                con, ts_map, tokens=tokens, sid=sid, home=home)
+                con, ts_map, tokens=tokens, sid=sid, home=home, lean=lean, bloom=bloom)
         else:
             ctx, block_idxs = [], []
             user_idxs = [i for (i,) in con.execute("select idx from steps where step_type=14 order by idx")]
@@ -939,7 +965,7 @@ def search_blocks_early(db_path, term, max_rows, hit_fn):
                 txt = _step_text(pl, 19, 2)
                 kind, label = "user", "用户输入"
             elif st == 15:
-                txt = _step_text(pl, 20, 1) or _step_text(pl, 20, 3)
+                txt = _step15_info(pl)[1]
                 kind, label = "assistant", "助手回复"
             else:
                 name, args = _tool(pl)
@@ -1009,13 +1035,13 @@ def scan(home=None):
     return out
 
 
-def build(path, tokens=True):
+def build(path, tokens=True, lean=False, bloom=None):
     """伪路径 antigravity://<sid> → (ctx, calls, meta, turns)。"""
     sid = path.split("://", 1)[1]
     if not re.fullmatch(r"[0-9A-Za-z_-]+", sid):
         raise ValueError("invalid antigravity session id: " + sid)
     p = os.path.join(AG_HOME, "conversations", sid + ".db")
-    r = parse(p, keep_ctx=True, tokens=tokens)
+    r = parse(p, keep_ctx=True, tokens=tokens, lean=lean, bloom=bloom)
     cs = r["calls"]
     meta = {"aiTitle": r["title"], "_compactions": [], "_skipped_lines": r["bad"]}
     blocked = [i for i, b in enumerate(r["ctx"]) if b.pop("_wait_unsafe", False)]
