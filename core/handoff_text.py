@@ -40,11 +40,12 @@ def basis(row, en=False):
     labels = {"exit_code": "退出码", "heuristic": "输出推断", "diff": "差异输出",
               "receipt": "工具确认回执", "log": "日志", "scope": "范围待核对", "missing": "证据不足",
               "output": "脚本统计输出", "conflict": "证据冲突", "git_status": "当时的 Git 状态",
-              "assistant": "助手陈述", "git": "Git 回执", "blocked": "工具拦截"}
+              "assistant": "助手陈述", "git": "Git 回执", "blocked": "工具拦截",
+              "tool_status": "工具未完成或被拦"}
     if en:
         from core.handoff_en import BASIS
         labels = BASIS
-    basis = labels[row["basis"]]
+    basis = labels.get(row["basis"], row["basis"])
     if row["basis"] == "exit_code":
         basis += " %d" % row.get("exit_code", row.get("execution", {}).get("exit_code"))
     if row.get("link_basis") == "order":

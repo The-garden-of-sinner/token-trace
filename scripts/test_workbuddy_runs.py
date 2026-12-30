@@ -165,8 +165,13 @@ class WorkBuddyTests(unittest.TestCase):
             self.assertEqual(acts[2].get("tool_error_code"), "8002")
             self.assertNotIn("tool_status", acts[0])
             self.assertNotIn("tool_error_code", acts[0])
-            doc = handoff.report(analytics, {"s": {"id": "s1", "src": "workbuddy"}, "ctx": ctx}, {})["data"]
+            report = handoff.report(analytics, {"s": {"id": "s1", "src": "workbuddy"}, "ctx": ctx}, {})
+            doc = report["data"]
             self.assertTrue(any(f["basis"] == "tool_status" for f in doc["failed"]))
+            # 文本交接单必须能渲染 tool_status 依据（此前缺标签会 KeyError）。
+            from core import handoff_text
+            self.assertIn("[工具未完成或被拦]", handoff_text.sheet(doc, report["meta"]))
+            self.assertIn("[tool incomplete or blocked]", handoff_text.sheet(doc, report["meta"], en=True))
         finally:
             Path(tmp_p).unlink(missing_ok=True)
 

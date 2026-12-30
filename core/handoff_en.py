@@ -45,7 +45,8 @@ NEXT = {
 BASIS = {"exit_code": "exit code", "heuristic": "inferred from output", "diff": "diff output",
          "receipt": "tool confirmation", "log": "log", "scope": "scope unclear", "missing": "insufficient evidence",
          "output": "script output summary", "conflict": "conflicting evidence", "git_status": "earlier Git status",
-         "assistant": "assistant claim", "git": "Git output", "blocked": "blocked"}
+         "assistant": "assistant claim", "git": "Git output", "blocked": "blocked",
+         "tool_status": "tool incomplete or blocked"}
 
 ACTIONS = {"修改请求": "edit request", "读取": "read", "CI 查询": "CI query", "验证记录": "check",
            "命令": "command", "异步操作": "background task", "其他工具": "other tool"}
