@@ -71,12 +71,14 @@ def _script(text, polling):
     parts = []
     if text.startswith("["):
         items = _json(text)
-        if not isinstance(items, list) or not items or not all(
-                isinstance(item, dict) and item.get("type") == "input_text" and
-                isinstance(item.get("text"), str) for item in items):
+        if (not isinstance(items, list) or not items or not all(
+                isinstance(item, dict) and (
+                    (item.get("type") == "input_text" and isinstance(item.get("text"), str))
+                    or item.get("type") == "input_image"
+                ) for item in items) or items[0].get("type") != "input_text"):
             return None, None, None
         text = items[0]["text"]
-        parts = [item["text"] for item in items[1:]]
+        parts = [item["text"] for item in items[1:] if item.get("type") == "input_text"]
     cell = _CELL.match(text)
     if cell:
         return ("cell_id", cell[1]), None, None

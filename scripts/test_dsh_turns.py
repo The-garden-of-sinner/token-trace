@@ -215,6 +215,17 @@ class DshTurns(unittest.TestCase):
                          ("failed", "tool_status", "error", "MODEL_DOES_NOT_SUPPORT_IMAGES"))
         self.assertIn("unsupported image", ctx[acts[0]["result_idx"]]["t"])
 
+    def test_system_reminder_classified_as_injected(self):
+        rem = event("user/message", role="user", source=dict(kind="runtime-context"),
+                    content=[dict(type="text", text="<system-reminder>\ncwd: /tmp\n</system-reminder>")])
+        rows = [start(), rem, user(), assistant(), end()]
+        raw = "".join(lines(rows)).encode()
+        with patch.object(dsh, "_read_raw", return_value=raw):
+            r = dsh.parse("sample.jsonl")
+        self.assertEqual([b["k"] for b in r["ctx"]], ["injected", "user", "assistant"])
+        self.assertEqual(r["title"], "请求")
+        self.assertEqual(r["meta"]["_turn_events"][-1]["reply_idx"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

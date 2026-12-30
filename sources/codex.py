@@ -88,7 +88,7 @@ _FAST_CID_RX = re.compile(rb'"call_id"\s*:\s*"([^"\\]+)"')
 _FAST_SID_RX = re.compile(rb'"(?:session_id|id)":"([^"\\]+)"')
 _JSON_ENC_STR = json.encoder.c_encode_basestring
 _RESPONSE_BLOCK_TYPES = frozenset((
-    b"message", b"function_call", b"custom_tool_call",
+    b"message", b"agent_message", b"function_call", b"custom_tool_call",
     b"function_call_output", b"custom_tool_call_output",
 ))
 # 保留 compacted 作为时间标记，不加入 ctx，避免原文块号漂移。
@@ -333,6 +333,7 @@ def rows(path):
 
 _BLOCK_KIND = {
     "message": None,                      # 按 role 再判
+    "agent_message": "injected",
     "function_call_output": "tool_result",
     "custom_tool_call_output": "tool_result",
     "function_call": "tool_call",
@@ -403,7 +404,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
         if top_t != b"response_item" or pt is None:
             return False
         if pt not in _RESPONSE_BLOCK_TYPES:
-            return True
+            return not (keep_ctx and pt == b"compaction")
         if keep_ctx or (turn_index and pt == b"message"):
             return False
         if pt == b"message":
@@ -569,6 +570,11 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
             continue
 
         if t == "response_item":
+            if pt == "compaction":
+                # 实测后续 input_tokens 未收缩（ratio≈1.03–1.18），只记位置标记，不置 reset_pending。
+                markers.append({"at": nblocks, "ts": _ms(d.get("timestamp")),
+                                "kind": "compaction", "marker_only": True})
+                continue
             k = _BLOCK_KIND.get(pt)
             if pt == "message":
                 role = pl.get("role") or "assistant"
@@ -611,7 +617,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
                         head.append({"k": "user", "t": txt})
                 continue
             if k:
-                txt = _text(pl) if pt == "message" else (
+                txt = _text(pl) if pt in ("message", "agent_message") else (
                     pl.get("arguments") or pl.get("input") or "")
                 if pt in ("function_call_output", "custom_tool_call_output"):
                     txt = pl.get("output") or ""
@@ -1085,7 +1091,7 @@ def candidate_blocks(file_path, needles, fold, *, rows=None, reverse=False, need
         idx = index
         possible = _line_may_match(raw, needles, fold, overlap)
         # 多段消息在 _text 里直接拼接，匹配词可能跨段。
-        if not possible and pt_fast == b"message":
+        if not possible and pt_fast in (b"message", b"agent_message"):
             possible = raw.count(b'"text"') >= 2 or b'"input_text":' in raw
         if not possible and (b'\\u' in raw or (formatted and _NONSTR_FIELD_RX.search(raw))):
             # 中英混写或大小写混合的 Unicode 转义，及列表/对象形式的工具字段，均须解码核对。
@@ -1141,7 +1147,7 @@ def candidate_blocks(file_path, needles, fold, *, rows=None, reverse=False, need
                 untagged_call = True
         if not possible and pt_fast is not None:
             continue
-        if pt == "message":
+        if pt in ("message", "agent_message"):
             txt = _text(pl)
         elif k == "tool_result":
             txt = pl.get("output") or ""

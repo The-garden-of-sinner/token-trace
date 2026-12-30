@@ -268,6 +268,48 @@ class AntigravityResults(unittest.TestCase):
         self.assertEqual(ctx[acts[1]["result_idx"]]["request_idx"], acts[1]["idx"])
         self.assertTrue(dbp.exists())
 
+    def test_db_status_resolves_stale_running_and_missing_terminal(self):
+        sid = "eeee1111-2222-3333-4444-555566667777"
+        home = self._make_home()
+        dbp = home / "conversations" / (sid + ".db")
+        trdir = home / "brain" / sid / ".system_generated" / "logs"
+        trdir.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(str(dbp))
+        con.execute("create table steps (idx integer primary key, step_type integer, "
+                    "status integer, error_details blob, metadata blob, step_payload blob)")
+        con.execute("create table gen_metadata (idx integer primary key, data blob)")
+        con.execute("create table trajectory_metadata_blob (id text, data blob)")
+        con.executemany(
+            "insert into steps values (?,?,?,?,?,?)",
+            [(1, 14, 3, b"", b"", _pbytes(19, _pbytes(2, "run tools"))),
+             (2, 132, 3, b"", b"", self._tool_pl("run_command", json.dumps({"CommandLine": "echo ok"}))),
+             (3, 132, 6, _pbytes(2, "user canceled"), b"", self._tool_pl("read_file", json.dumps({"Path": "a.py"}))),
+             (4, 132, 2, b"", b"", self._tool_pl("run_command", json.dumps({"CommandLine": "sleep 9"})))])
+        con.commit()
+        con.close()
+        (trdir / "transcript_full.jsonl").write_text(
+            "".join(json.dumps({"type": "GENERIC", "step_index": i, "status": "RUNNING", "content": "working"}) + "\n"
+                    for i in (2, 3, 4)),
+            encoding="utf-8")
+        ctx = A.parse(str(dbp), keep_ctx=True, home=str(home))["ctx"]
+        tcs = [b for b in ctx if b["k"] == "tool_call"]
+        # step 2: DB DONE 清除 stale running_result，且不伪造空结果块
+        self.assertIsNone(tcs[0].get("result_idx"))
+        self.assertFalse(tcs[0].get("running_result"))
+        # step 3: DB CANCELED 补回带 error_details 文本的 failed/tool_status 结果块
+        self.assertFalse(tcs[1].get("running_result"))
+        r3 = ctx[tcs[1]["result_idx"]]
+        self.assertEqual((r3["tool_status"], r3["link_basis"], r3["t"]), ("canceled", "id", "user canceled"))
+        # step 4: DB 仍为 2，保留 running_result
+        self.assertTrue(tcs[2].get("running_result"))
+
+        def hit_fn(text, term, cap):
+            pos = text.find(term)
+            return ([pos] if pos >= 0 else []), 1
+        st, rows = A.search_blocks_early(str(dbp), "user canceled", 5, hit_fn)
+        self.assertIn(st, ("complete", "done", "full"))
+        self.assertEqual(rows[0][0], tcs[1]["result_idx"])
+
 
 if __name__ == "__main__":
     try:

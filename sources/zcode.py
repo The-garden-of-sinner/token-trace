@@ -5,7 +5,7 @@
   session        会话元数据（title / directory / parent_id）
   model_usage    逐次模型调用（token / 模型 / 时间 / 状态），是 calls 的唯一来源
   message + part 消息与内容块（text / tool / reasoning / file），用于还原 ctx
-  tool_usage     工具执行记录（可选，用于校验工具名）
+  tool_usage     工具执行记录（按 session_id + tool_call_id 补充退出码与错误元数据）
 补充源：~/.zcode/cli/rollout/model-io-*.jsonl
   请求级快照，只补 db 没有的 system prompt 与工具 schema；
   覆盖不全（本机 170/1287 ≈ 13%），**不参与逐调用统计**，避免重复计数。
@@ -108,14 +108,25 @@ def calls(con, sid=None):
 
 def blocks(con, sid, tokens=True):
     """按 message.sequence / part.sequence 还原 ctx 块。
-    text 按角色分 user/assistant；tool 拆成 tool_call + tool_result；reasoning 不入 ctx
-    （与 WorkBuddy 口径一致：多数实现不回传思考内容）。"""
+    text 按角色分 user/assistant（<task-notification> 归为 injected）；
+    tool 拆成 tool_call + tool_result，并从 tool_usage 补齐退出码、状态与错误码；
+    reasoning 不入 ctx（与 WorkBuddy 口径一致：多数实现不回传思考内容）。"""
+    tool_meta = {}
+    try:
+        for r_tu in con.execute(
+            "select tool_call_id, status, exit_code, error_code, error_message, cancelled_by_user "
+            "from tool_usage where session_id = ?", (sid,)):
+            tcid = r_tu["tool_call_id"]
+            if tcid:
+                tool_meta[tcid] = r_tu
+    except sqlite3.OperationalError:
+        pass
     rows = con.execute("""
       select p.id, p.message_id, p.time_created, p.sequence as pseq, p.data as pdata,
              m.data as mdata, m.sequence as mseq, m.time_created as mts
       from part p join message m on m.id = p.message_id
       where p.session_id = ?
-      order by m.time_created, p.time_created, p.rowid
+      order by m.sequence, p.sequence, p.rowid
     """, (sid,))
     ctx, msg_role = [], {}
     last_ts = 0
@@ -140,8 +151,10 @@ def blocks(con, sid, tokens=True):
         if t == "text":
             txt = p.get("text") or ""
             if txt:
-                ctx.append({"k": "user" if role == "user" else "assistant", "mid": r["message_id"],
-                            "l": "用户输入" if role == "user" else "助手回复",
+                is_inj = role == "user" and txt.lstrip().startswith("<task-notification")
+                ctx.append({"k": "injected" if is_inj else ("user" if role == "user" else "assistant"),
+                            "mid": r["message_id"],
+                            "l": "系统提示" if is_inj else ("用户输入" if role == "user" else "助手回复"),
                             "n": len(txt), "t": txt, "c": "", "ts": ts,
                             "e": _est(txt) if tokens else 0, "src": "zcode"})
                 if role not in ("user", "assistant"):
@@ -151,6 +164,13 @@ def blocks(con, sid, tokens=True):
             st = p.get("state")
             if not isinstance(st, dict):
                 st = {}
+            call_id = p.get("callID") or p.get("callId")
+            tu = tool_meta.get(call_id) if call_id else None
+            tu_ec = tu["exit_code"] if (tu is not None and type(tu["exit_code"]) is int) else None
+            tu_st = tu["status"] if tu is not None else None
+            tu_cancelled = bool(tu["cancelled_by_user"]) if tu is not None else False
+            tu_err_code = tu["error_code"] if tu is not None else None
+            tu_err_msg = tu["error_message"] if tu is not None else None
             inp = st.get("input")
             if not isinstance(inp, dict):
                 inp = {} if inp is None else {"value": inp}
@@ -161,25 +181,33 @@ def blocks(con, sid, tokens=True):
                         "t": args, "c": cmd_s, "ts": ts,
                         "e": _est(args) if tokens else 0,
                         "src": "zcode"})
-            if st.get("status") not in (None, "completed", "success", "ok"):
+            if (st.get("status") not in (None, "completed", "success", "ok")
+                    or tu_st not in (None, "completed", "success", "ok")):
                 ctx[-1]["_wait_unsafe"] = True
             raw_status = st.get("status")
-            failed_status = raw_status in ("error", "failed", "cancelled", "canceled")
+            fail_states = ("error", "failed", "cancelled", "canceled")
+            failed_status = raw_status in fail_states or tu_st in fail_states or tu_cancelled
             out = st.get("output")
             if not out and st.get("error"):
                 out = st.get("error")
-            if out or failed_status:
+            if not out and tu_err_msg:
+                out = tu_err_msg
+            if out or failed_status or (tu_ec is not None and tu_ec != 0):
                 out_s = "" if out is None else (out if isinstance(out, str) else json.dumps(out, ensure_ascii=False))
                 from core.events import exit_code
-                rblk = {"k": "tool_result", "tool": name, "cid": r["id"], "exit_code": exit_code(st),
+                ec = tu_ec if tu_ec is not None else exit_code(st)
+                rblk = {"k": "tool_result", "tool": name, "cid": r["id"], "exit_code": ec,
                         "l": "工具返回 · %s" % name,
                         "n": len(out_s), "t": out_s, "c": cmd_s, "ts": ts,
                         "e": _est(out_s) if tokens else 0, "src": "zcode"}
                 if failed_status:
-                    rblk["tool_status"] = raw_status
+                    rblk["tool_status"] = (raw_status if raw_status in fail_states
+                                           else "canceled" if tu_cancelled else tu_st)
+                if tu_err_code:
+                    rblk["tool_error_code"] = str(tu_err_code)
                 ctx.append(rblk)
         elif t == "file":
-            fn = p.get("filename") or "附件"
+            fn = p.get("filename") or p.get("mime") or "附件"
             ctx.append({"k": "injected", "l": "附件 · %s" % fn, "n": len(fn), "t": fn,
                         "c": "", "ts": ts, "e": _est(fn) if tokens else 0, "src": "zcode"})
     return ctx
@@ -224,8 +252,8 @@ def modelio_files(home=None):
 def build(con, sid, tokens=True):
     """伪路径 zcode://<sid> → (ctx, calls, meta, turns)。
 
-    ctxN（本次请求带上的块数）只能按时间戳推进：db 里 message.sequence 与
-    part.sequence 实测全为 0，无法做序列切分；part.time_created 完整（0 缺失）。
+    ctxN（本次请求带上的块数）按时间戳推进：model_usage 没有块序列号；
+    part.sequence 与 message.sequence 已在 blocks() 中用于保证同毫秒块序。
     用 <= 而不是 <，才能把「工具刚跑完、同一毫秒发起下一次调用」的那条结果算进去。
     """
     ctx = blocks(con, sid, tokens=tokens)

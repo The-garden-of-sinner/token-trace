@@ -145,6 +145,70 @@ class WeakSources(unittest.TestCase):
             finally:
                 db.close()
 
+    def test_zcode_tool_usage_bare_exit_sequence_and_labels(self):
+        from core import events
+        from server import history
+        self.assertEqual(history._shell_exit("Exit code 2\nboom", False), 2)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(make_demo, "OUT", Path(tmp)):
+            db = sqlite3.connect(str(make_demo.write_zcode()))
+            try:
+                db.row_factory = sqlite3.Row
+                sid = db.execute("select id from session").fetchone()[0]
+                mid = db.execute("select id from message limit 1").fetchone()[0]
+                db.execute("drop table if exists tool_usage")
+                db.execute(
+                    "create table tool_usage ("
+                    "session_id text, tool_call_id text, status text, exit_code integer, "
+                    "error_code text, error_message text, cancelled_by_user integer)")
+                db.executemany(
+                    "insert into message (id, session_id, time_created, sequence, data) values (?,?,?,?,?)",
+                    [("m-seq", sid, 9999999999000, 90, json.dumps({"role": "assistant"})),
+                     ("m-inj", sid, 9999999999500, 95, json.dumps({"role": "user"}))])
+                db.executemany(
+                    "insert into part (id, message_id, session_id, time_created, sequence, data) "
+                    "values (?,?,?,?,?,?)",
+                    # sequence=1 (ts 较晚) 应排在 sequence=2 (ts 较早) 之前
+                    [("p-bare", "m-seq", sid, 9999999999020, 1,
+                      json.dumps({"type": "tool", "tool": "Bash", "callID": "c-bare",
+                                  "state": {"status": "completed", "input": {"command": "false"},
+                                            "output": "Exit code 2\nboom"}})),
+                     ("p-text", "m-seq", sid, 9999999999010, 2,
+                      json.dumps({"type": "text", "text": "after-tool"})),
+                     ("p-silent", "m-seq", sid, 9999999999030, 3,
+                      json.dumps({"type": "tool", "tool": "Bash", "callID": "c-silent",
+                                  "state": {"status": "completed", "input": {"command": "exit 7"},
+                                            "output": ""}})),
+                     ("p-err", "m-seq", sid, 9999999999040, 4,
+                      json.dumps({"type": "tool", "tool": "WebSearch", "callID": "c-err",
+                                  "state": {"status": "error", "input": {"q": "x"}}})),
+                     ("p-inj", "m-inj", sid, 9999999999500, 0,
+                      json.dumps({"type": "text", "text": "<task-notification>\n<task-id>1</task-id>"})),
+                     ("p-file", "m-inj", sid, 9999999999501, 1,
+                      json.dumps({"type": "file", "mime": "image/png", "url": "zcode-artifact://x"}))])
+                db.executemany(
+                    "insert into tool_usage values (?,?,?,?,?,?,?)",
+                    [(sid, "c-bare", "completed", 2, None, None, 0),
+                     (sid, "c-silent", "completed", 7, None, None, 0),
+                     (sid, "c-err", "error", None, "3009", "rate limit", 0)])
+                ctx, _, _, _ = zcode.build(db, sid)
+                i_bare = next(i for i, b in enumerate(ctx) if b.get("cid") == "p-bare")
+                i_text = next(i for i, b in enumerate(ctx) if b.get("t") == "after-tool")
+                self.assertLess(i_bare, i_text)
+                events.link_tools(ctx)
+                acts = {a["command"] or a["tool"]: a
+                        for a in history.actions({"id": "zcode-" + sid, "src": "zcode"}, ctx)}
+                self.assertEqual((acts["false"]["status"], acts["false"]["exit_code"]), ("failed", 2))
+                self.assertEqual((acts["exit 7"]["status"], acts["exit 7"]["exit_code"]), ("failed", 7))
+                self.assertEqual((acts["WebSearch"]["status"], acts["WebSearch"].get("tool_error_code")),
+                                 ("failed", "3009"))
+                self.assertEqual(ctx[acts["WebSearch"]["result_idx"]]["t"], "rate limit")
+                inj = next(b for b in ctx if "<task-notification>" in b["t"])
+                self.assertEqual(inj["k"], "injected")
+                img = next(b for b in ctx if b["t"] == "image/png")
+                self.assertEqual(img["l"], "附件 · image/png")
+            finally:
+                db.close()
+
     def test_ag_tool_steps_and_transcript(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(make_demo, "OUT", Path(tmp)):
             p = make_demo.write_antigravity()

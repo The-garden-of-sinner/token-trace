@@ -9,7 +9,7 @@ _PATCH_FILE = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to):[ \t]*
 _TEST = re.compile(r"\b(?:test|pytest|unittest|ctest|selftest|build|make|check|lint|vet|ci|coverage|mvn|cargo|go test)\b", re.I)
 _FAILURE = re.compile(r"(?im)^[ \t]*(?:--- )?(?:FAIL(?:ED)?\b|ERROR\b|Traceback \(most recent call last\))"
                       r"|\b[1-9]\d* (?:failed|errors?)\b|^FAILED \(failures=")
-_EXIT = re.compile(r"(?:(?:Process|Command) exited with code|Exit code:)\s*(-?\d+)\.?\s*", re.I)
+_EXIT = re.compile(r"(?:(?:Process|Command) exited with code|Exit code:?)\s*(-?\d+)\.?\s*", re.I)
 _PASS = re.compile(r"(?im)^(?:PASS\s*$|ok\s+\S+|.*?\b\d+ passed\b)")
 # 只用于摘录排序，日志里的统计行不能决定执行状态。
 _SUMMARY = re.compile(r"(?im)^[ \t=]*(?:Ran \d+ tests?\b|\d+ (?:passed|failed)\b|共\s*\d+\s*项检查|Tests?:\s*\d+)")

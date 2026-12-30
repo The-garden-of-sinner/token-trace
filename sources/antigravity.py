@@ -635,13 +635,30 @@ def _generic_results(sid, home=None):
     return _generic_entries(sid, home)[0]
 
 
+_DB_TERMINAL_STATUSES = {3: None, 4: "invalid", 6: "canceled", 7: "error"}
+
+
+def _step_error_text(blob):
+    if not blob:
+        return ""
+    e2 = _proto_pick(bytes(blob), _F_2).get(2)
+    return e2[1].decode("utf-8", "replace").strip() if e2 and e2[0] == "b" else ""
+
+
 def _step_context(con, ts_map, tokens=True, sid=None, home=None):
     ctx, block_idxs, user_idxs, s15_tools = [], [], [], {}
     results, running_steps, result_statuses, result_exit_codes = (
         _generic_entries(sid, home) if sid else ({}, set(), {}, {})
     )
-    for idx, st, payload in con.execute(
-            "select idx, step_type, step_payload from steps where step_type in (14,15,132) order by idx"):
+    try:
+        rows = con.execute(
+            "select idx, step_type, status, error_details, step_payload from steps "
+            "where step_type in (14,15,132) order by idx")
+    except sqlite3.OperationalError:
+        rows = con.execute(
+            "select idx, step_type, null, null, step_payload from steps "
+            "where step_type in (14,15,132) order by idx")
+    for idx, st, db_status, err_details, payload in rows:
         pl = bytes(payload or b"")
         ts = int(ts_map.get(idx, 0) * 1000)
         if st == 14:
@@ -669,8 +686,11 @@ def _step_context(con, ts_map, tokens=True, sid=None, home=None):
                 rblk = _block("tool_result", "工具结果", results[idx], "", ts, tokens=tokens)
                 rblk["request_idx"] = req_idx
                 rblk["link_basis"] = "id"
+                db_fail = _DB_TERMINAL_STATUSES.get(db_status)
                 if idx in result_statuses:
                     rblk["tool_status"] = result_statuses[idx]
+                elif db_fail:
+                    rblk["tool_status"] = db_fail
                 if idx in result_exit_codes:
                     rblk["exit_code"] = result_exit_codes[idx]
                 if name:
@@ -678,7 +698,20 @@ def _step_context(con, ts_map, tokens=True, sid=None, home=None):
                 ctx.append(rblk)
                 # 与 ctx 保持等长同步，block_idxs 的下标仍直接对应 ctx 下标。
                 block_idxs.append(idx)
-            elif st == 132 and idx in running_steps:
+            elif st == 132 and db_status in (4, 6, 7):
+                # transcript 停在 RUNNING 或缺失终态，但 SQLite 已落终态失败/取消时补回结果块。
+                req_idx = len(ctx) - 1
+                ctx[-1]["result_idx"] = len(ctx)
+                err_txt = _step_error_text(err_details)
+                rblk = _block("tool_result", "工具结果", err_txt, "", ts, tokens=tokens)
+                rblk["request_idx"] = req_idx
+                rblk["link_basis"] = "id"
+                rblk["tool_status"] = _DB_TERMINAL_STATUSES[db_status]
+                if name:
+                    rblk["tool"] = name
+                ctx.append(rblk)
+                block_idxs.append(idx)
+            elif st == 132 and idx in running_steps and db_status != 3:
                 ctx[-1]["running_result"] = True
     return ctx, block_idxs, user_idxs, s15_tools
 
@@ -892,9 +925,15 @@ def search_blocks_early(db_path, term, max_rows, hit_fn):
         _sid = os.path.splitext(os.path.basename(db_path))[0]
         _home = os.path.dirname(os.path.dirname(os.path.abspath(db_path)))
         results = _generic_results(_sid, _home)
-        for _idx, st, payload in con.execute(
-                "select idx, step_type, step_payload from steps "
-                "where step_type in (14,15,132) order by idx"):
+        try:
+            step_rows = con.execute(
+                "select idx, step_type, status, error_details, step_payload from steps "
+                "where step_type in (14,15,132) order by idx")
+        except sqlite3.OperationalError:
+            step_rows = con.execute(
+                "select idx, step_type, null, null, step_payload from steps "
+                "where step_type in (14,15,132) order by idx")
+        for _idx, st, db_status, err_details, payload in step_rows:
             pl = bytes(payload or b"")
             if st == 14:
                 txt = _step_text(pl, 19, 2)
@@ -920,8 +959,8 @@ def search_blocks_early(db_path, term, max_rows, hit_fn):
                 rows.append((cur_idx, kind, label, len(txt), txt, mpos[0]))
                 if max_rows and len(rows) >= max_rows:
                     return "full", rows
-            if st == 132 and _idx in results:
-                rtxt = results[_idx]
+            if st == 132 and (_idx in results or db_status in (4, 6, 7)):
+                rtxt = results[_idx] if _idx in results else _step_error_text(err_details)
                 cur_ridx = blk_idx
                 blk_idx += 1
                 if rtxt:

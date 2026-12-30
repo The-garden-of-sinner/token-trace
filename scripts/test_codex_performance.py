@@ -355,6 +355,29 @@ class Streaming(unittest.TestCase):
             self.assertEqual(list(lines(path)), [b"first\n", large + b"tail\n", b"\n", b"end"])
             self.assertEqual(list(lines(path, strip_nl=True)), [b"first", large + b"tail", b"", b"end"])
 
+    def test_compaction_marker_and_agent_message(self):
+        rows = [
+            record("response_item", type="message", role="user",
+                   content=[{"type": "input_text", "text": "hello"}]),
+            record("response_item", type="compaction", encrypted_content="enc"),
+            record("token_usage_record", usage={"input_tokens": 20, "output_tokens": 5}),
+            record("response_item", type="agent_message", author="/root/sub", recipient="/root",
+                   content=[{"type": "input_text", "text": "AgentNeedle done"}]),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "c.jsonl"
+            path.write_bytes(rollout(rows))
+            full = codex.parse(str(path), keep_ctx=True)
+            fast = codex.parse(str(path), keep_ctx=False)
+            self.assertEqual([b["k"] for b in full["ctx"]], ["user", "injected"])
+            self.assertEqual(full["meta"]["_compactions"][0]["kind"], "compaction")
+            self.assertTrue(full["meta"]["_compactions"][0]["marker_only"])
+            self.assertFalse(full["calls"][0].get("reset_before"))
+            self.assertEqual(fast["calls"][0]["ctxN"], full["calls"][0]["ctxN"])
+            cands = list(codex.candidate_blocks(str(path), [b"agentneedle"], True))
+            self.assertEqual(len(cands), 1)
+            self.assertEqual((cands[0][0], cands[0][1]["k"]), (1, "injected"))
+
 
 if __name__ == "__main__":
     unittest.main()

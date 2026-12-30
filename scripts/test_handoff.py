@@ -800,6 +800,28 @@ class Layer2Evidence(unittest.TestCase):
                          [("exec", "failed", "heuristic"),
                           ("wait", "failed", "heuristic")])
 
+    def test_codex_script_allows_input_image_items(self):
+        from server import codex_runs
+        chunk = json.dumps({"chunk_id": "abc", "wall_time_seconds": 0.2, "exit_code": 0, "output": "ok"})
+        with_img = json.dumps([
+            {"type": "input_text", "text": "Script completed\nWall time 0.2 seconds\nOutput:\n"},
+            {"type": "input_text", "text": chunk},
+            {"type": "input_image", "image_url": "data:image/png;base64,AA=="},
+        ])
+        self.assertEqual(codex_runs._script(with_img, polling=True), (None, 0, "ok"))
+        sess_img = json.dumps([
+            {"type": "input_text", "text": "Script completed\nWall time 0.2 seconds\nOutput:\n"},
+            {"type": "input_text", "text": json.dumps({"chunk_id": "abc", "wall_time_seconds": 0.2, "session_id": 42, "output": ""})},
+            {"type": "input_image", "image_url": "data:image/png;base64,AA=="},
+        ])
+        self.assertEqual(codex_runs._script(sess_img, polling=False), (("session_id", 42), None, None))
+        bad_item = json.dumps([
+            {"type": "input_text", "text": "Script completed\nWall time 0.2 seconds\nOutput:\n"},
+            {"type": "input_text", "text": chunk},
+            {"type": "unknown_type"},
+        ])
+        self.assertEqual(codex_runs._script(bad_item, polling=True), (None, None, None))
+
 
 
 if __name__ == "__main__":

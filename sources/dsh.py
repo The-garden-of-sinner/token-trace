@@ -479,12 +479,15 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
 
         if t == "user/message":
             txt = _text(data.get("content"))
-            if not first_user and txt.strip():
+            is_inj = txt.lstrip().startswith("<system-reminder")
+            if not first_user and txt.strip() and not is_inj:
                 first_user = txt
             if keep_ctx:
-                ctx.append({"k": "user", "l": "用户输入", "n": len(txt), "t": txt,
+                ctx.append({"k": "injected" if is_inj else "user",
+                            "l": "系统提示" if is_inj else "用户输入",
+                            "n": len(txt), "t": txt,
                             "c": "", "ts": ts, "e": _est(txt) if tokens else 0, "src": "dsh"})
-            elif len(head) < 8:
+            elif len(head) < 8 and not is_inj:
                 head.append(txt)
             nblocks += 1
             continue
