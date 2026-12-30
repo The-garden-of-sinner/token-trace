@@ -784,6 +784,22 @@ class Layer2Evidence(unittest.TestCase):
         d_ws = sample(ws_edit, ok, src="workbuddy")
         self.assertTrue(any(r["kind"] == "recheck" for r in report(d_ws)["data"]["pending"]))
 
+    def test_codex_script_failed_and_plain_unwrap(self):
+        from server import codex_runs
+        plain_fail = codex_runs.unwrap_script("Script failed\nWall time 0.1 seconds\nOutput:\nsyntax boom")
+        self.assertEqual((plain_fail["state"], plain_fail["text"]), ("failed", "syntax boom"))
+        plain_done = codex_runs.unwrap_script("Script completed\nWall time 0.1 seconds\nOutput:\nok text")
+        self.assertEqual((plain_done["state"], plain_done["text"]), ("completed", "ok text"))
+
+        fail_list = agent.CodexRunTests.wrapped("Script error: SyntaxError: bad token").replace(
+            "Script completed", "Script failed")
+        d = sample(("exec", "throw new Error('x')", fail_list),
+                   ("wait", '{"cell_id":"g1:1"}', fail_list))
+        acts = list(history.actions(d["s"], d["ctx"]))
+        self.assertEqual([(a["tool"], a["status"], a["status_basis"]) for a in acts],
+                         [("exec", "failed", "heuristic"),
+                          ("wait", "failed", "heuristic")])
+
 
 
 if __name__ == "__main__":

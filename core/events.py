@@ -149,6 +149,17 @@ def link_tools(ctx):
             if is_shell(tool) and not b.get("c"):
                 b["c"] = command(b["t"])
             continue
+        # 数据源已按 ID 直接配对时保留原始 link_basis 与 request_idx，避免被顺序规则降级。
+        pre_req = b.get("request_idx")
+        if pre_req is not None:
+            if cid:
+                ids.pop(cid, None)
+            pending.pop(pre_req, None)
+            if 0 <= pre_req < len(ctx) and ctx[pre_req].get("c") and not b.get("c"):
+                b["c"] = ctx[pre_req]["c"]
+            continue
+        if b.get("link_basis") == "id" and not cid:
+            continue
         start = ids.pop(cid, None) if cid else None
         basis = "id"
         if start is None and not cid:

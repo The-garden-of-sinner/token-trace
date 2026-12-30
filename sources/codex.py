@@ -45,8 +45,15 @@ _CODEX_SYS_TAGS = (
     "environment_context",
     "user_instructions",
     "permissions_instructions",
+    "permissions instructions",
+    "model_instructions",
     "collaboration_mode",
     "skills_instructions",
+    "command_sessions",
+    "codex_apps_client_time_context",
+    "turn_aborted",
+    "in-app-browser-context",
+    "external_codex_apps_open_page",
     "context",
     "file",
     "files",
@@ -54,6 +61,16 @@ _CODEX_SYS_TAGS = (
 )
 _CODEX_TAG_RE = re.compile(
     r"^<\s*(?:" + "|".join(_CODEX_SYS_TAGS) + r")(?:\s|>)", re.I)
+_CODEX_INJ_PREFIXES = (
+    "# AGENTS.md instructions",
+    "# Files mentioned by the user:",
+    "# Files pasted by the user:",
+)
+
+
+def _is_injected_user(txt):
+    s = txt.lstrip()
+    return bool(_CODEX_TAG_RE.match(s)) or s.startswith(_CODEX_INJ_PREFIXES)
 
 CODEX_HOME = os.environ.get("CODEX_HOME", os.path.expanduser("~/.codex"))
 
@@ -122,6 +139,7 @@ def _lean_output_metrics(obj, bloom):
     total_len = 2 * len(obj)
     cjk_total = 0
     texts = []
+    encoded = [] if bloom is not None else None
     for it in obj:
         if type(it) is not dict or len(it) != 2 or it.get("type") != "input_text":
             return None
@@ -133,11 +151,14 @@ def _lean_output_metrics(obj, bloom):
         et = enc(t)
         total_len += 32 + len(et)
         texts.append(t)
-    # 逐项喂给 bloom 并累加精确 CJK 数；补喂一次包装键名，确保检索 "input_text" 也严格零假阴性。
+        if encoded is not None:
+            encoded.append(et)
+    # 非 lean 路径存入的是 json.dumps 文本（\n/\t/\r 会转义为字面 \\n/\\t/\\r），
+    # bloom 必须喂入编码后的 et，避免检索转义边界词时产生假阴性。
     if bloom is not None:
         bloom.add('{"type": "input_text", "text": ""}')
-        for t in texts:
-            bloom.add(t)
+        for et in encoded:
+            bloom.add(et)
     for t in texts:
         if t and not t.isascii():
             cjk_total += _cjk_count(t)
@@ -586,7 +607,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
             if not keep_ctx:
                 if k == "user" and len(head) < 8:
                     txt = _text(pl)
-                    if not _CODEX_TAG_RE.match(txt.lstrip()):
+                    if not _is_injected_user(txt):
                         head.append({"k": "user", "t": txt})
                 continue
             if k:
@@ -608,7 +629,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
                                 "tool": pl.get("name") or "", "cid": pl.get("call_id"),
                                 "exit_code": exit_code(pl)})
                     continue
-                if k == "user" and _CODEX_TAG_RE.match(txt.lstrip()):
+                if k == "user" and _is_injected_user(txt):
                     k = "injected"
                 if want_turns and k == "assistant" and pl.get("role") == "assistant":
                     phase = pl.get("phase")
@@ -626,7 +647,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
                               "tool_call": ("工具参数 · %s" % (pl.get("name") or ""), ""),
                               "tool_result": ("工具返回 · %s" % (pl.get("name") or ""), ""),
                               "injected": ("系统提示", "")}[k]
-                if k == "user" and len(head) < 8 and not _CODEX_TAG_RE.match(txt.lstrip()):
+                if k == "user" and len(head) < 8 and not _is_injected_user(txt):
                     head.append({"k": "user", "t": txt})
                 if bloom is not None:
                     bloom.add(txt)
@@ -1128,7 +1149,7 @@ def candidate_blocks(file_path, needles, fold, *, rows=None, reverse=False, need
             txt = pl.get("arguments") or pl.get("input") or ""
         if not isinstance(txt, str):
             txt = json.dumps(txt, ensure_ascii=False)
-        if k == "user" and _CODEX_TAG_RE.match(txt.lstrip()):
+        if k == "user" and _is_injected_user(txt):
             k = "injected"
         ts = _ms(d.get("timestamp")) if need_ts else 0
         if rows is not None:

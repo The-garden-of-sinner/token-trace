@@ -579,7 +579,7 @@ _TERMINAL_STATUSES = ("DONE", "ERROR", "INVALID", "CANCELED")
 
 
 def _generic_entries(sid, home=None):
-    """从 transcript 读 GENERIC 记录，返回 (result_map, running_set, status_map)。
+    """从 transcript 读 GENERIC 记录，返回 (result_map, running_set, status_map, exit_code_map)。
 
     配对终态 DONE 与失败终态 ERROR / INVALID / CANCELED；RUNNING 是尚未结束的中间快照，
     不配对为结果块，只记录为仍在运行。优先读未截断的 transcript_full.jsonl。
@@ -590,11 +590,11 @@ def _generic_entries(sid, home=None):
         p = _transcript_compact_path(sid, home)
         sig = _file_sig(p)
     if sig is None:
-        return {}, set(), {}
+        return {}, set(), {}, {}
     key = (p, sig)
     if key in _GEN_CACHE:
         return _GEN_CACHE[key]
-    out, running, statuses = {}, set(), {}
+    out, running, statuses, exit_codes = {}, set(), {}, {}
     try:
         with open(p, "rb") as f:
             for raw in f:
@@ -615,13 +615,18 @@ def _generic_entries(sid, home=None):
                         statuses.pop(si, None)
                     else:
                         statuses[si] = status.lower()
+                    ec = d.get("exit_code")
+                    if type(ec) is int:
+                        exit_codes[si] = ec
+                    else:
+                        exit_codes.pop(si, None)
                 elif status == "RUNNING" and si not in out:
                     running.add(si)
     except OSError:
-        return {}, set(), {}
+        return {}, set(), {}, {}
     if len(_GEN_CACHE) > 512:
         _GEN_CACHE.clear()
-    val = (out, running, statuses)
+    val = (out, running, statuses, exit_codes)
     _GEN_CACHE[key] = val
     return val
 
@@ -632,7 +637,9 @@ def _generic_results(sid, home=None):
 
 def _step_context(con, ts_map, tokens=True, sid=None, home=None):
     ctx, block_idxs, user_idxs, s15_tools = [], [], [], {}
-    results, running_steps, result_statuses = _generic_entries(sid, home) if sid else ({}, set(), {})
+    results, running_steps, result_statuses, result_exit_codes = (
+        _generic_entries(sid, home) if sid else ({}, set(), {}, {})
+    )
     for idx, st, payload in con.execute(
             "select idx, step_type, step_payload from steps where step_type in (14,15,132) order by idx"):
         pl = bytes(payload or b"")
@@ -657,11 +664,15 @@ def _step_context(con, ts_map, tokens=True, sid=None, home=None):
                     ctx[-1]["c"] = args
             block_idxs.append(idx)
             if st == 132 and idx in results:
+                req_idx = len(ctx) - 1
                 ctx[-1]["result_idx"] = len(ctx)
                 rblk = _block("tool_result", "工具结果", results[idx], "", ts, tokens=tokens)
+                rblk["request_idx"] = req_idx
                 rblk["link_basis"] = "id"
                 if idx in result_statuses:
                     rblk["tool_status"] = result_statuses[idx]
+                if idx in result_exit_codes:
+                    rblk["exit_code"] = result_exit_codes[idx]
                 if name:
                     rblk["tool"] = name
                 ctx.append(rblk)

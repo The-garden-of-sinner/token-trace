@@ -9,7 +9,7 @@ _PATCH_FILE = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to):[ \t]*
 _TEST = re.compile(r"\b(?:test|pytest|unittest|ctest|selftest|build|make|check|lint|vet|ci|coverage|mvn|cargo|go test)\b", re.I)
 _FAILURE = re.compile(r"(?im)^[ \t]*(?:--- )?(?:FAIL(?:ED)?\b|ERROR\b|Traceback \(most recent call last\))"
                       r"|\b[1-9]\d* (?:failed|errors?)\b|^FAILED \(failures=")
-_EXIT = re.compile(r"(?:Process exited with code|Exit code:)\s*(-?\d+)\s*", re.I)
+_EXIT = re.compile(r"(?:(?:Process|Command) exited with code|Exit code:)\s*(-?\d+)\.?\s*", re.I)
 _PASS = re.compile(r"(?im)^(?:PASS\s*$|ok\s+\S+|.*?\b\d+ passed\b)")
 # 只用于摘录排序，日志里的统计行不能决定执行状态。
 _SUMMARY = re.compile(r"(?im)^[ \t=]*(?:Ran \d+ tests?\b|\d+ (?:passed|failed)\b|共\s*\d+\s*项检查|Tests?:\s*\d+)")
@@ -162,14 +162,15 @@ def action_evidence(s, ctx, *, newest_first=False, unwrap=False):
         # 摘掉卡在 pending 的伪异步标记；多步轮询链保持 codex_runs 的原判定不动。
         if s["src"] == "codex" and b.get("tool") in ("exec", "wait") and result is not None:
             single_pending = run is None or (run["state"] == "pending" and len(run["steps"]) == 1)
-            need_unwrap = unwrap or (b.get("tool") == "exec" and single_pending)
+            need_unwrap = unwrap or single_pending
             if need_unwrap:
                 info = codex_runs.unwrap_script(result["t"])
                 if unwrap and output is None:
                     output = info["text"]
-                if b.get("tool") == "exec" and info["state"] in ("completed", "failed") and single_pending:
-                    cmds = codex_runs.commands_in(b["t"], codex_wraps)
-                    if len(cmds) == 1:
+                if info["state"] in ("completed", "failed") and single_pending:
+                    cmds = (codex_runs.commands_in(b["t"], codex_wraps)
+                            if b.get("tool") == "exec" else [])
+                    if b.get("tool") == "exec" and len(cmds) == 1:
                         op, cmd = "shell", cmds[0]
                         files = []
                         if info["state"] == "failed":
@@ -181,7 +182,11 @@ def action_evidence(s, ctx, *, newest_first=False, unwrap=False):
                             status, basis, code = outcome({"tool": "exec", "t": info["text"]},
                                                          {"t": info["text"]}, cmd)
                         run = None
-                    elif run is not None and run["state"] == "pending" and not info["busy"]:
+                    elif info["state"] == "failed":
+                        status, basis, code = "failed", "heuristic", None
+                        if run is not None and run["state"] == "pending" and not info["busy"]:
+                            run = None
+                    elif b.get("tool") == "exec" and run is not None and run["state"] == "pending" and not info["busy"]:
                         run = None
                         status, basis, code = "unknown", "none", None
         row = {"sid": sid, "src": s["src"], "idx": i, "seq": b.get("seq"), "ts": b.get("ts"),

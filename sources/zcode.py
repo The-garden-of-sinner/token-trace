@@ -158,7 +158,7 @@ def blocks(con, sid, tokens=True):
             cmd = inp.get("command") or inp.get("file_path") or ""
             cmd_s = cmd if isinstance(cmd, str) else str(cmd)
             ctx.append({"k": "tool_call", "tool": name, "cid": r["id"], "mid": r["message_id"], "l": "工具参数 · %s" % name, "n": len(args),
-                        "t": args, "c": cmd_s[:120], "ts": ts,
+                        "t": args, "c": cmd_s, "ts": ts,
                         "e": _est(args) if tokens else 0,
                         "src": "zcode"})
             if st.get("status") not in (None, "completed", "success", "ok"):

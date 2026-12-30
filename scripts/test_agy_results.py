@@ -243,6 +243,31 @@ class AntigravityResults(unittest.TestCase):
         self.assertIn(st, ("complete", "done", "full"))
         self.assertEqual(rows[0][0], acts[1]["result_idx"])
 
+    def test_generic_exit_code_and_preserves_id_link_basis(self):
+        from unittest import mock
+        import gen_trace
+        sid = "dddd1111-2222-3333-4444-555566667777"
+        home = self._make_home()
+        dbp = self._build(
+            sid, home,
+            [(2, "run_command", json.dumps({"CommandLine": "false"})),
+             (3, "run_command", json.dumps({"CommandLine": "true"}))],
+            [{"type": "GENERIC", "step_index": 2, "status": "DONE", "exit_code": 2,
+              "content": "Created At: 2026-12-29T14:43:00+08:00\nCompleted At: 2026-12-29T14:43:01+08:00\nCommand exited with code 2.\n\nCommand output:\nbash error\n"},
+             {"type": "GENERIC", "step_index": 3, "status": "DONE", "exit_code": 0,
+              "content": "Command exited with code 0.\n\nCommand output:\nok\n"}])
+        self.assertEqual(history._shell_exit("Command exited with code 1.\n\nCommand output:\nx", False), 1)
+        with mock.patch.object(A, "AG_HOME", str(home)):
+            ctx, _, _, _ = gen_trace.build("antigravity://" + sid, full=True)
+        acts = list(history.actions({"id": "antigravity-" + sid, "src": "antigravity"}, ctx))
+        self.assertEqual(
+            [(a["status"], a["status_basis"], a["exit_code"], a["link_basis"]) for a in acts],
+            [("failed", "exit_code", 2, "id"),
+             ("ok", "exit_code", 0, "id")])
+        self.assertEqual(ctx[acts[0]["result_idx"]]["request_idx"], acts[0]["idx"])
+        self.assertEqual(ctx[acts[1]["result_idx"]]["request_idx"], acts[1]["idx"])
+        self.assertTrue(dbp.exists())
+
 
 if __name__ == "__main__":
     try:

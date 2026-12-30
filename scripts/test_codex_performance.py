@@ -240,9 +240,33 @@ class CodexPaths(unittest.TestCase):
         self.assertEqual([(b["n"], b["e"]) for b in lean_r["ctx"]],
                          [(b["n"], b["e"]) for b in full_r["ctx"]])
         bf = bb.finish()
-        for tok in ("world_token", "中文", "input_text"):
+        for tok in ("world_token", "中文", "input_text", "nline2"):
             self.assertTrue(bloom.may_contain(bf, bloom.query_checks(tok)), tok)
         self.assertEqual(codex.peek_sid(str(lp)), "lean")
+
+        # 真实平台注入标签/前缀归为 injected 且不清空 pending；用户问答回执保留为 user。
+        inj_rows = [
+            record("response_item", type="function_call", call_id="i1", name="exec_command",
+                   arguments='{"cmd":"ls"}'),
+            record("response_item", type="message", role="user",
+                   content=[{"type": "input_text", "text": "<turn_aborted>\ninterrupted"}]),
+            record("response_item", type="message", role="user",
+                   content=[{"type": "input_text", "text": "# AGENTS.md instructions\nrules"}]),
+            record("response_item", type="message", role="user",
+                   content=[{"type": "input_text", "text": "<in-app-browser-context>url"}]),
+            record("response_item", type="message", role="user",
+                   content=[{"type": "input_text", "text": "<external_codex_apps_open_page>{}"}]),
+            record("response_item", type="message", role="user",
+                   content=[{"type": "input_text", "text": "<permissions instructions>p"}]),
+            record("token_usage_record", usage={"input_tokens": 10, "output_tokens": 2}),
+            record("response_item", type="message", role="user",
+                   content=[{"type": "input_text", "text": "<send_user_message_question_reply>[]"}]),
+        ]
+        ip = self.write("inj", inj_rows)
+        ir = codex.parse(str(ip), keep_ctx=True)
+        self.assertEqual([b["k"] for b in ir["ctx"]],
+                         ["tool_call", "injected", "injected", "injected", "injected", "injected", "user"])
+        self.assertEqual(ir["calls"][0]["tool"], "exec_command")
 
     def test_reverse_stops_and_changed_file_discards_old_count(self):
         path = self.write("test", [message("needle")] * 20)

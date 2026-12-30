@@ -5,6 +5,7 @@ import re
 
 _CELL = re.compile(r"Script running with cell ID ([\w.:-]{1,96})\r?\nWall time [\d.]+ seconds\r?\nOutput:\r?\n")
 _DONE = re.compile(r"Script completed\r?\nWall time [\d.]+ seconds\r?\nOutput:\r?\n")
+_FAILED = re.compile(r"Script failed\r?\nWall time [\d.]+ seconds\r?\n(?:Output:\r?\n)?")
 _PROCESS = re.compile(r"(?:Chunk ID: [^\r\n]*\r?\n)?Wall time: [^\r\n]*\r?\n"
                       r"Process (?:running with session ID (\d{1,18})|exited with code (-?\d{1,10}))\r?\n"
                       r"(?:Original token count: \d+\r?\n)?Output:(?:\r?\n|$)")
@@ -315,10 +316,14 @@ def unwrap_script(text):
     if parts is None:
         parts = [text]
     first = parts[0]
-    if _DONE.match(first):
-        state, body = "completed", parts[1:]
+    done_m = _DONE.match(first)
+    if done_m:
+        state = "completed"
+        body = parts[1:] if len(parts) > 1 else [first[done_m.end():]]
     elif first.startswith("Script failed"):
-        state, body = "failed", parts[1:]
+        state = "failed"
+        fail_m = _FAILED.match(first)
+        body = parts[1:] if len(parts) > 1 else [first[fail_m.end():] if fail_m else first]
     elif _CELL.match(first) or first.startswith("Script running"):
         state, body = "running", parts
     else:
