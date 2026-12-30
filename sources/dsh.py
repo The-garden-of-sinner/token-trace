@@ -52,9 +52,88 @@ _DSH_USED_TYPES = frozenset((
     b"session", b"assistant/message", b"user/message", b"turn/start",
     b"session/title", b"tool/call", b"tool/result",
 ))
+# 详情路径额外需要的事件：job/settled（shell 退出码与信号）与 system/message（系统提示）。
+# 索引/扫描路径（keep_ctx=False）不需要它们，保持原预筛集合以免扫描变慢。
+_DSH_CTX_WANT = _WANT + ('"job/settled"', '"system/message"')
+_DSH_CTX_WANT_B = tuple(k.encode("ascii") for k in _DSH_CTX_WANT)
+_DSH_CTX_USED_TYPES = frozenset(set(_DSH_USED_TYPES) | {b"job/settled", b"system/message"})
 _DSH_TYPE_RX = re.compile(rb'"type"\s*:\s*"([^"]+)"')
 _DSH_NAME_RX = re.compile(rb'"(?:name|tool)"\s*:\s*"([^"\\]+)"')
 _JDEC = json.JSONDecoder().decode
+
+# DSH shell 结果尾部标记（见 dsh-shell/src/render.ts parseExitStatus 与
+# dsh-tool-bash/src/render.ts renderResult）：非零退出码或信号才追加标记，
+# 两者都没有即表示干净退出 0；后台提升与输出转存提示另行区分。
+_SHELL_EXIT_LINE = re.compile(r"^\[exit code: (-?\d+)\]$")
+_SHELL_SIGNAL_LINE = re.compile(r"^\[killed by signal: ([^\]\n]+)\]$")
+_SHELL_STILL_RUNNING = re.compile(
+    r"\[still running after \d+ms; moved to background job [^\]]+\]\s*$")
+_SHELL_SPILL_NOTE = re.compile(
+    r"\n\n\(Omitted \d+ bytes\. Full formatted result stored at: [^\n]*\)\s*$")
+
+
+def _marker_status(text):
+    """从 shell 工具返回文本恢复 (exit_code, signal, running)。
+
+    只有末尾（可带一条转存提示）的独立标记行才作数；正文里像标记的字符串
+    不算。返回 exit_code=None 表示文本本身没有结论。"""
+    t = _SHELL_SPILL_NOTE.sub("", text.rstrip())
+    if _SHELL_STILL_RUNNING.search(t):
+        return None, None, True
+    last = t.rsplit("\n", 1)[-1]
+    m = _SHELL_SIGNAL_LINE.match(last)
+    if m:
+        return None, m.group(1), False
+    m = _SHELL_EXIT_LINE.match(last)
+    if m:
+        return int(m.group(1)), None, False
+    return 0, None, False
+
+
+def _settled_info(data):
+    """job/settled.data → 终态信息；detail 见 processOutcome（可带 sandbox 附注）。"""
+    status = str(data.get("status") or "")
+    detail = data.get("detail")
+    code = data.get("exitCode")
+    if type(code) is not int:
+        code = None
+    signal = None
+    if isinstance(detail, str):
+        d = detail.strip()
+        m = re.match(r"exit code:\s*(-?\d+)", d)
+        if m:
+            code = int(m.group(1))
+        else:
+            m = re.match(r"signal:\s*([^;]+)", d)
+            if m:
+                signal = m.group(1).strip()
+            elif d == "killed before exit":
+                signal = "killed"
+    if status == "killed" and not signal and code is None:
+        signal = "killed"
+    return {"status": status, "code": code, "signal": signal}
+
+
+def _apply_settled(rblk, info):
+    """把 job/settled 的终态写到对应 shell 工具结果块。"""
+    code = info.get("code")
+    if code is not None:
+        if rblk.get("tool_status") == "error" and code == 0:
+            rblk.pop("running_result", None)
+            return
+        rblk["exit_code"] = code
+        rblk.pop("running_result", None)
+        return
+    if info.get("signal") or info.get("status") == "killed":
+        rblk.pop("running_result", None)
+        rblk.pop("exit_code", None)
+        if info.get("signal"):
+            rblk["exit_signal"] = info["signal"]
+        if rblk.get("tool_status") != "error":
+            rblk["tool_status"] = "canceled"
+    elif info.get("status") == "failed":
+        rblk.pop("exit_code", None)
+        rblk["tool_status"] = "error"
 
 # path → ((mtime_ns, size), 轻量结果)，只在文件变动时重新解压
 _PARSED = {}
@@ -122,11 +201,11 @@ def _parse_json_bytes(line):
     return obj if isinstance(obj, dict) else {"_bad": 1}
 
 
-def rows(path, *, track_turns=False):
+def rows(path, *, track_turns=False, ctx_events=False):
     import io
     raw = _read_raw(path)
-    want = _WANT_B
-    used = _DSH_USED_TYPES
+    want = _DSH_CTX_WANT_B if ctx_events else _WANT_B
+    used = _DSH_CTX_USED_TYPES if ctx_events else _DSH_USED_TYPES
     type_rx = _DSH_TYPE_RX
     for raw_line in io.BytesIO(raw):
         line = raw_line.strip()
@@ -391,6 +470,16 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
     pending = []          # 本次回答之后出现的工具名，归到上一条调用
     tool_names = {}       # tool_call_id → 工具名，供 tool/result 的块标签复用
     last_tool = ""
+    settled_by_cid = {}   # job/settled 的调用终态（可能先于或晚于 tool/result）
+    result_blocks = {}    # shell tool/result 块 → 供迟到的 job/settled 回填
+    compactions = []      # compact-checkpoint 替换消息产生的压缩边界
+    visible_from = 0      # 当前可见上下文起点（最近一次压缩摘要块下标）
+
+    def _turn_of(data):
+        t = data.get("turn")
+        if type(t) is int and t > 0:
+            return t
+        return turn_no or 1
 
     def close_pending():
         if pending and calls:
@@ -401,7 +490,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
     def _iter_events():
         nonlocal nblocks, last_tool
         if keep_ctx:
-            for item in rows(path, track_turns=tracker is not None):
+            for item in rows(path, track_turns=tracker is not None, ctx_events=True):
                 yield item
             return
         import io
@@ -474,20 +563,70 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
                 title = v.strip()
             continue
         if t == "turn/start":
-            turn_no += 1
+            tn = data.get("turn")
+            turn_no = tn if type(tn) is int and tn > 0 else turn_no + 1
+            continue
+
+        if t == "job/settled":
+            if keep_ctx:
+                tc = data.get("toolCall") if isinstance(data.get("toolCall"), dict) else {}
+                info = _settled_info(data)
+                for cid in (tc.get("callId"), tc.get("rootCallId")):
+                    if not isinstance(cid, str) or not cid:
+                        continue
+                    settled_by_cid[cid] = info
+                    rb = result_blocks.get(cid)
+                    if rb is not None:
+                        _apply_settled(rb, info)
+            continue
+
+        if t == "system/message":
+            if keep_ctx:
+                msg = data.get("message") if isinstance(data.get("message"), dict) else {}
+                txt = _text(msg.get("content"))
+                if txt:
+                    ctx.append({"k": "injected", "l": "系统提示", "n": len(txt), "t": txt,
+                                "c": "", "ts": ts, "e": _est(txt) if tokens else 0, "src": "dsh",
+                                "turn": _turn_of(data)})
+                    nblocks += 1
             continue
 
         if t == "user/message":
             txt = _text(data.get("content"))
-            is_inj = txt.lstrip().startswith("<system-reminder")
-            if not first_user and txt.strip() and not is_inj:
+            source = data.get("source")
+            kind = source.get("kind") if isinstance(source, dict) else None
+            checkpoint = kind == "compact-checkpoint"
+            if kind is not None:
+                # 只有生产者标明的 user 才是真实用户输入；model-selection、
+                # time-context、skill-catalog、tool-jobs 等都是系统注入。
+                is_inj = not checkpoint and kind != "user"
+            else:
+                # 缺 source 的旧格式 / 简化样例退回文本前缀判定。
+                is_inj = txt.lstrip().startswith("<system-reminder")
+            if not first_user and txt.strip() and not is_inj and not checkpoint:
                 first_user = txt
             if keep_ctx:
-                ctx.append({"k": "injected" if is_inj else "user",
-                            "l": "系统提示" if is_inj else "用户输入",
-                            "n": len(txt), "t": txt,
-                            "c": "", "ts": ts, "e": _est(txt) if tokens else 0, "src": "dsh"})
-            elif len(head) < 8 and not is_inj:
+                if checkpoint:
+                    # 压缩摘要以 user/message + surfaceOp replace 写入 surface，
+                    # 摘要本身是之后的可见起点，旧块仍保留用于检索。
+                    idx = len(ctx)
+                    compactions.append({"at": idx, "ts": ts, "kind": "compaction",
+                                        "chars": len(txt), "is_summary": True,
+                                        "before_seq": len(calls)})
+                    ctx.append({"k": "user", "l": "压缩摘要", "origin": "compact",
+                                "n": len(txt), "t": txt, "c": "", "ts": ts,
+                                "e": _est(txt) if tokens else 0, "src": "dsh",
+                                "turn": _turn_of(data)})
+                    visible_from = idx
+                elif is_inj:
+                    ctx.append({"k": "injected", "l": "系统提示", "n": len(txt), "t": txt,
+                                "c": "", "ts": ts, "e": _est(txt) if tokens else 0, "src": "dsh",
+                                "turn": _turn_of(data)})
+                else:
+                    ctx.append({"k": "user", "l": "用户输入", "n": len(txt), "t": txt,
+                                "c": "", "ts": ts, "e": _est(txt) if tokens else 0, "src": "dsh",
+                                "turn": _turn_of(data)})
+            elif len(head) < 8 and not is_inj and not checkpoint:
                 head.append(txt)
             nblocks += 1
             continue
@@ -517,7 +656,8 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
                 cw = int(u.get("cacheWriteTokens") or 0)
                 calls.append({"pin": ip + cr + cw, "hit": cr, "pout": op,
                               "ts": ts, "model": model, "ctxN": nblocks,
-                              "turn": turn_no or 1, "tool": "", "out": out})
+                              "turn": _turn_of(data), "tool": "", "out": out,
+                              "vf": visible_from})
             elif out and calls:
                 # 无 usage 的流式分片没有独立调用：并到上一条，别丢输出全文。
                 calls[-1].setdefault("out", []).extend(out)
@@ -527,7 +667,8 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
                         if segment["kind"] == "assistant":
                             segment["idx"] = len(ctx)
                 ctx.append({"k": "assistant", "seq": len(calls) or None, "l": "助手回复", "n": len(txt), "t": txt,
-                            "c": model[:120], "ts": ts, "e": _est(txt) if tokens else 0, "src": "dsh"})
+                            "c": model[:120], "ts": ts, "e": _est(txt) if tokens else 0, "src": "dsh",
+                            "turn": _turn_of(data)})
             if txt:
                 nblocks += 1
             continue
@@ -551,7 +692,8 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
                 ctx.append({"k": "tool_call", "l": "工具参数 · %s" % name, "n": len(txt),
                             "tool": name, "cid": tid if name else "", "seq": len(calls) or None,
                             "t": txt, "c": "", "ts": ts,
-                            "e": _est(txt) if tokens else 0, "src": "dsh"})
+                            "e": _est(txt) if tokens else 0, "src": "dsh",
+                            "turn": _turn_of(data)})
             nblocks += 1
             continue
 
@@ -578,18 +720,36 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
                       or src.get("callId") or src.get("toolCallId") or "")
             tname = tool_names.get(tid) or last_tool
             if keep_ctx:
-                from core.events import exit_code
+                from core.events import exit_code, is_shell
                 rblk = {"k": "tool_result", "tool": tname, "cid": tid,
                         "exit_code": exit_code(data),
                         "l": ("工具返回 · %s" % tname) if tname else "工具返回",
                         "n": len(txt), "t": txt,
                         "c": "", "ts": ts,
-                        "e": _est(txt) if tokens else 0, "src": "dsh"}
+                        "e": _est(txt) if tokens else 0, "src": "dsh",
+                        "turn": _turn_of(data)}
                 err = data.get("error")
-                if result.get("isError") is True or data.get("isError") is True or err:
+                is_err = (result.get("isError") is True or data.get("isError") is True
+                          or bool(err))
+                if is_err:
                     rblk["tool_status"] = "error"
                     if isinstance(err, dict) and err.get("code"):
                         rblk["tool_error_code"] = str(err["code"])
+                if is_shell(tname):
+                    code, sig, running = _marker_status(txt)
+                    if not is_err:
+                        if sig:
+                            rblk["exit_signal"] = sig
+                            rblk["tool_status"] = "canceled"
+                        elif running:
+                            rblk["running_result"] = True
+                        elif code is not None:
+                            rblk["exit_code"] = code
+                    if tid:
+                        info = settled_by_cid.get(tid)
+                        if info is not None:
+                            _apply_settled(rblk, info)
+                        result_blocks[tid] = rblk
                 ctx.append(rblk)
             nblocks += 1
             continue
@@ -608,9 +768,12 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
     sid = meta["sid"] or os.path.basename(os.path.dirname(path)).replace("session-", "")
     if tracker is not None:
         meta["_turn_events"] = tracker.finish()
+    if compactions:
+        meta["_compactions"] = compactions
     cwd = meta["cwd"]
     cands = ([first_user] if first_user else []) + (
-        head if not keep_ctx else [b["t"] for b in ctx if b["k"] == "user"])
+        head if not keep_ctx else [b["t"] for b in ctx
+                                   if b["k"] == "user" and b.get("origin") != "compact"])
     return {"ctx": ctx, "calls": calls, "meta": meta, "sid": sid, "cwd": cwd,
             "title": title or _title(cands, cwd),
             "bad": bad, "depth": meta["depth"], "parent": meta["parent"]}
@@ -733,7 +896,8 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
             c.setdefault("credit", 0)
             c.setdefault("src", "dsh")
         turns = sorted({c["turn"] for c in cs if c["turn"]})
-        meta = {"aiTitle": r["title"], "_compactions": [], "_skipped_lines": r["bad"]}
+        meta = {"aiTitle": r["title"], "_compactions": r["meta"].get("_compactions", []),
+                "_skipped_lines": r["bad"]}
         if not lean:
             meta["_turn_events"] = r["meta"]["_turn_events"]
         return r["ctx"], cs, meta, turns

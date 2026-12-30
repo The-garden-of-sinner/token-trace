@@ -227,5 +227,140 @@ class DshTurns(unittest.TestCase):
         self.assertEqual(r["meta"]["_turn_events"][-1]["reply_idx"], 2)
 
 
+def parse_rows(rows, **header):
+    raw = "".join(lines(rows, **header)).encode()
+    with patch.object(dsh, "_read_raw", return_value=raw):
+        return dsh.parse("sample.jsonl")
+
+
+def bash_call(cid, step=1):
+    return event("tool/call", turn=1, step=step, callId=cid, name="bash",
+                 arguments='{"command":"x"}')
+
+
+def bash_result(cid, text, step=1, **extra):
+    msg = dict(role="tool", toolCallId=cid, source=dict(kind="tool", callId=cid),
+               content=[dict(type="text", text=text)])
+    return event("tool/result", turn=1, step=step, message=msg, **extra)
+
+
+def settled(cid, status="completed", detail="exit code: 0"):
+    return event("job/settled", toolCall=dict(callId=cid, rootCallId=cid),
+                 status=status, detail=detail)
+
+
+def deck(r):
+    calls = r["calls"]
+    for i, c in enumerate(calls):
+        c.setdefault("seq", i + 1)
+        c.setdefault("out", [])
+        c.setdefault("vf", 0)
+        c.setdefault("credit", 0)
+        c.setdefault("src", "dsh")
+    meta = {"aiTitle": r["title"], "_compactions": r["meta"].get("_compactions", []),
+            "_skipped_lines": r["bad"]}
+    return {"s": {"id": "dsh-" + r["sid"], "src": "dsh", "ws": r["cwd"], "title": r["title"]},
+            "ctx": r["ctx"], "calls": calls, "meta": meta, "compacts": meta["_compactions"],
+            "turns": sorted({c["turn"] for c in calls if c["turn"]})}
+
+
+class DshEvidence(unittest.TestCase):
+    def test_bash_exit_codes_from_markers_and_settled(self):
+        from core import events
+        from server import history
+        rows = [start(), user(),
+                bash_call("c1"), bash_result("c1", "boom\n[exit code: 2]"),
+                bash_call("c2"), bash_result("c2", "all good"), settled("c2"),
+                bash_call("c3"), bash_result("c3", "working\n[still running after 50ms; moved to background job j1]"),
+                settled("c3", detail="exit code: 1"),
+                bash_call("c4"),
+                settled("c4", detail="exit code: 1"),
+                bash_result("c4", "x\n[exit code: 1]\n\n(Omitted 14401 bytes. Full formatted result stored at: /tmp/x.txt. Use read.)"),
+                bash_call("c5"), bash_result("c5", "killed\n[killed by signal: SIGKILL]"),
+                bash_call("c6"), bash_result("c6", "stopped"),
+                settled("c6", status="killed", detail="signal: SIGTERM"),
+                bash_call("c7"), bash_result("c7", "waiting\n[still running after 60000ms; moved to background job j2]")]
+        r = parse_rows(rows)
+        ctx = r["ctx"]
+        cid_at = {i: b.get("cid") for i, b in enumerate(ctx) if b["k"] == "tool_call"}
+        events.link_tools(ctx)
+        res = {cid_at[a["idx"]]: a
+               for a in history.actions({"id": "dsh-sample", "src": "dsh"}, ctx)}
+        self.assertEqual((res["c1"]["status"], res["c1"]["status_basis"], res["c1"]["exit_code"]),
+                         ("failed", "exit_code", 2))
+        self.assertEqual((res["c2"]["status"], res["c2"]["status_basis"], res["c2"]["exit_code"]),
+                         ("ok", "exit_code", 0))
+        self.assertEqual((res["c3"]["status"], res["c3"]["exit_code"]), ("failed", 1))
+        self.assertEqual((res["c4"]["status"], res["c4"]["exit_code"]), ("failed", 1))
+        self.assertEqual((res["c5"]["status"], res["c5"]["status_basis"], res["c5"].get("tool_status")),
+                         ("failed", "tool_status", "canceled"))
+        self.assertEqual(res["c5"]["result_idx"] is not None, True)
+        self.assertEqual(ctx[res["c5"]["result_idx"]]["exit_signal"], "SIGKILL")
+        self.assertEqual((res["c6"]["status"], res["c6"].get("tool_status")), ("failed", "canceled"))
+        self.assertEqual(ctx[res["c6"]["result_idx"]]["exit_signal"], "SIGTERM")
+        self.assertIsNone(res["c7"]["exit_code"])
+        self.assertEqual((res["c7"]["status"], res["c7"]["status_basis"]), ("unknown", "none"))
+        self.assertTrue(ctx[res["c7"]["result_idx"]].get("running_result"))
+        self.assertNotIn("running_result", ctx[res["c3"]["result_idx"]])
+
+    def test_source_kinds_compaction_and_per_turn(self):
+        from core import events
+        from server import analytics, history
+        rem = event("user/message", role="user", source=dict(kind="runtime-context"),
+                    content=[dict(type="text", text="<system-reminder>\ncwd: /tmp\n</system-reminder>")])
+        model_change = event("user/message", role="user", source=dict(kind="model-selection"),
+                             content=[dict(type="text", text="[model changed: A -> B]")])
+        checkpoint = dict(event("user/message", role="user",
+                                source=dict(kind="compact-checkpoint", compactionId="k1"),
+                                content=[dict(type="text", text="前文摘要")]),
+                          surfaceOp=dict(op="replace", startSeq=2, endSeq=12))
+        rows = [event("system/message", turn=1, step=1,
+                      message=dict(role="system", content=[dict(type="text", text="系统提示正文")])),
+                start(), rem, model_change, user(),
+                event("assistant/message", turn=1, step=1,
+                      message=dict(role="assistant", source=dict(kind="model", model="m"),
+                                   content=[dict(type="text", text="第一轮答复")]),
+                      usage=dict(inputTokens=5, outputTokens=2)),
+                checkpoint,
+                event("assistant/message", turn=1, step=2,
+                      message=dict(role="assistant", source=dict(kind="model", model="m"),
+                                   content=[dict(type="text", text="压缩后答复")]),
+                      usage=dict(inputTokens=6, outputTokens=3)),
+                end(),
+                start(2), user(), assistant("第二轮答复", turn=2, step=1), end(2)]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "session.v4.jsonl")
+            Path(path).write_bytes("".join(lines(rows)).encode())
+            r = dsh.parse(path)
+            ctx, calls, meta, turns = dsh.build("dsh://sample", file_hint=path)
+        kinds = [(b["k"], b.get("origin")) for b in r["ctx"]]
+        self.assertEqual(kinds[0], ("injected", None))
+        self.assertEqual(r["ctx"][0]["t"], "系统提示正文")
+        self.assertEqual(kinds[1], ("injected", None))
+        self.assertEqual(kinds[2], ("injected", None))
+        self.assertEqual(kinds[3], ("user", None))
+        self.assertEqual(kinds[5], ("user", "compact"))
+        self.assertEqual(r["ctx"][5]["l"], "压缩摘要")
+        self.assertEqual(r["title"], "请求")
+        self.assertTrue(all(b.get("turn") in (1, 2) for b in r["ctx"]))
+        self.assertEqual(len(meta["_compactions"]), 1)
+        cp = meta["_compactions"][0]
+        self.assertEqual((cp["at"], cp["kind"], cp["is_summary"]), (5, "compaction", True))
+        self.assertEqual(cp["chars"], len("前文摘要"))
+        self.assertEqual(r["ctx"][cp["at"]]["t"], "前文摘要")
+        # 压缩后的调用 vf 指向摘要块，压缩前调用仍从 0 起
+        self.assertEqual([c["vf"] for c in calls], [0, 5])
+        events.link_tools(ctx)
+        d = deck(r)
+        doc = history.brief(analytics, d, {"budget_chars": ["4000"], "actions": ["0"],
+                                          "background": ["0"], "kind": ["assistant"],
+                                          "per_turn": ["1"]})
+        turns_picked = [row["idx"] for row in doc["data"]["dialogue"]]
+        self.assertEqual([ctx[i]["t"] for i in turns_picked], ["压缩后答复", "第二轮答复"])
+        self.assertEqual(doc["meta"]["user_count"], 2)
+
+
+
+
 if __name__ == "__main__":
     unittest.main()
