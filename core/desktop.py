@@ -51,7 +51,12 @@ def runtime_files():
 def source_digest():
     digest = hashlib.sha256()
     for path in runtime_files():
-        digest.update(str(path.relative_to(ROOT)).encode("utf-8") + b"\0")
+        rel = path.relative_to(ROOT).as_posix()
+        # 源码目录用 scripts/VERSION，wheel 安装包把它放在包根 VERSION；
+        # 两者内容相同，按同一逻辑路径参与指纹，避免本机 CLI 误报源码不一致。
+        if rel in ("VERSION", "scripts/VERSION"):
+            rel = "VERSION"
+        digest.update(rel.encode("utf-8") + b"\0")
         digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()
 
