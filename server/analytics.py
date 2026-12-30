@@ -2188,10 +2188,9 @@ def analytics_rank(q):
     lim = min(RANK_MAX_LIMIT, _T.qint(q, "limit", RANK_DEFAULT_LIMIT, 1))
     refresh = _T.qstr(q, "refresh") == "1"
     sessions = _T.STORE.sessions(refresh=refresh)
-    rows, zero_rows, agg = _T.rank_view(what, sort, order, kind, dfrom, dto,
-                                     (what == "block" and not show_compact), src)
-    total = len(rows)
-    shown = rows[off:off + lim]
+    shown, total, zero_rows, agg = _T.rank_page(
+        what, sort, order, kind, dfrom, dto,
+        (what == "block" and not show_compact), src, off, lim)
     mx = agg["mx"] or 1
     out = []
     if what == "block":

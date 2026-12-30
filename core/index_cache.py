@@ -15,7 +15,6 @@
 """
 
 from array import array
-import base64
 import hashlib
 import json
 import os
@@ -29,8 +28,9 @@ import zlib
 from core.bloom import query_grams_u32
 from core.privacy import _write_json, settings_lock
 
-# v7 位图扩至 16 KB（131,072 bit），降低大 Codex/WorkBuddy 会话高填充假阳性。
-SCHEMA_VER = "7"
+# v8: posting-BLOB 改用小端大整数位图（-93% 体积），载荷改用 TTB1 原始二进制尾段去 base64。
+SCHEMA_VER = "8"
+_BIN_MAGIC = b"TTB1"
 _CACHE_APP = "token-trace"
 _MAX_DECOMPRESS_BYTES = 128 * 1024 * 1024
 _ALLOWED_ARRAY_CODES = frozenset(("I", "i", "q", "d"))
@@ -338,6 +338,7 @@ def close():
         _STATE["enabled"] = False
         _STATE["con"] = None
         _FP_REPR_CACHE.clear()
+        _SID_MAP_CACHE["rows"] = None
         _sync_gram_env()
 
 
@@ -451,6 +452,8 @@ def configure(path="", mode="auto", save_index=True, save_lines=True, save_ngram
                 save_ngrams=bool(save_ngrams),
                 last_error="",
             )
+            _FP_REPR_CACHE.clear()
+            _SID_MAP_CACHE["rows"] = None
             _sync_gram_env()
             if old_con is not None and old_con is not con:
                 try:
@@ -554,87 +557,102 @@ def _decompress_bounded(blob):
     return raw
 
 
-def _encode_val(obj):
+def _encode_val(obj, tail, off_box):
     t = type(obj)
     if obj is None or t is bool or t is int or t is float or t is str:
         return obj
     if t is dict:
         if _TYPE_TAG in obj:
-            return {_TYPE_TAG: "d", "v": {k: _encode_val(v) for k, v in obj.items()}}
+            return {_TYPE_TAG: "d", "v": {k: _encode_val(v, tail, off_box) for k, v in obj.items()}}
         out = {}
         for k, v in obj.items():
             if type(k) is not str:
                 raise TypeError("unsupported dict key type: %s" % type(k).__name__)
-            out[k] = _encode_val(v)
+            out[k] = _encode_val(v, tail, off_box)
         return out
     if t is list:
-        return [_encode_val(x) for x in obj]
+        return [_encode_val(x, tail, off_box) for x in obj]
     if t is tuple:
-        return {_TYPE_TAG: "t", "v": [_encode_val(x) for x in obj]}
-    if t is bytes:
-        return {_TYPE_TAG: "b", "v": base64.b64encode(obj).decode("ascii")}
-    if t is bytearray:
-        return {_TYPE_TAG: "b", "v": base64.b64encode(bytes(obj)).decode("ascii")}
+        return {_TYPE_TAG: "t", "v": [_encode_val(x, tail, off_box) for x in obj]}
+    if t is bytes or t is bytearray:
+        raw = obj if t is bytes else bytes(obj)
+        off = off_box[0]
+        ln = len(raw)
+        tail.append(raw)
+        off_box[0] = off + ln
+        return {_TYPE_TAG: "b", "o": off, "n": ln}
     if t is array:
         if obj.typecode not in _ALLOWED_ARRAY_CODES:
             raise TypeError("unsupported array typecode: %s" % obj.typecode)
-        return {_TYPE_TAG: "a", "tc": obj.typecode,
-                "v": base64.b64encode(obj.tobytes()).decode("ascii")}
+        raw = obj.tobytes()
+        off = off_box[0]
+        ln = len(raw)
+        tail.append(raw)
+        off_box[0] = off + ln
+        return {_TYPE_TAG: "a", "tc": obj.typecode, "o": off, "n": ln}
     tname = t.__name__
     if tname in ("BlockRows", "CallRows"):
         import gen_trace as _G
         if tname == "BlockRows" and isinstance(obj, _G.BlockRows):
             return {_TYPE_TAG: "br", "v": [
                 list(obj.k), list(obj.l), list(obj.c), list(obj.p),
-                _encode_val(obj.n), _encode_val(obj.e), _encode_val(obj.ts),
+                _encode_val(obj.n, tail, off_box),
+                _encode_val(obj.e, tail, off_box),
+                _encode_val(obj.ts, tail, off_box),
             ]}
         if tname == "CallRows" and isinstance(obj, _G.CallRows):
             return {_TYPE_TAG: "cr", "v": [
-                _encode_val(obj.seq), _encode_val(obj.pin), _encode_val(obj.hit),
-                _encode_val(obj.pout), _encode_val(obj.ts),
+                _encode_val(obj.seq, tail, off_box), _encode_val(obj.pin, tail, off_box),
+                _encode_val(obj.hit, tail, off_box), _encode_val(obj.pout, tail, off_box),
+                _encode_val(obj.ts, tail, off_box),
                 list(obj.model), list(obj.tool),
-                _encode_val(obj.credit), _encode_val(obj.turn), _encode_val(obj.cost),
+                _encode_val(obj.credit, tail, off_box), _encode_val(obj.turn, tail, off_box),
+                _encode_val(obj.cost, tail, off_box),
             ]}
     raise TypeError("unsupported cache value type: %s" % tname)
 
 
-def _decode_val(obj):
+def _tail_slice(tail_mv, tail_len, obj):
+    o = obj.get("o")
+    n = obj.get("n")
+    if type(o) is not int or type(n) is not int or o < 0 or n < 0 or o + n > tail_len:
+        raise ValueError("invalid binary tail slice")
+    return tail_mv[o:o + n]
+
+
+def _decode_val(obj, tail_mv, tail_len):
     t = type(obj)
     if obj is None or t is bool or t is int or t is float or t is str:
         return obj
     if t is list:
-        return [_decode_val(x) for x in obj]
+        return [_decode_val(x, tail_mv, tail_len) for x in obj]
     if t is not dict:
         raise ValueError("unexpected json type: %s" % t.__name__)
     if _TYPE_TAG not in obj:
-        return {k: _decode_val(v) for k, v in obj.items()}
+        return {k: _decode_val(v, tail_mv, tail_len) for k, v in obj.items()}
     tag = obj[_TYPE_TAG]
+    if tag == "b":
+        return bytes(_tail_slice(tail_mv, tail_len, obj))
+    if tag == "a":
+        tc = obj["tc"]
+        if tc not in _ALLOWED_ARRAY_CODES:
+            raise ValueError("invalid array payload")
+        seg = _tail_slice(tail_mv, tail_len, obj)
+        arr = array(tc)
+        if len(seg) % arr.itemsize:
+            raise ValueError("misaligned array payload")
+        arr.frombytes(seg)
+        return arr
     if tag == "d":
         inner = obj["v"]
         if type(inner) is not dict:
             raise ValueError("invalid escaped dict")
-        return {k: _decode_val(v) for k, v in inner.items()}
+        return {k: _decode_val(v, tail_mv, tail_len) for k, v in inner.items()}
     if tag == "t":
         inner = obj["v"]
         if type(inner) is not list:
             raise ValueError("invalid tuple payload")
-        return tuple(_decode_val(x) for x in inner)
-    if tag == "b":
-        inner = obj["v"]
-        if type(inner) is not str:
-            raise ValueError("invalid bytes payload")
-        return base64.b64decode(inner.encode("ascii"), validate=True)
-    if tag == "a":
-        tc = obj["tc"]
-        inner = obj["v"]
-        if tc not in _ALLOWED_ARRAY_CODES or type(inner) is not str:
-            raise ValueError("invalid array payload")
-        raw = base64.b64decode(inner.encode("ascii"), validate=True)
-        arr = array(tc)
-        if len(raw) % arr.itemsize:
-            raise ValueError("misaligned array payload")
-        arr.frombytes(raw)
-        return arr
+        return tuple(_decode_val(x, tail_mv, tail_len) for x in inner)
     if tag == "br":
         vals = obj["v"]
         if type(vals) is not list or len(vals) != 7:
@@ -647,7 +665,9 @@ def _decode_val(obj):
             tuple(intern(x) for x in l),
             tuple(c),
             tuple(intern(x) if x else "" for x in p),
-            _decode_val(n), _decode_val(e), _decode_val(ts),
+            _decode_val(n, tail_mv, tail_len),
+            _decode_val(e, tail_mv, tail_len),
+            _decode_val(ts, tail_mv, tail_len),
         )
     if tag == "cr":
         vals = obj["v"]
@@ -657,23 +677,36 @@ def _decode_val(obj):
         intern = sys.intern
         seq, pin, hit, pout, ts, model, tool, credit, turn, cost = vals
         return _G.CallRows(
-            _decode_val(seq), _decode_val(pin), _decode_val(hit),
-            _decode_val(pout), _decode_val(ts),
+            _decode_val(seq, tail_mv, tail_len), _decode_val(pin, tail_mv, tail_len),
+            _decode_val(hit, tail_mv, tail_len), _decode_val(pout, tail_mv, tail_len),
+            _decode_val(ts, tail_mv, tail_len),
             tuple(intern(x) if x else "" for x in model),
             tuple(intern(x) if x else "" for x in tool),
-            _decode_val(credit), _decode_val(turn), _decode_val(cost),
+            _decode_val(credit, tail_mv, tail_len), _decode_val(turn, tail_mv, tail_len),
+            _decode_val(cost, tail_mv, tail_len),
         )
     raise ValueError("unknown cache tag: %r" % (tag,))
 
 
 def _pack(obj):
-    raw = json.dumps(_encode_val(obj), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    return zlib.compress(raw, level=1)
+    tail = []
+    off_box = [0]
+    meta = json.dumps(_encode_val(obj, tail, off_box), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    parts = [_BIN_MAGIC, struct.pack("<I", len(meta)), meta]
+    parts.extend(tail)
+    return zlib.compress(b"".join(parts), level=1)
 
 
 def _unpack(blob):
     raw = _decompress_bounded(blob)
-    return _decode_val(json.loads(raw.decode("utf-8")))
+    if len(raw) < 8 or raw[:4] != _BIN_MAGIC:
+        raise ValueError("invalid cache payload header")
+    jlen = struct.unpack("<I", raw[4:8])[0]
+    if 8 + jlen > len(raw):
+        raise ValueError("truncated cache payload metadata")
+    meta = json.loads(raw[8:8 + jlen].decode("utf-8"))
+    tail_mv = memoryview(raw)[8 + jlen:]
+    return _decode_val(meta, tail_mv, len(tail_mv))
 
 
 def _pack_line_prefix(starts, cum):
@@ -1109,6 +1142,7 @@ def _fp_str(fp):
 
 _FP_REPR_CACHE = {}   # sid -> (want_fp_tuple, repr_str)，规避 Codex 多分片 _rev 反复 repr()
 _FP_REPR_MAX = 8192
+_SID_MAP_CACHE = {"rows": None}  # 缓存 sid_map 全表，写入或切换库时置 None
 
 
 def _unpack_u32(blob):
@@ -1126,8 +1160,19 @@ def _append_i32(mapping, gram, sid_id):
     arr.append(sid_id)
 
 
+def _ids_to_mask(ids):
+    m = 0
+    for sid_id in ids:
+        m |= 1 << sid_id
+    return m
+
+
+def _mask_to_bytes(mask):
+    return mask.to_bytes((mask.bit_length() + 7) // 8, "little")
+
+
 def _apply_posting_deltas(cur, to_add, to_remove):
-    """按 gram 批量更新 posting-BLOB（array('I')），单批写入比逐行 WITHOUT ROWID 快 40x。"""
+    """按 gram 批量更新小端位图 posting-BLOB，体积降 ~93% 且查询走 C 级位与交集。"""
     touched = set(to_add) | set(to_remove)
     if not touched:
         return
@@ -1150,17 +1195,17 @@ def _apply_posting_deltas(cur, to_add, to_remove):
         adds = to_add.get(g)
         rems = to_remove.get(g)
         if old_blob is None and not rems and adds:
-            arr = array("I", sorted(set(adds)))
-            upserts.append((g, arr.tobytes()))
+            mask = _ids_to_mask(adds)
+            if mask:
+                upserts.append((g, _mask_to_bytes(mask)))
             continue
-        cur_set = set(_unpack_u32(old_blob)) if old_blob else set()
+        mask = int.from_bytes(old_blob, "little") if old_blob else 0
         if rems:
-            cur_set.difference_update(rems)
+            mask &= ~_ids_to_mask(rems)
         if adds:
-            cur_set.update(adds)
-        if cur_set:
-            arr = array("I", sorted(cur_set))
-            upserts.append((g, arr.tobytes()))
+            mask |= _ids_to_mask(adds)
+        if mask:
+            upserts.append((g, _mask_to_bytes(mask)))
         elif old_blob is not None:
             deletes.append((g,))
     if upserts:
@@ -1280,6 +1325,7 @@ def update_ngrams(entries, explicit=False):
                     gram_upserts)
             _apply_posting_deltas(cur, to_add, to_remove)
             con.commit()
+            _SID_MAP_CACHE["rows"] = None
         except sqlite3.Error:
             try:
                 con.rollback()
@@ -1338,6 +1384,7 @@ def drop_sids(sids):
                 cur.executemany("DELETE FROM sid_grams WHERE sid_id=?", [(i,) for i in drop_ids])
                 cur.executemany("DELETE FROM sid_map WHERE sid_id=?", [(i,) for i in drop_ids])
             con.commit()
+            _SID_MAP_CACHE["rows"] = None
         except sqlite3.Error:
             try:
                 con.rollback()
@@ -1362,9 +1409,14 @@ def candidate_sids(term, fp_map, require_all_scope=False):
         if con is None:
             return None
         try:
+            sm_rows = _SID_MAP_CACHE["rows"]
+            if sm_rows is None:
+                sm_rows = con.execute(
+                    "SELECT sid_id, sid, fp, scope FROM sid_map").fetchall()
+                _SID_MAP_CACHE["rows"] = sm_rows
             synced = {}
-            for sid_id, sid, fp, sc in con.execute(
-                    "SELECT sid_id, sid, fp, scope FROM sid_map"):
+            synced_mask = 0
+            for sid_id, sid, fp, sc in sm_rows:
                 want_fp = fp_map.get(sid)
                 if want_fp is None:
                     continue
@@ -1383,6 +1435,7 @@ def candidate_sids(term, fp_map, require_all_scope=False):
                     want_fps = _fp_str(want_fp)
                 if want_fps == fp:
                     synced[sid_id] = sid
+                    synced_mask |= 1 << sid_id
             if not synced:
                 return None
             u_grams = list(dict.fromkeys(grams))
@@ -1400,12 +1453,16 @@ def candidate_sids(term, fp_map, require_all_scope=False):
                 if not blob:
                     return set(), set(synced.values())
             blobs.sort(key=lambda r: len(r[1]))
-            cur_ids = set(_unpack_u32(blobs[0][1]))
-            for _, blob in blobs[1:]:
-                cur_ids.intersection_update(_unpack_u32(blob))
-                if not cur_ids:
+            mask = synced_mask
+            for _, blob in blobs:
+                mask &= int.from_bytes(blob, "little")
+                if not mask:
                     return set(), set(synced.values())
-            matched = {synced[i] for i in cur_ids if i in synced}
+            matched = set()
+            while mask:
+                lsb = mask & -mask
+                matched.add(synced[lsb.bit_length() - 1])
+                mask ^= lsb
             return matched, set(synced.values())
         except sqlite3.Error:
             return None

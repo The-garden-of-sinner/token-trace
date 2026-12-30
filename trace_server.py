@@ -2082,7 +2082,7 @@ def _drop_derived_caches():
     把内存回收的收益换成了一次无谓的全量扫描。
     """
     with CALC_LOCK:
-        for c in (_GS_CACHE, _RANK_CACHE, _RANK_SORTED, _RANK_FILT,
+        for c in (_GS_CACHE, _RANK_CACHE, _RANK_SORTED, _RANK_FILT, _RANK_PAGE_CACHE,
                   TOOL_CACHE, _OVERVIEW_CACHE, _HEATMAP_CACHE,
                   _SUBAGENT_REL_CACHE):
             c.clear()
@@ -6321,6 +6321,373 @@ def rank_view(what, sort, order, kind, dfrom, dto, exclude_compact, src):
 
 
 _RANK_SORTED = OrderedDict()
+_RANK_PAGE_CACHE = OrderedDict()
+_RANK_TOPK_LIMIT = 2000
+
+
+def _rank_topk_scan(ss, what, sort, order, kinds, dfrom, dto, exclude_compact, src, off, lim):
+    """列式单趟 Top-K 排行扫描：不构造全库 tuple 与 _BlockRef/_CallRef，只为当前页拼装对象。"""
+    need = off + lim
+    asc = (order == "asc")
+    day = G.day_key
+    canon = G.canon_model
+    _BR = G.BlockRows
+    _CR = G.CallRows
+    _BRef = G._BlockRef
+    _CRef = G._CallRef
+    has_date = bool(dfrom or dto)
+    has_kinds = bool(kinds)
+    sid_order = sorted(range(len(ss)), key=lambda idx_: ss[idx_]["id"])
+    sid_rank = [0] * len(ss)
+    for r_pos, si_ in enumerate(sid_order):
+        sid_rank[si_] = r_pos
+    pos_heap = []
+    zero_heap = []
+    heappush = heapq.heappush
+    heappushpop = heapq.heappushpop
+    pos_full = False
+    zero_full = False
+    pos_h0 = None
+    zero_h0 = None
+    total = zero_rows = 0
+    a = b_sum = c_sum = mx = 0
+    pos_count = 0
+    canon_cache = {}
+    day_bkt_cache = {}
+
+    def _offer_block(m_val, sec_val, neg_sr, r_i, si, i, is_dict):
+        nonlocal pos_full, zero_full, pos_h0, zero_h0, zero_rows, pos_count
+        if asc and m_val <= 0:
+            zero_rows += 1
+            if need <= 0 or pos_count >= need:
+                return
+            k0, k1 = -m_val, sec_val
+            if not zero_full:
+                heappush(zero_heap, (k0, k1, neg_sr, -r_i, si, i, is_dict))
+                if len(zero_heap) == need:
+                    zero_full = True
+                    zero_h0 = zero_heap[0][0]
+            elif k0 > zero_h0:
+                heappushpop(zero_heap, (k0, k1, neg_sr, -r_i, si, i, is_dict))
+                zero_h0 = zero_heap[0][0]
+            elif k0 == zero_h0:
+                cand = (k0, k1, neg_sr, -r_i, si, i, is_dict)
+                if cand > zero_heap[0]:
+                    heappushpop(zero_heap, cand)
+                    zero_h0 = zero_heap[0][0]
+            return
+        if asc:
+            pos_count += 1
+            if pos_count == need and zero_heap:
+                zero_heap.clear()
+                zero_full = False
+        if need <= 0:
+            return
+        k0, k1 = (-m_val, sec_val) if asc else (m_val, sec_val)
+        if not pos_full:
+            heappush(pos_heap, (k0, k1, neg_sr, -r_i, si, i, is_dict))
+            if len(pos_heap) == need:
+                pos_full = True
+                pos_h0 = pos_heap[0][0]
+        elif k0 > pos_h0:
+            heappushpop(pos_heap, (k0, k1, neg_sr, -r_i, si, i, is_dict))
+            pos_h0 = pos_heap[0][0]
+        elif k0 == pos_h0:
+            cand = (k0, k1, neg_sr, -r_i, si, i, is_dict)
+            if cand > pos_heap[0]:
+                heappushpop(pos_heap, cand)
+                pos_h0 = pos_heap[0][0]
+
+    def _offer_call(m_val, neg_sr, seq_v, si, i, is_dict):
+        nonlocal pos_full, zero_full, pos_h0, zero_h0, zero_rows, pos_count
+        if asc and m_val <= 0:
+            zero_rows += 1
+            if need <= 0 or pos_count >= need:
+                return
+            k0 = -m_val
+            if not zero_full:
+                heappush(zero_heap, (k0, neg_sr, -seq_v, si, i, is_dict))
+                if len(zero_heap) == need:
+                    zero_full = True
+                    zero_h0 = zero_heap[0][0]
+            elif k0 > zero_h0:
+                heappushpop(zero_heap, (k0, neg_sr, -seq_v, si, i, is_dict))
+                zero_h0 = zero_heap[0][0]
+            elif k0 == zero_h0:
+                cand = (k0, neg_sr, -seq_v, si, i, is_dict)
+                if cand > zero_heap[0]:
+                    heappushpop(zero_heap, cand)
+                    zero_h0 = zero_heap[0][0]
+            return
+        if asc:
+            pos_count += 1
+            if pos_count == need and zero_heap:
+                zero_heap.clear()
+                zero_full = False
+        if need <= 0:
+            return
+        k0 = -m_val if asc else m_val
+        if not pos_full:
+            heappush(pos_heap, (k0, neg_sr, -seq_v, si, i, is_dict))
+            if len(pos_heap) == need:
+                pos_full = True
+                pos_h0 = pos_heap[0][0]
+        elif k0 > pos_h0:
+            heappushpop(pos_heap, (k0, neg_sr, -seq_v, si, i, is_dict))
+            pos_h0 = pos_heap[0][0]
+        elif k0 == pos_h0:
+            cand = (k0, neg_sr, -seq_v, si, i, is_dict)
+            if cand > pos_heap[0]:
+                heappushpop(pos_heap, cand)
+                pos_h0 = pos_heap[0][0]
+
+    fallback_cache = {}
+    if what == "block":
+        sort_code = 1 if sort == "count" else (2 if sort == "product" else 0)
+        for si, s in enumerate(ss):
+            if src and (s.get("src") or "workbuddy") != src:
+                continue
+            neg_sr = -sid_rank[si]
+            rb, uses = s.get("rows_b"), s.get("uses")
+            if rb is not None and uses is not None and len(uses) == len(rb):
+                if isinstance(rb, _BR):
+                    b_e, b_n, b_ts, b_k, b_l = rb.e, rb.n, rb.ts, rb.k, rb.l
+                    prev_bkt, prev_day = -1, ""
+                    for i in range(len(b_n)):
+                        if has_kinds and b_k[i] not in kinds:
+                            continue
+                        if exclude_compact:
+                            lbl = b_l[i]
+                            if lbl and lbl[0] == "压" and lbl.startswith("压缩摘要"):
+                                continue
+                        if has_date:
+                            ts = b_ts[i]
+                            if 100_000_000_000 < ts < 32_503_680_000_000:
+                                bkt = ts // 900_000
+                                if bkt != prev_bkt:
+                                    prev_bkt = bkt
+                                    prev_day = day_bkt_cache.get(bkt)
+                                    if prev_day is None:
+                                        prev_day = day_bkt_cache[bkt] = day(ts)
+                                dk = prev_day
+                            else:
+                                dk = day(ts) if ts else ""
+                            if not dk or (dfrom and dk < dfrom) or (dto and dk > dto):
+                                continue
+                        e = b_e[i] or (b_n[i] // 3)
+                        u = uses[i]
+                        p = e * u
+                        total += 1
+                        a += e
+                        b_sum += p
+                        c_sum += u
+                        if sort_code == 1:
+                            m_val, sec_val = u, e
+                        elif sort_code == 2:
+                            m_val, sec_val = p, e
+                        else:
+                            m_val, sec_val = e, u
+                        if m_val > mx:
+                            mx = m_val
+                        _offer_block(m_val, sec_val, neg_sr, i, si, i, False)
+                    continue
+                b_list = rb
+            else:
+                d = STORE.get(s["id"])
+                uses = block_use_counts(d)
+                b_list = d["ctx"]
+                fallback_cache[si] = (b_list, uses)
+            for i, blk in enumerate(b_list):
+                if has_kinds and blk["k"] not in kinds:
+                    continue
+                if exclude_compact:
+                    lbl = str(blk.get("l") or "")
+                    if lbl and lbl[0] == "压" and lbl.startswith("压缩摘要"):
+                        continue
+                if has_date:
+                    dk = day(blk.get("ts"))
+                    if not dk or (dfrom and dk < dfrom) or (dto and dk > dto):
+                        continue
+                e = blk.get("e") or (blk["n"] // 3)
+                u = uses[i]
+                p = e * u
+                total += 1
+                a += e
+                b_sum += p
+                c_sum += u
+                if sort_code == 1:
+                    m_val, sec_val = u, e
+                elif sort_code == 2:
+                    m_val, sec_val = p, e
+                else:
+                    m_val, sec_val = e, u
+                if m_val > mx:
+                    mx = m_val
+                _offer_block(m_val, sec_val, neg_sr, i, si, i, True)
+        pos_heap.sort(reverse=True)
+        chosen = pos_heap
+        if asc and len(chosen) < need and zero_heap:
+            zero_heap.sort(reverse=True)
+            chosen = chosen + zero_heap[:need - len(chosen)]
+        shown = []
+        for item in chosen[off:off + lim]:
+            si, i, is_dict = item[4], item[5], item[6]
+            s = ss[si]
+            s_id = s["id"]
+            title = s["title"] or s_id
+            src_v = s.get("src") or "workbuddy"
+            if is_dict:
+                fb = fallback_cache.get(si)
+                if fb is not None:
+                    b_list, uses = fb
+                else:
+                    b_list, uses = s["rows_b"], s["uses"]
+                blk = b_list[i]
+                e = blk.get("e") or (blk["n"] // 3)
+                shown.append((s_id, title, i, blk, e, uses[i], day(blk.get("ts")), src_v))
+            else:
+                rb, uses = s["rows_b"], s["uses"]
+                e = rb.e[i] or (rb.n[i] // 3)
+                shown.append((s_id, title, i, _BRef(rb, i), e, uses[i], day(rb.ts[i]), src_v))
+    else:
+        sort_code = 1 if sort == "in" else (2 if sort == "out" else 0)
+        for si, s in enumerate(ss):
+            if src and (s.get("src") or "workbuddy") != src:
+                continue
+            neg_sr = -sid_rank[si]
+            rc = s.get("rows_c")
+            if rc is not None:
+                if isinstance(rc, _CR):
+                    c_ts, c_mod, c_pin, c_pout, c_seq = rc.ts, rc.model, rc.pin, rc.pout, rc.seq
+                    prev_bkt, prev_day = -1, ""
+                    for i in range(len(c_ts)):
+                        if has_kinds:
+                            raw_m = c_mod[i]
+                            cm = canon_cache.get(raw_m)
+                            if cm is None:
+                                cm = canon_cache[raw_m] = canon(raw_m)
+                            if cm not in kinds:
+                                continue
+                        if has_date:
+                            ts = c_ts[i]
+                            if 100_000_000_000 < ts < 32_503_680_000_000:
+                                bkt = ts // 900_000
+                                if bkt != prev_bkt:
+                                    prev_bkt = bkt
+                                    prev_day = day_bkt_cache.get(bkt)
+                                    if prev_day is None:
+                                        prev_day = day_bkt_cache[bkt] = day(ts)
+                                dk = prev_day
+                            else:
+                                dk = day(ts) if ts else ""
+                            if not dk or (dfrom and dk < dfrom) or (dto and dk > dto):
+                                continue
+                        pin, pout = c_pin[i], c_pout[i]
+                        tot = pin + pout
+                        total += 1
+                        a += tot
+                        b_sum += pin
+                        c_sum += pout
+                        m_val = pin if sort_code == 1 else (pout if sort_code == 2 else tot)
+                        if m_val > mx:
+                            mx = m_val
+                        _offer_call(m_val, neg_sr, c_seq[i], si, i, False)
+                    continue
+                c_list = rc
+            else:
+                c_list = STORE.get(s["id"])["calls"]
+                fallback_cache[si] = c_list
+            for i, co in enumerate(c_list):
+                if has_kinds:
+                    raw_m = co.get("model")
+                    cm = canon_cache.get(raw_m)
+                    if cm is None:
+                        cm = canon_cache[raw_m] = canon(raw_m)
+                    if cm not in kinds:
+                        continue
+                if has_date:
+                    dk = day(co.get("ts"))
+                    if not dk or (dfrom and dk < dfrom) or (dto and dk > dto):
+                        continue
+                pin, pout = co["pin"], co["pout"]
+                tot = pin + pout
+                total += 1
+                a += tot
+                b_sum += pin
+                c_sum += pout
+                m_val = pin if sort_code == 1 else (pout if sort_code == 2 else tot)
+                if m_val > mx:
+                    mx = m_val
+                _offer_call(m_val, neg_sr, co.get("seq") or 0, si, i, True)
+        pos_heap.sort(reverse=True)
+        chosen = pos_heap
+        if asc and len(chosen) < need and zero_heap:
+            zero_heap.sort(reverse=True)
+            chosen = chosen + zero_heap[:need - len(chosen)]
+        shown = []
+        for item in chosen[off:off + lim]:
+            si, i, is_dict = item[3], item[4], item[5]
+            s = ss[si]
+            s_id = s["id"]
+            title = s["title"] or s_id
+            src_v = s.get("src") or "workbuddy"
+            if is_dict:
+                co = fallback_cache[si][i] if si in fallback_cache else s["rows_c"][i]
+                raw_m = co.get("model")
+                cm = canon_cache.get(raw_m)
+                if cm is None:
+                    cm = canon_cache[raw_m] = canon(raw_m)
+                shown.append((s_id, title, co, day(co.get("ts")), cm, src_v))
+            else:
+                rc = s["rows_c"]
+                raw_m = rc.model[i]
+                cm = canon_cache.get(raw_m)
+                if cm is None:
+                    cm = canon_cache[raw_m] = canon(raw_m)
+                shown.append((s_id, title, _CRef(rc, i), day(rc.ts[i]), cm, src_v))
+    agg = {"a": a, "b": b_sum, "c": c_sum, "mx": mx or 1}
+    return shown, total, zero_rows, agg
+
+
+def rank_page(what, sort, order, kind, dfrom, dto, exclude_compact, src, off, lim):
+    """分页排行快路径：常规页走列式单趟 Top-K，深度翻页或已预热全排时复用 rank_view。"""
+    ss = STORE.sessions()
+    if off + lim > _RANK_TOPK_LIMIT:
+        rows, zero_rows, agg = rank_view(what, sort, order, kind, dfrom, dto,
+                                         exclude_compact, src)
+        return rows[off:off + lim], len(rows), zero_rows, agg
+    with CALC_LOCK:
+        rc = _RANK_CACHE.get((what, len(ss)))
+        rs = _RANK_SORTED.get((what, sort, order))
+        has_warm_full = (rc is not None and rc[0] is ss and rs is not None and rs[0] is rc[1])
+    if has_warm_full:
+        rows, zero_rows, agg = rank_view(what, sort, order, kind, dfrom, dto,
+                                         exclude_compact, src)
+        return rows[off:off + lim], len(rows), zero_rows, agg
+    pkey = (what, sort, order, kind, dfrom, dto, exclude_compact, src, off, lim)
+    with CALC_LOCK:
+        hit = _RANK_PAGE_CACHE.get(pkey)
+        if hit is not None and hit[0] is ss:
+            _RANK_PAGE_CACHE.move_to_end(pkey)
+            return hit[2]
+    fp = _index_fingerprint(ss) if hit is not None else None
+    if hit is not None and hit[1] == fp:
+        with CALC_LOCK:
+            cur = _RANK_PAGE_CACHE.get(pkey)
+            if cur is not None and cur[1] == fp:
+                _RANK_PAGE_CACHE[pkey] = (ss, fp, cur[2])
+                _RANK_PAGE_CACHE.move_to_end(pkey)
+                return cur[2]
+    kinds = set(x for x in kind.split(",") if x) if isinstance(kind, str) else set(kind or ())
+    res = _rank_topk_scan(ss, what, sort, order, kinds, dfrom, dto, exclude_compact, src, off, lim)
+    if fp is None:
+        fp = _index_fingerprint(ss)
+    with CALC_LOCK:
+        _RANK_PAGE_CACHE[pkey] = (ss, fp, res)
+        _RANK_PAGE_CACHE.move_to_end(pkey)
+        while len(_RANK_PAGE_CACHE) > 32:
+            _RANK_PAGE_CACHE.popitem(last=False)
+    return res
 
 
 def rank_sorted(what, sort, order="desc"):

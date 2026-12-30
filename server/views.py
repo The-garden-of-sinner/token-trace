@@ -2088,13 +2088,18 @@ def v_rank(q):
     dfrom = _norm_date(_T.qstr(q, "from", ""))
     dto = _norm_date(_T.qstr(q, "to", ""))
 
-    rows, zero_rows, agg = _T.rank_view(what, sort, order, kind, dfrom, dto,
-                                     (what == "block" and not show_compact), src)
     size = _T.PAGE_BLOCKS
+    raw_p = _T.qint(q, "p", 0, 0)
+    shown, total, zero_rows, agg = _T.rank_page(
+        what, sort, order, kind, dfrom, dto,
+        (what == "block" and not show_compact), src, raw_p * size, size)
     zero_txt = ('正序视图把 <b>%s</b> 行用量为 0 的对象排到了末尾。'
                 % _T.nfmt(zero_rows)) if zero_rows else ""
-    p = _T.clamp_p(q, len(rows), size)
-    shown = rows[p * size:(p + 1) * size]
+    p = _T.clamp_p(q, total, size)
+    if p != raw_p:
+        shown, total, zero_rows, agg = _T.rank_page(
+            what, sort, order, kind, dfrom, dto,
+            (what == "block" and not show_compact), src, p * size, size)
     mx = agg["mx"]
 
     filt = {}
@@ -2322,7 +2327,7 @@ def v_rank(q):
 
     if what == "block":
         arch, carried, uses = agg["a"], agg["b"], agg["c"]
-        body += _T.kpi([(n_label, _T.nfmt(len(rows))),
+        body += _T.kpi([(n_label, _T.nfmt(total)),
                     ("归档 token 合计", "≈ " + _T.kh(arch)),
                     ("承载 token 合计", "≈ " + _T.kh(carried)),
                     ("被携带合计", _T.nfmt(uses)),
@@ -2338,7 +2343,7 @@ def v_rank(q):
         body += ('<div class="tabs"><b>排序</b>%s</div>' %
                  sort_tabs((("token", "按块 token"), ("count", "按被携带次数"),
                             ("product", "按乘积"))))
-        if not rows:
+        if not total:
             body += '<div class="note">没有匹配当前筛选条件的块，换个种类或时间范围试试。</div>'
         else:
             cols = "52px 1fr 150px 118px 84px 76px 92px 48px"
@@ -2365,12 +2370,12 @@ def v_rank(q):
                           _T.esc(_T.fmt_ts(b.get("ts"), "%Y-%m-%d %H:%M", "时间未知")),
                           _T.kh(est), _T.nfmt(u), _T.kh(est * u),
                           _T.rank_metric(what, sort, r) / mx * 100))
-            body += _T.pager("/rank", pager_q, p, size, len(rows), "块")
+            body += _T.pager("/rank", pager_q, p, size, total, "块")
         sub = "逐块排行 · 支持按种类与时间筛选 · 按 token、被携带次数或乘积排序，可切换正序 / 倒序"
     else:
-        total, tin, tout = agg["a"], agg["b"], agg["c"]
-        body += _T.kpi([(n_label, _T.nfmt(len(rows))),
-                    ("token 合计", _T.kh(total)),
+        tok_total, tin, tout = agg["a"], agg["b"], agg["c"]
+        body += _T.kpi([(n_label, _T.nfmt(total)),
+                    ("token 合计", _T.kh(tok_total)),
                     ("输入 / 输出", "%s / %s" % (_T.kh(tin), _T.kh(tout))),
                     ("当前排序", {"token": "合计 token", "in": "输入 token",
                                  "out": "输出 token"}[sort] +
@@ -2384,7 +2389,7 @@ def v_rank(q):
         body += ('<div class="tabs"><b>排序</b>%s</div>' %
                  sort_tabs((("token", "按合计"), ("in", "按输入"),
                             ("out", "按输出"))))
-        if not rows:
+        if not total:
             body += '<div class="note">没有匹配当前筛选条件的调用，换个模型或时间范围试试。</div>'
         else:
             cols = "52px 1fr 150px 128px 82px 82px 92px 48px"
@@ -2409,7 +2414,7 @@ def v_rank(q):
                           _T.esc(_T.fmt_ts(c.get("ts"), "%Y-%m-%d %H:%M", "时间未知")),
                           _T.nfmt(c["pin"]), _T.nfmt(c["pout"]), _T.nfmt(c["pin"] + c["pout"]),
                           _T.rank_metric(what, sort, r) / mx * 100))
-            body += _T.pager("/rank", pager_q, p, size, len(rows), "次")
+            body += _T.pager("/rank", pager_q, p, size, total, "次")
         sub = "逐调用排行 · 支持按模型与时间筛选 · 按合计、输入或输出 token 排序，可切换正序 / 倒序"
 
     body += ('<div class="tabs"><a class="btn" href="/stats">← 全局统计</a>'

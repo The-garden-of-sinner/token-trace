@@ -653,7 +653,9 @@ class Handler(BaseHTTPRequestHandler):
                             ord_ = "asc" if _T.qstr(qp, "order", "") == "asc" else "desc"
                             rc = _T._RANK_CACHE.get((what, n_ss))
                             rs = _T._RANK_SORTED.get((what, sk, ord_))
-                            if rc is None or rc[0] is not idx or rs is None or rs[0] is not rc[1]:
+                            page_hit = any(k[:3] == (what, sk, ord_) and v[0] is idx
+                                           for k, v in list(_T._RANK_PAGE_CACHE.items()))
+                            if not page_hit and (rc is None or rc[0] is not idx or rs is None or rs[0] is not rc[1]):
                                 return (t_name, (),
                                         "正在构建全库排行索引<br>首次排序后将常驻缓存，翻页与筛选即时响应")
                         elif p_path == "/stats" and n_ss >= 80:
