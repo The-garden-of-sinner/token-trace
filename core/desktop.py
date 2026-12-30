@@ -1,18 +1,24 @@
 """通用 loopback 探活、版本比较，以及 Linux 桌面启动器。"""
-import hashlib
-import http.client
 import os
-import re
-from pathlib import Path
-import socket
-import subprocess
 import sys
 import time
-from urllib.parse import urlencode
 
 
-ROOT = Path(__file__).resolve().parent.parent
+# 用字符串路径而非 pathlib.Path：CLI 每次启动都要导入 desktop，pathlib 会额外拉入
+# urllib.parse 等模块（约 10 ms）；运行期只用得到拼接与哈希。
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 SOURCE_HEADER = "X-Token-Trace-Source"
+_QUERY_SAFE = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-~")
+
+
+def _quote_query(value):
+    """与 urllib.parse.quote_plus 等价的 UTF-8 百分号编码。"""
+    data = value if isinstance(value, bytes) else str(value).encode("utf-8")
+    return "".join(chr(b) if b in _QUERY_SAFE else ("+" if b == 32 else "%%%02X" % b) for b in data)
+
+
+def _encode_query(params):
+    return "&".join("%s=%s" % (_quote_query(k), _quote_query(v)) for k, v in params.items())
 
 
 def version_key(text):
@@ -22,6 +28,8 @@ def version_key(text):
     严格大于预发布版。旧实现按 [.+-] 切，"2.0.0-exp" 得 4 元组而 "2.0.0" 得
     3 元组，Python 里 (2,0,0) > (2,0,0,0) 为 False，预发布用户查不到同名正式版。
     """
+    import re
+
     s = (text or "").strip().lstrip("vV")
     if not s or s.lower() == "dev":
         return None
@@ -35,29 +43,32 @@ def version_key(text):
 
 
 def runtime_files():
-    files = [ROOT / name for name in ("trace_server.py", "gen_trace.py", "pricing.py")]
+    files = [os.path.join(ROOT, name) for name in ("trace_server.py", "gen_trace.py", "pricing.py")]
     for directory in ("core", "server", "sources"):
-        sub = ROOT / directory
-        if sub.is_dir():
-            files.extend(sorted(sub.glob("*.py")))
-    version = ROOT / "VERSION"
-    if not version.is_file():
-        version = ROOT / "scripts" / "VERSION"
-    if version.is_file():
+        sub = os.path.join(ROOT, directory)
+        if os.path.isdir(sub):
+            files.extend(os.path.join(sub, name) for name in sorted(os.listdir(sub)) if name.endswith(".py"))
+    version = os.path.join(ROOT, "VERSION")
+    if not os.path.isfile(version):
+        version = os.path.join(ROOT, "scripts", "VERSION")
+    if os.path.isfile(version):
         files.append(version)
     return files
 
 
 def source_digest():
+    import hashlib
+
     digest = hashlib.sha256()
     for path in runtime_files():
-        rel = path.relative_to(ROOT).as_posix()
+        rel = os.path.relpath(path, ROOT).replace(os.sep, "/")
         # 源码目录用 scripts/VERSION，wheel 安装包把它放在包根 VERSION；
         # 两者内容相同，按同一逻辑路径参与指纹，避免本机 CLI 误报源码不一致。
         if rel in ("VERSION", "scripts/VERSION"):
             rel = "VERSION"
         digest.update(rel.encode("utf-8") + b"\0")
-        digest.update(hashlib.sha256(path.read_bytes()).digest())
+        with open(path, "rb") as source:
+            digest.update(hashlib.sha256(source.read()).digest())
     return digest.hexdigest()
 
 
@@ -73,10 +84,12 @@ def _auth_req(path, token):
     if all(ord(ch) < 128 for ch in token):
         return path, {"Authorization": "Bearer " + token}
     sep = "&" if "?" in path else "?"
-    return path + sep + urlencode({"token": token}), {}
+    return path + sep + _encode_query({"token": token}), {}
 
 
 def request(port, token, method, path, timeout=3, with_version=False):
+    import http.client
+
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         req_path, headers = _auth_req(path, token)
@@ -101,17 +114,19 @@ def probe(port, token, timeout=3, allow_reset=False):
         return request(port, token, "GET", "/health", timeout)
     except ConnectionRefusedError:
         return None
-    except (ConnectionResetError, BrokenPipeError, http.client.RemoteDisconnected):
+    except (ConnectionResetError, BrokenPipeError):
         if allow_reset:
             return None
         raise
 
 
 def _open_browser(port, token):
+    import subprocess
+
     if os.environ.get("TRACE_NO_BROWSER") == "1":
         return False
     base = "http://127.0.0.1:%d/" % port
-    url = base + ("?" + urlencode({"token": token}) if token else "")
+    url = base + ("?" + _encode_query({"token": token}) if token else "")
     try:
         subprocess.Popen(["xdg-open", url], stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
@@ -122,6 +137,8 @@ def _open_browser(port, token):
 
 def _bind_listen_socket(port):
     """在拉起后端前抢先监听端口，使浏览器可并行弹出而绝不触发 ERR_CONNECTION_REFUSED。"""
+    import socket
+
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -135,6 +152,8 @@ def _bind_listen_socket(port):
 
 
 def stop_previous(port, token):
+    import socket
+
     request(port, token, "POST", "/shutdown")
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
@@ -152,6 +171,8 @@ def stop_previous(port, token):
 
 def cmd_stop(port, token):
     """只停止指定端口通过身份校验的 Token 轨迹实例，不按进程名发送信号。"""
+    import http.client
+
     url = "http://127.0.0.1:%d/" % port
     h_path, h_headers = _auth_req("/health", token)
     s_path, s_headers = _auth_req("/shutdown", token)
@@ -195,6 +216,8 @@ def cmd_stop(port, token):
 
 def cmd_status(port, token):
     """探活并要求响应头来自 Token 轨迹，避免端口被其它程序占用时误判。"""
+    import http.client
+
     url = "http://127.0.0.1:%d/" % port
     a_path, a_headers = _auth_req("/api/health", token)
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
@@ -224,6 +247,8 @@ def cmd_status(port, token):
 
 def _check_replacement_access():
     """受限客户端可查询现有服务，但不能用缺少目录权限的进程替换它。"""
+    from pathlib import Path
+
     home = os.environ.get("WORKBUDDY_HOME") or (Path.home() / ".workbuddy")
     projects = Path(home) / "projects"
     try:
@@ -242,6 +267,8 @@ def _check_replacement_access():
 def ensure_service(port, token, open_early=False, reuse_running=False):
     # 在同一 checkout 同时双击只会重启一次。锁随启动器退出释放，无需写 PID 文件。
     import fcntl
+    import socket
+    import subprocess
     fd = os.open(str(ROOT), os.O_RDONLY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
@@ -259,14 +286,15 @@ def ensure_service(port, token, open_early=False, reuse_running=False):
                 return False
             _check_replacement_access()
             for path in runtime_files():
-                if path.suffix == ".py":
-                    compile(path.read_bytes(), str(path), "exec", dont_inherit=True)
+                if path.endswith(".py"):
+                    with open(path, "rb") as source:
+                        compile(source.read(), path, "exec", dont_inherit=True)
         listen_sock = None
         with open(os.environ.get("TRACE_LOG") or os.devnull, "ab") as log:
             if running is not None:
                 stop_previous(port, token)
             listen_sock = _bind_listen_socket(port)
-            cmd = [sys.executable, "-B", str(ROOT / "server" / "__main__.py"), "--port", str(port)]
+            cmd = [sys.executable, "-B", os.path.join(ROOT, "server", "__main__.py"), "--port", str(port)]
             popen_kw = dict(cwd=str(ROOT), stdin=subprocess.DEVNULL,
                             stdout=log, stderr=log, start_new_session=True)
             if listen_sock is not None:
@@ -322,6 +350,8 @@ def main():
 
 
 if __name__ == "__main__":
+    import http.client
+
     try:
         main()
     except (OSError, ValueError, SyntaxError, RuntimeError, http.client.HTTPException) as exc:

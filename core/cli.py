@@ -1,22 +1,20 @@
 """无第三方依赖的只读客户端。仅在端口拒绝连接时才启动本机服务。"""
 import argparse
 from datetime import date, datetime, timedelta
-import http.client
 import json
 import os
-from pathlib import Path
 import re
-import subprocess
 import sys
 import time
-from urllib.parse import urlencode
 
 if not __package__:
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from core import desktop
 
 
 def ready(port, token, *, no_start=False):
+    import subprocess
+
     if desktop.probe(port, token) is not None:
         return False
     if no_start:
@@ -25,7 +23,7 @@ def ready(port, token, *, no_start=False):
     if os.name == "posix" and not bundled:
         desktop.ensure_service(port, token, reuse_running=True)
         return True
-    script = sys.argv[0] if bundled else str(desktop.ROOT / "server" / "__main__.py")
+    script = sys.argv[0] if bundled else os.path.join(desktop.ROOT, "server", "__main__.py")
     if bundled and hasattr(sys, "_tt_bat"):
         from core.windows_app import server_script
         script = server_script()
@@ -84,36 +82,120 @@ def _read_scan(response, show):
             print(file=sys.stderr)
 
 
+def _loopback_get(port, url, headers, timeout):
+    """本机 loopback 的最小 HTTP/1.1 GET，返回 (状态码, 小写响应头, 响应体)。
+
+    命令行每次启动都为 http.client 及其 email/ssl 依赖付约 40 ms 的导入成本；
+    本机查询只需要一条短连接，直接走 socket 解析状态行、响应头和定长/分块正文。
+    """
+    import socket
+
+    head = ["GET %s HTTP/1.1" % url, "Host: 127.0.0.1:%d" % port, "Connection: close"]
+    for key, value in headers.items():
+        if not key or "\r" in key or "\n" in key or "\r" in value or "\n" in value:
+            raise ValueError("请求头包含非法换行")
+        head.append("%s: %s" % (key, value))
+    request = ("\r\n".join(head) + "\r\n\r\n").encode("latin-1")
+    sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+    try:
+        sock.sendall(request)
+        reader = sock.makefile("rb")
+        try:
+            status_line = reader.readline(1024)
+            if not status_line:
+                raise ConnectionResetError("服务在返回状态行前关闭了连接")
+            parts = status_line.decode("latin-1").split(None, 2)
+            if len(parts) < 2 or not parts[0].startswith("HTTP/") or not parts[1].isdigit():
+                raise RuntimeError("服务返回了异常的 HTTP 状态行")
+            status = int(parts[1])
+            response_headers = {}
+            while True:
+                line = reader.readline(16384)
+                if not line or line in (b"\r\n", b"\n"):
+                    break
+                name, sep, value = line.decode("latin-1").partition(":")
+                if sep:
+                    response_headers[name.strip().lower()] = value.strip()
+            if "chunked" in response_headers.get("transfer-encoding", "").lower():
+                chunks = []
+                while True:
+                    size_line = reader.readline(1024)
+                    if not size_line:
+                        raise ConnectionResetError("服务响应被截断")
+                    try:
+                        size = int(size_line.split(b";", 1)[0].strip(), 16)
+                    except ValueError:
+                        raise RuntimeError("服务返回了异常的响应分块")
+                    if not size:
+                        while True:
+                            tail = reader.readline(16384)
+                            if not tail or tail in (b"\r\n", b"\n"):
+                                break
+                        break
+                    chunk = reader.read(size)
+                    if len(chunk) != size:
+                        raise ConnectionResetError("服务响应被截断")
+                    chunks.append(chunk)
+                    reader.read(2)  # 每块末尾的 CRLF
+                body = b"".join(chunks)
+            elif "content-length" in response_headers:
+                try:
+                    length = int(response_headers["content-length"])
+                except ValueError:
+                    raise RuntimeError("服务返回了异常的 Content-Length")
+                body = reader.read(length)
+                if len(body) != length:
+                    raise ConnectionResetError("服务响应被截断")
+            else:
+                body = reader.read()
+            return status, response_headers, body
+        finally:
+            reader.close()
+    finally:
+        sock.close()
+
+
 def fetch(path, params, port, token, *, timeout=120, start=True, no_start=False, scan=False, progress=None):
     # 热态直发业务请求，仅在 ConnectionRefusedError 时才走 ready() 拉起服务并重试一次，省去一趟 /health RTT。
+    # 普通查询走 _loopback_get，不导入 http.client；仅扫描进度（NDJSON 流）保留 http.client。
     auto_started = False
-    url, headers = desktop._auth_req(path + "?" + urlencode(params), token)
+    url, headers = desktop._auth_req(path + "?" + desktop._encode_query(params), token)
     if scan:
         headers["X-Token-Trace-Progress"] = "1"
     for attempt in range(2):
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
         try:
-            try:
-                conn.request("GET", url, headers=headers)
-                response = conn.getresponse()
-            except ConnectionRefusedError:
-                if not start or attempt > 0:
-                    raise
-                conn.close()
-                auto_started = ready(port, token, no_start=no_start)
-                continue
-            if not (response.getheader("Server") or "").lower().startswith("tokentrace/"):
-                raise RuntimeError("端口上的服务未通过 TokenTrace 校验")
-            _check_stale_source(port, response.getheader(desktop.SOURCE_HEADER) or "")
-            status = response.status
-            if scan and response.getheader("Content-Type", "").split(";")[0] == "application/x-ndjson":
-                if progress is None and sys.stderr.isatty() and params.get("max_sessions") == 0:
-                    progress = True
-                status, body = _read_scan(response, progress)
+            if scan:
+                import http.client
+
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+                try:
+                    conn.request("GET", url, headers=headers)
+                    response = conn.getresponse()
+                    server = response.getheader("Server") or ""
+                    source = response.getheader(desktop.SOURCE_HEADER) or ""
+                    status = response.status
+                    ctype = response.getheader("Content-Type", "")
+                    if not server.lower().startswith("tokentrace/"):
+                        raise RuntimeError("端口上的服务未通过 TokenTrace 校验")
+                    _check_stale_source(port, source)
+                    if ctype.split(";")[0] == "application/x-ndjson":
+                        if progress is None and sys.stderr.isatty() and params.get("max_sessions") == 0:
+                            progress = True
+                        status, body = _read_scan(response, progress)
+                    else:
+                        if progress and status == 200:
+                            print("当前服务不支持扫描进度，已按普通查询返回。", file=sys.stderr)
+                        body = json.loads(response.read())
+                except http.client.HTTPException as exc:
+                    raise RuntimeError("HTTP 响应异常：%s" % exc) from None
+                finally:
+                    conn.close()
             else:
-                if scan and progress and status == 200:
-                    print("当前服务不支持扫描进度，已按普通查询返回。", file=sys.stderr)
-                body = json.loads(response.read())
+                status, response_headers, payload = _loopback_get(port, url, headers, timeout)
+                if not response_headers.get("server", "").lower().startswith("tokentrace/"):
+                    raise RuntimeError("端口上的服务未通过 TokenTrace 校验")
+                _check_stale_source(port, response_headers.get(desktop.SOURCE_HEADER.lower(), ""))
+                body = json.loads(payload)
             if status != 200 or not body.get("ok"):
                 msg = body.get("error", "查询失败")
                 if status == 404:
@@ -128,8 +210,11 @@ def fetch(path, params, port, token, *, timeout=120, start=True, no_start=False,
                     print("提示：未检测到运行中的服务，已自动启动本机服务；当前索引为空，请核对数据目录或目标端口。",
                           file=sys.stderr)
             return body
-        finally:
-            conn.close()
+        except ConnectionRefusedError:
+            if not start or attempt > 0:
+                raise
+            auto_started = ready(port, token, no_start=no_start)
+            continue
 
 
 def _wait_reader(port, token, *, start=True):
@@ -179,7 +264,7 @@ def _wait(args):
     except KeyboardInterrupt:
         print("已停止本地等待，未向目标会话发送中断。", file=sys.stderr)
         return 130
-    except (ValueError, RuntimeError, OSError, http.client.HTTPException, KeyError, TypeError, AttributeError):
+    except (ValueError, RuntimeError, OSError, KeyError, TypeError, AttributeError):
         msg = "无法读取轮次状态，请核对会话 ID、可见范围、连接和服务版本。"
         if args.json:
             print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False))
@@ -211,7 +296,7 @@ def _relay(args):
     except KeyboardInterrupt:
         print("已停止本地核对。", file=sys.stderr)
         return 130
-    except (ValueError, OSError, RuntimeError, http.client.HTTPException, KeyError,
+    except (ValueError, OSError, RuntimeError, KeyError,
             TypeError, AttributeError, OverflowError):
         code, result = 7, dict(status="stopped", reason="invalid_input_or_unavailable")
     if args.json:
@@ -229,8 +314,48 @@ def _seconds(raw):
     return n
 
 
-def parser():
+def _prepare_argparse():
+    """缓存 argparse 构建子解析器时重复执行的 gettext 与终端宽度查询。
+
+    每次构建 20+ 个子解析器会为内置文案反复调用 gettext.find、为每个
+    HelpFormatter 调用 shutil.get_terminal_size（合计约 24 ms）；同一进程内
+    结果不变，缓存后不改变帮助/报错文案。
+    """
+    import shutil
+
+    translate = getattr(argparse, "_", None)
+    if callable(translate) and not getattr(translate, "_tt_cached", False):
+        translations = {}
+
+        def cached_translate(message):
+            try:
+                return translations[message]
+            except KeyError:
+                value = translations[message] = translate(message)
+                return value
+
+        cached_translate._tt_cached = True
+        argparse._ = cached_translate
+    size = shutil.get_terminal_size
+    if not getattr(size, "_tt_cached", False):
+        measured = []
+
+        def cached_terminal_size(fallback=(80, 24)):
+            if not measured:
+                measured.append(size(fallback))
+            return measured[0]
+
+        cached_terminal_size._tt_cached = True
+        shutil.get_terminal_size = cached_terminal_size
+
+
+def _check_cursor_option(value):
     from core.waiting import check_cursor
+    return check_cursor(value)
+
+
+def parser():
+    _prepare_argparse()
     root = argparse.ArgumentParser(prog="tt", description="查询本机 Token 轨迹")
     root.add_argument("--no-start", action="store_true", help="目标端口未运行服务时不自动启动")
     subs = root.add_subparsers(dest="cmd", required=True)
@@ -238,7 +363,7 @@ def parser():
     wait.add_argument("sid", metavar="SID", help="公开会话的完整 ID")
     target = wait.add_mutually_exclusive_group()
     target.add_argument("--next", dest="next_turn", action="store_true", help="只等启动后新出现的第一轮")
-    target.add_argument("--cursor", type=check_cursor,
+    target.add_argument("--cursor", type=_check_cursor_option,
                         help="用超时的 meta.wait_cursor 续等原目标，或用终态的 meta.next_cursor 接收下一轮")
     wait.add_argument("--reply", action="store_true", help="附上本轮公开答复，最多 4000 字符")
     wait.add_argument("--timeout", type=_seconds, default=1800, metavar="SEC", help="总等待上限，默认 1800 秒")
@@ -813,7 +938,7 @@ def main(argv=None):
     except KeyboardInterrupt:
         print("已取消本次查询。", file=sys.stderr)
         return 130
-    except (OSError, http.client.HTTPException, RuntimeError, ValueError, KeyError) as exc:
+    except (OSError, RuntimeError, ValueError, KeyError) as exc:
         print("tt 查询失败，%s" % exc, file=sys.stderr)
         return 1
 

@@ -96,10 +96,10 @@ Invoke-WebRequest "https://github.com/The-garden-of-sinner/token-trace/releases/
 
 | 目的 | 命令 |
 | --- | --- |
-| 从本地源码安装到 uv 独立环境 | `uv tool install --offline .` |
+| 从本地源码安装到 uv 独立环境 | `uv tool install --compile-bytecode --offline .` |
 | 从本地源码安装到 pipx 独立环境 | `pipx install .` |
 
-这两种安装方式都只注册 `tt`，不创建桌面快捷方式。安装后切换到真实项目目录运行 `tt handoff --here`。长期查询请使用已安装的工具，避免从临时环境启动后台服务后环境被回收。本机已有服务时查询会复用它。
+这两种安装方式都只注册 `tt`，不创建桌面快捷方式。安装后切换到真实项目目录运行 `tt handoff --here`。长期查询请使用已安装的工具，避免从临时环境启动后台服务后环境被回收。本机已有服务时查询会复用它。uv 默认不预编译字节码，加上 `--compile-bytecode` 可省去每次 `tt` 启动时重新编译本包（约 35 ms）；已按旧命令安装的环境重跑一次即可升级。pipx 走 pip 安装，默认已预编译。
 
 如需卸载，按所选工具运行 `uv tool uninstall token-trace-local` 或 `pipx uninstall token-trace-local`。pipx 首次配置共享 pip 时可能需要下载，完全离线时优先使用已具备本地解释器的 uv。已在 uv 0.12.12 与 pipx 1.7.1 验证，早期 pipx 可能无法识别目录参数。不要省略本地路径或按同名公开包猜测安装来源。
 

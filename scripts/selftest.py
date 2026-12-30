@@ -5247,7 +5247,7 @@ def main():
                 finally:
                     _f_srv.shutdown()
                     _f_srv.server_close()
-            with patch.object(_desk.subprocess, "Popen", side_effect=FileNotFoundError("xdg-open")):
+            with patch.object(subprocess, "Popen", side_effect=FileNotFoundError("xdg-open")):
                 check(_desk._open_browser(8765, "") is False,
                       "desktop._open_browser 缺失 xdg-open 时安全返回 False 不抛异常")
             _bad_p = subprocess.run([sys.executable, "-B", os.path.join(ROOT, "core", "desktop.py"), "status"],
