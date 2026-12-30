@@ -26,6 +26,8 @@ color-scheme:light;
 --pw2-bg:#EEF2F5;--pw2-bd:#C5D0D8;--pw2-bar:#7BA9E0;--pw2-hbg:#E4ECF3;--pw2-hbd:#93B0CD;--pt2-bg:#E1EAF3;--pt2-bd:#B4C6D8;--pt2-fg:#356195;
 --pw3-bg:#F3F0F5;--pw3-bd:#D3CAD8;--pw3-bar:#AF95DD;--pw3-hbg:#EDE9F3;--pw3-hbd:#B4A3CC;--pt3-bg:#EBE6F2;--pt3-bd:#CABED7;--pt3-fg:#664E92;
 --pw4-bg:#F7F1F1;--pw4-bd:#E0CCCE;--pw4-bar:#DF9AB9;--pw4-hbg:#F5E9EC;--pw4-hbd:#D3A6B5;--pt4-bg:#F5E7EB;--pt4-bd:#DEC0C8;--pt4-fg:#935270;
+/* 预计算块类型标签（16% --pX 混 --panel / 72% --pX 混 --fg），零 color-mix 运行时重算 */
+--bk0-bg:#D7EBE7;--bk0-fg:#23827B;--bk1-bg:#F8EBD5;--bk1-fg:#B87F28;--bk2-bg:#DBE6F1;--bk2-fg:#376AA6;--bk3-bg:#E8E1F0;--bk3-fg:#7054A3;--bk4-bg:#F4E2E7;--bk4-fg:#A4597B;
 /* 设置入口专用莫兰迪灰绿与方块开关手柄色：跟纯白主背景拉开，又比数据色低一档 */
 --upd-bg:#E8EEE8;--upd-bd:#C9D6CB;--sw-knob:#fff;--sw-bar-on:#2E7D74;
 --shadow:0 1px 2px #0000000a,0 2px 8px #00000008;
@@ -479,18 +481,12 @@ a:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid var
 [data-plat="antigravity"]{--pc:var(--p4);--pt-bg:var(--pt4-bg);--pt-bd:var(--pt4-bd);--pt-fg:var(--pt4-fg)}
 /* 块类型标签：与全库画像图例 / 上下文趋势带共用 --p0..--p4，
    tool_result / injected / user / tool_call / assistant 各一色，深浅主题自动跟随。
-   color-mix 只把 16% 的主色混进面板底色做背景，文字用 72% 主色混近墨色，
-   保证浅色主题下也够对比；前面留 var(--track) 兜底不支持 color-mix 的浏览器。 */
-.chip.bk0{background:var(--track);background:color-mix(in srgb,var(--p0) 16%,var(--panel));
- color:var(--muted);color:color-mix(in srgb,var(--p0) 72%,var(--fg))}
-.chip.bk1{background:var(--track);background:color-mix(in srgb,var(--p1) 16%,var(--panel));
- color:var(--muted);color:color-mix(in srgb,var(--p1) 72%,var(--fg))}
-.chip.bk2{background:var(--track);background:color-mix(in srgb,var(--p2) 16%,var(--panel));
- color:var(--muted);color:color-mix(in srgb,var(--p2) 72%,var(--fg))}
-.chip.bk3{background:var(--track);background:color-mix(in srgb,var(--p3) 16%,var(--panel));
- color:var(--muted);color:color-mix(in srgb,var(--p3) 72%,var(--fg))}
-.chip.bk4{background:var(--track);background:color-mix(in srgb,var(--p4) 16%,var(--panel));
- color:var(--muted);color:color-mix(in srgb,var(--p4) 72%,var(--fg))}
+   使用预计算 sRGB 令牌 --bk0..--bk4，避免每屏 40+ 个芯片触发运行时 color-mix。 */
+.chip.bk0{background:var(--bk0-bg);color:var(--bk0-fg)}
+.chip.bk1{background:var(--bk1-bg);color:var(--bk1-fg)}
+.chip.bk2{background:var(--bk2-bg);color:var(--bk2-fg)}
+.chip.bk3{background:var(--bk3-bg);color:var(--bk3-fg)}
+.chip.bk4{background:var(--bk4-bg);color:var(--bk4-fg)}
 /* 多选种类下拉：勾标记让「已选中的多类」一眼可辨，不再像单选 */
 .pickmenu a.on::before{content:"✓";margin-right:6px;font-weight:600}
 .row.subagent{border-left:2px solid var(--p3)}
@@ -678,6 +674,7 @@ color-scheme:dark;
 --pw2-bg:#27303B;--pw2-bd:#3F5166;--pw2-bar:#5582B5;--pw2-hbg:#2B3847;--pw2-hbd:#527298;--pt2-bg:#2A3543;--pt2-bd:#435870;--pt2-fg:#99C0EC;
 --pw3-bg:#2D2E3B;--pw3-bd:#4F4C66;--pw3-bar:#8872B7;--pw3-hbg:#363447;--pw3-hbd:#746799;--pt3-bg:#333243;--pt3-bd:#575171;--pt3-fg:#C5B2ED;
 --pw4-bg:#322E36;--pw4-bd:#5B4B5A;--pw4-bar:#AF708E;--pw4-hbg:#3E343E;--pw4-hbd:#8E667E;--pt4-bg:#3A323C;--pt4-bd:#665061;--pt4-fg:#E6B0CA;
+--bk0-bg:#243B3C;--bk0-fg:#79D5CD;--bk1-bg:#3B3629;--bk1-fg:#E1BE77;--bk2-bg:#293543;--bk2-fg:#8DBAEC;--bk3-bg:#343144;--bk3-fg:#C0AAEE;--bk4-bg:#3D313B;--bk4-fg:#E7A7C5;
 --upd-bg:#2A3731;--upd-bd:#41524A;--sw-knob:#E4E6E8;--sw-bar-on:#1E5550;
 --mosaic:#363B42;
 --shadow:0 1px 2px #00000040,0 2px 8px #00000030;
@@ -941,7 +938,7 @@ details.grp{animation:none}
 .privacy-toggle[aria-checked=true]{border-color:var(--accent);color:var(--accent-fg);background:var(--accent-bg)}
 .privacy-toggle[aria-checked=true] i{border-color:currentColor}
 .privacy-toggle[aria-checked=true] i:after{content:"✓"}
-.workspace-group{position:relative;content-visibility:auto;contain-intrinsic-size:auto 260px}
+.workspace-group{position:relative}
 .workspace-group .row{content-visibility:visible}
 .workspace-group>form{position:absolute;z-index:1;top:4px;right:8px}
 .workspace-group>details.grp>summary{padding-right:126px;overflow-wrap:anywhere}

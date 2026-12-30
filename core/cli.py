@@ -85,42 +85,51 @@ def _read_scan(response, show):
 
 
 def fetch(path, params, port, token, *, timeout=120, start=True, no_start=False, scan=False, progress=None):
-    auto_started = ready(port, token, no_start=no_start) if start else False
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
-    try:
-        url, headers = desktop._auth_req(path + "?" + urlencode(params), token)
-        if scan:
-            headers["X-Token-Trace-Progress"] = "1"
-        conn.request("GET", url, headers=headers)
-        response = conn.getresponse()
-        if not (response.getheader("Server") or "").lower().startswith("tokentrace/"):
-            raise RuntimeError("端口上的服务未通过 TokenTrace 校验")
-        _check_stale_source(port, response.getheader(desktop.SOURCE_HEADER) or "")
-        status = response.status
-        if scan and response.getheader("Content-Type", "").split(";")[0] == "application/x-ndjson":
-            if progress is None and sys.stderr.isatty() and params.get("max_sessions") == 0:
-                progress = True
-            status, body = _read_scan(response, progress)
-        else:
-            if scan and progress and status == 200:
-                print("当前服务不支持扫描进度，已按普通查询返回。", file=sys.stderr)
-            body = json.loads(response.read())
-        if status != 200 or not body.get("ok"):
-            msg = body.get("error", "查询失败")
-            if status == 404:
-                msg = "记录不可访问或当前服务版本不支持此查询"
-            raise RuntimeError("HTTP %d %s" % (status, msg))
-        if auto_started:
-            body.setdefault("meta", {})["auto_started"] = True
-            data = body.get("data")
-            if (path in ("/api/sessions", "/api/handoff")
-                    and ((isinstance(data, list) and not data)
-                         or (isinstance(data, dict) and data.get("mode") == "empty"))):
-                print("提示：未检测到运行中的服务，已自动启动本机服务；当前索引为空，请核对数据目录或目标端口。",
-                      file=sys.stderr)
-        return body
-    finally:
-        conn.close()
+    # 热态直发业务请求，仅在 ConnectionRefusedError 时才走 ready() 拉起服务并重试一次，省去一趟 /health RTT。
+    auto_started = False
+    url, headers = desktop._auth_req(path + "?" + urlencode(params), token)
+    if scan:
+        headers["X-Token-Trace-Progress"] = "1"
+    for attempt in range(2):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+        try:
+            try:
+                conn.request("GET", url, headers=headers)
+                response = conn.getresponse()
+            except ConnectionRefusedError:
+                if not start or attempt > 0:
+                    raise
+                conn.close()
+                auto_started = ready(port, token, no_start=no_start)
+                continue
+            if not (response.getheader("Server") or "").lower().startswith("tokentrace/"):
+                raise RuntimeError("端口上的服务未通过 TokenTrace 校验")
+            _check_stale_source(port, response.getheader(desktop.SOURCE_HEADER) or "")
+            status = response.status
+            if scan and response.getheader("Content-Type", "").split(";")[0] == "application/x-ndjson":
+                if progress is None and sys.stderr.isatty() and params.get("max_sessions") == 0:
+                    progress = True
+                status, body = _read_scan(response, progress)
+            else:
+                if scan and progress and status == 200:
+                    print("当前服务不支持扫描进度，已按普通查询返回。", file=sys.stderr)
+                body = json.loads(response.read())
+            if status != 200 or not body.get("ok"):
+                msg = body.get("error", "查询失败")
+                if status == 404:
+                    msg = "记录不可访问或当前服务版本不支持此查询"
+                raise RuntimeError("HTTP %d %s" % (status, msg))
+            if auto_started:
+                body.setdefault("meta", {})["auto_started"] = True
+                data = body.get("data")
+                if (path in ("/api/sessions", "/api/handoff")
+                        and ((isinstance(data, list) and not data)
+                             or (isinstance(data, dict) and data.get("mode") == "empty"))):
+                    print("提示：未检测到运行中的服务，已自动启动本机服务；当前索引为空，请核对数据目录或目标端口。",
+                          file=sys.stderr)
+            return body
+        finally:
+            conn.close()
 
 
 def _wait_reader(port, token, *, start=True):

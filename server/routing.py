@@ -13,6 +13,8 @@ from . import scans
 _T = None
 ROUTE_SPEC = []
 HTML_ROUTES = []
+_HTML_EXACT = {}
+_HTML_REGEX = []
 _QUIET = threading.Condition()
 _VISITS = set()
 
@@ -155,15 +157,25 @@ def _build_routes():
     ]
 
     HTML_ROUTES = [(r["pattern"], r["view"]) for r in ROUTE_SPEC if r["kind"] == "html"]
-    return ROUTE_SPEC, HTML_ROUTES
+    exact = {}
+    regex = []
+    for pat, fn in HTML_ROUTES:
+        # 固定路径（如 ^/stats$）直接进 O(1) 字典；含正则元字符的子路由预编译
+        if pat.startswith("^/") and pat.endswith("$"):
+            lit = pat[1:-1]
+            if lit == "/" or lit.replace("/", "").replace("-", "").isalnum():
+                exact[lit] = fn
+                continue
+        regex.append((re.compile(pat), fn))
+    return ROUTE_SPEC, HTML_ROUTES, exact, regex
 
 
 def bind(host):
     """绑定宿主 trace_server 模块并初始化路由表与 Server 版本头。"""
-    global _T, ROUTE_SPEC, HTML_ROUTES
+    global _T, ROUTE_SPEC, HTML_ROUTES, _HTML_EXACT, _HTML_REGEX
     _T = host
     Handler.server_version = "TokenTrace/" + host.APP_VERSION
-    ROUTE_SPEC, HTML_ROUTES = _build_routes()
+    ROUTE_SPEC, HTML_ROUTES, _HTML_EXACT, _HTML_REGEX = _build_routes()
     return ROUTE_SPEC, HTML_ROUTES
 
 
@@ -262,6 +274,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def _reply(self, status, ctype, payload, headers=(), cache_control="no-store"):
         try:
+            # 仅对非本机访问的动态大响应（>16 KB）按需协商 level=1 gzip，本机 loopback 保持零压缩开销。
+            if (len(payload) > 16384 and not getattr(self, "_head_only", False)
+                    and not self._privacy_manager()
+                    and "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+                    and ctype.startswith(("application/json", "text/html", "text/plain",
+                                          "text/csv", "application/x-ndjson"))
+                    and not any(k.lower() == "content-encoding" for k, _ in headers)):
+                gz = gzip.compress(payload, compresslevel=1, mtime=0)
+                if len(gz) < len(payload):
+                    payload = gz
+                    headers = tuple(headers) + (("Content-Encoding", "gzip"), ("Vary", "Accept-Encoding"))
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(payload)))
@@ -473,6 +496,7 @@ class Handler(BaseHTTPRequestHandler):
             url_tok = _T.CURRENT_URL.set(cur_u)
         stream = None
         api_hdrs = ()
+        defer_tok = None
         with _QUIET:
             _VISITS.add(self)
         try:
@@ -506,15 +530,22 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         status, ctype, payload = _ares
                         api_hdrs = ()
+                    if _T.SOURCE_DIGEST:
+                        api_hdrs = tuple(api_hdrs) + ((_T.SOURCE_HEADER, _T.SOURCE_DIGEST),)
                 else:
-                    found = None
-                    for pat, fn in HTML_ROUTES:
-                        m = re.match(pat, path)
-                        if m:
-                            found = (fn, m)
-                            break
+                    fn_exact = _HTML_EXACT.get(path)
+                    if fn_exact is not None:
+                        found = (fn_exact, None)
+                    else:
+                        found = None
+                        for rx, fn in _HTML_REGEX:
+                            m = rx.match(path)
+                            if m:
+                                found = (fn, m)
+                                break
                     if not found:
                         raise KeyError("no route: " + path)
+                    defer_tok = _T.DEFER_KB.set(True)
 
                     def _boot_stream(title, crumbs, hint, render_fn, need=None):
                         first = _T.boot_page_head(title, crumbs, hint, need=need, immediate=True)
@@ -534,7 +565,7 @@ class Handler(BaseHTTPRequestHandler):
                         返回 (整页结果, None) 或 (None, (第一段, 取第二段的函数))。
                         隐私预览页（v_private_summary）与 ?raw=1 纯文本响应不走这里。
                         """
-                        sid = m.group(1) if m.groups() else ""
+                        sid = m.group(1) if (m is not None and m.groups()) else ""
                         if not (sid and not no_stream and path.startswith("/s/")):
                             return fn(q, m), None
                         first = _T.stream_head(sid, path)
@@ -684,7 +715,7 @@ class Handler(BaseHTTPRequestHandler):
                         if rules.enabled(summary):
                             out = _T.v_private_summary(summary)
                             if is_sheet or path != "/s/" + summary["id"]:
-                                out = 404, "text/html; charset=utf-8", out.encode("utf-8")
+                                out = 404, "text/html; charset=utf-8", _T.encode_page_kb(out)
                         else:
                             out, stream = _detail(found[0], found[1])
                     elif (not no_stream and path.startswith("/s/")
@@ -709,7 +740,7 @@ class Handler(BaseHTTPRequestHandler):
                         status, ctype, payload = out
                     else:
                         status, ctype, payload = (200, "text/html; charset=utf-8",
-                                                  out.encode("utf-8"))
+                                                  _T.encode_page_kb(out))
             except KeyError as e:
                 stream = None
                 api_hdrs = ()
@@ -720,9 +751,9 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     status = 404
                     ctype = "text/html; charset=utf-8"
-                    payload = _T.page("404", [("索引", "/"), ("未找到", "")],
+                    payload = _T.encode_page_kb(_T.page("404", [("索引", "/"), ("未找到", "")],
                                    '<div class="warn">%s</div><a class="btn" href="/">回索引</a>' %
-                                   _T.esc(str(e))).encode("utf-8")
+                                   _T.esc(str(e))))
             except Exception:
                 traceback.print_exc()
                 stream = None
@@ -733,8 +764,11 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     status = 500
                     ctype = "text/html; charset=utf-8"
-                    payload = _T.page("500", [("索引", "/"), ("错误", "")],
-                                   '<div class="warn">服务端出错，详见终端日志。</div>').encode("utf-8")
+                    payload = _T.encode_page_kb(_T.page("500", [("索引", "/"), ("错误", "")],
+                                   '<div class="warn">服务端出错，详见终端日志。</div>'))
+            if defer_tok is not None:
+                _T.DEFER_KB.reset(defer_tok)
+                defer_tok = None
             # 流式分支用 soft：预热线程可能正持锁建索引，而我们要做的是「马上发骨架」。
             # 这一步只是「确认隐私设置没在请求过程中被改」，延后一拍不影响过滤结果。
             current = self._current_privacy(soft=stream is not None)
@@ -767,6 +801,8 @@ class Handler(BaseHTTPRequestHandler):
                 _VISITS.discard(self)
                 if not _VISITS:
                     _QUIET.notify_all()
+            if defer_tok is not None:
+                _T.DEFER_KB.reset(defer_tok)
             if url_tok is not None:
                 _T.CURRENT_URL.reset(url_tok)
             if inline_tok is not None:

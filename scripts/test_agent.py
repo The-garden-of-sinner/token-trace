@@ -302,18 +302,29 @@ class AgentTests(unittest.TestCase):
                     return {"Server": "TokenTrace/2.3.1", "Content-Type": "application/json"}.get(name, default)
                 def read(self):
                     return b'{"ok":true,"data":[],"meta":{"total":0}}'
+            calls = [0]
             class _EmptyConn:
                 def __init__(self, *a, **kw): pass
-                def request(self, *a, **kw): pass
+                def request(self, *a, **kw):
+                    calls[0] += 1
+                    if calls[0] == 1:
+                        raise ConnectionRefusedError()
                 def getresponse(self): return _EmptyResp()
                 def close(self): pass
             err_empty = _io.StringIO()
-            with patch.object(_cli, "ready", return_value=True), \
+            with patch.object(_cli, "ready", return_value=True) as mock_ready, \
                     patch.object(_hc, "HTTPConnection", _EmptyConn), \
                     _redir_err(err_empty):
                 empty_doc = _cli.fetch("/api/sessions", {}, int(port), "")
+            self.assertEqual(mock_ready.call_count, 1)
             self.assertTrue(empty_doc["meta"]["auto_started"])
             self.assertIn("索引为空", err_empty.getvalue())
+            # 热态直接请求成功时不再预发 /health 探活（mock_ready 不被调用）
+            with patch.object(_cli, "ready", side_effect=AssertionError("should not probe")) as mock_ready_warm, \
+                    patch.object(_hc, "HTTPConnection", _EmptyConn):
+                warm_doc = _cli.fetch("/api/sessions", {}, int(port), "")
+            self.assertEqual(mock_ready_warm.call_count, 0)
+            self.assertNotIn("auto_started", warm_doc.get("meta", {}))
             self.assertFalse(json.loads(run("sessions", "--here", "--json"))["data"])
             s = sid("workbuddy")
             self.assertEqual(json.loads(run("handoff", "--here", "--json"))["data"]["mode"], "empty")

@@ -2350,7 +2350,7 @@ def _search_parallel(targets, q, scope, limit, cap=0, ext_spec=None):
         if workers < 2 or multiprocessing.current_process().daemon:
             return None
         merged = []
-        pool = ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn"))
+        pool = ProcessPoolExecutor(workers, mp_context=G._mp_ctx())
         in_flight = deque()
         job_it = iter(jobs)
         max_flight = workers * 2
@@ -4315,17 +4315,33 @@ def page(title, crumbs, body, sub="", extra_head="", need=(), topbar="",
            '<a href="%s" target="_blank" rel="noopener">GitHub ↗</a></span>' %
            (esc(ZHIHU_URL), esc(GITHUB_URL)) + stop_control() + '</footer>' +
            back + '</div></html>')
+    if DEFER_KB.get():
+        return doc
     # 页脚口径与 96 KB 硬闸对齐：算整页响应字节（含内联 CSS 与 header），
     # 不是只算 body。@@KB@@ 为 6 字节纯 ASCII，替换后的 kb 也是纯 ASCII，
     # 只需对 doc 做一次 UTF-8 编码即可用整数运算迭代到精确字节数。
-    base_bytes = len(doc.encode("utf-8")) - 6
+    return doc.replace("@@KB@@", _calc_kb(len(doc.encode("utf-8")) - 6), 1)
+
+
+DEFER_KB = ContextVar("_tt_defer_kb", default=False)
+
+
+def _calc_kb(base_bytes):
     kb = "0.0"
     for _ in range(6):
         nxt = "%.1f" % ((base_bytes + len(kb)) / 1024.0)
         if nxt == kb:
             break
         kb = nxt
-    return doc.replace("@@KB@@", kb, 1)
+    return kb
+
+
+def encode_page_kb(doc):
+    """单次 UTF-8 编码并在 bytes 上原地替换 @@KB@@ 占位符。"""
+    raw = doc.encode("utf-8")
+    if b"@@KB@@" not in raw:
+        return raw
+    return raw.replace(b"@@KB@@", _calc_kb(len(raw) - 6).encode("ascii"), 1)
 
 
 # 流式第一段要带全量图形样式：正文还没算出来，page() 的样式探测无从下手。
@@ -6361,7 +6377,7 @@ def warm_local_blooms(sessions, keep_grams=False):
                 for idx, item in enumerate(ordered):
                     chunks[idx % workers].append(item)
                 with ProcessPoolExecutor(
-                        workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+                        workers, mp_context=G._mp_ctx()) as pool:
                     futs = [pool.submit(G._raw_bloom_worker, (ch, keep_grams))
                             for ch in chunks if ch]
                     for fut in futs:
@@ -6459,7 +6475,7 @@ def _sync_disk_cache_now():
                                 (s for s, _ in need_ext),
                                 key=lambda x: -(x.get("source_bytes") or 0))
                             with ProcessPoolExecutor(
-                                    ew, mp_context=multiprocessing.get_context("spawn")) as pool:
+                                    ew, mp_context=G._mp_ctx()) as pool:
                                 futs = [pool.submit(G._ext_digest_worker, s) for s in ordered_ext]
                                 for fut in futs:
                                     sid, _d, _rows, blm, gbytes = fut.result()
@@ -6761,7 +6777,7 @@ def main():
                 workers = min(6, len(ext), G._cpu_workers())
                 if workers >= 2 and not multiprocessing.current_process().daemon:
                     pool = ProcessPoolExecutor(
-                        workers, mp_context=multiprocessing.get_context("spawn"))
+                        workers, mp_context=G._mp_ctx())
                     # 大的先发：外部源里单个 rollout 最大几十 MB，排在最后会拖尾巴
                     order = sorted(ext, key=lambda x: -(x.get("source_bytes") or 0))
                     pending = [pool.submit(_ext_warm_worker, (s.get("path") or "", s))
