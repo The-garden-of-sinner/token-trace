@@ -29,7 +29,8 @@ from core.bloom import query_grams_u32
 from core.privacy import _write_json, settings_lock
 
 # v8: posting-BLOB 改用小端大整数位图（-93% 体积），载荷改用 TTB1 原始二进制尾段去 base64。
-SCHEMA_VER = "8"
+# v9: 工具返回与消息中的内嵌图片 base64 在解析前剥离为短元信息占位，n/e 与 bloom/grams 只计文本与元信息。
+SCHEMA_VER = "9"
 _BIN_MAGIC = b"TTB1"
 _CACHE_APP = "token-trace"
 _MAX_DECOMPRESS_BYTES = 128 * 1024 * 1024

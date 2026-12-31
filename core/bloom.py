@@ -17,6 +17,8 @@ from array import array
 import re
 import zlib
 
+from core.text import strip_image_payloads
+
 BLOOM_BYTES = 16384
 _BLOOM_BITS = BLOOM_BYTES * 8
 _MASK = _BLOOM_BITS - 1
@@ -226,6 +228,18 @@ def bloom_from_raw_bytes(raw_bytes, keep_grams=False):
     if not raw_bytes:
         empty = bytes(BLOOM_BYTES)
         return (empty, b"") if keep_grams else empty
+    if b"base64," in raw_bytes or (b'"media_type"' in raw_bytes and b"image/" in raw_bytes):
+        # 图片 base64 属于高熵编码字节，提 gram 会瞬间打满 3-gram 空间（甚至触发饱和退出倒排）。
+        # 按换行对齐切分后剥离图片载荷，避免跨块切断键值对，文本 gram 依然零假阴性。
+        cleaned, pos, total, step = [], 0, len(raw_bytes), 8 * 1024 * 1024
+        while pos < total:
+            end = min(total, pos + step)
+            if end < total:
+                nl = raw_bytes.find(b"\n", end)
+                end = total if nl < 0 else nl
+            cleaned.append(strip_image_payloads(raw_bytes[pos:end]))
+            pos = end
+        raw_bytes = b"\n".join(cleaned)
     seen_b = set()
     chunk = 2 * 1024 * 1024
     n = len(raw_bytes)

@@ -8,6 +8,7 @@
 - 本地日期字符串转换：闭区间校验防 Windows CRT 越界抛错。
 """
 
+import base64
 import datetime
 import re
 import time
@@ -189,3 +190,85 @@ def day_key(v):
         _DAY_BUCKETS.clear()
     _DAY_BUCKETS[bucket] = res
     return res
+
+
+# 内嵌图片载荷剥离（在 json.loads / bloom 之前做字节级替换，避免 base64 以 str 形式进进程内存与索引）：
+# 1) OpenAI / Codex 风格的 "image_url" / "url": "data:image/<fmt>;base64,<...>"
+#    整个键值对替换为 "_tt_img": "<fmt> <宽x高> <大小>"（只留关键元信息，不留 base64）。
+# 2) 残留在普通文本/日志（如 cat rollout）里的 data:image/<fmt>;base64,<长base64>：
+#    保留 data:image/...;base64, 前缀供前缀检索，删除其后的连续 base64 主体。
+# 3) Anthropic 风格的 "source":{"type":"base64","media_type":"image/<fmt>","data":"<...>"}
+#    只清空 data 值（下游 text_of 本就不读 source，清空后 bloom 不再吸入编码字节）。
+# 注：字符串值用互斥分支 [^"\\]*(?:\\.[^"\\]*)*，首字符集不相交，保证线性时间零回溯。
+_JSON_STR_BODY = rb'[^"\\]*(?:\\.[^"\\]*)*'
+_IMG_DATA_URL_FIELD_RX = re.compile(
+    rb'"(?:image_url|url)"[ \t]*:[ \t]*"data:image/([a-zA-Z0-9.+-]{1,24});base64,('
+    + _JSON_STR_BODY + rb')"'
+)
+_INLINE_IMG_B64_RX = re.compile(
+    rb'(data:image/[a-zA-Z0-9.+-]{1,24};base64,)[A-Za-z0-9+/=_-]{256,}'
+)
+_B64_IMG_SOURCE_RX = re.compile(
+    rb'("type"[ \t]*:[ \t]*"base64"[ \t]*,[ \t]*"media_type"[ \t]*:[ \t]*"image/([a-zA-Z0-9.+-]{1,24})"'
+    rb'[ \t]*,[ \t]*"data"[ \t]*:[ \t]*")([A-Za-z0-9+/=_-]{32,})(")'
+)
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+
+def _img_meta_bytes(fmt_b, b64_b):
+    """从图片格式与 base64 字节片段算一行短元信息（纯 ASCII，如 b'png 1024x800 145KB'）。"""
+    fmt = (fmt_b or b"image").decode("ascii", "replace").lower()
+    n = len(b64_b)
+    pad = (1 if b64_b.endswith(b"=") else 0)
+    if n >= 2 and b64_b[-2:-1] == b"=":
+        pad += 1
+    size_b = max(0, n * 3 // 4 - pad)
+    kb = (size_b + 1023) // 1024
+    size_s = ("%dKB" % kb) if kb >= 1 else ("%dB" % size_b)
+    dim_s = ""
+    if fmt == "png" and n >= 32:
+        head_b64 = b64_b[:32]
+        if b"\\" not in head_b64:
+            try:
+                head = base64.b64decode(head_b64)
+                if len(head) >= 24 and head[:8] == _PNG_MAGIC:
+                    w = int.from_bytes(head[16:20], "big")
+                    h = int.from_bytes(head[20:24], "big")
+                    if 0 < w <= 100000 and 0 < h <= 100000:
+                        dim_s = " %dx%d" % (w, h)
+            except Exception:
+                dim_s = ""
+    return (fmt + dim_s + " " + size_s).encode("ascii")
+
+
+def _img_data_repl(m):
+    return b'"_tt_img": "' + _img_meta_bytes(m.group(1), m.group(2)) + b'"'
+
+
+def _b64_source_repl(m):
+    return m.group(1) + m.group(4)
+
+
+def strip_image_payloads(raw):
+    """把 JSON 原始字节里的内嵌图片 base64 替换为短元信息或空串，返回 bytes。
+
+    只处理明确的图片编码字段（data:image URL 与 Anthropic image base64 source），
+    不动普通文本与工具输出里的 base64 内容，因此文本检索的零假阴性契约保持不变。
+    未命中图片时直接返回原 bytes 对象（零复制）。
+    """
+    if type(raw) is not bytes:
+        if not isinstance(raw, (bytes, bytearray, memoryview)):
+            return raw
+        raw = bytes(raw)
+    has_data_url = b"data:image/" in raw
+    has_b64_src = b'"media_type"' in raw and b"image/" in raw and b"base64" in raw
+    if not has_data_url and not has_b64_src:
+        return raw
+    out = raw
+    if has_data_url and (b'"image_url"' in raw or b'"url"' in raw):
+        out = _IMG_DATA_URL_FIELD_RX.sub(_img_data_repl, out)
+    if has_data_url and b"base64," in out:
+        out = _INLINE_IMG_B64_RX.sub(rb'\1', out)
+    if has_b64_src and b'"media_type"' in out:
+        out = _B64_IMG_SOURCE_RX.sub(_b64_source_repl, out)
+    return out

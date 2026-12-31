@@ -32,14 +32,14 @@ except ImportError:                   # 直接运行本文件自测
     from _zstd import iter_lines_raw as _zlines
 
 try:
-    from core.text import add_day_usage, cjk_count as _cjk_count, est_tokens as _est, _ms, day_key as _day_key
+    from core.text import add_day_usage, cjk_count as _cjk_count, est_tokens as _est, _ms, day_key as _day_key, strip_image_payloads
 except ImportError:
     try:
-        from ..core.text import add_day_usage, cjk_count as _cjk_count, est_tokens as _est, _ms, day_key as _day_key
+        from ..core.text import add_day_usage, cjk_count as _cjk_count, est_tokens as _est, _ms, day_key as _day_key, strip_image_payloads
     except ImportError:
         import sys
         sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        from core.text import add_day_usage, cjk_count as _cjk_count, est_tokens as _est, _ms, day_key as _day_key
+        from core.text import add_day_usage, cjk_count as _cjk_count, est_tokens as _est, _ms, day_key as _day_key, strip_image_payloads
 
 _CODEX_SYS_TAGS = (
     "environment_context",
@@ -307,6 +307,7 @@ def rows(path):
     if path.endswith(".zst"):
         first = True
         for raw in _zlines(path):
+            raw = strip_image_payloads(raw)
             if first:
                 first = False
                 if raw.startswith(b"\xef\xbb\xbf"):
@@ -320,8 +321,10 @@ def rows(path):
                 row = None
             yield row if isinstance(row, dict) else {"_bad": 1}
         return
-    with open(path, encoding="utf-8-sig", errors="replace") as stream:
-        for line in stream:
+    with open(path, "rb") as stream:
+        for raw in stream:
+            raw = strip_image_payloads(raw)
+            line = raw.lstrip(b"\xef\xbb\xbf").decode("utf-8", "replace")
             if line.isspace():
                 continue
             try:
@@ -341,15 +344,33 @@ _BLOCK_KIND = {
 }
 
 
+_IMAGE_TYPES = frozenset(("input_image", "image", "image_url"))
+
+
+def _is_image_item(it):
+    return isinstance(it, dict) and (it.get("type") in _IMAGE_TYPES or "_tt_img" in it)
+
+
+def _img_placeholder(it):
+    """图片占位文本：只含格式/尺寸/大小等短元信息，绝不读取 image_url/base64。"""
+    meta = it.get("_tt_img")
+    if isinstance(meta, str) and meta:
+        return "[图片 %s]" % meta
+    return "[图片]"
+
+
 def _text(pl):
-    """message 的 content 可能是 str 或 [{type,text}]。"""
+    """message 的 content 可能是 str 或 [{type,text}]；图片项用短占位保留语义。"""
     c = pl.get("content")
     if isinstance(c, str):
         return c
     out = []
     for it in (c or []):
         if isinstance(it, dict):
-            out.append(it.get("text") or it.get("input_text") or "")
+            if _is_image_item(it):
+                out.append(_img_placeholder(it))
+            else:
+                out.append(it.get("text") or it.get("input_text") or "")
     return "".join(out)
 
 
@@ -460,7 +481,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
                                         (lambda: mm[pos:min(pos + 4096, end)]) if is_long else None):
                                     pos = end + 1
                                     continue
-                            raw_b = mm[pos:end]
+                            raw_b = strip_image_payloads(mm[pos:end])
                             try:
                                 row = jdec(raw_b.decode("utf-8"))
                             except UnicodeDecodeError:
@@ -489,6 +510,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
                         (lambda: b'"token_count"' in raw) if is_long else None,
                         (lambda: raw[:4096]) if is_long else None):
                     continue
+            raw = strip_image_payloads(raw)
             try:
                 row = jdec(raw.decode("utf-8"))
             except UnicodeDecodeError:
@@ -1089,7 +1111,11 @@ def candidate_blocks(file_path, needles, fold, *, rows=None, reverse=False, need
     formatted = any(b": " in n or b", " in n for n in needles)
     for raw, pt_fast in _iter_block_lines(file_path, reverse):
         idx = index
+        raw = strip_image_payloads(raw)
         possible = _line_may_match(raw, needles, fold, overlap)
+        if not possible and b'"_tt_img"' in raw:
+            # 占位文本（「图片」、尺寸/大小描述）在原始行字节中不存在，交给剥离后的精确匹配核对。
+            possible = True
         # 多段消息在 _text 里直接拼接，匹配词可能跨段。
         if not possible and pt_fast in (b"message", b"agent_message"):
             possible = raw.count(b'"text"') >= 2 or b'"input_text":' in raw
@@ -1198,6 +1224,10 @@ def _file_may_match(file_path, needles, fold):
             with mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as mm:
                 for off in range(0, size, _PRESCAN_CHUNK):
                     chunk = mm[off:off + _PRESCAN_CHUNK + overlap]
+                    # 含图片项的文件保守放行：图片占位文本（如「图片」「1024x800」）是运行时生成的，
+                    # 原始字节里只有 input_image/image_url 标记；精确匹配由 candidate_blocks 在剥离后文本完成。
+                    if b'"input_image"' in chunk or b'"image_url"' in chunk:
+                        return True
                     if u_pat in chunk:
                         return True
                     hay = chunk.lower() if fold else chunk

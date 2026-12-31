@@ -1028,6 +1028,291 @@ class CodexRunTests(unittest.TestCase):
         self.assertEqual([s.get("via") for s in run["steps"]],
                          [None, "cell_id", "cell_id", "session_id", "session_id"])
 
+    @staticmethod
+    def _img_fixtures():
+        import random
+        import struct
+        import zlib
+
+        rng = random.Random(20261231)
+
+        def png_b64(w, h):
+            sig = b"\x89PNG\r\n\x1a\n"
+
+            def ck(t, d):
+                return (struct.pack(">I", len(d)) + t + d
+                        + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff))
+
+            ihdr = struct.pack(">II", w, h) + b"\x08\x06\x00\x00\x00"
+            return base64.b64encode(sig + ck(b"IHDR", ihdr) + ck(b"IDAT", rng.randbytes(150000))
+                                    + ck(b"IEND", b"")).decode("ascii")
+
+        def data_url(w, h):
+            return "data:image/png;base64," + png_b64(w, h)
+
+        urls = [data_url(1024, 800), data_url(640, 480), data_url(800, 600), data_url(1200, 900)]
+        frag = urls[0].split(",", 1)[1][8000:8024]
+        return urls, frag
+
+    def test_codex_image_strip_units(self):
+        from core.bloom import bloom_from_raw_bytes, may_contain, query_checks
+        from core.text import strip_image_payloads
+
+        urls, frag = self._img_fixtures()
+        u0 = urls[0]
+        field = ('{"type":"input_image","image_url":"' + u0 + '","detail":"original"}').encode()
+        raw = b'{"type":"response_item","payload":{"type":"custom_tool_call_output","output":[' + field + b"]}}"
+        stripped = strip_image_payloads(raw)
+        self.assertIsNot(stripped, raw)
+        self.assertNotIn(frag.encode(), stripped)
+        self.assertNotIn(b'"image_url"', stripped)
+        self.assertIn(b'"_tt_img"', stripped)
+        self.assertIn(b"png 1024x800", stripped)
+        self.assertIn(b"KB", stripped)
+        obj = json.loads(stripped)
+        self.assertEqual(obj["payload"]["output"][0]["_tt_img"].split()[0], "png")
+
+        plain = b'{"output":"normal log mentioning base64, and a short b64 aGVsbG8= only"}'
+        self.assertIs(strip_image_payloads(plain), plain)
+
+        # 日志文本内嵌 data:image 长 base64：保留前缀、削掉连续编码主体，外层 JSON 仍合法。
+        log_txt = "prefix data:image/png;base64," + ("A1b2C3d4" * 80) + " suffix-end"
+        log_row = json.dumps({"output": [{"type": "input_text", "text": log_txt}]}, ensure_ascii=False).encode()
+        log_clean = strip_image_payloads(log_row)
+        self.assertNotIn(b"A1b2C3d4A1b2C3d4", log_clean)
+        self.assertIn(b"suffix-end", log_clean)
+        self.assertIn("data:image/png;base64,", json.loads(log_clean)["output"][0]["text"])
+
+        # Anthropic source base64：只清空 data 值，其余字段不动。
+        ant = json.dumps({"content": [{"type": "image", "source": {
+            "type": "base64", "media_type": "image/png", "data": u0.split(",", 1)[1]}}]}).encode()
+        ant_clean = strip_image_payloads(ant)
+        self.assertNotIn(frag.encode(), ant_clean)
+        self.assertEqual(json.loads(ant_clean)["content"][0]["source"]["media_type"], "image/png")
+
+        # scope='all' 原始字节 Bloom：不因图片 base64 饱和，也不丢倒排 grams，文本词仍可预筛。
+        raw_blob = (b"\n".join([raw, ant, json.dumps({"text": "needleword_zqxwv_visible"}).encode()]) * 12)
+        bf, grams = bloom_from_raw_bytes(raw_blob, keep_grams=True)
+        self.assertIsNotNone(grams)
+        self.assertNotEqual(bf, b"\xff" * 16384)
+        self.assertTrue(may_contain(bf, query_checks("needleword_zqxwv_visible")))
+
+    def test_codex_image_payloads_in_rollout(self):
+        from core.bloom import BloomBuilder
+        import gen_trace as G
+        from sources import codex
+
+        urls, frag = self._img_fixtures()
+
+        def t_item(s):
+            return {"type": "input_text", "text": s}
+
+        def i_item(u):
+            return {"type": "input_image", "image_url": u, "detail": "original"}
+
+        hdr = "Script completed\nWall time 0.2 seconds\nOutput:\n"
+        final = json.dumps({"chunk_id": "abc", "wall_time_seconds": 0.2, "exit_code": 0,
+                            "output": "image-payload-run-ok 共 5 项检查，失败 0 项"})
+        pairs = [
+            ("exec", 'await run("check")', self.cell),
+            ("wait", json.dumps({"cell_id": "g1:8"}),
+             [t_item(hdr), t_item("..."), t_item('{"session":42}'), i_item(urls[2])]),
+            ("exec", self.poll, [t_item(hdr), t_item(final), i_item(urls[3]), i_item(urls[0])]),
+            ("other_tool", "plain()", [t_item("pure plain alpha"), t_item("pure plain beta")]),
+        ]
+        rows = [
+            {"timestamp": "2026-12-31T10:00:00Z", "type": "session_meta",
+             "payload": {"session_id": "img-payload-test", "id": "img-payload-test", "cwd": "/work/imgtest"}},
+            {"timestamp": "2026-12-31T10:00:00.5Z", "type": "turn_context", "payload": {"model": "gpt-img-test"}},
+            {"timestamp": "2026-12-31T10:00:01Z", "type": "response_item",
+             "payload": {"type": "message", "role": "user",
+                         "content": [t_item("用户附图说明甲乙丙"), i_item(urls[0])]}},
+            {"timestamp": "2026-12-31T10:00:02Z", "type": "response_item",
+             "payload": {"type": "message", "role": "user", "content": [i_item(urls[1])]}},
+        ]
+        for i, (tool, args, result) in enumerate(pairs):
+            rows.append({"timestamp": "2026-12-31T10:00:0%dZ" % (3 + i), "type": "response_item",
+                         "payload": {"type": "custom_tool_call", "call_id": "ic%d" % i, "name": tool, "input": args}})
+            rows.append({"timestamp": "2026-12-31T10:00:1%dZ" % i, "type": "response_item",
+                         "payload": {"type": "custom_tool_call_output", "call_id": "ic%d" % i, "output": result}})
+        rows.append({"timestamp": "2026-12-31T10:00:20Z", "type": "token_usage_record",
+                     "payload": {"turn_id": "t1", "usage": {"input_tokens": 3210, "cached_input_tokens": 1200,
+                                                           "output_tokens": 45, "total_tokens": 3255}}})
+
+        folder = HOME/"codex/sessions/2026/12/31"
+        folder.mkdir(parents=True, exist_ok=True)
+        raw_bytes = "".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n" for r in rows).encode("utf-8")
+        self.assertGreater(len(raw_bytes), 600000)
+        path = folder/"rollout-img-payload-test.jsonl"
+        path.write_bytes(raw_bytes)
+
+        # 探针验证：图片 base64 在进入 JSON 解码器之前已被剥离（不以 str 形式驻留进程内存）。
+        decoded_inputs_with_frag = []
+        orig_jdec = codex._JDEC
+        orig_loads = json.loads
+
+        def spy_jdec(s, *a, **kw):
+            if frag in s:
+                decoded_inputs_with_frag.append("str")
+            return orig_jdec(s, *a, **kw)
+
+        def spy_loads(s, *a, **kw):
+            b = s.encode("utf-8") if isinstance(s, str) else s
+            if isinstance(b, bytes) and frag.encode() in b:
+                decoded_inputs_with_frag.append("loads")
+            return orig_loads(s, *a, **kw)
+
+        with patch.object(codex, "_JDEC", spy_jdec), patch("json.loads", spy_loads):
+            full = codex.parse(str(path), keep_ctx=True, tokens=True, lean=False)
+            list(codex.candidate_blocks(str(path), [b"png"], True))
+        self.assertEqual(decoded_inputs_with_frag, [])
+        lean = codex.parse(str(path), keep_ctx=True, tokens=True, lean=True)
+        ctx, lctx = full["ctx"], lean["ctx"]
+        self.assertEqual([(b["k"], b["n"], b["e"]) for b in ctx], [(b["k"], b["n"], b["e"]) for b in lctx])
+
+        t_results = [b["t"] for b in ctx if b["k"] == "tool_result"]
+        self.assertTrue(all(frag not in t and '"image_url"' not in t for t in t_results))
+        img_tr = [b for b in ctx if b["k"] == "tool_result" and '"input_image"' in b["t"]]
+        self.assertEqual(len(img_tr), 2)
+        self.assertLess(sum(len(b["t"]) for b in img_tr), 20000)
+        self.assertTrue(all("_tt_img" in b["t"] and "KB" in b["t"] for b in img_tr))
+
+        # 纯 input_text 列表保持原有 json.dumps 形态，文本段边界不变。
+        pure_tr = [b for b in ctx if b["k"] == "tool_result" and "pure plain alpha" in b["t"]]
+        self.assertEqual(len(pure_tr), 1)
+        self.assertEqual([x["text"] for x in json.loads(pure_tr[0]["t"])], ["pure plain alpha", "pure plain beta"])
+
+        # 用户附图保留占位语义，不再静默丢弃或产生空块。
+        u_blocks = [b["t"] for b in ctx if b["k"] == "user" and not b["t"].startswith("<")]
+        self.assertTrue(any("用户附图说明甲乙丙" in t and "[图片 " in t for t in u_blocks))
+        self.assertTrue(any(t.startswith("[图片 ") for t in u_blocks))
+
+        # 扫描缓存通道（keep_ctx=False）的标题/摘要也不含 base64。
+        summary_r = codex.parse(str(path), keep_ctx=False)
+        self.assertNotIn(frag, summary_r["title"])
+        self.assertNotIn("base64", summary_r["title"])
+
+        # candidate_blocks 在列式块表与流式两条路径下：块号与 len(txt) 与 rows.n 严格对齐，结果与真值一致。
+        rb = G.BlockRows([b["k"] for b in lctx], [b["l"] for b in lctx], [b.get("c") or "" for b in lctx],
+                         [""] * len(lctx), [max(0, b["n"]) for b in lctx],
+                         [b["e"] for b in lctx], [b["ts"] for b in lctx])
+        for term in (frag, "_tt_img", "1024x800", "pure plain alpha"):
+            needles = [term.encode().lower()]
+            for table in (rb, None):
+                cands = list(codex.candidate_blocks(str(path), needles, True, rows=table, need_ts=False))
+                exact = {i for i, b in cands if term.lower() in b["t"].lower()}
+                gt = {i for i, b in enumerate(ctx) if term.lower() in b["t"].lower()}
+                self.assertEqual(exact, gt, (term, table is not None))
+
+        def hit_fn(txt, term, cap):
+            hay, nd, pos, start = txt.lower(), term.lower(), [], 0
+            while True:
+                i = hay.find(nd, start)
+                if i < 0:
+                    break
+                pos.append(i)
+                if cap and len(pos) >= cap:
+                    return pos, True
+                start = i + len(nd)
+            return pos, False
+
+        _, early = codex.search_blocks_early(str(path), frag, [frag.encode()], True, 10, hit_fn)
+        self.assertEqual(early, [])
+        self.assertEqual(codex.find_blocks_fast(str(path), frag, [frag.encode()], True, 50, 5, 12000, "",
+                                               full["sid"], "", hit_fn), [])
+        _, found_canary = codex.search_blocks_early(str(path), "image-payload-run-ok",
+                                                     [b"image-payload-run-ok"], True, 10, hit_fn)
+        self.assertTrue(found_canary)
+        self.assertTrue(all(frag not in r[4] for r in found_canary))
+
+        # 非 mmap 流式分支同样先剥后解。
+        with patch("mmap.mmap", side_effect=OSError("forced stream")):
+            streamed = codex.parse(str(path), keep_ctx=True, tokens=True, lean=False)
+        self.assertEqual([b["n"] for b in streamed["ctx"]], [b["n"] for b in ctx])
+        self.assertTrue(all(frag not in (b.get("t") or "") for b in streamed["ctx"]))
+
+        # API 级：统计、搜索、块详情与异步执行证据链。
+        sid_s = "codex-img-payload-test"
+        stats = get("/api/s/" + sid_s, fresh=1)["stats"]
+        self.assertEqual(stats["pin"], 3210)
+        self.assertLess(stats["chars"], 100000)
+        self.assertLess(stats["compose"]["tool_result"], 20000)
+        self.assertEqual(get("/api/search", q=frag, sid=sid_s, fresh=1), [])
+        self.assertEqual(get("/api/find", q=frag, sid=sid_s, refresh=1), [])
+        hits = get("/api/search", q="image-payload-run-ok", sid=sid_s, fresh=1)
+        self.assertTrue(hits)
+        self.assertNotIn(frag, json.dumps(hits, ensure_ascii=False))
+
+        acts = get("/api/actions", sid=sid_s, fresh=1, limit=50)
+        root = next(a for a in acts if a["idx"] == 2 and a["tool"] == "exec")
+        self.assertEqual((root["execution"]["state"], root["execution"]["exit_code"]),
+                         ("exited", 0))
+        fin_idx = root["execution"]["final_idx"]
+        fin_block = get("/api/s/%s/blocks/%d" % (sid_s, fin_idx), limit=10000)
+        self.assertNotIn(frag, fin_block["text"])
+        self.assertIn("_tt_img", fin_block["text"])
+
+        # deep 路径 BloomBuilder(keep_grams=True) 不再被 base64 打满或退出倒排。
+        bb = BloomBuilder(keep_grams=True)
+        codex.parse(str(path), keep_ctx=True, tokens=True, lean=True, bloom=bb)
+        self.assertIsNotNone(bb.grams_u32())
+        self.assertNotEqual(bb.finish(), b"\xff" * 16384)
+
+    def test_codex_image_payloads_zst(self):
+        import ctypes
+        urls, frag = self._img_fixtures()
+        rows = [
+            {"timestamp": "2026-12-31T11:00:00Z", "type": "session_meta",
+             "payload": {"session_id": "img-zst-test", "id": "img-zst-test", "cwd": "/work/zst"}},
+            {"timestamp": "2026-12-31T11:00:01Z", "type": "response_item",
+             "payload": {"type": "custom_tool_call_output", "call_id": "z1",
+                         "output": [{"type": "input_text", "text": "zst-marker-text"},
+                                    {"type": "input_image", "image_url": urls[0], "detail": "original"}]}},
+        ]
+        raw = "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows).encode("utf-8")
+        comp = None
+        for name in ("libzstd.so.1", "libzstd.so", ctypes.util.find_library("zstd") or ""):
+            if not name:
+                continue
+            try:
+                lib = ctypes.CDLL(name)
+            except OSError:
+                continue
+            try:
+                lib.ZSTD_compressBound.argtypes = [ctypes.c_size_t]
+                lib.ZSTD_compressBound.restype = ctypes.c_size_t
+                lib.ZSTD_compress.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+                lib.ZSTD_compress.restype = ctypes.c_size_t
+                lib.ZSTD_isError.argtypes = [ctypes.c_size_t]
+                lib.ZSTD_isError.restype = ctypes.c_uint
+                cap = lib.ZSTD_compressBound(len(raw))
+                buf = ctypes.create_string_buffer(cap)
+                n = lib.ZSTD_compress(buf, cap, raw, len(raw), 3)
+                if not lib.ZSTD_isError(n):
+                    comp = buf.raw[:n]
+                    break
+            except Exception:
+                continue
+        if comp is None:
+            try:
+                import zstandard
+                comp = zstandard.ZstdCompressor().compress(raw)
+            except Exception:
+                self.skipTest("no libzstd/zstandard compressor available")
+
+        from sources import codex
+        with tempfile.TemporaryDirectory(prefix="tt-img-zst-") as tmp:
+            zp = str(Path(tmp)/"rollout-img.jsonl.zst")
+            Path(zp).write_bytes(comp)
+            r = codex.parse(zp, keep_ctx=True, tokens=True, lean=False)
+            self.assertTrue(any("zst-marker-text" in (b.get("t") or "") for b in r["ctx"]))
+            self.assertTrue(all(frag not in (b.get("t") or "") and '"image_url"' not in (b.get("t") or "")
+                                for b in r["ctx"] if b["k"] == "tool_result"))
+            needles = [b"zst-marker-text"]
+            cands = list(codex.candidate_blocks(zp, needles, True))
+            self.assertTrue(any("zst-marker-text" in b["t"] for _, b in cands))
+            self.assertTrue(all(frag not in b["t"] for _, b in cands))
+
 
 _HOME_TMP = None
 
