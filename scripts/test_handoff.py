@@ -108,6 +108,20 @@ class Evidence(unittest.TestCase):
         self.assertEqual(handoff._file(["/home/person/.config/other.py"], "/work/demo"), "文件")
         self.assertEqual(handoff._file([r"C:\Repo\lib\Name.py"], "c:/repo"), "Name.py")
 
+    def test_workbuddy_windows_write_receipt_separators(self):
+        events = (
+            ("user", "更新说明"),
+            ("Edit", {"file_path": "C:/repo/src/a.py"}, r"Successfully edited file: C:\repo\src\a.py"),
+            ("Write", {"file_path": r"C:\repo\notes.md"}, "Successfully created and wrote to new file: C:/repo/notes.md"),
+        )
+        d = sample(*events, src="workbuddy")
+        data = report(d)["data"]
+        self.assertFalse(any(r["kind"] == "write" for r in data["pending"]), data["pending"])
+        self.assertEqual(sorted(r["kind"] for r in data["completed"]), ["document", "write"])
+        self.assertTrue(handoff._wb_write_receipt("Edit", ["C:/repo/a.py"], r"Successfully edited file: C:\repo\a.py"))
+        self.assertFalse(handoff._wb_write_receipt("Edit", ["C:/repo/a.py"], r"Successfully edited file: C:\repo\b.py"))
+        self.assertFalse(handoff._wb_write_receipt("Edit", ["/work/a.py"], "Successfully edited file: /work\\a.py"))
+
     def test_recent_records_do_not_lose_to_old_pushes(self):
         from scripts.test_workbuddy_runs import bash
         push = bash("git push", "To host:repo\n   1234567..2345678  main -> main")

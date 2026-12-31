@@ -273,6 +273,23 @@ def _agy_edit_receipt(tool, files, result):
     return False
 
 
+def _wb_write_receipt(tool, files, result):
+    """WorkBuddy 写回执中的路径分隔符/盘符大小写可能与调用参数不同，按文件等价比较。"""
+    prefix = {"edit": "Successfully edited file: ",
+              "write": "Successfully created and wrote to new file: "}.get(tool.casefold())
+    if not prefix or len(files) != 1:
+        return False
+    text = result.strip()
+    if not text.startswith(prefix):
+        return False
+    got, want = text[len(prefix):], files[0]
+    if got == want:
+        return True
+    if re.match(r"^[A-Za-z]:[\\/]", got) and re.match(r"^[A-Za-z]:[\\/]", want):
+        return got.replace("\\", "/").casefold() == want.replace("\\", "/").casefold()
+    return False
+
+
 def _operation(a, result, request, raw="", workspace=""):
     if a.get("execution", {}).get("state") == "ambiguous":
         yield "pending", _fact("ambiguous", "异步编号冲突，退出结果无法归属", "conflict", a)
@@ -284,10 +301,7 @@ def _operation(a, result, request, raw="", workspace=""):
             yield "pending", _fact("write", label + " 返回含失败信息", "conflict", a)
         elif _DIFF.search(result) and re.search(r"(?m)^[+-][^+-]", result):
             yield "completed", _fact("write", label + " 返回修改差异", "diff", a)
-        elif (a["src"] == "workbuddy" and len(a["files"]) == 1 and
-              (a["tool"].casefold(), result.strip()) in (
-                  ("edit", "Successfully edited file: " + a["files"][0]),
-                  ("write", "Successfully created and wrote to new file: " + a["files"][0]))):
+        elif a["src"] == "workbuddy" and _wb_write_receipt(a["tool"], a["files"], result):
             if "/.workbuddy/memory/" in ("/" + a["files"][0].replace("\\", "/")):
                 yield "completed", _fact("note", "收到本地记忆文件编辑回执", "receipt", a)
             elif a["files"][0].lower().endswith((".md", ".rst")):
