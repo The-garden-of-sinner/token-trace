@@ -1804,7 +1804,7 @@ class Store(object):
         tcredit = sum(c.get("credit") or 0 for c in calls)
         sz = Counter()
         for b in ctx:
-            sz[b["k"]] += b["n"]
+            sz[G.compose_cat(b)] += b["n"]
 
         return {
             "s": s, "ctx": ctx, "calls": calls, "meta": meta, "turns": turns,
@@ -3119,7 +3119,7 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None,
         blm = s.get("bloom")
         if not blm:
             return True
-        if sc in ("blocks", "turns") or s.get("bloom_scope") == "all":
+        if sc in ("blocks", "turns") or (s.get("bloom_scope") == "all" and s.get("src") != "codex"):
             return bloom_mod.may_contain(blm, bchecks)
         return True
 
@@ -3178,12 +3178,18 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None,
                 rem = limit - len(hits)
                 want = min(cap, rem) if cap else rem
                 st_e, rows_e = _ext_early(s, want)
-                if st_e == "empty":
+                # Codex 助手回答文本在块里（c["out"] 带 idx 的段 scope="all" 会跳过），但 reasoning 可见摘要
+                # 是无 idx 的 out 段；search_blocks_early 的 "empty" 仅指无块命中，不能据此否定 reasoning 摘要。
+                # 若 reasoning 行预筛可能命中，则跳过提前返回，回退完整 G.build 查全 blocks+outputs。
+                codex_summary_candidate = False
+                if path.startswith("codex://") and scope == "all" and ext_spec is not None and s.get("file"):
+                    from sources import codex as _cx_scan
+                    codex_summary_candidate = _cx_scan.reasoning_summaries_may_match(
+                        s.get("file"), ext_spec[0], ext_spec[1])
+                if st_e == "empty" and not codex_summary_candidate:
                     return False
-                # Codex 的 c["out"] 全部带 idx（scope="all" 会跳过），且 scope="all" 不查 turns，
-                # 因此 "done" 对 Codex 的 all/blocks 均已完备，无需丢弃结果再全量 G.build()。
-                if st_e in ("full", "complete") or (
-                        st_e == "done" and (scope == "blocks" or path.startswith("codex://"))):
+                if not codex_summary_candidate and (
+                        st_e in ("full", "complete") or (st_e == "done" and path.startswith("codex://"))):
                     return _append_ext_rows(s, rows_e)
                 if will_codex_early and st_e == "fallback" and _block_rows_ext(s, q, ext_spec[0], ext_spec[1], rx) == []:
                     return False
@@ -3695,8 +3701,9 @@ def trend_rows(d, granularity="call"):
     for i, b in enumerate(ctx):
         for k in acc:
             acc[k][i + 1] = acc[k][i]
-        if b["k"] in acc:
-            acc[b["k"]][i + 1] += b["n"]
+        ck = G.compose_cat(b)
+        if ck in acc:
+            acc[ck][i + 1] += b["n"]
     cold = set(d["cold"])
     compact_seqs = set()
     for i, c in enumerate(calls):

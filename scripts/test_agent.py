@@ -1313,6 +1313,178 @@ class CodexRunTests(unittest.TestCase):
             self.assertTrue(any("zst-marker-text" in b["t"] for _, b in cands))
             self.assertTrue(all(frag not in b["t"] for _, b in cands))
 
+    def test_codex_main_thread_summary_and_reasoning_summary(self):
+        from scripts.test_codex_turns import event, message, record
+        folder = HOME/"codex/sessions/2027/01/01"
+        folder.mkdir(parents=True, exist_ok=True)
+        root_sid = "01234567-aaaa-7000-8000-000000000001"
+        cwd = "/work/mt-summary"
+
+        def meta_row(tid, extra):
+            p = dict(session_id=root_sid, id=tid, cwd=cwd, **extra)
+            return record("session_meta", **p)
+
+        # 1) 主线程：两轮真实提问与回答，合计 pin=2200、2 次调用
+        root_rows = [
+            meta_row(root_sid, dict(thread_source="user", source="vscode")),
+            event("task_started", "rt1"),
+            message("Root unique prompt alpha", role="user"),
+            record("response_item", type="reasoning", summary=[
+                {"type": "summary_text", "text": "ThinkSumZq9Xv7Unique2027 visible summary"}],
+                encrypted_content="ENCB64SECRET" + "iVBORw0KGgoAAAAA" * 800),
+            message("Root answer one", phase="final_answer", turn_id="rt1"),
+            record("token_usage_record", turn_id="rt1", usage=dict(
+                input_tokens=1000, cached_input_tokens=0, output_tokens=10)),
+            event("task_complete", "rt1", last_agent_message="Root answer one"),
+            event("task_started", "rt2"),
+            message("Root second question", role="user"),
+            message("Root final reply", phase="final_answer", turn_id="rt2"),
+            record("token_usage_record", turn_id="rt2", usage=dict(
+                input_tokens=1200, cached_input_tokens=0, output_tokens=20)),
+            event("task_complete", "rt2", last_agent_message="Root final reply"),
+        ]
+        main_path = folder/"rollout-mt-main.jsonl"
+        main_path.write_text("".join(json.dumps(r) + "\n" for r in root_rows), encoding="utf-8")
+
+        # 2) Guardian 审查文件：调用数比主线程多（5 > 2），旧逻辑会把它的 ctx 和 pin 抢进主会话
+        guardian_id = "01234567-bbbb-7000-8000-000000000002"  # 前 8 位 UUID 与主线程相同
+        g_rows = [meta_row(guardian_id, dict(
+            thread_source="guardian_review", parent_thread_id=root_sid,
+            source={"subagent": {"other": "guardian"}}))]
+        replay = "The following is the Codex agent history whose request action is audit. " + "seg " * 3000
+        for k in range(5):
+            g_rows.append(message(replay if k == 0 else "guardian follow %d" % k, role="user"))
+            g_rows.append(message("guardian verdict %d" % k, phase="final_answer", turn_id="gt%d" % k))
+            g_rows.append(record("token_usage_record", turn_id="gt%d" % k,
+                                 usage=dict(input_tokens=5000)))
+        g_path = folder/"rollout-mt-guardian.jsonl"
+        g_path.write_text("".join(json.dumps(r) + "\n" for r in g_rows), encoding="utf-8")
+
+        # 3) thread_spawn 子代理文件：独立 pin=21000
+        child_id = "01234567-cccc-7000-8000-000000000003"
+        c_rows = [meta_row(child_id, dict(
+            thread_source="subagent", parent_thread_id=root_sid,
+            source={"subagent": {"thread_spawn": {"parent_thread_id": root_sid}}}))]
+        for k in range(3):
+            c_rows.append(message("child task %d" % k, role="user"))
+            c_rows.append(record("token_usage_record", turn_id="ct%d" % k,
+                                 usage=dict(input_tokens=7000)))
+        c_path = folder/"rollout-mt-child.jsonl"
+        c_path.write_text("".join(json.dumps(r) + "\n" for r in c_rows), encoding="utf-8")
+
+        s = "codex-" + root_sid
+        # 直接适配器层验证 Guardian 回放被标为 injected 而不是 user
+        from sources import codex as C
+        gr = C.parse(str(g_path), keep_ctx=True, tokens=True, lean=False)
+        gkinds = {b["k"] for b in gr["ctx"] if b["n"] >= len(replay)}
+        self.assertEqual(gkinds, {"injected"})
+
+        listed = get("/api/sessions", src="codex", fresh=1)
+        item = next(x for x in listed if x["id"] == s)
+        self.assertEqual((item["pin"], item["calls"], item["is_sub"]), (2200, 2, 0))
+
+        d = get("/api/s/" + s, fresh=1)
+        st = d["stats"]
+        self.assertEqual((st["pin"], st["calls"]), (2200, 2))
+        self.assertEqual((d["session"]["pin"], d["session"]["calls"], d["session"]["turns"]),
+                         (st["pin"], st["calls"], st["turns"]))
+        self.assertEqual(st["turns"], 2)
+
+        ctx_dump = json.dumps(d.get("turns"), ensure_ascii=False)
+        self.assertNotIn("ENCB64SECRET", ctx_dump)
+        # 详情 ctx 必须来自主文件，不是调用更多的 Guardian 文件
+        listed_blocks = get("/api/s/%s/blocks" % s, idxs=",".join(str(i) for i in range(st["blocks"])), full=1)
+        all_text = "\n".join(b["text"] for b in listed_blocks)
+        self.assertIn("Root unique prompt alpha", all_text)
+        self.assertNotIn("The following is the Codex agent history", all_text)
+        self.assertNotIn("ENCB64SECRET", all_text)
+        self.assertNotIn("encrypted_content", all_text)
+
+        # 可见 reasoning summary 出现在调用 out 段，encrypted_content 绝不出现
+        out_seq = None
+        for seq in range(1, st["calls"] + 1):
+            o = get("/api/s/%s/outputs/%d" % (s, seq))
+            for seg_info in o["segments"]:
+                seg_doc = get("/api/s/%s/outputs/%d" % (s, seq), seg=seg_info["seg"], full=1)
+                self.assertNotIn("ENCB64SECRET", seg_doc["text"])
+                self.assertNotIn("iVBORw0KGgo", seg_doc["text"])
+                if seg_info["label"] == "思考摘要":
+                    self.assertEqual(seg_info["kind"], "reasoning")
+                    self.assertIn("ThinkSumZq9Xv7Unique2027", seg_doc["text"])
+                    out_seq = seq
+        self.assertIsNotNone(out_seq)
+
+        # scope=all（含未缓存跨会话快路径与指定 sid）都能搜到可见思考摘要，但搜密文片段为 0
+        # 先清出详情 LRU，强制走 retrieval.search 的未缓存快路径（覆盖块 bloom 误否决与 reasoning 预筛回退）
+        with T.STORE.lock:
+            T.STORE._cache.pop(s, None)
+        cross = get("/api/search", q="ThinkSumZq9Xv7Unique2027", scope="all", src="codex")
+        self.assertTrue(any(r.get("kind") == "output" and "思考摘要" in r.get("label", "")
+                            for r in cross), cross)
+        one = get("/api/search", q="ThinkSumZq9Xv7Unique2027", sid=s, scope="all")
+        self.assertTrue(any(r.get("kind") == "output" for r in one))
+        enc_hits = get("/api/search", q="ENCB64SECRET", sid=s, scope="all")
+        self.assertEqual(enc_hits, [])
+        out_only = get("/api/search", q="ThinkSumZq9Xv7Unique2027", sid=s, scope="outputs")
+        self.assertTrue(out_only)
+
+        # turn-status 仍把同 session_id 的全部文件计入 parts 核验，但原生轮次只取主线程
+        res_ts = query("/api/s/%s/turn-status" % s, reply=1, fresh=1)
+        ts = res_ts["data"]
+        self.assertEqual(ts["status"], "completed", ts)
+        self.assertEqual(ts["turn_id"], "rt2")
+        self.assertEqual(res_ts["meta"]["parts"], 3)
+        self.assertEqual(res_ts["meta"]["thread_parts"], 1)
+
+    def test_workbuddy_compact_summary_compose(self):
+        folder = HOME/"projects/wb-comp-test"
+        folder.mkdir(parents=True, exist_ok=True)
+        p = folder/"wbcompuniq01.jsonl"
+        comp_text = "<cb_summary>历史压缩摘要 CompactOnlyPhraseZq8 " + "长摘要句" * 4000 + "</cb_summary>"
+        human_text = "<user_query>真实人类提问Alpha</user_query>"
+        rows = [
+            dict(type="message", role="user", timestamp=1798000000000,
+                 content=[{"type": "text", "text": human_text}],
+                 providerData={"conversationRequestId": "req-h1", "startsNewUserRequest": True}),
+            dict(type="function_call", name="Bash", callId="c1", timestamp=1798000001000,
+                 arguments='{"command":"ls"}',
+                 providerData={"rawUsage": {"prompt_tokens": 20000, "prompt_cache_hit_tokens": 100,
+                                            "completion_tokens": 20}}),
+            dict(type="function_call_result", name="Bash", callId="c1", timestamp=1798000002000,
+                 output={"text": "ok"}),
+            dict(type="message", role="user", timestamp=1798000003000,
+                 content=[{"type": "text", "text": comp_text}],
+                 providerData={"isCompacted": True, "compactType": "auto", "isSummary": True}),
+            dict(type="function_call", name="Bash", callId="c2", timestamp=1798000004000,
+                 arguments='{"command":"pwd"}',
+                 providerData={"rawUsage": {"prompt_tokens": 6000, "prompt_cache_hit_tokens": 2000,
+                                            "completion_tokens": 10}}),
+        ]
+        p.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+
+        d = get("/api/s/wbcompuniq01", fresh=1)
+        st = d["stats"]
+        self.assertEqual(sum(st["compose"].values()), st["chars"])
+        self.assertEqual(st["compose"]["user"], len(human_text))
+        self.assertGreaterEqual(st["compose"]["injected"], len(comp_text))
+        # 5 个键契约保持不变
+        self.assertEqual(set(st["compose"]), {"tool_result", "injected", "user", "tool_call", "assistant"})
+
+        ctx = T.STORE.get("wbcompuniq01")["ctx"]
+        cb = next(b for b in ctx if b["l"] == "压缩摘要")
+        self.assertEqual((cb["k"], cb.get("origin"), cb["n"]), ("user", "compact", len(comp_text)))
+        # 块分类仍为 user，故 --kind user 的既定检索契约不变（仍能找到摘要与原请求）；
+        # 只有 compose / 趋势 comp 把摘要算进 injected。
+        as_user = get("/api/search", q="CompactOnlyPhraseZq8", sid="wbcompuniq01", kind="user")
+        self.assertTrue(as_user and all(r.get("btype") == "user" for r in as_user))
+        trend = get("/api/s/wbcompuniq01/trend", limit=10)
+        self.assertTrue(trend)
+        for row in trend:
+            self.assertEqual(set(row["comp"]), set(st["compose"]))
+        # 最后一次压缩后的调用：comp 里 user 只含压缩后新提问/工具等，不含上一轮的 8 万字摘要块（lo>=vf）
+        last_comp = trend[-1]["comp"]
+        self.assertLess(last_comp["injected"], len(comp_text) + 1000)
+
 
 _HOME_TMP = None
 

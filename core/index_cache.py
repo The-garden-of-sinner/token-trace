@@ -30,7 +30,9 @@ from core.privacy import _write_json, settings_lock
 
 # v8: posting-BLOB 改用小端大整数位图（-93% 体积），载荷改用 TTB1 原始二进制尾段去 base64。
 # v9: 工具返回与消息中的内嵌图片 base64 在解析前剥离为短元信息占位，n/e 与 bloom/grams 只计文本与元信息。
-SCHEMA_VER = "9"
+# v10: Codex 摘要 pin/calls 只合并主线程分片（排除 Guardian/thread_spawn 子线程）、Guardian 回放标 injected，
+#      reasoning 可见 summary 进入调用 out 输出段；compose 与趋势 comp 中压缩摘要改计 injected（块 k 仍为 user）。
+SCHEMA_VER = "10"
 _BIN_MAGIC = b"TTB1"
 _CACHE_APP = "token-trace"
 _MAX_DECOMPRESS_BYTES = 128 * 1024 * 1024

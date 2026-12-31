@@ -863,7 +863,7 @@ def v_session(q, sid):
         body += '<div class="warn">检测到 %d 次压缩。无法还原压缩后保留的块，累计携带量可能偏高。</div>' % st["compactions"]
     elif st["compactions"]:
         body += ('<div class="warn">本会话发生过 <b>%d 次上下文压缩</b>：'
-                 '历史被摘要替换，%s 字旧块已退役（仍可查全文，但不再计入后续调用）。'
+                 '历史被摘要替换，%s 字旧块已退役（仍可查全文，但不再计入后续调用；下方构成中摘要计入「系统提示」）。'
                  '<b>归档原文</b>是全部块总字数，<b>可见峰值</b>才是单次请求真正带上的最大值。'
                  '<a href="/s/%s/compact">打开压缩事件校验页核对</a></div>' %
                  (st["compactions"], _T.nfmt(st["retired_chars"]), _T.esc(sid)))

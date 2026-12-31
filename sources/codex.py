@@ -65,7 +65,44 @@ _CODEX_INJ_PREFIXES = (
     "# AGENTS.md instructions",
     "# Files mentioned by the user:",
     "# Files pasted by the user:",
+    # Guardian 自动审查子会话注入的历史回放（"The following is the Codex agent history ..."），不是真人输入
+    "The following is the Codex agent history",
 )
+
+
+def _is_sub_thread(pl):
+    """是否为非主线程的子会话/审查会话（Guardian、thread_spawn 或与 session_id 不同的当前线程）。
+
+    session_meta.session_id 在子线程里存的是根/父会话线程 ID，不能据此当作主线程分片合并用量；
+    主线程自身的 resume 分片 thread_source 仍为 user/None，且 id（若有）等于 session_id、无 parent_thread_id。
+    """
+    source = pl.get("source")
+    sub = source.get("subagent") if isinstance(source, dict) else None
+    if isinstance(sub, dict):
+        return True
+    if pl.get("thread_source") in ("subagent", "guardian_review"):
+        return True
+    if pl.get("parent_thread_id"):
+        return True
+    sid = pl.get("session_id")
+    tid = pl.get("id")
+    if tid and sid and tid != sid:
+        return True
+    return False
+
+
+def _reasoning_summary_text(pl):
+    """提取 reasoning 的可见 summary 文本（不碰服务端加密的 encrypted_content）。"""
+    s = pl.get("summary")
+    if not isinstance(s, list):
+        return ""
+    parts = []
+    for it in s:
+        if isinstance(it, dict):
+            t = it.get("text")
+            if isinstance(t, str) and t.strip():
+                parts.append(t.strip())
+    return "\n".join(parts)
 
 
 def _is_injected_user(txt):
@@ -400,6 +437,8 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
     response = []
     markers = []
     want_turns = turn_index or (keep_ctx and not lean)
+    want_reason_out = keep_ctx and not lean and not turn_index
+    reason_out = []
     events, messages = [], {}
     reset_pending = False
     bad = 0
@@ -425,6 +464,8 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
         if top_t != b"response_item" or pt is None:
             return False
         if pt not in _RESPONSE_BLOCK_TYPES:
+            if pt == b"reasoning" and want_reason_out:
+                return False
             return not ((keep_ctx or turn_index) and pt == b"compaction")
         if keep_ctx or (turn_index and pt == b"message"):
             return False
@@ -540,12 +581,18 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
             continue
 
         if t == "session_meta":
+            if meta:
+                # 子线程 rollout 重放父线程历史时可能夹带父线程的第二条 session_meta（thread_source=user）；
+                # 文件身份只认首条 session_meta（与 turn_index 首条即 break 一致），不被重放头覆盖。
+                continue
             source = pl.get("source")
             sub = source.get("subagent") if isinstance(source, dict) else None
             spawn = sub.get("thread_spawn") if isinstance(sub, dict) else None
             parent = spawn.get("parent_thread_id") if isinstance(spawn, dict) else None
             meta = {"sid": pl.get("session_id") or pl.get("id") or "", "cwd": pl.get("cwd") or "",
                     "parent": parent if isinstance(parent, str) else "",
+                    "tid": pl.get("id") if isinstance(pl.get("id"), str) else "",
+                    "is_sub_thread": _is_sub_thread(pl),
                     "cli": pl.get("cli_version") or "",
                     "provider": pl.get("model_provider") or "",
                     "ts": _ms(d.get("timestamp"))}
@@ -561,6 +608,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
                             "kind": "compacted", "marker_only": True})
             pending.clear()
             response.clear()
+            reason_out.clear()
             reset_pending = True
             continue
         if t == "turn_context":
@@ -589,9 +637,19 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
                 calls[-1]["reset_before"] = True
                 reset_pending = False
             pending = []
+            if want_reason_out and reason_out:
+                calls[-1]["_reason_out"] = reason_out[:]
+                reason_out.clear()
             continue
 
         if t == "response_item":
+            if pt == "reasoning":
+                # 只读可见 summary（本地拿不到加密思考原文）；密文不进入 ctx、缓存与索引。
+                if want_reason_out:
+                    s_txt = _reasoning_summary_text(pl)
+                    if s_txt:
+                        reason_out.append(s_txt)
+                continue
             if pt == "compaction":
                 # 实测后续 input_tokens 未收缩（ratio≈1.03–1.18），只记位置标记，不置 reset_pending。
                 markers.append({"at": nblocks, "ts": _ms(d.get("timestamp")),
@@ -716,6 +774,12 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
             if b["k"] == "assistant" and not lean:
                 c.setdefault("out", []).append({"kind": "assistant", "label": "助手回复",
                                                 "text": b["t"], "idx": idx})
+        ro = c.pop("_reason_out", None)
+        if ro:
+            # 可见思考摘要不占 ctx 块号（模型后续不重发其明文），作为调用输出段展示与检索；
+            # 不设 idx，scope=all / outputs 搜索能像 WorkBuddy reasoning 段一样检索到它。
+            out_list = c.setdefault("out", [])
+            c["out"] = [{"kind": "reasoning", "label": "思考摘要", "text": t} for t in ro] + out_list
 
     sid = meta.get("sid") or os.path.basename(path).replace("rollout-", "").split(".")[0]
     cwd = meta.get("cwd") or ""
@@ -862,7 +926,13 @@ def parse_one(path):
 
 
 def merge_parsed(items, mtime_map=None):
-    """把 [(path, parse 结果)] 按 sid 汇总成会话摘要（scan 的纯后半段）。"""
+    """把 [(path, parse 结果)] 按 sid（根线程 session_id）汇总成会话摘要（scan 的纯后半段）。
+
+    同组文件仍全部计入 files / parts（供 codex_parts 核验同 session_id 的所有物理分片），
+    但会话自身的 calls / pin / turns / ctx 主文件只从主线程分片（非 Guardian / thread_spawn 等
+    子线程）合并：子线程有独立上下文与独立用量，混进主会话会让摘要层与详情 stats 分裂、
+    并产生上千条 Guardian turn_id。仅当整组找不到主线程分片时才回退到全组（兼容残缺/旧记录）。
+    """
     groups = collections.OrderedDict()
     for p, r in items:
         if mtime_map is not None and p in mtime_map:
@@ -872,23 +942,26 @@ def merge_parsed(items, mtime_map=None):
                 mt = os.path.getmtime(p)
             except OSError:
                 mt = 0
+        rm = r.get("meta") or {}
+        is_main = not rm.get("is_sub_thread") and not rm.get("parent")
         g = groups.get(r["sid"])
         if g is None:
-            groups[r["sid"]] = {"r": r, "parts": [r["calls"]],
-                                "file": p, "mtime": mt, "selected_mtime": mt, "files": 1}
-        else:
-            g["parts"].append(r["calls"])
-            g["files"] += 1
-            g["mtime"] = max(g["mtime"], mt)
-            if (len(r["calls"]), mt) > (len(g["r"]["calls"]), g["selected_mtime"]):
-                g["selected_mtime"] = mt
-                g["r"] = r          # 块级上下文取最完整的那份
-                g["file"] = p
+            g = groups[r["sid"]] = {"all": [], "main": [], "mtime": mt, "files": 0}
+        g["all"].append((p, mt, r))
+        g["files"] += 1
+        g["mtime"] = max(g["mtime"], mt)
+        if is_main:
+            g["main"].append((p, mt, r))
 
     out = []
     for sid, g in groups.items():
-        r = g["r"]
-        cs = _merge_calls(g["parts"])
+        pool = g["main"] or g["all"]
+        best_p, best_mt, best_r = pool[0]
+        for p, mt, r_cand in pool[1:]:
+            if (len(r_cand["calls"]), mt) > (len(best_r["calls"]), best_mt):
+                best_p, best_mt, best_r = p, mt, r_cand
+        r = best_r          # 块级上下文取主线程中最完整的那份
+        cs = _merge_calls([item[2]["calls"] for item in pool])
         billed = [c for c in cs if c["pin"]]
         pin = sum(c["pin"] for c in billed)
         hit = sum(c["hit"] for c in billed)
@@ -913,7 +986,7 @@ def merge_parsed(items, mtime_map=None):
             "first_ts": cs[0]["ts"] if cs else 0,
             "agent_calls": [], "agent_reqs": [sid], "skipped": r["bad"], "meta_ok": True,
             "ws": r["cwd"] or "(未知工作区)", "src": "codex",
-            "raw_calls": len(cs), "file": g["file"],
+            "raw_calls": len(cs), "file": best_p,
             "mtime": g["mtime"], "parts": g["files"],
         })
     return out
@@ -959,9 +1032,10 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
                 except Exception:
                     continue
                 if r is not None and r["sid"] == sid:
-                    ranked.append((len(r["calls"]), p))
-            ranked.sort(key=lambda x: -x[0])
-            for _, best_p in ranked:
+                    is_sub_th = (r.get("meta") or {}).get("is_sub_thread", False)
+                    ranked.append((0 if not is_sub_th else 1, -len(r["calls"]), p))
+            ranked.sort()
+            for _, _, best_p in ranked:
                 try:
                     r = parse(best_p, tokens=tokens, lean=lean, bloom=bloom)
                     if r["sid"] == sid:
@@ -970,14 +1044,17 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
                 except Exception:
                     continue
         else:
+            best_rk = None
             for p in cand:
                 seen.add(p)
                 try:
                     r = parse(p, tokens=tokens, lean=lean, bloom=bloom)
                 except Exception:
                     continue
-                if r["sid"] == sid and (best is None or len(r["calls"]) > len(best["calls"])):
-                    best = r
+                if r["sid"] == sid:
+                    rk = (int(bool((r.get("meta") or {}).get("is_sub_thread"))), -len(r["calls"]))
+                    if best_rk is None or rk < best_rk:
+                        best, best_rk = r, rk
     if best is None:
         # 前缀只是加速：Codex resume 时新 rollout 的文件名 uuid 与内部 session_id
         # 可能不同，只看前缀会漏（实测 01a2334a 命中 3 个无关文件，真正的 sid 在
@@ -994,9 +1071,10 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
             except Exception:
                 continue
             if r is not None and r["sid"] == sid:
-                ranked.append((len(r["calls"]), p))
-        ranked.sort(key=lambda x: -x[0])
-        for _, best_p in ranked:
+                is_sub_th = (r.get("meta") or {}).get("is_sub_thread", False)
+                ranked.append((0 if not is_sub_th else 1, -len(r["calls"]), p))
+        ranked.sort()
+        for _, _, best_p in ranked:
             try:
                 r = parse(best_p, tokens=tokens, lean=lean, bloom=bloom)
                 if r["sid"] == sid:
@@ -1271,6 +1349,55 @@ def _file_may_match(file_path, needles, fold):
                 return False
     except (OSError, ValueError):
         return True
+
+
+def reasoning_summaries_may_match(file_path, needles, fold):
+    """保守预筛：rollout 中是否存在原始字节可能命中检索词的 reasoning 行。
+
+    只读行头判定类型 + 字节预筛（不解析 JSON、不碰密文进索引）；返回 False 严格保证可见摘要
+    里不可能命中（含 \\uXXXX 转义或超长跨段情况均保守返回 True）。供 scope='all' 决定是否回退
+    到带 outputs 的完整检索。
+    """
+    if not file_path or not needles:
+        return False
+    overlap = max(map(len, needles)) - 1
+    all_ascii = all(n.isascii() for n in needles)
+    u_pat = b"\\u00" if all_ascii else b"\\u"
+
+    def _raw_hit(raw):
+        top_t, pt, _ = _record_types(raw[:512])
+        if top_t != b"response_item":
+            return False
+        if pt != b"reasoning":
+            if pt is not None or b'"reasoning"' not in raw[:1024]:
+                return False
+        if u_pat in raw:
+            return True
+        return _line_may_match(raw, needles, fold, overlap)
+
+    try:
+        if file_path.endswith((".zst", ".zstd")):
+            for raw in _zlines(file_path):
+                if raw and not raw.isspace() and b"reasoning" in raw[:1024] and _raw_hit(raw):
+                    return True
+            return False
+        import mmap
+        with open(file_path, "rb") as fh:
+            size = os.fstat(fh.fileno()).st_size
+            if not size:
+                return False
+            with mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+                pos = 0
+                while pos < size:
+                    nl = mm.find(b"\n", pos)
+                    end = size if nl < 0 else nl
+                    if end > pos and mm.find(b"reasoning", pos, min(end, pos + 1024)) >= 0:
+                        if _raw_hit(mm[pos:end]):
+                            return True
+                    pos = end + 1
+    except (OSError, ValueError, RuntimeError):
+        return True
+    return False
 
 
 def search_blocks_early(file_path, term, needles, fold, max_rows, hit_fn):

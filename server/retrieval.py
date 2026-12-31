@@ -269,12 +269,22 @@ def search(host, q, base, find=False):
         sid = s["id"]
         matches = None
         if not use_idx_range and not host.STORE.is_cached(sid):
-            if checks and s.get("bloom") and (scope in ("blocks", "turns") or s.get("bloom_scope") == "all"):
+            # Codex 的 scope=all 还检索非 ctx 的 reasoning 摘要 out 段，而 s["bloom"] 只喂了块文本，
+            # 不能用块 bloom 否决整会话（Codex 块快路径自带 _file_may_match 原始字节预筛，不会变慢）。
+            if checks and s.get("bloom") and (
+                    scope in ("blocks", "turns")
+                    or (s.get("bloom_scope") == "all" and s["src"] != "codex")):
                 if not host.bloom_mod.may_contain(s["bloom"], checks):
                     continue
             if codex_scan and s["src"] == "codex" and s.get("file") and scope in ("blocks", "all"):
-                # Codex 的所有助手输出都有块号。保留 all 模式先限额再按时间排序的语义。
+                # Codex 的助手回答文本都有块号；reasoning 可见摘要是无块号的 out 段，scope=all 需额外核对。
                 matches = _codex_blocks(host, s, spec, term, reverse, accept, size, cap, find)
+                if (matches is not None and scope == "all"
+                        and not os.environ.get("TRACE_NO_EXTSCAN")):
+                    from sources import codex as _cx
+                    if _cx.reasoning_summaries_may_match(s["file"], spec[0], spec[1]):
+                        # 可能命中思考摘要：回退到完整加载（带 outputs）统一精确匹配，保证不漏摘要命中
+                        matches = None
                 if matches and scope == "all" and reverse:
                     matches.sort(key=lambda r: -r["ts"])
             elif spec and s["src"] == "workbuddy":

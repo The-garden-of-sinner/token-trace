@@ -946,6 +946,8 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
             if bloom is not None and cur["q"]:
                 bloom.add(cur["q"])
             if plain:
+                # 块 k 保持 user：--kind user 检索的既定契约是同时能命中原请求、摘要与追问（见 test_cli #60）；
+                # compose 构成统计通过 compose_cat(b) 把压缩摘要归入 injected，不占真人 user 份额。
                 push("user", "压缩摘要" if prov.get("isCompacted") else "你的输入", plain)
             for x in inj:
                 push("injected", "系统注入", x)
@@ -1033,6 +1035,18 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
 
 
 COMPOSE_ORDER = ("tool_result", "injected", "user", "tool_call", "assistant")
+
+
+def compose_cat(b):
+    """compose / 趋势构成桶分类：压缩摘要归入 injected（替代历史的注入上下文），不计入真人 user。
+
+    只改构成占比口径，不改块的 k（--kind user 仍需同时找到原请求与摘要）。
+    lean 块不带 origin，故同时按 label「压缩摘要」识别（与 /rank 的 exclude_compact 同判据）。
+    """
+    if b["k"] == "user":
+        if b.get("origin") == "compact" or (b.get("l") or "").startswith("压缩摘要"):
+            return "injected"
+    return b["k"]
 
 
 def _block_uses(calls, n):
@@ -1135,7 +1149,7 @@ def session_summary(ctx, calls, meta, turns, sid="", ws="", uses=None):
     vis = [pref[c["ctxN"]] - pref[c.get("vf", 0)] for c in calls]
     sz = Counter()
     for b in ctx:
-        sz[b["k"]] += b["n"]
+        sz[compose_cat(b)] += b["n"]
     billed = [c for c in calls if c["pin"]]
     tin = sum(c["pin"] for c in billed)
     thit = sum(c["hit"] for c in billed)
@@ -1624,7 +1638,7 @@ def render(ctx, calls, meta, turns, src, back="", trimmed=0):
     from collections import Counter
     sz = Counter()
     for b in ctx:
-        sz[b["k"]] += b["n"]
+        sz[compose_cat(b)] += b["n"]
     total_sz = sum(sz.values()) or 1
     palette = {"tool_result": "#888780", "injected": "#EF9F27", "user": "#378ADD",
                "tool_call": "#B4B2A9", "assistant": "#1D9E75"}
