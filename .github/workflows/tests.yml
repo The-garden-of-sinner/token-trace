@@ -35,13 +35,14 @@ jobs:
             echo "::group::$mod"
             log="ci-$mod.log"
             set +e
-            ${{ matrix.python }} -u -B -m unittest scripts.$mod >"$log" 2>&1
+            ${{ matrix.python }} -X utf8 -u -B -m unittest scripts.$mod >"$log" 2>&1
             rc=$?
             set -e
             cat "$log"
             echo "::endgroup::"
             if [ "$rc" -ne 0 ]; then
-              msg=$(${{ matrix.python }} -c 'import sys, urllib.parse; print(urllib.parse.quote("".join(sys.stdin.readlines()[-40:])))' < "$log" 2>/dev/null || true)
+              msg=$(${{ matrix.python }} -X utf8 -c 'import sys, urllib.parse; print(urllib.parse.quote("".join(open(sys.argv[1], encoding="utf-8", errors="replace").readlines()[-40:])))' "$log" 2>/dev/null || true)
+              if [ -z "$msg" ]; then msg="(no captured output)"; fi
               rm -f "$log"
               echo "::error title=scripts.$mod failed::$msg"
               exit "$rc"
