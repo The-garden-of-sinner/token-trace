@@ -310,6 +310,87 @@ class AntigravityResults(unittest.TestCase):
         self.assertIn(st, ("complete", "done", "full"))
         self.assertEqual(rows[0][0], tcs[1]["result_idx"])
 
+    def test_parallel_tools_list_and_call_brief(self):
+        from unittest import mock
+        import gen_trace
+        import trace_server
+        sid = "ffff1111-2222-3333-4444-555566667777"
+        home = self._make_home()
+        dbp = self._build(
+            sid, home,
+            [(2, "read_file", json.dumps({"Path": "a.py"})),
+             (3, "run_command", json.dumps({"CommandLine": "ls"})),
+             (4, "run_command", json.dumps({"CommandLine": "pwd"}))],
+            [{"type": "PLANNER_RESPONSE", "step_index": 2,
+              "created_at": "2026-12-30T10:00:00+08:00",
+              "input_tokens": 20000, "cache_read_tokens": 0, "output_tokens": 50,
+              "model": "gemini-helium",
+              "tool_calls": [{"name": "read_file"}, {"name": "run_command"}, {"name": "run_command"}]}])
+        with mock.patch.object(A, "AG_HOME", str(home)):
+            _, calls, _, _ = gen_trace.build("antigravity://" + sid, full=True)
+        self.assertEqual(calls[0]["tool"], "read_file×3")
+        self.assertEqual(calls[0]["tools"], ["read_file", "run_command", "run_command"])
+        brief = trace_server.call_brief(calls[0])
+        self.assertEqual(brief["tool"], "read_file×3")
+        self.assertEqual(brief["tools"], ["read_file", "run_command", "run_command"])
+        self.assertTrue(dbp.exists())
+
+    def test_compaction_inference_manual_auto_and_model_switch_guard(self):
+        from unittest import mock
+        import gen_trace
+        sid = "12121212-3434-5656-7878-909090909090"
+        home = self._make_home()
+        dbdir = home / "conversations"
+        trdir = home / "brain" / sid / ".system_generated" / "logs"
+        trdir.mkdir(parents=True, exist_ok=True)
+        dbp = dbdir / (sid + ".db")
+        con = sqlite3.connect(str(dbp))
+        con.execute("create table steps (idx integer primary key, step_type integer, metadata blob, step_payload blob)")
+        con.execute("create table gen_metadata (idx integer primary key, data blob)")
+        con.execute("create table trajectory_metadata_blob (id text, data blob)")
+        con.executemany(
+            "insert into steps values (?,?,?,?)",
+            [(1, 14, b"", _pbytes(19, _pbytes(2, "开始任务"))),
+             (2, 132, b"", self._tool_pl("read_file", json.dumps({"Path": "big.py"}))),
+             (3, 14, b"", _pbytes(19, _pbytes(2, "/compact"))),
+             (4, 15, b"", _pbytes(20, _pbytes(1, "summary"))),
+             (5, 132, b"", self._tool_pl("run_command", json.dumps({"CommandLine": "echo hi"}))),
+             (6, 15, b"", _pbytes(20, _pbytes(1, "after"))),
+             (7, 15, b"", _pbytes(20, _pbytes(1, "switched")))])
+        con.commit()
+        con.close()
+        tr_rows = [
+            {"type": "PLANNER_RESPONSE", "step_index": 2, "created_at": "2026-12-30T10:00:00Z",
+             "input_tokens": 300000, "cache_read_tokens": 0, "output_tokens": 100, "model": "gemini-helium"},
+            {"type": "PLANNER_RESPONSE", "step_index": 4, "created_at": "2026-12-30T10:01:00Z",
+             "input_tokens": 25000, "cache_read_tokens": 0, "output_tokens": 50, "model": "gemini-helium"},
+            {"type": "PLANNER_RESPONSE", "step_index": 5, "created_at": "2026-12-30T10:02:00Z",
+             "input_tokens": 510000, "cache_read_tokens": 0, "output_tokens": 50, "model": "gemini-4-neon"},
+            {"type": "PLANNER_RESPONSE", "step_index": 6, "created_at": "2026-12-30T10:03:00Z",
+             "input_tokens": 26000, "cache_read_tokens": 0, "output_tokens": 50, "model": "gemini-4-neon"},
+            {"type": "PLANNER_RESPONSE", "step_index": 7, "created_at": "2026-12-30T10:04:00Z",
+             "input_tokens": 200000, "cache_read_tokens": 0, "output_tokens": 50, "model": "claude-opus-5-5"},
+        ]
+        # 追加一条无 /compact 的跨模型下降，验证不会被误判为压缩
+        tr_rows.append({"type": "PLANNER_RESPONSE", "step_index": 8, "created_at": "2026-12-30T10:05:00Z",
+                        "input_tokens": 90000, "cache_read_tokens": 0, "output_tokens": 50, "model": "gemini-helium"})
+        (trdir / "transcript_full.jsonl").write_text(
+            "".join(json.dumps(r) + "\n" for r in tr_rows), encoding="utf-8")
+        with mock.patch.object(A, "AG_HOME", str(home)):
+            ctx, calls, meta, _ = gen_trace.build("antigravity://" + sid, full=True)
+        cps = meta["_compactions"]
+        self.assertEqual([cp["kind"] for cp in cps], ["manual_compact", "pin_drop"])
+        self.assertTrue(all(cp["inferred"] for cp in cps))
+        self.assertEqual(ctx[cps[0]["at"]]["t"], "/compact")
+        self.assertEqual(calls[1]["vf"], cps[0]["at"])
+        self.assertTrue(calls[1]["reset_before"])
+        self.assertEqual(calls[3]["vf"], cps[1]["at"])
+        self.assertTrue(calls[3]["reset_before"])
+        self.assertFalse(calls[5].get("reset_before"))
+        uses = gen_trace._block_uses(calls, len(ctx))
+        self.assertEqual(uses[0], 1)
+        self.assertEqual(history.coverage({"src": "antigravity"}), "inferred")
+
 
 if __name__ == "__main__":
     try:

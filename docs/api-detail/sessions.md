@@ -164,4 +164,4 @@ CI 日志之后若有可识别的 `git log --oneline` 调用和提交列表，`p
 
 `/api/s/<sid>/tree` 给出本会话及其公开后代、直接父会话、深度、关联依据和 `meta.totals`。`basis=time_window` 是推断关系。`/api/analytics/aggregate?sid=<sid>&include_children=1&by=src,model` 在同一范围内分组，每个会话只算一次，其他筛选条件仍生效。未观测到父子关系时只返回自身。
 
-压缩信息的 `coverage` 按来源区分。WorkBuddy 的 `visible_range` 依据显式替换标记重建可见区间。Codex 的 `markers` 只记录 `compacted` 事件及其后首个有 usage 的调用，`/compact` 用 `marker_only=true`、`after_idx` 标记事件位置。其余来源返回 `unknown`。无法还原替换区间时，旧块的携带次数可能偏高。
+压缩信息的 `coverage` 按来源区分。WorkBuddy 的 `visible_range` 依据显式替换标记重建可见区间。Codex 的 `markers` 只记录 `compacted` 事件及其后首个有 usage 的调用，`/compact` 用 `marker_only=true`、`after_idx` 标记事件位置。Antigravity 的 `inferred` 根据 `/compact` 用户消息或同模型 `pin` 骤降（降幅 ≥50k 且低于前值 55%）推断压缩边界并回填 `vf`。其余来源返回 `unknown`。无法还原替换区间时，旧块的携带次数可能偏高。单次调用含并行工具名列表时，`/api/s/<sid>/calls` 额外返回 `tools` 数组（`tool` 仍保留折叠标签以兼容聚合）。

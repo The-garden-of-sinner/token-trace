@@ -286,7 +286,7 @@ def _row(sid, idx, b, text):
 
 
 def coverage(s):
-    return {"workbuddy": "visible_range", "codex": "markers"}.get(s["src"], "unknown")
+    return {"workbuddy": "visible_range", "codex": "markers", "antigravity": "inferred"}.get(s["src"], "unknown")
 
 
 def timeline(host, d, q):

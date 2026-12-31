@@ -305,11 +305,11 @@ def _tool_label(names):
     return clean[0] if len(clean) == 1 else "%s×%d" % (clean[0], len(clean))
 
 
-def _step15_info(pl, want_text=True):
-    """单遍解析 step_type=15 的 f20，同时提取工具名（f7[].f2）与回复正文（f1 或 f3）。"""
+def _step15_raw_info(pl, want_text=True):
+    """单遍解析 step_type=15 的 f20，返回 (原始工具名列表, 回复正文)。"""
     e20 = _proto_pick(pl, _F_20).get(20)
     if not e20 or e20[0] != "b":
-        return "", ""
+        return [], ""
     d = e20[1]
     p, n_d = 0, len(d)
     f1 = f3 = None
@@ -377,7 +377,13 @@ def _step15_info(pl, want_text=True):
             p = end
         else:
             break
-    return _tool_label(names), (f1 or f3 or "")
+    return names, (f1 or f3 or "")
+
+
+def _step15_info(pl, want_text=True):
+    """单遍解析 step_type=15 的 f20，同时提取工具名标签（f7[].f2）与回复正文（f1 或 f3）。"""
+    names, txt = _step15_raw_info(pl, want_text=want_text)
+    return _tool_label(names), txt
 
 
 def _step15_tools(pl):
@@ -565,17 +571,20 @@ def _transcript_calls(sid, home=None):
                     continue
                 hit = int(d.get("cache_read_tokens") or 0)
                 tcs = d.get("tool_calls")
-                tool = _tool_label(
-                    [tc.get("name") for tc in tcs if isinstance(tc, dict) and tc.get("name")]
-                ) if isinstance(tcs, list) and tcs else ""
-                out.append({
+                names = [tc.get("name") for tc in tcs
+                         if isinstance(tc, dict) and tc.get("name")] if isinstance(tcs, list) else []
+                tool = _tool_label(names)
+                row = {
                     "idx": int(d.get("step_index") or 0),
                     "pin": int(d.get("input_tokens") or 0) + hit,
                     "hit": hit,
                     "pout": int(d.get("output_tokens") or 0),
                     "ts": ts, "model": _base_model(d.get("model") or ""),
                     "tool": tool,
-                })
+                }
+                if names:
+                    row["tools"] = names
+                out.append(row)
     except (OSError, UnicodeError):
         return [], None
     return out, sig
@@ -655,7 +664,8 @@ def _step_error_text(blob):
     return e2[1].decode("utf-8", "replace").strip() if e2 and e2[0] == "b" else ""
 
 
-def _step_context(con, ts_map, tokens=True, sid=None, home=None, lean=False, bloom=None):
+def _step_context(con, ts_map, tokens=True, sid=None, home=None, lean=False, bloom=None,
+                  s15_names=None):
     ctx, block_idxs, user_idxs, s15_tools = [], [], [], {}
     results, running_steps, result_statuses, result_exit_codes = (
         _generic_entries(sid, home) if sid else ({}, set(), {}, {})
@@ -676,7 +686,10 @@ def _step_context(con, ts_map, tokens=True, sid=None, home=None, lean=False, blo
             txt = _step_text(pl, 19, 2)
             kind, label, name = "user", "用户输入", ""
         elif st == 15:
-            s15_tools[idx], txt = _step15_info(pl)
+            names_15, txt = _step15_raw_info(pl)
+            s15_tools[idx] = _tool_label(names_15)
+            if s15_names is not None and names_15:
+                s15_names[idx] = names_15
             kind, label, name = "assistant", "助手回复", ""
         else:
             name, args = _tool(pl)
@@ -771,6 +784,70 @@ def _ro_uri(path):
     return Path(path).resolve().as_uri() + "?mode=ro"
 
 
+_COMPACT_MIN_PREV_PIN = 80000
+_COMPACT_MIN_DROP = 50000
+_COMPACT_MAX_RATIO = 0.55
+_MANUAL_COMPACT_MIN_DROP = 10000
+_MANUAL_COMPACT_MAX_RATIO = 0.8
+
+
+def _is_manual_compact(text):
+    s = (text or "").strip()
+    return s == "/compact" or s.startswith(("/compact ", "/compact\n", "/compact\t"))
+
+
+def _detect_compactions(ctx, calls):
+    """从 /compact 用户指令或同模型 pin 骤降推断压缩边界，并原地回填 vf 与 reset_before。"""
+    n_ctx = len(ctx)
+    compactions = []
+    vf = 0
+    prev_billed = None
+    for c in calls:
+        if vf:
+            c["vf"] = vf
+        if not c["pin"]:
+            continue
+        if prev_billed is not None:
+            p = prev_billed
+            lo = max(0, min(p["ctxN"], n_ctx))
+            hi = max(lo, min(c["ctxN"], n_ctx))
+            manual_idx = next(
+                (j for j in range(lo, hi)
+                 if ctx[j]["k"] == "user" and _is_manual_compact(ctx[j]["t"])),
+                None,
+            )
+            drop = p["pin"] - c["pin"]
+            same_or_unknown_model = (not c["model"] or not p["model"] or c["model"] == p["model"])
+            is_auto_drop = (
+                same_or_unknown_model
+                and p["pin"] >= _COMPACT_MIN_PREV_PIN
+                and drop >= _COMPACT_MIN_DROP
+                and c["pin"] < p["pin"] * _COMPACT_MAX_RATIO
+            )
+            is_manual_drop = (
+                manual_idx is not None
+                and drop >= _MANUAL_COMPACT_MIN_DROP
+                and c["pin"] < p["pin"] * _MANUAL_COMPACT_MAX_RATIO
+            )
+            if is_manual_drop or is_auto_drop:
+                at = manual_idx if manual_idx is not None else lo
+                if not compactions or at > compactions[-1]["at"]:
+                    vf = at
+                    c["vf"] = vf
+                    c["reset_before"] = True
+                    compactions.append({
+                        "at": at,
+                        "ts": c["ts"],
+                        "kind": "manual_compact" if manual_idx is not None else "pin_drop",
+                        "chars": 0,
+                        "is_summary": False,
+                        "before_seq": p["seq"],
+                        "inferred": True,
+                    })
+        prev_billed = c
+    return compactions
+
+
 def parse(path, keep_ctx=True, home=None, tokens=True, lean=False, bloom=None):
     """解析单个会话库，返回 {sid, title, cwd, ctx, calls, bad, block_idxs, user_idxs}。"""
     sid = os.path.basename(path)[:-3] if path.endswith(".db") else os.path.basename(path)
@@ -803,10 +880,12 @@ def parse(path, keep_ctx=True, home=None, tokens=True, lean=False, bloom=None):
                 else:
                     bad += 1
             use_tr = bool(tr) and len(tr) >= len(gen)
+        s15_names = {}
         if keep_ctx:
             ts_map = _ts_map(con)
             ctx, block_idxs, user_idxs, s15_tools = _step_context(
-                con, ts_map, tokens=tokens, sid=sid, home=home, lean=lean, bloom=bloom)
+                con, ts_map, tokens=tokens, sid=sid, home=home, lean=lean, bloom=bloom,
+                s15_names=s15_names)
         else:
             ctx, block_idxs = [], []
             user_idxs = [i for (i,) in con.execute("select idx from steps where step_type=14 order by idx")]
@@ -826,6 +905,8 @@ def parse(path, keep_ctx=True, home=None, tokens=True, lean=False, bloom=None):
                     row["model"] = gmodels[i]
                 if not row.get("tool") and row["idx"] in s15_tools:
                     row["tool"] = s15_tools[row["idx"]]
+                if not row.get("tools") and row["idx"] in s15_names:
+                    row["tools"] = list(s15_names[row["idx"]])
             rows = tr
         else:
             if not keep_ctx:
@@ -839,26 +920,33 @@ def parse(path, keep_ctx=True, home=None, tokens=True, lean=False, bloom=None):
                 r = gen[idx]
                 si = r.get("step_idx")
                 has_si = si is not None and si in s15_tools
-                tool = s15_tools[si] if has_si else s15_tools.get(idx, "")
+                tool_key = si if has_si else idx
+                tool = s15_tools.get(tool_key, "")
                 ts_sec = ts_map.get(si, 0) if (si is not None and si in ts_map) else ts_map.get(idx, 0)
-                rows.append({
+                item = {
                     "idx": si if has_si else idx, "step_idx": si if has_si else None,
                     "pin": r["pin"], "hit": r["hit"], "pout": r["pout"],
                     "ts": int(ts_sec * 1000),
                     "model": r["model"], "tool": tool,
-                })
+                }
+                if tool_key in s15_names:
+                    item["tools"] = list(s15_names[tool_key])
+                rows.append(item)
 
         calls = []
         for r in rows:
             idx = r["idx"]
-            calls.append({
+            call = {
                 "pin": r["pin"], "hit": r["hit"], "pout": r["pout"],
                 "ts": r["ts"], "model": r["model"],
                 "ctxN": bisect.bisect_right(block_idxs, idx) if keep_ctx else 0,
                 "turn": bisect.bisect_right(user_idxs, idx) or 1,
                 "tool": r.get("tool") or "", "seq": len(calls) + 1,
                 "vf": 0, "credit": 0, "out": [], "src": "antigravity",
-            })
+            }
+            if r.get("tools"):
+                call["tools"] = list(r["tools"])
+            calls.append(call)
             if keep_ctx and (use_tr or r.get("step_idx") is not None):
                 j = bisect.bisect_left(block_idxs, idx)
                 if j < len(ctx) and block_idxs[j] == idx and ctx[j]["k"] in ("assistant", "tool_call"):
@@ -866,7 +954,9 @@ def parse(path, keep_ctx=True, home=None, tokens=True, lean=False, bloom=None):
                     if ctx[j]["k"] == "assistant":
                         calls[-1]["out"] = [{"kind": "assistant", "label": "回答",
                                              "idx": j, "text": ctx[j]["t"]}]
+        compactions = []
         if keep_ctx:
+            compactions = _detect_compactions(ctx, calls)
             # 仅有预告的工具时，正文也只是进度。transcript 和 steps 任一来源都可阻断。
             tool_steps = {r["idx"] for r in rows if r.get("tool")}
             for i, step in enumerate(block_idxs):
@@ -874,7 +964,7 @@ def parse(path, keep_ctx=True, home=None, tokens=True, lean=False, bloom=None):
                     ctx[i]["_wait_unsafe"] = True
         return {"sid": sid, "title": _title(sid, home), "cwd": cwd, "ctx": ctx,
                 "calls": calls, "bad": bad, "block_idxs": block_idxs,
-                "user_idxs": user_idxs}
+                "user_idxs": user_idxs, "compactions": compactions}
     finally:
         con.close()
 
@@ -1043,7 +1133,7 @@ def build(path, tokens=True, lean=False, bloom=None):
     p = os.path.join(AG_HOME, "conversations", sid + ".db")
     r = parse(p, keep_ctx=True, tokens=tokens, lean=lean, bloom=bloom)
     cs = r["calls"]
-    meta = {"aiTitle": r["title"], "_compactions": [], "_skipped_lines": r["bad"]}
+    meta = {"aiTitle": r["title"], "_compactions": r.get("compactions", []), "_skipped_lines": r["bad"]}
     blocked = [i for i, b in enumerate(r["ctx"]) if b.pop("_wait_unsafe", False)]
     if blocked:
         meta["_wait_blocked"] = blocked

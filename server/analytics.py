@@ -1917,8 +1917,9 @@ def _route(path, q):
         return json_bytes(resp)
 
     if rest == "/compact":
+        from . import history
         rows = _T.compact_rows(d)
-        coverage = {"workbuddy": "visible_range", "codex": "markers"}.get(d["s"].get("src"), "unknown")
+        coverage = history.coverage(d["s"])
         return json_bytes(env(
             {"events": rows, "stats": {k: d["stats"][k] for k in
              ("chars", "visible_peak", "visible_last", "retired_chars",

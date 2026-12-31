@@ -2019,12 +2019,15 @@ def tool_bucket(name):
 def call_brief(c):
     """调用列表用的轻量字典，不含上下文与输出正文"""
     r = (c["hit"] / c["pin"]) if c["pin"] else None
-    return {"seq": c["seq"], "ts": c["ts"], "model": display_model(c["model"]),
-            "tool": c["tool"],
-            "pin": c["pin"], "hit": c["hit"], "miss": c["pin"] - c["hit"],
-            "pout": c["pout"], "credit": c.get("credit") or 0, "turn": c.get("turn", 0),
-            "rate": r, "ctxN": c["ctxN"], "vf": c.get("vf", 0),
-            "outputs": len(c["out"])}
+    out = {"seq": c["seq"], "ts": c["ts"], "model": display_model(c["model"]),
+           "tool": c["tool"],
+           "pin": c["pin"], "hit": c["hit"], "miss": c["pin"] - c["hit"],
+           "pout": c["pout"], "credit": c.get("credit") or 0, "turn": c.get("turn", 0),
+           "rate": r, "ctxN": c["ctxN"], "vf": c.get("vf", 0),
+           "outputs": len(c["out"])}
+    if c.get("tools"):
+        out["tools"] = c["tools"]
+    return out
 
 
 # role=user 消息的来源分类，与 gen_trace.USER_KIND_LABEL 一致。

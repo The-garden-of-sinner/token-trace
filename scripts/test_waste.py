@@ -456,7 +456,7 @@ class Waste(unittest.TestCase):
         doc = report(("Read", {"path": "a"}, None), ("Read", {"path": "a"}, ""), src="antigravity")
         self.assertFalse(doc["data"])
         self.assertEqual(doc["meta"]["missing_results"], 1)
-        self.assertEqual(doc["meta"]["coverage_by_src"], {"antigravity": "unknown"})
+        self.assertEqual(doc["meta"]["coverage_by_src"], {"antigravity": "inferred"})
         self.assertIn("低估", doc["meta"]["note"])
         failed = shell("pytest", "FAIL", 1)
         row = report(failed, failed, compaction=2)["data"][0]
