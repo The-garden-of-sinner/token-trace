@@ -199,19 +199,15 @@ def day_key(v):
 #    保留 data:image/...;base64, 前缀供前缀检索，删除其后的连续 base64 主体。
 # 3) Anthropic 风格的 "source":{"type":"base64","media_type":"image/<fmt>","data":"<...>"}
 #    只清空 data 值（下游 text_of 本就不读 source，清空后 bloom 不再吸入编码字节）。
-# 注：字符串值用互斥分支 [^"\\]*(?:\\.[^"\\]*)*，首字符集不相交，保证线性时间零回溯。
-_JSON_STR_BODY = rb'[^"\\]*(?:\\.[^"\\]*)*'
-_IMG_DATA_URL_FIELD_RX = re.compile(
-    rb'"(?:image_url|url)"[ \t]*:[ \t]*"data:image/([a-zA-Z0-9.+-]{1,24});base64,('
-    + _JSON_STR_BODY + rb')"'
-)
-_INLINE_IMG_B64_RX = re.compile(
-    rb'(data:image/[a-zA-Z0-9.+-]{1,24};base64,)[A-Za-z0-9+/=_-]{256,}'
-)
+# 注：用 bytes.find(b"data:image/") 走 C 层子串定位，避免以引号开头的正则在超长 JSON 行上逐引号尝试回溯；
+# base64 字符集不含引号与反斜杠，定位到 ;base64, 后用锚定 .match 直接取连续编码段。
+_B64_RUN_RX = re.compile(rb'[A-Za-z0-9+/=_-]+')
 _B64_IMG_SOURCE_RX = re.compile(
     rb'("type"[ \t]*:[ \t]*"base64"[ \t]*,[ \t]*"media_type"[ \t]*:[ \t]*"image/([a-zA-Z0-9.+-]{1,24})"'
     rb'[ \t]*,[ \t]*"data"[ \t]*:[ \t]*")([A-Za-z0-9+/=_-]{32,})(")'
 )
+_B64_FMT_CHARS = frozenset(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.+-")
+_KEY_WS = b" \t"
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 
@@ -241,10 +237,6 @@ def _img_meta_bytes(fmt_b, b64_b):
     return (fmt + dim_s + " " + size_s).encode("ascii")
 
 
-def _img_data_repl(m):
-    return b'"_tt_img": "' + _img_meta_bytes(m.group(1), m.group(2)) + b'"'
-
-
 def _b64_source_repl(m):
     return m.group(1) + m.group(4)
 
@@ -253,22 +245,57 @@ def strip_image_payloads(raw):
     """把 JSON 原始字节里的内嵌图片 base64 替换为短元信息或空串，返回 bytes。
 
     只处理明确的图片编码字段（data:image URL 与 Anthropic image base64 source），
-    不动普通文本与工具输出里的 base64 内容，因此文本检索的零假阴性契约保持不变。
+    不动普通文本与工具输出里的普通 base64 内容，因此文本检索的零假阴性契约保持不变。
     未命中图片时直接返回原 bytes 对象（零复制）。
     """
     if type(raw) is not bytes:
         if not isinstance(raw, (bytes, bytearray, memoryview)):
             return raw
         raw = bytes(raw)
-    has_data_url = b"data:image/" in raw
-    has_b64_src = b'"media_type"' in raw and b"image/" in raw and b"base64" in raw
-    if not has_data_url and not has_b64_src:
+    pos = raw.find(b"data:image/")
+    has_b64_src = pos < 0 and b'"media_type"' in raw and b"image/" in raw and b"base64" in raw
+    if pos < 0 and not has_b64_src:
         return raw
     out = raw
-    if has_data_url and (b'"image_url"' in raw or b'"url"' in raw):
-        out = _IMG_DATA_URL_FIELD_RX.sub(_img_data_repl, out)
-    if has_data_url and b"base64," in out:
-        out = _INLINE_IMG_B64_RX.sub(rb'\1', out)
-    if has_b64_src and b'"media_type"' in out:
+    if pos >= 0:
+        parts = []
+        last = 0
+        n = len(raw)
+        while pos >= 0:
+            # 判定 data:image/ 是否紧跟在 "image_url": " 或 "url": " 之后
+            key_start = -1
+            if pos >= 1 and raw[pos - 1:pos] == b'"':
+                k = pos - 2
+                while k >= 0 and raw[k] in _KEY_WS:
+                    k -= 1
+                if k >= 0 and raw[k:k+1] == b":":
+                    k -= 1
+                    while k >= 0 and raw[k] in _KEY_WS:
+                        k -= 1
+                    if k >= 10 and raw[k-10:k+1] == b'"image_url"':
+                        key_start = k - 10
+                    elif k >= 4 and raw[k-4:k+1] == b'"url"':
+                        key_start = k - 4
+            fmt_end = raw.find(b";base64,", pos + 11, pos + 36)
+            if fmt_end > 0:
+                fmt = raw[pos + 11:fmt_end]
+                if 1 <= len(fmt) <= 24 and all(c in _B64_FMT_CHARS for c in fmt):
+                    b64_start = fmt_end + 8  # len(";base64,")
+                    m = _B64_RUN_RX.match(raw, b64_start)
+                    b64_end = m.end() if m is not None else b64_start
+                    if (key_start >= 0 and b64_end > b64_start and b64_end < n
+                            and raw[b64_end:b64_end + 1] == b'"'):
+                        parts.append(raw[last:key_start])
+                        parts.append(b'"_tt_img": "' + _img_meta_bytes(fmt, raw[b64_start:b64_end]) + b'"')
+                        last = b64_end + 1
+                    elif b64_end - b64_start >= 256:
+                        # 普通文本/日志里内嵌的长 data:image base64：保留前缀，去掉编码主体
+                        parts.append(raw[last:b64_start])
+                        last = b64_end
+            pos = raw.find(b"data:image/", pos + 11)
+        if parts:
+            parts.append(raw[last:])
+            out = b"".join(parts)
+    if has_b64_src or (b'"media_type"' in out and b"image/" in out and b"base64" in out):
         out = _B64_IMG_SOURCE_RX.sub(_b64_source_repl, out)
     return out
