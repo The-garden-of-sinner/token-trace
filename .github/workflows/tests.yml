@@ -41,7 +41,7 @@ jobs:
             cat "$log"
             echo "::endgroup::"
             if [ "$rc" -ne 0 ]; then
-              msg=$(${{ matrix.python }} -X utf8 -c 'import sys, urllib.parse; print(urllib.parse.quote("".join(open(sys.argv[1], encoding="utf-8", errors="replace").readlines()[-40:])))' "$log" 2>/dev/null || true)
+              msg=$(${{ matrix.python }} -X utf8 -c 'import sys, urllib.parse; ls=[l for l in open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines() if "CLIXML" not in l and "<Objs" not in l and not l.startswith("......")]; print(urllib.parse.quote("\n".join(ls[-18:])[-900:]))' "$log" 2>/dev/null || true)
               if [ -z "$msg" ]; then msg="(no captured output)"; fi
               rm -f "$log"
               echo "::error title=scripts.$mod failed::$msg"
