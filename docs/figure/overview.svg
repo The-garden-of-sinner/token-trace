@@ -65,7 +65,7 @@
       </svg>
       <text x="58" y="36" font-size="36" font-weight="800" fill="#26323F" letter-spacing="-0.6px">Token Trace</text>
       <rect id="verPillBg" x="268" y="11" width="60" height="25" rx="8" fill="#E6EDF4" stroke="#C8D5E2" stroke-width="1.1" />
-      <text id="verPillTxt" x="298" y="27.5" text-anchor="middle" class="f-mono" font-size="12" font-weight="700" fill="#4B6680">v2.3.1</text>
+      <text id="verPillTxt" x="298" y="27.5" text-anchor="middle" class="f-mono" font-size="12" font-weight="700" fill="#4B6680">v2.3.2</text>
     </g>
     <text id="tSubtitle" x="720" y="114" text-anchor="middle" font-size="16.5" font-weight="500" fill="#52606E" letter-spacing="0.02em">本地 AI Agent 会话索引与上下文交接工具</text>
     <line x1="36" y1="136" x2="1404" y2="136" stroke="#D8D2C6" stroke-width="1" stroke-opacity="0.72" />

@@ -137,7 +137,7 @@ tt compare --here --days 7    # 对照最近两周的输入量、缓存未命中
 - 上手：[文档目录](docs/README.md) · [使用手册](docs/USAGE.md) · [安装与升级](docs/INSTALL.md) · [功能与界面](docs/guide/features.md)
 - 接入 Agent：[安装 Skill](docs/guide/integrations.md#安装-skill) · [只读 MCP](docs/guide/integrations.md#只读-mcp) · [投递与唤醒](docs/guide/relay.md)
 - 数据与接口：[JSON API](docs/API.md) · [会话与交接字段](docs/api-detail/sessions.md) · [统计口径](docs/reference/data.md) · [架构与实现](docs/reference/architecture.md)
-- 其他：[配置与隐私](docs/guide/config.md) · [已知限制](docs/reference/limits.md) · [版本记录](docs/RELEASE.md#版本与更新) · 当前版本 `v2.3.1`
+- 其他：[配置与隐私](docs/guide/config.md) · [已知限制](docs/reference/limits.md) · [版本记录](docs/RELEASE.md#版本与更新) · 当前版本 `v2.3.2`
 
 <details>
 <summary>离线示例 · 订单服务的测试与 CI 日志</summary>

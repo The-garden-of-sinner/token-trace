@@ -82,6 +82,14 @@ tar 成员与 gzip 容器头的 `mtime` 都固定为 0（`GzipFile(..., mtime=0)
 
 仓库版本号保存在 `scripts/VERSION`。已发布版本和附件以 [GitHub Releases](https://github.com/The-garden-of-sinner/token-trace/releases) 为准。
 
+### v2.3.2（2026-12-31）性能收口、终态识别与交接审计
+
+- **启动与分析提速**　压缩 `tt` 固定启动开销（pyc 预编译、轻量 loopback HTTP、懒导入与解析缓存），自实现流式响应读取器不再导入 `http.client`；排行改用列式单趟 Top-K，索引缓存升级位图倒排与二进制尾段，聚合、检索、历史读取与进程池调度一并优化。首页预计算热力图色阶并缓存 `session_cost`，环图切平台动效与布局更稳。
+- **原生终态与来源修复**　WorkBuddy 解析 `acp-terminal-state` 轮次终态与 `rawResponse.exitCode`，旧版无终态会话按带 usage 的最终答复弱推断结束，交接与 `tt wait` 优先使用原生状态；Antigravity 保留并行工具完整列表并推断压缩边界、配对失败工具结果，DSH、ZCode 与 Codex 的来源、退出码与命令摘要同步补齐。
+- **交接与审计**　新增 `tt audit` 断言审计与一次性慢查询预估提示；交接单前 3 条待验证项附脱敏证据摘要，补齐多分片来源与压缩边界。WorkBuddy 写回执按文件比较路径，兼容 Windows 分隔符与盘符大小写。
+- **价目表与界面**　2026-12-31 复核价目表，支持 DeepSeek 峰谷与 Gemini 引导价切换；首页页眉重排时间筛选，统计口径加标签，设置菜单重扫行改用悬浮说明。
+- **回归与兼容**　新增 Linux 与 Windows 回归及合成自检工作流，Windows 快捷方式改用 `ShellLinkObject` 支持非 ANSI 路径，CI 注解与演示数据统一 UTF-8 输出。
+
 ### v2.3.1（2026-12-28）轮次等待、跨 Agent 接力与日期筛选
 
 `tt wait` 可等待指定会话的一轮工作结束，返回状态、时间和可核实的正式答复。适合一个 Agent 执行任务、另一个 Agent 等待并复查结果的场景。

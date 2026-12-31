@@ -143,7 +143,7 @@ The linked documentation is currently in Chinese (except the English offline HTM
 - Start: [Documentation index](docs/README.md) · [Usage guide](docs/USAGE.md) · [Install and upgrade](docs/INSTALL.md) · [Features and UI](docs/guide/features.md)
 - Agents: [Skill setup](docs/guide/integrations.md#安装-skill) · [Read-only MCP](docs/guide/integrations.md#只读-mcp) · [Delivery and wake-up](docs/guide/relay.md)
 - Data and API: [JSON API](docs/API.md) · [Sessions and handoff fields](docs/api-detail/sessions.md) · [Counting rules](docs/reference/data.md) · [Architecture](docs/reference/architecture.md)
-- More: [Configuration and privacy](docs/guide/config.md) · [Limitations](docs/reference/limits.md) · [Release notes](docs/RELEASE.md#版本与更新) · Current version `v2.3.1`
+- More: [Configuration and privacy](docs/guide/config.md) · [Limitations](docs/reference/limits.md) · [Release notes](docs/RELEASE.md#版本与更新) · Current version `v2.3.2`
 
 <details>
 <summary>Offline example · Local tests and CI logs</summary>

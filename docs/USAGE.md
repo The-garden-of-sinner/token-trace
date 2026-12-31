@@ -209,7 +209,7 @@ tt commands --sid SID --q "go test"
 已安装 uv 和 Git 时可直接运行指定版本。首次执行需联网获取源码，`tt` 不会永久写入 PATH。
 
 ```bash
-uvx --from git+https://github.com/The-garden-of-sinner/token-trace@v2.3.1 tt demo --handoff
+uvx --from git+https://github.com/The-garden-of-sinner/token-trace@v2.3.2 tt demo --handoff
 ```
 
 ### 其他演示选项
