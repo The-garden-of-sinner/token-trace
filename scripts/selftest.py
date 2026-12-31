@@ -4,6 +4,7 @@
 
     python3 scripts/selftest.py
     TRACE_TEST_PORT=8901 python3 scripts/selftest.py
+    TRACE_SELFTEST_DEMO=1 python3 scripts/selftest.py   # 强制合成数据，不读本机会话
 
 不写任何文件（服务以 -B 启动，脚本自身也关掉字节码）；
 退出码 0 = 全通过，1 = 有失败项。
@@ -781,7 +782,7 @@ def main():
     import glob as _glob
     _wb = T.G.data_dir()
     has_wb = bool(_glob.glob(os.path.join(str(_wb), "projects", "*", "*.jsonl")))
-    if not has_wb:
+    if not has_wb or os.environ.get("TRACE_SELFTEST_DEMO") == "1":
         import tempfile
         import atexit
         demo_dir = tempfile.mkdtemp(prefix="tt-selftest-demo-")
@@ -5283,8 +5284,10 @@ def main():
                 try:
                     _ok1 = T._IC.configure(_good_db, mode="auto")
                     _ok2 = T._IC.configure(_bad_db, mode="auto")
-                    _still_good = (T._IC.enabled()
-                                   and T._IC.status().get("path") == os.path.realpath(_good_db))
+                    _ic_path = T._IC.status().get("path") or ""
+                    _still_good = (T._IC.enabled() and bool(_ic_path)
+                                   and os.path.exists(_ic_path) and os.path.exists(_good_db)
+                                   and os.path.samefile(_ic_path, _good_db))
                     _pf_srv2 = T.ThreadingHTTPServer(("127.0.0.1", 0), T.Handler)
                     _pf_thr2 = _thr.Thread(target=_pf_srv2.serve_forever, daemon=True)
                     _pf_thr2.start()
