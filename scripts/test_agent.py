@@ -1029,8 +1029,19 @@ class CodexRunTests(unittest.TestCase):
                          [None, "cell_id", "cell_id", "session_id", "session_id"])
 
 
+_HOME_TMP = None
+
+
+def setUpModule():
+    global HOME, _HOME_TMP
+    _HOME_TMP = tempfile.TemporaryDirectory(prefix="tt-agent-")
+    HOME = Path(_HOME_TMP.name)
+    setup(HOME)
+
+
+def tearDownModule():
+    _HOME_TMP.cleanup()
+
+
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="tt-agent-") as directory:
-        HOME = Path(directory)
-        setup(HOME)
-        unittest.main()
+    unittest.main()
