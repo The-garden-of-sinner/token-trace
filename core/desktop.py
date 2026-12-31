@@ -156,10 +156,12 @@ def stop_previous(port, token):
 
     request(port, token, "POST", "/shutdown")
     deadline = time.monotonic() + 10
+    # Windows 对已关闭的回环端口要约 2 秒才返回 WSAECONNREFUSED；0.25 秒会一直超时误判未释放。
+    connect_timeout = 3.0 if os.name == "nt" else 0.25
     while time.monotonic() < deadline:
         try:
             # 收到关停回执后只等监听端口释放。退出中的 HTTP 线程可能只发出响应头。
-            with socket.create_connection(("127.0.0.1", port), timeout=0.25):
+            with socket.create_connection(("127.0.0.1", port), timeout=connect_timeout):
                 pass
         except ConnectionRefusedError:
             return
