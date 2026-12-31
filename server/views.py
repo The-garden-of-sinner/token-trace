@@ -299,9 +299,11 @@ def v_index(q, can_manage=True):
         time_base["time_by"] = "mtime"
     if public_only:
         time_base["public"] = "1"
-    time_ctrl = _search_time_controls(q, "/", time_base, dfrom, dto,
-                                      group_name="index-cal", index=True,
-                                      visibility=bool(public_only or rules.sessions or rules.workspaces))
+    vis_toggle, time_ctrl = _search_time_controls(
+        q, "/", time_base, dfrom, dto,
+        group_name="index-cal", index=True,
+        visibility=bool(public_only or rules.sessions or rules.workspaces),
+        index_split=True)
     # 平台切换挂到大标题同一栏（header 里的 .platbar）；只在检测到外部源时出现。
     # 本机没有某个平台的会话时（没装、或还没写过记录），那一项不再可点：
     # 渲染成置灰的 span 并挂 title 说明，避免点进去看到一页空白。
@@ -520,6 +522,8 @@ def v_index(q, can_manage=True):
                 sub="%s%d 个会话 · 点击会话进入完整调用轨迹" % (rng_sub, total_shown),
                 need=("index",), topbar=plat,
                 timebar='<div class="timebar">%s</div>' % time_ctrl,
+                leftbar=('<div class="left-toggles">%s</div>' % vis_toggle) if vis_toggle else "",
+                hdr_cls="idx-hd",
                 with_motion=_T.qstr(q, "_privacy_changed") != "1")
 
 
@@ -1273,7 +1277,12 @@ def _date_pick_widget(q, field, label, cur, date_href_fn, cal_href_fn,
     week = "".join('<span class="calw">%s</span>' % w for w in "一二三四五六日")
     opened = " open" if (cal_field == field and cal_raw) else ""
     dcls = "datepick on" if cur else "datepick"
-    return ('<details name="%s" class="%s"%s><summary title="%s">%s</summary>'
+    cal_ic = ('<svg class="dp-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+              'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" '
+              'aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/>'
+              '<line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/>'
+              '<line x1="3" y1="10" x2="21" y2="10"/></svg>')
+    return ('<details name="%s" class="%s"%s><summary title="%s">%s%s</summary>'
             '<div class="calpop">'
             '<div class="calhd"><a href="%s" aria-label="上一年">«</a>'
             '<a href="%s" aria-label="上个月">‹</a>'
@@ -1282,7 +1291,7 @@ def _date_pick_widget(q, field, label, cur, date_href_fn, cal_href_fn,
             '<div class="calgrid">%s%s</div>'
             '<div class="calft"><a href="%s">今天</a><a href="%s">清除</a></div>'
             '</div></details>' %
-            (_T.esc(group_name), dcls, opened, _T.esc(label), _T.esc(cur or label),
+            (_T.esc(group_name), dcls, opened, _T.esc(label), cal_ic, _T.esc(cur or label),
              cal_href_fn(prev_y, field), cal_href_fn(prev_ym, field),
              cy, cm,
              cal_href_fn(next_ym, field), cal_href_fn(next_y, field),
@@ -1291,8 +1300,12 @@ def _date_pick_widget(q, field, label, cur, date_href_fn, cal_href_fn,
 
 
 def _search_time_controls(q, base_path, base_params, dfrom, dto, group_name="search-cal",
-                          index=False, visibility=False):
-    """渲染时间快捷预设（全部/今天/近7天/近30天）+ 自绘起止日历。"""
+                          index=False, visibility=False, index_split=False):
+    """渲染时间快捷预设（全部/今天/近7天/近30天）+ 自绘起止日历。
+
+    index_split=True（首页）把「含隐私统计/仅公开」拆出去单独返回，供左侧列放置；
+    「调用日/修改日」与预设、起止日历同放在右侧时间条里。
+    """
     today = datetime.date.today()
     iso_today = today.isoformat()
     iso_7d = (today - datetime.timedelta(days=6)).isoformat()
@@ -1335,6 +1348,7 @@ def _search_time_controls(q, base_path, base_params, dfrom, dto, group_name="sea
 
     label = ('<b class="sb-lab" title="按会话最近修改时间（mtime）筛选">%s</b>' %
              ("修改日" if base_path == "/stats" else "时间"))
+    vis_toggle = ""
     if index:
         by_mtime = current.get("time_by") == "mtime"
         label = ('<span class="tquick" aria-label="日期口径">'
@@ -1344,17 +1358,22 @@ def _search_time_controls(q, base_path, base_params, dfrom, dto, group_name="sea
                   "on" if by_mtime else "", _href({"time_by": "mtime"})))
     if visibility:
         public = current.get("public") == "1"
-        label += ('<span class="tquick" aria-label="统计范围">'
-                  '<a class="%s" href="%s" title="包含隐私会话的汇总用量">含隐私统计</a>'
-                  '<a class="%s" href="%s" title="和公开 API 使用相同的会话范围">仅公开</a></span>' %
-                  ("" if public else "on", _href({"public": ""}),
-                   "on" if public else "", _href({"public": "1"})))
-    return ('<span class="sfilt-g">%s'
-            '<span class="tquick">%s</span><span class="datepair">%s'
-            '<span class="sb-sep">至</span>%s</span></span>' %
-            (label, "".join(qlinks),
-             _date_pick_widget(q, "from", "起始日期", dfrom, _date_href, _cal_href, group_name),
-             _date_pick_widget(q, "to", "结束日期", dto, _date_href, _cal_href, group_name)))
+        vis_toggle = ('<span class="tquick" aria-label="统计范围">'
+                      '<a class="%s" href="%s" title="包含隐私会话的汇总用量">含隐私统计</a>'
+                      '<a class="%s" href="%s" title="和公开 API 使用相同的会话范围">仅公开</a></span>' %
+                      ("" if public else "on", _href({"public": ""}),
+                       "on" if public else "", _href({"public": "1"})))
+        if not index_split:
+            label += vis_toggle
+    time_html = ('<span class="sfilt-g">%s'
+                 '<span class="tquick">%s</span><span class="datepair">%s'
+                 '<span class="sb-sep">至</span>%s</span></span>' %
+                 (label, "".join(qlinks),
+                  _date_pick_widget(q, "from", "起始日期", dfrom, _date_href, _cal_href, group_name),
+                  _date_pick_widget(q, "to", "结束日期", dto, _date_href, _cal_href, group_name)))
+    if index_split:
+        return vis_toggle, time_html
+    return time_html
 
 
 def v_search(q, sid=None):

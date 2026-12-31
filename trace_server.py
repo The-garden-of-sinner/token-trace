@@ -884,19 +884,23 @@ def update_tools():
         '<div class="cfg-lab">帮助与工具</div>'
         '<a class="cfg-link cfg-row" href="/demo" title="只使用虚构记录，可逐条查看证据">'
         '<span class="cfg-name">交接练习</span><span class="cfg-tail">虚构记录 →</span></a>'
-        '<a class="cfg-link cfg-row" href="%s" '
-        'title="将当前页面打包为单文件离线 HTML 下载，不改动全局性能设置">'
-        '%s<span class="cfg-name">导出当前页离线 HTML</span>'
-        '<span class="cfg-tail">↓</span></a>'
+       '<a class="cfg-link cfg-row" href="%s" '
+       'title="将当前页面打包为单文件离线 HTML 下载，不改动全局性能设置">'
+       '%s<span class="cfg-name">导出当前页离线 HTML</span></a>'
         '<a class="cfg-link cfg-row" href="/skill" '
         'title="下载 Agent 接入技能 SKILL.md（离线可用，放入对应平台的 skills 目录即可）">'
         '%s<span class="cfg-name">导出 Agent 技能</span>'
         '<span class="cfg-tail">SKILL.md ↓</span></a>'
-        '<a class="cfg-link cfg-row" href="/?refresh=1" '
-        'title="清空外部源解析与全文缓存并全量重扫，耗时较长，适用于数据异常或释放内存；日常更新请点工具栏「刷新」做增量核对">'
-        '%s<span class="cfg-meta"><span class="cfg-name">重新扫描本地会话</span>'
-        '<span class="cfg-sub">清空缓存全量重建 · 工具栏「刷新」仅增量核对</span></span>'
-        '<span class="cfg-tail">全量 ↻</span></a>'
+       '<a class="cfg-link cfg-row" href="/?refresh=1" '
+       'title="清空外部源解析与全文缓存并全量重扫，耗时较长，适用于数据异常或释放内存">'
+       '%s<span class="cfg-meta"><span class="perf-main">'
+       '<span class="cfg-name">重新扫描本地会话</span>'
+       '<span class="tip-wrap" tabindex="0" aria-label="重新扫描说明">'
+       '<span class="tip-ic" aria-hidden="true">i</span>'
+       '<span class="tip-pop" role="tooltip">清空缓存后全量重建，耗时较长，适用于数据异常或释放内存；'
+       '工具栏「刷新」仅增量核对。</span></span></span>'
+       '<span class="cfg-sub">清空缓存全量重建</span></span>'
+       '<span class="cfg-tail">↻</span></a>'
         '<a class="cfg-link cfg-row" href="%s" target="_blank" rel="noopener" '
         'title="前往 GitHub Issues 提交问题反馈或功能建议">'
         '%s<span class="cfg-name">使用反馈</span>'
@@ -4286,7 +4290,7 @@ def _css_head_tags(need=(), body="", with_motion=True, extra_inline=""):
 
 
 def page(title, crumbs, body, sub="", extra_head="", need=(), topbar="",
-         timebar="", with_motion=True):
+         timebar="", with_motion=True, leftbar="", hdr_cls=""):
     """need 显式声明本页需要的图表样式片段（"viz"/"hm"/"map"/"chart"/
     "fold"/"nav"/"index"），与 body 探测取并集。
 
@@ -4313,9 +4317,10 @@ def page(title, crumbs, body, sub="", extra_head="", need=(), topbar="",
     top = '<div class="hd-top">%s%s</div>' % (crumb(crumbs), update_tools())
     hd = ('<div class="hdrow">%s%s</div>' % (h1, topbar) +
           ('<div class="sub sub-wide">%s</div>' % esc(sub) if sub else '') +
-          timebar)
+          leftbar + timebar)
     sprite = PLAT_DEFS_SVG if ('tt-p-' in topbar or 'tt-p-' in body) else ''
-    doc = (head + sprite + '<header><div class="wrap">' + top + hd +
+    hcls = (' ' + hdr_cls) if hdr_cls else ''
+    doc = (head + sprite + '<header><div class="wrap%s">' % hcls + top + hd +
            '</div></header>' + PAGE_SPLIT + '<div class="wrap">' +
            update_banner() + extra_head + body +
            '<span id="tt-ready" hidden></span>' +

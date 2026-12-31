@@ -89,6 +89,16 @@ h1{grid-column:1;grid-row:2;font-size:20px;font-weight:550;letter-spacing:-.01em
 .platbar .tb-seg a:hover{color:var(--link-h)}
 .platbar .tb-seg a:active{background:var(--accent-bg);color:var(--accent-d)}
 .platbar .tb-seg a.on{background:transparent;color:var(--accent-d);font-weight:500;box-shadow:none}
+/* 首页页眉：平台条在上、时间条下一行右对齐；左侧只留隐私范围开关，与时间条同行左右呼应 */
+header:has(.wrap.idx-hd){padding:21px 0 18px}
+.idx-hd{grid-template-rows:16px auto auto auto;row-gap:10px;align-items:end}
+.idx-hd .updbox{grid-column:2;grid-row:1;align-self:start;justify-self:end;margin-top:-1px}
+.idx-hd .platbar{grid-column:2;grid-row:3;align-self:center;margin:0}
+.idx-hd .timebar{grid-column:2;grid-row:4;justify-self:end;align-self:end;
+ justify-content:flex-end;margin:2px 0 0 0}
+.idx-hd .timebar .sfilt-g{justify-content:flex-end}
+.idx-hd .left-toggles{grid-column:1;grid-row:4;justify-self:start;align-self:end;
+ display:inline-flex;align-items:center;gap:6px;margin:2px 0 0 0;flex-wrap:wrap}
 .plat-mark{position:absolute;inset:auto 9px 3px;height:2px;border-radius:2px;background:var(--pc,var(--accent));pointer-events:none}
 /* 平台多、其中两个全称偏长：常规宽度一律显示全称，只有很窄的视口才换短名，
    免得把「大标题 + 平台」这一栏挤成两行；hover 的 title 始终给全称。 */
@@ -107,6 +117,9 @@ h1{grid-column:1;grid-row:2;font-size:20px;font-weight:550;letter-spacing:-.01em
  .sub{order:2;margin-left:0}
  .timebar{order:3;margin:4px 0 0 0}
  .platbar{order:4;margin:4px 0 0 0}
+ .idx-hd .left-toggles{order:2;align-self:flex-start;margin:0}
+ .idx-hd .timebar{order:3;align-self:flex-end;justify-content:flex-end;margin:4px 0 0 0}
+ .idx-hd .platbar{order:4;align-self:flex-end;margin:4px 0 0 0}
  .crumb{margin-bottom:0}
 }
 /* 页眉右上角版本徽章与设置齿轮入口：收起时并排展示当前版本号与「⚙ 设置」按钮 */
@@ -169,6 +182,8 @@ button.sw,button.sw-link{padding:0;border:0;background:transparent;text-align:le
 .cfg-link:hover .cfg-name,.cfg-link:hover .cfg-ic,.cfg-link:hover .cfg-ar{color:var(--accent-d)}
 .cfg-row{padding:6px 8px}
 .cfg-row .cfg-name{font-size:12px;font-weight:450}
+.cfg-row>.cfg-ic{align-self:flex-start;margin-top:1px}
+.cfg-row:has(.cfg-meta)>.cfg-tail{align-self:flex-start;margin-top:1px}
 .cfg-ic{flex:none;color:var(--faint);transition:color .16s var(--ease)}
 .cfg-tail{margin-left:auto;flex:none;display:inline-flex;align-items:center;gap:5px;
  font-size:11px;color:var(--faint);white-space:nowrap}
@@ -368,10 +383,12 @@ form.searchbox button:hover{background:var(--link-h);border-color:var(--link-h);
  .datepair:has(.datepick[open]){z-index:40}
 }
 .datepick[open]{z-index:40}
-.datepick>summary{list-style:none;cursor:pointer;padding:6px 12px;
+.datepick>summary{list-style:none;cursor:pointer;display:inline-flex;align-items:center;gap:5px;
+ height:28px;padding:0 12px;
  border:1px solid transparent;border-radius:999px;background:var(--track);
  color:var(--muted);font-size:11px;white-space:nowrap;user-select:none;
- font-variant-numeric:tabular-nums;line-height:1.5}
+ font-variant-numeric:tabular-nums;line-height:1}
+.datepick>summary .dp-ic{width:12px;height:12px;flex:none;color:var(--faint)}
 .datepick>summary::-webkit-details-marker{display:none}
 .datepick>summary:hover{border-color:var(--line);color:var(--fg)}
 .datepick[open]>summary{border-color:var(--accent);color:var(--fg);background:var(--bg)}
