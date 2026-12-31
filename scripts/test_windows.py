@@ -193,7 +193,6 @@ class NativeShortcuts(unittest.TestCase):
             self.assertIn(b"brief", result.stdout)
 
 
-@unittest.skipUnless(os.name == "posix", "模拟 PowerShell 边界需要临时可执行脚本")
 class PackagedServer(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="tt-win-")
@@ -217,11 +216,13 @@ class PackagedServer(unittest.TestCase):
             self.port = sock.getsockname()[1]
         self.token = "中文 & key"
         self.env = dict(os.environ, HOME=str(self.home), LOCALAPPDATA=str(self.app.parent),
-                        SystemRoot=str(self.home), TEST_REGISTER=str(self.registration),
+                        TEST_REGISTER=str(self.registration),
                         TRACE_TOKEN=self.token, TRACE_PORT=str(self.port), TRACE_IDLE_TIMEOUT="40",
                         TRACE_NO_BROWSER="1", TRACE_NO_PARALLEL="1", TRACE_NO_WARM_BG="1",
                         TRACE_PERF_FILE=str(self.home/"perf"), TRACE_PRIVACY_FILE=str(self.home/"privacy"),
                         TRACE_MONITOR_URL=" ", TRACE_INDEX_CACHE="", XDG_CONFIG_HOME=str(self.home))
+        if os.name != "nt":
+            self.env["SystemRoot"] = str(self.home)
         for name in ("CODEX_HOME", "DSH_HOME", "WORKBUDDY_HOME", "ZCODE_HOME", "AG_HOME"):
             self.env[name] = str(self.home/name)
         self.addCleanup(self.stop)
@@ -256,6 +257,7 @@ class PackagedServer(unittest.TestCase):
         finally:
             conn.close()
 
+    @unittest.skipIf(os.name == "nt", "Windows 无隔离的伪造 PowerShell，安装注册路径由 NativeShortcuts 覆盖")
     def test_update_and_query(self):
         self.app.mkdir(parents=True)
         (self.app/".shortcut-done").write_bytes(b"")
