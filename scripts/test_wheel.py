@@ -49,7 +49,8 @@ class WheelTests(unittest.TestCase):
             self.assertEqual(payload, set(wheel.SOURCES) | {"VERSION", "__init__.py", "skills/token-trace/SKILL.md"})
             self.assertTrue(all(p.startswith((prefix, info)) for p in z.namelist()))
             self.assertEqual(z.read(info+"licenses/LICENSE"), (ROOT/"LICENSE").read_bytes())
-            self.assertEqual(z.read(prefix+"VERSION"), (ROOT/"scripts/VERSION").read_bytes())
+            # 构建按规范写 LF；源码在 Windows 检出时可能是 CRLF。
+            self.assertEqual(z.read(prefix+"VERSION"), (wheel._version() + "\n").encode("ascii"))
             self.assertIn(b"tt = token_trace_local:main", z.read(info+"entry_points.txt"))
             self.assertNotIn(b"Requires-Dist:", z.read(info+"METADATA"))
 
