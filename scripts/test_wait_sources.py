@@ -91,6 +91,53 @@ class WeakSources(unittest.TestCase):
         self.assertEqual(query(old)["data"]["status"], "unknown")
         self.assertEqual(query(old)["data"]["reason"], "no_terminal_signal")
 
+    def test_workbuddy_legacy_inferred_end(self):
+        import gen_trace
+
+        def build(rows):
+            with tempfile.TemporaryDirectory() as tmp:
+                p = Path(tmp)/"wb.jsonl"
+                p.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n",
+                             encoding="utf-8")
+                ctx, calls, meta, _ = gen_trace.build(str(p), full=True, keep_outputs=True)
+            return dict(s=dict(id="wb-legacy", src="workbuddy", path="x", is_sub=0),
+                        ctx=ctx, calls=calls, meta=meta)
+
+        def turn(req, status="completed", usage=True, answer="旧版完成", ts=1200, extra=()):
+            rows = [
+                {"type": "message", "role": "user", "timestamp": ts - 100,
+                 "content": [{"type": "text", "text": "<user_query>检查</user_query>"}],
+                 "providerData": {"agent": "cli", "conversationRequestId": req,
+                                  "startsNewUserRequest": True}},
+                {"type": "message", "role": "assistant", "timestamp": ts, "status": status,
+                 "content": [{"type": "text", "text": answer}],
+                 "providerData": {"agent": "cli", "conversationRequestId": req}},
+            ]
+            if usage:
+                rows[-1]["message"] = {"usage": {"input_tokens": 10, "output_tokens": 2}}
+            return rows + list(extra)
+
+        meta = [{"type": "session-meta", "sessionId": "wb-legacy", "timestamp": 1000,
+                 "cwd": "/work/demo", "aiTitle": "t"}]
+        doc = query(build(meta + turn("req-old")), reply=1)
+        self.assertEqual((doc["data"]["status"], doc["data"]["basis"]), ("completed", "inferred_final_reply"))
+        self.assertEqual(doc["data"]["ended_at"], iso(1200))
+        self.assertEqual(doc["data"]["final_reply"], "旧版完成")
+        self.assertEqual(doc["data"]["refs"], [0, 1])
+        # 缺少 message.usage、非 completed 状态或其后仍有工具调用时都不能推断。
+        for kwargs in ({"usage": False}, {"status": "incomplete"},
+                       {"extra": [{"type": "function_call", "timestamp": 1300, "name": "bash",
+                                   "callId": "c1", "arguments": "{}"}]}):
+            bad = query(build(meta + turn("req-bad", **kwargs)))
+            self.assertEqual(bad["data"]["status"], "unknown")
+            self.assertEqual(bad["data"]["reason"], "no_terminal_signal")
+        # 前面能推断、最新一轮不能推断时，最新轮仍是未知，不能继承旧轮完成或变成 running。
+        mixed = query(build(meta + turn("req-1", ts=1200) + turn("req-2", usage=False, ts=2200)))
+        self.assertEqual(mixed["data"]["status"], "unknown")
+        self.assertEqual(mixed["data"]["reason"], "no_terminal_signal")
+        # 无原生终态时不能用旧轮推断终态覆盖后续新请求之外的状态。
+        self.assertNotIn("final_reply", mixed["data"])
+
     def test_workbuddy_background_and_approval(self):
         work = start()
         for item in ([work], [work, poll(work, "running", state="running")],

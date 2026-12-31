@@ -252,6 +252,8 @@ def render(doc):
     labels = {"completed": "本轮已结束", "failed": "本轮失败", "aborted": "本轮已中断",
               "idle": "持续静默，未确认结束", "timeout": "等待超时，任务状态未确认",
               "unknown": "证据不足，无法判断本轮状态"}
+    if status == "completed" and str(data.get("basis") or "").startswith("inferred_"):
+        labels["completed"] = "本轮推断已结束（无原生终态）"
     print("%s [%s] · %s · 等待 %g 秒" % (labels[status], status, data["sid"], meta["elapsed_seconds"]))
     if data["turn_id"]:
         print("轮次  %s%s" % (data["turn_id"], "（开始等待时已结束）" if data["already_finished"] else ""))

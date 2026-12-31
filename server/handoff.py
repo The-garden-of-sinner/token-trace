@@ -619,7 +619,8 @@ def _session_status(d, ctx, host, excerpts):
         messages = {}
     if data["status"] != "unknown":
         refs = [i for i in data["refs"] if 0 <= i < len(ctx)]
-        status = dict(key=data["status"], hint="native", refs=refs[:2])
+        hint = "inferred" if str(data.get("basis") or "").startswith("inferred_") else "native"
+        status = dict(key=data["status"], hint=hint, refs=refs[:2])
         if multi:
             if (not latest["last_user"] or latest["last_user"][0] != joined["main"]
                     or (latest["reply"] and latest["reply"][0] != joined["main"])):
@@ -651,7 +652,7 @@ def _context_block(ctx, status, ws, budget, messages=None):
         for i in range(len(ctx)-1, -1, -1):
             b = ctx[i]
             if b["k"] == "assistant" and not users and not reply and b["t"].strip():
-                if status["hint"] != "native" or i in status["refs"]:
+                if status["hint"] not in ("native", "inferred") or i in status["refs"]:
                     reply = dict(refs=[i], text=b["t"])
             if b["k"] == "user" and _request(ctx, [i])[0] is not None:
                 users.append(dict(refs=[i], text=b["t"]))

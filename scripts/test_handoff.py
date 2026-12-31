@@ -135,6 +135,21 @@ class Evidence(unittest.TestCase):
         self.assertIn("最近一轮已正常结束", text(doc))
         self.assertEqual(doc["data"]["next"]["kind"], "reply")
 
+    def test_workbuddy_inferred_terminal_status(self):
+        d = sample(("user", "<user_query>检查本轮结果</user_query>"), ("assistant", "完成"),
+                   src="workbuddy")
+        d["meta"]["_turn_events"] = [
+            dict(kind="start", turn_id="req-1", basis="acp_request", at=0, ts=1),
+            dict(kind="completed", turn_id="req-1", basis="inferred_final_reply", at=2, ts=2, reply_idx=1),
+        ]
+        doc = report(d, context_chars=1600)
+        self.assertEqual(doc["data"]["context"]["status"],
+                         {"key": "completed", "hint": "inferred", "refs": [0, 1]})
+        self.assertIn("推断已结束", text(doc))
+        self.assertNotIn("最近一轮已正常结束", text(doc))
+        self.assertIn("inferred", text(doc, "en"))
+        self.assertEqual(doc["data"]["next"]["kind"], "reply")
+
     def test_pending_evidence_snippet_only_with_context_budget(self):
         d = sample(("user", "修复"), shell("pytest -q", "7 failed", 1),
                    ("assistant", "测试全部通过"), src="workbuddy")

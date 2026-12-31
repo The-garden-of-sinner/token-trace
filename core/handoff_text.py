@@ -4,6 +4,8 @@ SECTIONS = (("completed", "已完成"), ("failed", "曾失败"), ("pending", "�
 
 _STATUS_LABELS = {
     ("completed", "native"): ("最近一轮已正常结束", "Last turn ended normally"),
+    ("completed", "inferred"): ("最近一轮据最终答复推断已结束（无原生终态）",
+                               "Last turn inferred from final reply (no native terminal record)"),
     ("failed", "native"): ("最近一轮以失败结束", "Last turn ended with failure"),
     ("aborted", "native"): ("最近一轮被中断", "Last turn was aborted"),
     ("running", "native"): ("最近一轮仍在执行中", "Last turn is still running"),

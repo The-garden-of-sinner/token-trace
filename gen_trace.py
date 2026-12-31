@@ -792,8 +792,10 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
     cur_ln = 0     # 当前行号：随块一起存，供「行锚点」链接反查
     compactions = []
     # WorkBuddy 新版会写 acp-terminal-state（requestId 对应 conversationRequestId），
-    # 是原生轮次终态；旧记录没有该类型，仍走 turn_status 的末段信号/静默推断。
+    # 是原生轮次终态；旧记录没有该类型，只把「带 message.usage 的完整最终答复
+    # 且其后没有任何工具块」的轮次标为 inferred_final_reply，与原生终态严格区分。
     wb_turns, wb_starts, wb_replies, wb_closed = [], {}, {}, set()
+    wb_reply_meta = {}
     wb_has_terminal = False
 
     def keep(s):
@@ -972,6 +974,9 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
             reply_tid = prov.get("conversationRequestId")
             if isinstance(reply_tid, str) and reply_tid in wb_starts:
                 wb_replies[reply_tid] = len(ctx) - 1
+                wb_reply_meta[reply_tid] = (
+                    len(ctx) - 1, _ms(d.get("timestamp")),
+                    d.get("status") == "completed" and bool((d.get("message") or {}).get("usage")))
             if not lean:
                 ctx[-1]["seq"] = len(calls)
                 if keep_outputs:
@@ -998,6 +1003,29 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
         meta["_compactions"] = compactions
     if wb_turns and wb_has_terminal:
         meta["_turn_events"] = wb_turns
+    elif wb_turns:
+        # 5.12.3 之前的 WorkBuddy 没有 acp-terminal-state。这里只做弱推断：
+        # 该轮最后一条助手块必须是 status=completed 且带 message.usage 的最终
+        # 答复，并且该块之后到下一轮开始前没有任何工具调用/结果块。
+        # 不满足的轮次不产出事件，仍由 turn_status 按「未见轮次结束信号」处理。
+        inferred = []
+        starts = sorted(wb_turns, key=lambda e: e["at"])
+        for pos, start in enumerate(starts):
+            tid = start["turn_id"]
+            info = wb_reply_meta.get(tid)
+            if not info:
+                continue
+            idx, reply_ts, ok = info
+            if not ok or not (start["at"] <= idx < len(ctx)) or ctx[idx]["k"] != "assistant":
+                continue
+            stop = starts[pos + 1]["at"] if pos + 1 < len(starts) else len(ctx)
+            if any(b["k"] in ("tool_call", "tool_result") for b in ctx[idx + 1:stop]):
+                continue
+            inferred.append(start)
+            inferred.append(dict(kind="completed", turn_id=tid, basis="inferred_final_reply",
+                                 at=idx + 1, ts=reply_ts, reply_idx=idx))
+        if inferred:
+            meta["_turn_events"] = inferred
     if sc is not None:
         # 收尾：与 scan_file 的返回字段一一对应（agent 取票数最多的那个）。
         meta["_scan"] = _scan_finish(sc, skipped["skipped"])
