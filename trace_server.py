@@ -4166,7 +4166,7 @@ BOOT_OFF = (
     '#ttboot.now~.wrap .hero .kpi>div:nth-child(4) b.kpi-value{animation-delay:.33s}'
     '#ttboot.now~.wrap .hero .kpi>div:nth-child(5) b.kpi-value{animation-delay:.36s}'
     '#ttboot.now~.wrap .hero .kpi>div:nth-child(n+6) b.kpi-value{animation-delay:.39s}'
-    '#ttboot.now~.wrap .ovgrid .donut-arcs{animation:tt-ring-sweep .46s .2s var(--ease,cubic-bezier(.22,.68,.24,1)) backwards}'
+    '#ttboot.now~.wrap .ovgrid .donut-arcs{animation:tt-ring-sweep .62s .26s var(--ease-in,cubic-bezier(.4,0,.2,1)) backwards}'
     '#ttboot.now~.wrap .ovgrid .cal-m{animation:tt-kpi-in .44s var(--ease-in,cubic-bezier(.4,0,.2,1)) .28s backwards}'
     '#ttboot.now~.wrap .ovgrid .cal-m:nth-child(2){animation-delay:.33s}'
     '#ttboot.now~.wrap .ovgrid .cal-m:nth-child(3){animation-delay:.38s}'
@@ -5170,6 +5170,31 @@ def subagent_relations(ss):
         else:
             rel.setdefault(best["id"], []).append(sub)
     return rel, unmatched
+
+
+_SESSION_COST_CACHE = OrderedDict()
+
+
+def _session_costs_cached(ss_all):
+    """按全量公开索引对象缓存 session_cost（键为 id(s)，切片副本自动回退重算）。"""
+    key = id(ss_all)
+    with CALC_LOCK:
+        hit = _SESSION_COST_CACHE.get(key)
+        if hit is not None and hit[0] is ss_all and hit[2] == len(ss_all):
+            _SESSION_COST_CACHE.move_to_end(key)
+            return hit[1]
+    fn = G.session_cost
+    costs = {id(s): fn(s) for s in ss_all}
+    with CALC_LOCK:
+        cur = _SESSION_COST_CACHE.get(key)
+        if cur is not None and cur[0] is ss_all and cur[2] == len(ss_all):
+            _SESSION_COST_CACHE.move_to_end(key)
+            return cur[1]
+        _SESSION_COST_CACHE[key] = (ss_all, costs, len(ss_all))
+        _SESSION_COST_CACHE.move_to_end(key)
+        while len(_SESSION_COST_CACHE) > 8:
+            _SESSION_COST_CACHE.popitem(last=False)
+    return costs
 
 
 _SUBAGENT_REL_CACHE = OrderedDict()

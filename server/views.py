@@ -170,28 +170,65 @@ def v_index(q, can_manage=True):
     lo = pg * _T.PAGE_SESSIONS
     page_items = shown[lo:lo + _T.PAGE_SESSIONS]
 
-    total_cr = sum(s["credit"] for s in ss)
-    total_calls = sum(s["calls"] for s in ss)
-    incomplete = {s["ws"] for s in ss if s.get("_partial_usage")}
     has_ext = any((s.get("src") or "workbuddy") != "workbuddy" for s in ss_all)
     # 首页金额一律走 sc 快速扫口径（G.session_cost 按模型 token 占比分摊），
-    # 与上面的 calls/pin/pout/credit 同源于 _scan_acc，避免一排 KPI 混两本账：
-    # 一旦某数据源把 usage 记到最终回答上，digest 会多算一遍而 sc 不会。
-    # /api/sessions[].cost 与 /stats 仍用 digest 逐调用精确汇总，口径各自标清。
+    # 与上面的 calls/pin/pout/credit 同源于 _scan_acc，避免一排 KPI 混两本账。
+    # 复用索引级缓存（键为 id(s)），按日期切片产生的新 dict 自动回退到实时重算。
+    cost_cache = _T._session_costs_cached(ss_all) if has_ext else {}
     _cost_memo = {}
 
     def _sess_cost(s):
-        sid_k = s["id"]
-        v = _cost_memo.get(sid_k)
+        v = cost_cache.get(id(s))
+        if v is not None:
+            return v
+        v = _cost_memo.get(id(s))
         if v is None:
             v = _T.G.session_cost(s)
-            _cost_memo[sid_k] = v
+            _cost_memo[id(s)] = v
         return v
 
+    has_rules = bool(rules.sessions or rules.workspaces)
+    total_cr = total_calls = total_pin = total_pout = 0
     total_cost = 0.0
-    if has_ext:
-        total_cost = sum(_sess_cost(s) for s in ss)
-    kpis = [("会话", _T.nfmt(len(ss))), ("工作区", _T.nfmt(len(set(s["ws"] for s in ss)))),
+    src_bytes = 0
+    incomplete = set()
+    ws_stat = {}
+    privacy_paths = {}
+    meta_bad = has_private = False
+    date_fallback = 0
+    for s in ss:
+        cr_s = s["credit"]
+        total_cr += cr_s
+        total_calls += s["calls"]
+        total_pin += s["pin"]
+        total_pout += s["pout"]
+        src_bytes += s.get("source_bytes", 0)
+        ws_s = s["ws"]
+        if s.get("_partial_usage"):
+            incomplete.add(ws_s)
+        c_s = _sess_cost(s) if has_ext else 0.0
+        total_cost += c_s
+        a = ws_stat.get(ws_s)
+        if a is None:
+            ws_stat[ws_s] = [1, cr_s, c_s]
+        else:
+            a[0] += 1
+            a[1] += cr_s
+            a[2] += c_s
+        if can_manage:
+            ps = privacy_paths.get(ws_s)
+            raw_ws = raw_workspace(s)
+            if ps is None:
+                privacy_paths[ws_s] = {raw_ws}
+            else:
+                ps.add(raw_ws)
+        if not meta_bad and not s.get("meta_ok", True):
+            meta_bad = True
+        if has_rules and not has_private and rules.enabled(s):
+            has_private = True
+        if s.get("_date_fallback"):
+            date_fallback += 1
+    kpis = [("会话", _T.nfmt(len(ss))), ("工作区", _T.nfmt(len(ws_stat))),
             ("模型调用", _T.nfmt(total_calls))]
     if has_ext:
         # 积分只有 WorkBuddy 有；外部平台按刊例价估算，两套账并列但各自标清口径。
@@ -201,8 +238,8 @@ def v_index(q, can_manage=True):
         kpis.append(("估算成本", "—" if incomplete else "¥%.2f" % total_cost))
     else:
         kpis.append(("累计积分", "—" if incomplete else "%.1f" % total_cr))
-    kpis += [("累计输入 token", _T.nfmt(sum(s["pin"] for s in ss))),
-             ("累计输出 token", "—" if incomplete else _T.nfmt(sum(s["pout"] for s in ss)))]
+    kpis += [("累计输入 token", _T.nfmt(total_pin)),
+             ("累计输出 token", "—" if incomplete else _T.nfmt(total_pout))]
     # 「全部」用全量会话画平台拼接环 + 三色线；切到单个平台则回到该平台
     # 自己的按模型环 + 单条按天折线。KPI 与会话列表始终跟随筛选。
     body = ('<div class="hero">' +
@@ -241,7 +278,7 @@ def v_index(q, can_manage=True):
     ptitle = {s["id"]: "隐私会话" if rules.enabled(s) else s["title"]
               for s in ss_all if s["id"] in need_titles}
     meta_warn = ""
-    if any(not s.get("meta_ok", True) for s in ss):
+    if meta_bad:
         meta_warn = ('<div class="warn">workbuddy.db 未读到：会话标题与工作区已退回路径兜底；'
                      '模型名、token 与积分来自会话记录，不受影响。详情见服务端终端输出。</div>')
     body += _T.search_box("/search", "", "text", "all",
@@ -313,7 +350,6 @@ def v_index(q, can_manage=True):
                              ("ws", ws), ("from", dfrom), ("to", dto),
                              ("public", "1" if public_only else ""),
                              ("time_by", "mtime" if by_mtime else "")))
-    src_bytes = sum(s.get("source_bytes", 0) for s in ss)
     def nav_btn(href, label, icon_path, title=""):
         t_attr = (' title="%s"' % _T.esc_attr(title)) if title else ""
         return ('<a href="%s"%s><svg viewBox="0 0 24 24" fill="none" '
@@ -371,17 +407,7 @@ def v_index(q, can_manage=True):
     # 才追加「本页 N」，说明为什么这一组只显示了一部分。
     # 同时累一份金额估算：积分只有 WorkBuddy 有，非 WB 平台的工作区改显示
     # 「≈¥x.xx」，摆一行「0.0 分」纯属噪声。
-    ws_stat = {}
-    privacy_paths = {}
-    for s in shown:
-        a = ws_stat.setdefault(s["ws"], [0, 0.0, 0.0])
-        a[0] += 1
-        a[1] += s["credit"]
-        a[2] += _sess_cost(s)
-        if can_manage:
-            privacy_paths.setdefault(s["ws"], set()).add(raw_workspace(s))
-
-    has_multi_plat = any((s.get("src") or "workbuddy") != "workbuddy" for s in ss_all)
+    has_multi_plat = has_ext
 
     def session_row(s, tag, rowcls, note="", branch=False, title=None):
         """会话列表一行；note 追加在第二行说明里，branch 画树状连接符。"""
@@ -499,15 +525,14 @@ def v_index(q, can_manage=True):
     rng_sub = ("%s ~ %s · " % (dfrom or "最早", dto or "今天")) if (dfrom or dto) else ""
     if public_only:
         rng_sub += "仅公开会话 · "
-    elif any(rules.enabled(s) for s in ss):
+    elif has_private:
         rng_sub += "含隐私会话统计 · "
     if by_mtime:
         rng_sub += "按修改日统计整段会话 · "
     elif dfrom or dto:
         rng_sub += "按调用日统计用量，轮次与修改时间为整段会话信息 · "
-        fallback = sum(1 for s in ss if s.get("_date_fallback"))
-        if fallback:
-            rng_sub += "%d 个会话缺调用日期，按修改日计 · " % fallback
+        if date_fallback:
+            rng_sub += "%d 个会话缺调用日期，按修改日计 · " % date_fallback
     return _T.page("会话索引", [("索引", "")], body,
                 sub="%s%d 个会话 · 点击会话进入完整调用轨迹" % (rng_sub, total_shown),
                 need=("index",), topbar=plat,

@@ -626,9 +626,9 @@ code{font:11.5px ui-monospace,monospace;background:var(--track);padding:1px 4px;
  ::view-transition-old(trace-platform):only-child{animation:tt-overview-out .16s var(--ease) both}
  ::view-transition-new(trace-platform){animation:none}
  :root:active-view-transition .hero{transition:none;opacity:1;transform:none}
- /* 切平台过渡期间 .ovgrid 作为整体快照交叉淡入：保持同名动画并用负延迟直接停在完成态，
-    避免用 animation:none 导致 :active-view-transition 移除瞬间从 0° 重新补扫一整圈。 */
- :root:active-view-transition .ovgrid .donut-arcs{animation-name:tt-ring-sweep;animation-delay:-.48s;animation-fill-mode:both;--tt-sweep:360deg}
+ /* 切平台过渡期间 .ovgrid 作为整体快照交叉淡入，期间跳过环图扫圈避免双动画打架；
+    过渡结束后恢复扫圈动画顺时针轻扫一圈，保持与首开一致的视觉衔接。 */
+ :root:active-view-transition .ovgrid .donut-arcs{animation:none;--tt-sweep:360deg}
  @supports (view-transition-class:metric-value){
   .hero .kpi,.kpi[data-anim="1"]{view-transition-name:none}
   .kpi-value{view-transition-name:var(--metric-name);view-transition-class:metric-value}
@@ -753,7 +753,7 @@ CSS_VIZ = """
 .donut-arcs{position:absolute;inset:0;border-radius:50%;
  -webkit-mask-image:conic-gradient(#000 var(--tt-sweep,360deg),transparent var(--tt-sweep,360deg));
  mask-image:conic-gradient(#000 var(--tt-sweep,360deg),transparent var(--tt-sweep,360deg));
- animation:tt-ring-sweep .46s 0s var(--ease) backwards}
+ animation:tt-ring-sweep .54s 0s var(--ease-in) backwards}
 @keyframes tt-ring-sweep{from{--tt-sweep:0deg}to{--tt-sweep:360deg}}
 .donut-wrap .ctr{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none}
 .donut-wrap .ctr b{font-size:16px;font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -926,9 +926,9 @@ CSS_FOLD = """
 # 首页全库画像：只有索引页带这些规则。
 CSS_INDEX = """
 details.grp{animation:none}
-/* 首开时面板平滑入场（切平台由跨文档视图过渡接管）；列表只让首屏可见的前 6 行轻量落位。
-   首页单页最多 32 条会话，.session-row 不再开 content-visibility:auto，避免占位高 60px 与实高 53.9px
-   偏差导致滚动时频繁跳变高度与同步补绘制。 */
+/* 首开时面板平滑入场（切平台由跨文档视图过渡接管）；列表只让首屏可见的前 6 行轻量落位，
+   同时给 .session-row 启用 content-visibility:auto 与 paint 隔离（占位高 54px 对齐实高 53.9px），
+   既避免切平台首帧同步布局/绘制全部 32 行及 SVG/隐私表单，也消除 60px 占位带来的滚动高度跳变。 */
 .hero{
  transition:opacity var(--page-motion-duration) var(--page-motion-ease),
   transform var(--page-motion-duration) var(--page-motion-ease)
@@ -939,7 +939,7 @@ details.grp{animation:none}
 }
 @starting-style{.session-list>.workspace-group:nth-child(-n+2) .in>.session-row:nth-child(-n+6){opacity:.68;transform:translateY(4px)}}
 .session-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px;margin-bottom:5px;
- contain:layout style}
+ contain:layout style paint;content-visibility:auto;contain-intrinsic-size:auto 54px}
 .subtree{contain:layout style}
 .session-row>.row{margin:0;border-left-width:3px;
  transition:border-color .16s var(--ease),background-color .16s var(--ease)}
@@ -1008,8 +1008,8 @@ details.grp{animation:none}
 .ovt:before{content:"";width:5px;height:5px;border-radius:50%;background:var(--accent);opacity:.75;flex:none}
 .ovgrid .donut-row{gap:10px;flex:1;align-items:center;flex-wrap:nowrap}
 .ovgrid .donut-wrap,.ovgrid .donut{width:84px;height:84px}
-/* 扫圈与 .hero 同帧启动并先于/同步于 KPI 收尾；切平台 VT 期间由负延迟直接停在满环态避免结束后重扫 */
-.ovgrid .donut-arcs{animation-duration:.46s;animation-delay:0s;animation-timing-function:var(--ease)}
+/* 扫圈与 .hero 同帧启动（--page-motion-duration .48s）；切平台 VT 期间跳过，结束后轻扫补足衔接 */
+.ovgrid .donut-arcs{animation-duration:.48s;animation-delay:0s;animation-timing-function:var(--ease-in)}
 .ovgrid .donut-wrap .ctr b{font-size:13px}
 .ovgrid .slice{min-width:0;flex:1}
 .ovgrid .sl{font-size:10.5px;padding:3.5px 0;gap:6px}
