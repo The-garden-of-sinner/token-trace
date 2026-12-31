@@ -232,6 +232,8 @@ USER_KIND_LABEL = {
     "user": "用户消息", "task": "后台任务", "compact": "压缩摘要",
     "injected": "系统注入", "other": "内部消息",
 }
+_WB_STOP = {"end_turn": "completed", "cancelled": "aborted", "interrupted": "aborted",
+            "error": "failed", "refusal": "completed"}
 
 
 def user_kind(text, prov, plain, inj):
@@ -789,6 +791,10 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
     vf = 0         # 当前可见区间起点（最近一次压缩的摘要块号）
     cur_ln = 0     # 当前行号：随块一起存，供「行锚点」链接反查
     compactions = []
+    # WorkBuddy 新版会写 acp-terminal-state（requestId 对应 conversationRequestId），
+    # 是原生轮次终态；旧记录没有该类型，仍走 turn_status 的末段信号/静默推断。
+    wb_turns, wb_starts, wb_replies, wb_closed = [], {}, {}, set()
+    wb_has_terminal = False
 
     def keep(s):
         return s if full else clip(s)
@@ -922,6 +928,13 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
                     "before_seq": len(calls),   # 压缩前最后一次调用序号
                 })
             kind = user_kind(raw, prov, plain, inj)
+            tid = prov.get("conversationRequestId") if kind == "user" else None
+            if (isinstance(tid, str) and tid not in wb_starts
+                    and re.fullmatch(r"[a-zA-Z0-9_.:-]{1,160}", tid)):
+                event = dict(kind="start", turn_id=tid, basis="acp_request",
+                             at=len(ctx), ts=_ms(d.get("timestamp")))
+                wb_starts[tid] = event
+                wb_turns.append(event)
             cur = {"i": len(turns) + 1,
                    "q": re.sub(r"</?user_query>", "", plain or "（只有系统注入）").replace("\n", " ").strip()[:120],
                    "idx": len(ctx) if plain else None, "ts": _ms(d.get("timestamp")),
@@ -956,10 +969,26 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
                 cur["n"] += 1
             out_buf = []
             push("assistant", "助手的回答", txt)
+            reply_tid = prov.get("conversationRequestId")
+            if isinstance(reply_tid, str) and reply_tid in wb_starts:
+                wb_replies[reply_tid] = len(ctx) - 1
             if not lean:
                 ctx[-1]["seq"] = len(calls)
                 if keep_outputs:
                     calls[-1]["out"][-1]["idx"] = len(ctx) - 1
+        elif t == "acp-terminal-state":
+            wb_has_terminal = True
+            tid = d.get("requestId") or d.get("rootRequestId")
+            if tid in wb_starts and tid not in wb_closed:
+                wb_closed.add(tid)
+                stop = d.get("stopReason")
+                event = dict(kind=_WB_STOP.get(stop, "unknown"), turn_id=tid,
+                             basis="acp_" + str(stop or "unknown"), at=len(ctx),
+                             ts=_ms(d.get("timestamp")))
+                reply = wb_replies.get(tid)
+                if reply is not None:
+                    event["reply_idx"] = reply
+                wb_turns.append(event)
 
     if not lean:
         events.link_tools(ctx)
@@ -967,6 +996,8 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
         meta["_skipped_lines"] = skipped["skipped"]
     if compactions:
         meta["_compactions"] = compactions
+    if wb_turns and wb_has_terminal:
+        meta["_turn_events"] = wb_turns
     if sc is not None:
         # 收尾：与 scan_file 的返回字段一一对应（agent 取票数最多的那个）。
         meta["_scan"] = _scan_finish(sc, skipped["skipped"])

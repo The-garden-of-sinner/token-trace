@@ -122,6 +122,30 @@ class Evidence(unittest.TestCase):
         self.assertFalse(handoff._wb_write_receipt("Edit", ["C:/repo/a.py"], r"Successfully edited file: C:\repo\b.py"))
         self.assertFalse(handoff._wb_write_receipt("Edit", ["/work/a.py"], "Successfully edited file: /work\\a.py"))
 
+    def test_workbuddy_native_terminal_status(self):
+        d = sample(("user", "<user_query>检查本轮结果</user_query>"), ("assistant", "完成"),
+                   src="workbuddy")
+        d["meta"]["_turn_events"] = [
+            dict(kind="start", turn_id="req-1", basis="acp_request", at=0, ts=1),
+            dict(kind="completed", turn_id="req-1", basis="acp_end_turn", at=2, ts=2, reply_idx=1),
+        ]
+        doc = report(d, context_chars=1600)
+        self.assertEqual(doc["data"]["context"]["status"],
+                         {"key": "completed", "hint": "native", "refs": [0, 1]})
+        self.assertIn("最近一轮已正常结束", text(doc))
+        self.assertEqual(doc["data"]["next"]["kind"], "reply")
+
+    def test_pending_evidence_snippet_only_with_context_budget(self):
+        d = sample(("user", "修复"), shell("pytest -q", "7 failed", 1),
+                   ("assistant", "测试全部通过"), src="workbuddy")
+        plain = report(d)["data"]
+        self.assertTrue(plain["pending"])
+        self.assertTrue(all("evidence_snippet" not in r for r in plain["pending"]))
+        data = report(d, context_chars=1600)["data"]
+        snippets = [r["evidence_snippet"] for r in data["pending"][:3] if "evidence_snippet" in r]
+        self.assertTrue(snippets)
+        self.assertTrue(all(len(s) <= 240 for s in snippets))
+
     def test_recent_records_do_not_lose_to_old_pushes(self):
         from scripts.test_workbuddy_runs import bash
         push = bash("git push", "To host:repo\n   1234567..2345678  main -> main")

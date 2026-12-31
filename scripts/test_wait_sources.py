@@ -12,7 +12,7 @@ from core.events import link_tools
 from scripts import make_demo
 from scripts.handoff_cases import sample
 from scripts.test_workbuddy_runs import start, poll
-from server.turn_status import status
+from server.turn_status import iso, status
 from sources import antigravity, zcode
 
 
@@ -45,6 +45,51 @@ class WeakSources(unittest.TestCase):
             self.assertNotIn("final_reply", r["data"])
             d["s"]["is_sub"] = True
             self.assertFalse(query(d)["meta"]["idle_eligible"])
+
+    def test_workbuddy_acp_terminal_events(self):
+        import gen_trace
+
+        def build(rows):
+            with tempfile.TemporaryDirectory() as tmp:
+                p = Path(tmp)/"wb.jsonl"
+                p.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n",
+                             encoding="utf-8")
+                ctx, calls, meta, _ = gen_trace.build(str(p), full=True, keep_outputs=True)
+            return dict(s=dict(id="wb-native", src="workbuddy", path="x", is_sub=0),
+                        ctx=ctx, calls=calls, meta=meta)
+
+        def turn(req, stop=None, answer="完成"):
+            rows = [
+                {"type": "message", "role": "user", "timestamp": 1100,
+                 "content": [{"type": "text", "text": "<user_query>检查</user_query>"}],
+                 "providerData": {"agent": "cli", "conversationRequestId": req,
+                                  "startsNewUserRequest": True}},
+                {"type": "message", "role": "assistant", "timestamp": 1200,
+                 "content": [{"type": "text", "text": answer}],
+                 "providerData": {"agent": "cli", "conversationRequestId": req, "status": "completed"}},
+            ]
+            if stop is not None:
+                rows.append({"type": "acp-terminal-state", "timestamp": 1300,
+                             "requestId": req, "rootRequestId": req, "stopReason": stop,
+                             "providerData": {"acpTerminalState": True}})
+            return rows
+
+        meta = [{"type": "session-meta", "sessionId": "wb-native", "timestamp": 1000,
+                 "cwd": "/work/demo", "aiTitle": "t"}]
+        for stop, want in (("end_turn", "completed"), ("cancelled", "aborted"),
+                           ("error", "failed"), ("refusal", "completed")):
+            doc = query(build(meta + turn("req-" + stop, stop)), reply=1)
+            self.assertEqual((doc["data"]["status"], doc["data"]["basis"]), (want, "acp_" + stop))
+            self.assertEqual(doc["data"]["ended_at"], iso(1300))
+            self.assertEqual(doc["data"]["final_reply"], "完成")
+            self.assertEqual(doc["data"]["refs"], [0, 1])
+        # 有终态记录的新格式会话里，最后一个尚未写终态的轮次是 running。
+        d = build(meta + turn("req-a", "end_turn") + turn("req-b"))
+        self.assertEqual(query(d)["data"]["status"], "running")
+        # 完全没有 acp-terminal-state 的旧格式仍按未知处理，不能把旧会话误判为运行中。
+        old = build(meta + turn("req-old"))
+        self.assertEqual(query(old)["data"]["status"], "unknown")
+        self.assertEqual(query(old)["data"]["reason"], "no_terminal_signal")
 
     def test_workbuddy_background_and_approval(self):
         work = start()

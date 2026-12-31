@@ -42,6 +42,8 @@ DSH 在每次写入时追加 zstd 帧。`ZSTD_decompressStream` 循环解码全�
 
 **轮次与消息来源**　`build()` 将每条 `type=message, role=user` 记录计为一轮，包含用户输入、后台任务通知、压缩摘要和系统注入。`user_kind()` 根据 `isCompacted`、`isSummary`、`isMeta`、`startsNewUserRequest` 和 XML 标签分类。`t["q"]` 保存前 120 字，`t["disp"]` 用于列表展示。`scope=turns` 按轮号 `idx` 关联原始提问。
 
+**轮次终态**　新版 WorkBuddy 写入的 `acp-terminal-state` 通过 `requestId` 与用户/助手消息的 `providerData.conversationRequestId` 对应，作为原生轮次边界：`end_turn` 记为 completed，`cancelled`/`interrupted` 记为 aborted，`error` 记为 failed，`refusal` 记为 completed。没有该记录的旧会话仍按末段信号或静默候选处理，不推断为已完成。
+
 一个 351 次调用的样本共 15 轮，其中用户输入 7 条、后台任务通知 6 条、压缩摘要和系统注入各 1 条。
 
 **子代理归属**　`agent-*` 会话独立统计 token 与积分。`scan_all()` 记录 `is_sub`、`agent`、`root`、`first_ts` 和 `agent_reqs`。父子关联优先匹配子会话的 `rootRequestId` 与派发方的 `conversationRequestId`，缺少关联键时按 5 秒时间窗推断。子会话也可作为父级。首页在同页显示缩进关系，跨页或无法匹配时标注父级状态。
