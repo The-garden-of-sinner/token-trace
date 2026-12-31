@@ -482,22 +482,12 @@ def v_index(q, can_manage=True):
                                    for path, toggle in toggles)
                 cards.insert(0, '<details class="ws-privacy"><summary>按原始路径设置工作区隐私</summary>'
                              + controls + '</details>')
-        # 起始占位高度按该组实际行数估算：固定 260px 对长分组严重低估，会让
-        # content-visibility:auto 滚动时反复改高度；行高与 .session-row 的 60px 对齐。
-        est_h = 64  # 分组标题（padding 10×2 + 行高）与 .in 内边距
-        for s in items:
-            est_h += 60
-            kids_s = children_of.get(s["id"]) or []
-            if kids_s and not s.get("is_sub"):
-                est_h += 30  # 折叠条 subtree>summary；≤3 个默认展开
-                if len(kids_s) <= 3:
-                    est_h += 60 * len(kids_s)
         group_html.append(
-            '<div class="workspace-group" style="contain-intrinsic-size:auto %dpx">%s'
+            '<div class="workspace-group">%s'
             '<details class="grp" open>'
             '<summary>%s<small>%d 个会话%s%s%s</small></summary>'
             '<div class="in">%s</div></details></div>' %
-            (est_h, control, _T.esc(name), n_all, money_note, part, kid_note, "".join(cards)))
+            (control, _T.esc(name), n_all, money_note, part, kid_note, "".join(cards)))
     if group_html:
         body += '<div class="session-list">' + "".join(group_html) + '</div>'
     if total_shown > _T.PAGE_SESSIONS:

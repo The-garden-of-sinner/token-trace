@@ -28,6 +28,8 @@ color-scheme:light;
 --pw4-bg:#F7F1F1;--pw4-bd:#E0CCCE;--pw4-bar:#DF9AB9;--pw4-hbg:#F5E9EC;--pw4-hbd:#D3A6B5;--pt4-bg:#F5E7EB;--pt4-bd:#DEC0C8;--pt4-fg:#935270;
 /* 预计算块类型标签（16% --pX 混 --panel / 72% --pX 混 --fg），零 color-mix 运行时重算 */
 --bk0-bg:#D7EBE7;--bk0-fg:#23827B;--bk1-bg:#F8EBD5;--bk1-fg:#B87F28;--bk2-bg:#DBE6F1;--bk2-fg:#376AA6;--bk3-bg:#E8E1F0;--bk3-fg:#7054A3;--bk4-bg:#F4E2E7;--bk4-fg:#A4597B;
+/* 预计算热力图色阶（26%/46%/68%/92% --accent 混 --panel），零 color-mix 运行时重算 */
+--hm1:#C5D9D4;--hm2:#9CC0BA;--hm3:#6FA59E;--hm4:#3E877E;
 /* 设置入口专用莫兰迪灰绿与方块开关手柄色：跟纯白主背景拉开，又比数据色低一档 */
 --upd-bg:#E8EEE8;--upd-bd:#C9D6CB;--sw-knob:#fff;--sw-bar-on:#2E7D74;
 --shadow:0 1px 2px #0000000a,0 2px 8px #00000008;
@@ -445,9 +447,10 @@ button:hover,.btn:hover{border-color:var(--accent);color:var(--link-h);backgroun
 .btn.on{background:var(--accent);color:var(--bg);border-color:var(--accent)}
 .tabs{display:flex;gap:6px;margin:14px 0;flex-wrap:wrap}
 .row{display:grid;grid-template-columns:var(--cols,1fr);align-items:center;gap:9px;padding:7px 11px;border:1px solid var(--line);border-radius:7px;margin-bottom:4px;background:var(--panel2);color:var(--fg);font-size:12px;contain:layout style;content-visibility:auto;contain-intrinsic-size:auto 38px}
-.row.srow{display:block;padding:9px 12px;content-visibility:auto;contain-intrinsic-size:auto 96px}
+/* 搜索卡片高度随摘要行数波动大，关闭离屏跳过避免滚动高度跳变；悬停去掉阴影避免滑过指针逐行重绘。 */
+.row.srow{display:block;padding:9px 12px;content-visibility:visible}
 @media(max-width:760px){.row{grid-template-columns:1fr auto!important;gap:6px;flex-wrap:wrap}.row .grow{grid-column:1/-1}}
-.row:hover{border-color:var(--accent);background:var(--panel);color:var(--fg);box-shadow:var(--shadow)}
+.row:hover{border-color:var(--accent);background:var(--panel);color:var(--fg);box-shadow:none}
 .row .grow{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .row a,.row a:visited{color:var(--link);text-decoration:none;text-underline-offset:3px}
 .row a:hover{color:var(--link-h);text-decoration:underline;text-decoration-color:var(--rule)}
@@ -623,9 +626,9 @@ code{font:11.5px ui-monospace,monospace;background:var(--track);padding:1px 4px;
  ::view-transition-old(trace-platform):only-child{animation:tt-overview-out .16s var(--ease) both}
  ::view-transition-new(trace-platform){animation:none}
  :root:active-view-transition .hero{transition:none;opacity:1;transform:none}
- /* 切平台过渡期间 .ovgrid 作为整体快照交叉淡入，期间跳过环图扫圈避免双动画打架，
-    首开或无过渡时仍完整顺时针扫圈。 */
- :root:active-view-transition .ovgrid .donut-arcs{animation:none;--tt-sweep:360deg}
+ /* 切平台过渡期间 .ovgrid 作为整体快照交叉淡入：保持同名动画并用负延迟直接停在完成态，
+    避免用 animation:none 导致 :active-view-transition 移除瞬间从 0° 重新补扫一整圈。 */
+ :root:active-view-transition .ovgrid .donut-arcs{animation-name:tt-ring-sweep;animation-delay:-.48s;animation-fill-mode:both;--tt-sweep:360deg}
  @supports (view-transition-class:metric-value){
   .hero .kpi,.kpi[data-anim="1"]{view-transition-name:none}
   .kpi-value{view-transition-name:var(--metric-name);view-transition-class:metric-value}
@@ -696,6 +699,7 @@ color-scheme:dark;
 --pw3-bg:#2D2E3B;--pw3-bd:#4F4C66;--pw3-bar:#8872B7;--pw3-hbg:#363447;--pw3-hbd:#746799;--pt3-bg:#333243;--pt3-bd:#575171;--pt3-fg:#C5B2ED;
 --pw4-bg:#322E36;--pw4-bd:#5B4B5A;--pw4-bar:#AF708E;--pw4-hbg:#3E343E;--pw4-hbd:#8E667E;--pt4-bg:#3A323C;--pt4-bd:#665061;--pt4-fg:#E6B0CA;
 --bk0-bg:#243B3C;--bk0-fg:#79D5CD;--bk1-bg:#3B3629;--bk1-fg:#E1BE77;--bk2-bg:#293543;--bk2-fg:#8DBAEC;--bk3-bg:#343144;--bk3-fg:#C0AAEE;--bk4-bg:#3D313B;--bk4-fg:#E7A7C5;
+--hm1:#324949;--hm2:#426A66;--hm3:#548E86;--hm4:#68B5A8;
 --upd-bg:#2A3731;--upd-bd:#41524A;--sw-knob:#E4E6E8;--sw-bar-on:#1E5550;
 --mosaic:#363B42;
 --shadow:0 1px 2px #00000040,0 2px 8px #00000030;
@@ -749,7 +753,7 @@ CSS_VIZ = """
 .donut-arcs{position:absolute;inset:0;border-radius:50%;
  -webkit-mask-image:conic-gradient(#000 var(--tt-sweep,360deg),transparent var(--tt-sweep,360deg));
  mask-image:conic-gradient(#000 var(--tt-sweep,360deg),transparent var(--tt-sweep,360deg));
- animation:tt-ring-sweep .54s 0s var(--ease-in) backwards}
+ animation:tt-ring-sweep .46s 0s var(--ease) backwards}
 @keyframes tt-ring-sweep{from{--tt-sweep:0deg}to{--tt-sweep:360deg}}
 .donut-wrap .ctr{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none}
 .donut-wrap .ctr b{font-size:16px;font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -829,23 +833,21 @@ CSS_HM = """
  align-self:center;display:flex;align-items:center;white-space:nowrap}
 .hm i{aspect-ratio:1;border-radius:3px;background:var(--track);display:block;
  transition:transform .16s var(--ease-in)}
-/* 色阶用 color-mix 把 accent 混进面板底色，而不是给整格加 opacity：
-   opacity 会连带把格子里的 ::after 气泡一起变淡（踩过），混色不会。
-   每条前面留一个 var(--track) 兜底：不认 color-mix 的浏览器退化成灰格子，
-   而不是整片透明。 */
-.hm i.h1{background:var(--track);background:color-mix(in srgb,var(--accent) 26%,var(--panel))}
-.hm i.h2{background:var(--track);background:color-mix(in srgb,var(--accent) 46%,var(--panel))}
-.hm i.h3{background:var(--track);background:color-mix(in srgb,var(--accent) 68%,var(--panel))}
-.hm i.h4{background:var(--track);background:color-mix(in srgb,var(--accent) 92%,var(--panel))}
+/* 色阶使用预计算 sRGB 令牌 --hm1..--hm4，避免 182 个格子在运行时反复计算 color-mix；
+   也不用 opacity，免得连带把 ::after 悬浮气泡变淡。 */
+.hm i.h1{background:var(--hm1)}
+.hm i.h2{background:var(--hm2)}
+.hm i.h3{background:var(--hm3)}
+.hm i.h4{background:var(--hm4)}
 /* 预留：若以后改成非整周窗口，补位格仍不占视觉（当前 7 × N 恒整除，不产生） */
 .hm i.pad{background:none;pointer-events:none}
 .hm i:hover{transform:scale(1.18);box-shadow:0 2px 7px rgba(0,0,0,.18);position:relative;z-index:3}
 .hm-lg{display:flex;gap:4px;align-items:center;font-size:10px;color:var(--faint);margin-top:9px}
 .hm-lg i{width:10px;height:10px;border-radius:2px;background:var(--track)}
-.hm-lg i.l1{background:var(--track);background:color-mix(in srgb,var(--accent) 26%,var(--panel))}
-.hm-lg i.l2{background:var(--track);background:color-mix(in srgb,var(--accent) 46%,var(--panel))}
-.hm-lg i.l3{background:var(--track);background:color-mix(in srgb,var(--accent) 68%,var(--panel))}
-.hm-lg i.l4{background:var(--track);background:color-mix(in srgb,var(--accent) 92%,var(--panel))}
+.hm-lg i.l1{background:var(--hm1)}
+.hm-lg i.l2{background:var(--hm2)}
+.hm-lg i.l3{background:var(--hm3)}
+.hm-lg i.l4{background:var(--hm4)}
 /* 26 列在 520px 以下会被挤到 14px，缩间距让格子尽量保住 */
 @media(max-width:520px){.hmw{--hmg:3px}}
 """
@@ -924,10 +926,9 @@ CSS_FOLD = """
 # 首页全库画像：只有索引页带这些规则。
 CSS_INDEX = """
 details.grp{animation:none}
-/* 首开时面板平滑入场（切平台由跨文档视图过渡接管）；列表不再给整块可能含 20–32 行的
-   .workspace-group 建巨型合成层，只让首屏可见的前 6 行轻量落位，同时给每条 .session-row
-   与 .subtree 启用 content-visibility:auto，让「全部 / WorkBuddy」的 20+ 离屏行及其
-   SVG 图标、隐私表单在切页首帧完全跳过布局与绘制。 */
+/* 首开时面板平滑入场（切平台由跨文档视图过渡接管）；列表只让首屏可见的前 6 行轻量落位。
+   首页单页最多 32 条会话，.session-row 不再开 content-visibility:auto，避免占位高 60px 与实高 53.9px
+   偏差导致滚动时频繁跳变高度与同步补绘制。 */
 .hero{
  transition:opacity var(--page-motion-duration) var(--page-motion-ease),
   transform var(--page-motion-duration) var(--page-motion-ease)
@@ -938,7 +939,7 @@ details.grp{animation:none}
 }
 @starting-style{.session-list>.workspace-group:nth-child(-n+2) .in>.session-row:nth-child(-n+6){opacity:.68;transform:translateY(4px)}}
 .session-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px;margin-bottom:5px;
- contain:layout style paint;content-visibility:auto;contain-intrinsic-size:auto 60px}
+ contain:layout style}
 .subtree{contain:layout style}
 .session-row>.row{margin:0;border-left-width:3px;
  transition:border-color .16s var(--ease),background-color .16s var(--ease)}
@@ -1007,8 +1008,8 @@ details.grp{animation:none}
 .ovt:before{content:"";width:5px;height:5px;border-radius:50%;background:var(--accent);opacity:.75;flex:none}
 .ovgrid .donut-row{gap:10px;flex:1;align-items:center;flex-wrap:nowrap}
 .ovgrid .donut-wrap,.ovgrid .donut{width:84px;height:84px}
-/* 扫圈与 .hero 同帧启动（--page-motion-duration .48s）；切平台 View Transition 期间跳过扫圈避免双动画打架 */
-.ovgrid .donut-arcs{animation-duration:.48s;animation-delay:0s}
+/* 扫圈与 .hero 同帧启动并先于/同步于 KPI 收尾；切平台 VT 期间由负延迟直接停在满环态避免结束后重扫 */
+.ovgrid .donut-arcs{animation-duration:.46s;animation-delay:0s;animation-timing-function:var(--ease)}
 .ovgrid .donut-wrap .ctr b{font-size:13px}
 .ovgrid .slice{min-width:0;flex:1}
 .ovgrid .sl{font-size:10.5px;padding:3.5px 0;gap:6px}
