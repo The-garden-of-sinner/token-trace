@@ -40,9 +40,9 @@ color-scheme:light;
 /* 入场缓动：交互曲线起步过猛（前 20% 就走完大半），用在 0.5s 的入场
    动画上会看成「啪一下就结束」。入场改用整段都有可见变化的标准曲线。 */
 --ease-in:cubic-bezier(.4,0,.2,1);
---page-motion-duration:.48s;
+--page-motion-duration:.64s;
 --page-motion-exit:cubic-bezier(.32,.03,.16,1);
---page-motion-ease:ease-in-out
+--page-motion-ease:var(--ease-in)
 }
 *{box-sizing:border-box}
 /* 固定预留滚动条槽位：短平台（如仅 1–2 条会话的 ZCode/Codex）与长平台（全部/WorkBuddy）
@@ -299,7 +299,7 @@ h3{font-size:12.5px;font-weight:500;margin:18px 0 7px;color:var(--fg)}
  font-variant-numeric:tabular-nums;white-space:nowrap}
 /* 独立 KPI 带（如 /stats）切入时数字轻量上浮入场，带细微错峰；结束后释放合成层。 */
 @keyframes tt-kpi-in{from{opacity:.18;transform:translateY(8px)}to{opacity:1;transform:none}}
-.kpi b.kpi-value{animation:tt-kpi-in .46s var(--ease-in) backwards}
+.kpi b.kpi-value{animation:tt-kpi-in .52s var(--ease-in) backwards}
 .kpi>div:nth-child(2) b.kpi-value{animation-delay:.02s}
 .kpi>div:nth-child(3) b.kpi-value{animation-delay:.04s}
 .kpi>div:nth-child(4) b.kpi-value{animation-delay:.06s}
@@ -320,7 +320,7 @@ h3{font-size:12.5px;font-weight:500;margin:18px 0 7px;color:var(--fg)}
 @media(max-width:980px){.kpi{grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}.kpi .kpi-span{grid-column:auto!important}}
 @media(max-width:640px){.kpi{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .compose{display:flex;height:19px;border-radius:5px;overflow:hidden;background:var(--track);margin-bottom:6px}
-.compose i{display:block;height:100%;transform-origin:left center;animation:tt-bar .62s var(--ease-in) backwards}
+.compose i{display:block;height:100%;transform-origin:left center;animation:tt-bar .68s var(--ease-in) backwards}
 @keyframes tt-bar{from{transform:scaleX(.02)}}
 .legend{font-size:11px;color:var(--muted);margin-bottom:12px;display:flex;gap:12px;flex-wrap:wrap}
 .legend span{display:inline-flex;align-items:center;gap:5px}
@@ -615,29 +615,28 @@ code{font:11.5px ui-monospace,monospace;background:var(--track);padding:1px 4px;
  .ovgrid{view-transition-name:trace-overview}
  ::view-transition{pointer-events:none}
  ::view-transition-group(trace-overview){animation-duration:var(--page-motion-duration);animation-timing-function:var(--page-motion-ease)}
- ::view-transition-old(trace-overview){animation:tt-overview-out .16s cubic-bezier(.4,0,1,1) both;mix-blend-mode:normal}
- ::view-transition-new(trace-overview){animation:tt-overview-in .34s .06s var(--page-motion-ease) both;mix-blend-mode:normal}
- ::view-transition-old(trace-overview):only-child{animation-duration:.16s}
+ ::view-transition-old(trace-overview){animation:tt-overview-out .18s cubic-bezier(.4,0,1,1) both;mix-blend-mode:normal}
+ ::view-transition-new(trace-overview){animation:tt-overview-in .52s .08s var(--page-motion-ease) both;mix-blend-mode:normal}
+ ::view-transition-old(trace-overview):only-child{animation-duration:.18s}
  ::view-transition-group(trace-kpi){animation-duration:.24s;animation-timing-function:var(--ease)}
  :root:has(.hero)::view-transition-group(trace-kpi),::view-transition-group(trace-platform){
   animation-duration:var(--page-motion-duration);animation-timing-function:var(--page-motion-ease)
  }
  ::view-transition-old(trace-platform){animation:none;opacity:0}
- ::view-transition-old(trace-platform):only-child{animation:tt-overview-out .16s var(--ease) both}
+ ::view-transition-old(trace-platform):only-child{animation:tt-overview-out .18s var(--ease-in) both}
  ::view-transition-new(trace-platform){animation:none}
  :root:active-view-transition .hero{transition:none;opacity:1;transform:none}
- /* 切平台过渡期间 .ovgrid 作为整体快照交叉淡入，期间跳过环图扫圈避免双动画打架；
-    过渡结束后恢复扫圈动画顺时针轻扫一圈，保持与首开一致的视觉衔接。 */
- :root:active-view-transition .ovgrid .donut-arcs{animation:none;--tt-sweep:360deg}
+ /* 切平台过渡期间不冻结环图：::view-transition-new(trace-overview) 为实时渲染，
+    让 .donut-arcs 与淡入同拍起步（.08s）、同拍收尾，彻底消除等过渡结束再重扫的半拍延迟。 */
  @supports (view-transition-class:metric-value){
   .hero .kpi,.kpi[data-anim="1"]{view-transition-name:none}
   .kpi-value{view-transition-name:var(--metric-name);view-transition-class:metric-value}
   ::view-transition-group(.metric-value){animation-duration:var(--page-motion-duration);animation-timing-function:var(--page-motion-ease)}
   ::view-transition-old(.metric-value){animation:none;opacity:0;mix-blend-mode:normal}
   ::view-transition-new(.metric-value){animation:none;opacity:1;mix-blend-mode:normal}
-  /* 旧读数 140ms 内干脆淡出，新读数延迟 80ms 接力滑入，彻底避免新旧数字叠在一起形成残影。 */
-  ::view-transition-old(.metric-value):only-child{animation:tt-value-out .14s cubic-bezier(.4,0,1,1) both}
-  ::view-transition-new(.metric-value):only-child{animation:tt-value-in .32s .08s var(--ease) both}
+  /* 旧读数 180ms 内平滑退场，新读数延迟 100ms 柔和滑入，与概览和扫环同拍收尾。 */
+  ::view-transition-old(.metric-value):only-child{animation:tt-value-out .18s cubic-bezier(.4,0,1,1) both}
+  ::view-transition-new(.metric-value):only-child{animation:tt-value-in .48s .1s var(--ease-in) both}
  }
  /* 设置弹层 / 弹窗 / 下拉打开时撤销底部读数与图表的 view-transition-name，
     避免切换页面或合成层提升时把 .kpi-value / .ovgrid 提到顶层穿透盖在菜单上。 */
@@ -652,7 +651,7 @@ code{font:11.5px ui-monospace,monospace;background:var(--track);padding:1px 4px;
 @keyframes tt-value-in{from{opacity:0;transform:translateY(28%)}to{opacity:1;transform:none}}
 /* 导航卡和详情分组错峰入场，结束后释放合成层。 */
 @keyframes tt-in{from{opacity:.78;transform:translateY(8px)}to{opacity:1;transform:none}}
-.navcard,details.grp{animation:tt-in .52s var(--ease-in) backwards}
+.navcard,details.grp{animation:tt-in .56s var(--ease-in) backwards}
 .navcard:nth-child(2){animation-delay:.05s}.navcard:nth-child(3){animation-delay:.1s}
 .navcard:nth-child(4){animation-delay:.15s}
 details.grp:nth-of-type(2){animation-delay:.05s}
@@ -753,7 +752,7 @@ CSS_VIZ = """
 .donut-arcs{position:absolute;inset:0;border-radius:50%;
  -webkit-mask-image:conic-gradient(#000 var(--tt-sweep,360deg),transparent var(--tt-sweep,360deg));
  mask-image:conic-gradient(#000 var(--tt-sweep,360deg),transparent var(--tt-sweep,360deg));
- animation:tt-ring-sweep .54s 0s var(--ease-in) backwards}
+ animation:tt-ring-sweep .62s 0s var(--ease-in) backwards}
 @keyframes tt-ring-sweep{from{--tt-sweep:0deg}to{--tt-sweep:360deg}}
 .donut-wrap .ctr{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none}
 .donut-wrap .ctr b{font-size:16px;font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -773,8 +772,8 @@ CSS_VIZ = """
    因此 non-scaling-stroke 的等宽描边在任何缩放下都成立。 */
 .spark{width:100%;height:38px;display:block;contain:strict}
 .spark polyline{fill:none;stroke:var(--accent);stroke-width:1.6;vector-effect:non-scaling-stroke;
- animation:tt-draw .82s var(--ease-in) backwards}
-.spark polygon{fill:var(--accent);opacity:.11;animation:tt-area .72s .18s var(--ease-in) backwards}
+ animation:tt-draw .68s .08s var(--ease-in) backwards}
+.spark polygon{fill:var(--accent);opacity:.11;animation:tt-area .58s .18s var(--ease-in) backwards}
 /* 空档：没有会话的那几桶沿底部用虚线连过去，与「用量真的掉到 0」区分开。
    dasharray 用 viewBox 单位，不参与描线动画、直接显示。 */
 .spark polyline.gap{stroke-dasharray:1.8 1.4;stroke-width:1.3;opacity:.62;animation:none}
@@ -868,7 +867,7 @@ CSS_TREND = """
 .trend{position:relative;display:flex;align-items:flex-end;gap:2px;height:172px;border-bottom:1px solid var(--line);contain:layout style paint;
  background:repeating-linear-gradient(to top,transparent 0,transparent 24.6%,var(--line2) 24.6%,var(--line2) 25%)}
 .trend a{flex:1;min-width:3px;height:100%;display:flex;flex-direction:column-reverse;justify-content:flex-start;
- text-decoration:none;position:relative;transform-origin:bottom;animation:tt-rise .55s var(--ease-in) backwards}
+ text-decoration:none;position:relative;transform-origin:bottom;animation:tt-rise .62s var(--ease-in) backwards}
 .trend a i{display:block;width:100%;min-height:0;border-radius:2px 2px 0 0;background:var(--track);
  background:linear-gradient(to top,var(--p0) 0,var(--p0) var(--s0),var(--p1) var(--s0),var(--p1) var(--s1),var(--p2) var(--s1),var(--p2) var(--s2),var(--p3) var(--s2),var(--p3) var(--s3),var(--p4) var(--s3),var(--p4) var(--s4))}
 .trend a:hover,.trend a:focus-visible{outline:1px solid var(--accent);outline-offset:1px}
@@ -879,7 +878,7 @@ CSS_TREND = """
    同样用 clip 而不是 dash：这里也有 non-scaling-stroke，dash 会被按屏幕
    像素切段。 */
 .trend .ovl polyline{fill:none;stroke:var(--fg);stroke-width:1.2;opacity:.42;
- vector-effect:non-scaling-stroke;animation:tt-draw .92s .3s var(--ease-in) backwards}
+ vector-effect:non-scaling-stroke;animation:tt-draw .92s .26s var(--ease-in) backwards}
 @keyframes tt-rise{from{transform:scaleY(.02);opacity:.35}to{transform:scaleY(1);opacity:1}}
 """
 
@@ -935,7 +934,7 @@ details.grp{animation:none}
 }
 @starting-style{.hero{opacity:.52;transform:translateY(5px)}}
 .session-list>.workspace-group:nth-child(-n+2) .in>.session-row:nth-child(-n+6){
- transition:opacity .32s var(--ease),transform .32s var(--ease)
+ transition:opacity .48s var(--ease-in),transform .48s var(--ease-in)
 }
 @starting-style{.session-list>.workspace-group:nth-child(-n+2) .in>.session-row:nth-child(-n+6){opacity:.68;transform:translateY(4px)}}
 .session-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px;margin-bottom:5px;
@@ -1008,8 +1007,8 @@ details.grp{animation:none}
 .ovt:before{content:"";width:5px;height:5px;border-radius:50%;background:var(--accent);opacity:.75;flex:none}
 .ovgrid .donut-row{gap:10px;flex:1;align-items:center;flex-wrap:nowrap}
 .ovgrid .donut-wrap,.ovgrid .donut{width:84px;height:84px}
-/* 扫圈与 .hero 同帧启动（--page-motion-duration .48s）；切平台 VT 期间跳过，结束后轻扫补足衔接 */
-.ovgrid .donut-arcs{animation-duration:.48s;animation-delay:0s;animation-timing-function:var(--ease-in)}
+/* 扫圈与概览淡入同拍起步（.08s）并在 .64s 同步收尾，缓动均衡、全程细腻可见 */
+.ovgrid .donut-arcs{animation-duration:.56s;animation-delay:.08s;animation-timing-function:var(--ease-in)}
 .ovgrid .donut-wrap .ctr b{font-size:13px}
 .ovgrid .slice{min-width:0;flex:1}
 .ovgrid .sl{font-size:10.5px;padding:3.5px 0;gap:6px}

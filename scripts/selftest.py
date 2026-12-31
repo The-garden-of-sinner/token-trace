@@ -1622,14 +1622,14 @@ def main():
               "环图改纯 CSS conic-gradient + @property --tt-sweep 扫圈动画，彻底消除 SVG 大圆弧粘连线风险")
         check(":root{view-transition-name:none}" in T.CSS
               and "html{scrollbar-gutter:stable}" in T.CSS
-              and "::view-transition-old(trace-overview){animation:tt-overview-out .16s" in T.CSS
-              and "::view-transition-new(trace-overview){animation:tt-overview-in .34s .06s" in T.CSS
-              and "::view-transition-old(.metric-value):only-child{animation:tt-value-out .14s" in T.CSS
-              and "::view-transition-new(.metric-value):only-child{animation:tt-value-in .32s .08s" in T.CSS
-              and ":root:active-view-transition .ovgrid .donut-arcs{animation:none;--tt-sweep:360deg}" in T.CSS
+              and "::view-transition-old(trace-overview){animation:tt-overview-out .18s" in T.CSS
+              and "::view-transition-new(trace-overview){animation:tt-overview-in .52s .08s" in T.CSS
+              and "::view-transition-old(.metric-value):only-child{animation:tt-value-out .18s" in T.CSS
+              and "::view-transition-new(.metric-value):only-child{animation:tt-value-in .48s .1s" in T.CSS
+              and ":root:active-view-transition .ovgrid .donut-arcs" not in T.CSS
               and "@keyframes tt-ring-sweep{from{--tt-sweep:0deg}to{--tt-sweep:360deg}}" in T.CSS_VIZ
               and "clip-path:polygon" not in T.CSS_VIZ
-              and "#ttboot.now~.wrap .ovgrid .donut-arcs{animation:tt-ring-sweep .62s .26s" in T.BOOT_OFF
+              and "#ttboot.now~.wrap .ovgrid .donut-arcs{animation:tt-ring-sweep .62s .24s" in T.BOOT_OFF
               and "#ttboot.now~.wrap .hero .kpi b.kpi-value{animation:tt-kpi-in" in T.BOOT_OFF
               and "#ttboot.now~.wrap .ovgrid .cal-m{animation:tt-kpi-in" in T.BOOT_OFF
               and "@starting-style{.hero{opacity:.52;" in T.CSS_INDEX
@@ -1642,7 +1642,7 @@ def main():
               and "dmask" not in T.CSS_INDEX
               and "animation-trigger:" not in T.CSS_INDEX
               and "::view-transition-new(root)" not in T.CSS,
-              "跨文档视图过渡旧 KPI 140ms 快退防残影、VT 结束后环图顺时针扫圈衔接、冷启动环图同步收尾、首页行离屏跳过 54px 对齐实高且悬停无阴影重绘")
+              "跨文档视图过渡与环图扫圈同拍起步收尾（无延迟重扫）、冷启动环图同步收尾、首页行离屏跳过 54px 对齐实高且悬停无阴影重绘")
         boot_h = T.boot_page_head("会话索引", [("索引", "")], "加载中")
         stream_h = T.page_head_block("会话详情", [("索引", "/"), ("详情", "")], "加载中")
         from_hd = T.page_from_header(index)
