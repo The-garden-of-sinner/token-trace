@@ -26,6 +26,50 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Probe PowerShell behaviors
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          cat > probe.ps1 <<'PS1'
+          $ErrorActionPreference = 'Stop'
+          try {
+            $r = & {
+              [CmdletBinding(DefaultParameterSetName = 'Source')]
+              param(
+                [Parameter(ParameterSetName = 'Source')] [switch]$Remove,
+                [Parameter(ParameterSetName = 'Package', Mandatory = $true)] [string]$PackageRoot
+              )
+              "bound=$PackageRoot"
+            } -PackageRoot "C:\temp\中文 O'Brien (1)"
+            Write-Output "PROBE1 OK: $r"
+          } catch {
+            Write-Output ("PROBE1 FAIL: " + $_.Exception.GetType().FullName + " | " + $_.Exception.Message + " | " + ($_.InvocationInfo.PositionMessage -replace '\s+', ' '))
+          }
+          try {
+            $root = Join-Path $env:TEMP "中文 O'Brien (1)"
+            $dir = Join-Path $root 'Desktop'
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+            $target = Join-Path $root 'TokenTrace.bat'
+            Set-Content -LiteralPath $target -Value 'x'
+            $sh = New-Object -ComObject WScript.Shell
+            $lnk = $sh.CreateShortcut((Join-Path $dir 'Token Trace.lnk'))
+            $lnk.TargetPath = $target
+            $lnk.Arguments = ''
+            $lnk.WorkingDirectory = $root
+            $lnk.Description = 'desc'
+            $lnk.IconLocation = (Join-Path $root 'TokenTrace.ico') + ',0'
+            $lnk.Save()
+            Write-Output "PROBE2 OK"
+          } catch {
+            Write-Output ("PROBE2 FAIL: " + $_.Exception.Message + " | " + ($_.InvocationInfo.PositionMessage -replace '\s+', ' '))
+          }
+          PS1
+          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(cygpath -w "$PWD/probe.ps1")" > probe.out 2>&1 || true
+          rm -f probe.ps1
+          msg=$(${{ matrix.python }} -c 'import sys, urllib.parse; print(urllib.parse.quote(open(sys.argv[1], encoding="utf-8", errors="replace").read()))' probe.out)
+          rm -f probe.out
+          echo "::error title=probe::$msg"
+
       - name: Run regression suites
         shell: bash
         run: |
