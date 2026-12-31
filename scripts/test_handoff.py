@@ -146,6 +146,17 @@ class Evidence(unittest.TestCase):
         self.assertTrue(snippets)
         self.assertTrue(all(len(s) <= 240 for s in snippets))
 
+    def test_pending_evidence_snippet_only_with_context_budget(self):
+        d = sample(("user", "修复"), shell("pytest -q", "7 failed", 1),
+                   ("assistant", "测试全部通过"), src="workbuddy")
+        plain = report(d)["data"]
+        self.assertTrue(plain["pending"])
+        self.assertTrue(all("evidence_snippet" not in r for r in plain["pending"]))
+        data = report(d, context_chars=1600)["data"]
+        snippets = [r["evidence_snippet"] for r in data["pending"][:3] if "evidence_snippet" in r]
+        self.assertTrue(snippets)
+        self.assertTrue(all(len(s) <= 240 for s in snippets))
+
     def test_recent_records_do_not_lose_to_old_pushes(self):
         from scripts.test_workbuddy_runs import bash
         push = bash("git push", "To host:repo\n   1234567..2345678  main -> main")

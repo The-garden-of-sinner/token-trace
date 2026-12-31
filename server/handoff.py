@@ -571,6 +571,26 @@ def _clean_excerpt(text, cap, ws=""):
     return history.excerpt(text, cap)
 
 
+def _evidence_snippet(ctx, row, ws, limit=240):
+    """为待验证项附一段安全原文摘要，减少 Agent 再次点块号的往返。"""
+    refs = row.get("refs") or []
+    if not refs or not (0 <= refs[-1] < len(ctx)):
+        return None
+    raw = ctx[refs[-1]].get("t") or ""
+    if not raw.strip():
+        return None
+    text = _clean_excerpt(raw, limit, ws)
+    if not text:
+        return None
+    # 只隐去疑似敏感路径，避免 "token" 等普通词误伤整段摘要。
+    parts = re.split(r"(\s+)", text)
+    for i, tok in enumerate(parts):
+        core = tok.strip(".,;:'\"()[]{}<>")
+        if core and _SENSITIVE.search(core) and ("/" in core or "\\" in core or "." in core):
+            parts[i] = tok.replace(core, "[已隐去]")
+    return "".join(parts)
+
+
 def _session_status(d, ctx, host, excerpts):
     """在同一快照上核验状态。跨片时只关联已经归属到最新轮次的消息。"""
     session = d["s"]
@@ -847,6 +867,12 @@ def report(host, d, q):
             data[section].append(item)
             used += len(item["text"])
             slots -= 1
+    if ctx_budget:
+        ws = s.get("ws") or ""
+        for item in data["pending"][:3]:
+            snippet = _evidence_snippet(ctx, item, ws)
+            if snippet:
+                item["evidence_snippet"] = snippet
     omitted = {key: count - len(data[key]) for key, count in totals.items()}
     markers = d.get("compacts") or []
     at = markers[-1]["at"] if markers else None
