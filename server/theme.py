@@ -92,7 +92,7 @@ h1{grid-column:1;grid-row:2;font-size:20px;font-weight:550;letter-spacing:-.01em
 /* 首页页眉：平台条在上、时间条下一行右对齐；左侧只留隐私范围开关，与时间条同行左右呼应 */
 header:has(.wrap.idx-hd){padding:21px 0 18px}
 .idx-hd{grid-template-rows:16px auto auto auto;row-gap:10px;align-items:end}
-.idx-hd .updbox{grid-column:2;grid-row:1;align-self:start;justify-self:end;margin-top:7px}
+.idx-hd .updbox{grid-column:2;grid-row:1;align-self:start;justify-self:end;margin-top:15px}
 .idx-hd .platbar{grid-column:2;grid-row:3;align-self:center;margin:0}
 .idx-hd .timebar{grid-column:2;grid-row:4;justify-self:end;align-self:end;
  justify-content:flex-end;margin:2px 0 0 0}
