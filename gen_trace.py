@@ -1161,10 +1161,12 @@ def session_summary(ctx, calls, meta, turns, sid="", ws="", uses=None):
             "pin": c["pin"], "hit": c["hit"],
             "rate": (c["hit"] / c["pin"]) if c["pin"] else 0,
             "credit": c.get("credit") or 0,
-            "cost": pricing.cost_cny(c["model"], c["pin"], c["hit"], c["pout"]) or 0.0})
+            "cost": pricing.cost_cny(c["model"], c["pin"], c["hit"], c["pout"],
+                                     c.get("ts")) or 0.0})
     ranked = []
     for ci, c in enumerate(calls):
-        parts = pricing.cost_split(c["model"], c["pin"], c["hit"], c["pout"])
+        parts = pricing.cost_split(c["model"], c["pin"], c["hit"], c["pout"],
+                                   c.get("ts"))
         cost = None if parts is None else parts[0] + parts[1] + parts[2]
         dig["cost"] += cost or 0.0
         dig["unpriced"] += 1 if cost is None else 0
@@ -2064,7 +2066,7 @@ class CallRows(object):
             seq, pin, hit, pout, ts, model, tool, credit, turn = st
             from array import array
             cost_fn = pricing.cost_cny
-            cost = array("d", (cost_fn(model[i], pin[i], hit[i], pout[i]) or 0.0
+            cost = array("d", (cost_fn(model[i], pin[i], hit[i], pout[i], ts[i]) or 0.0
                                for i in range(len(seq))))
         self.seq = seq
         self.pin = pin
@@ -2121,13 +2123,14 @@ def session_rows(ctx, calls, uses=None):
         cpin.append(pin_v)
         chit.append(hit_v)
         cpout.append(pout_v)
-        cts.append(int(c.get("ts") or 0))
+        ts_v = int(c.get("ts") or 0)
+        cts.append(ts_v)
         m = c.get("model") or ""
         tl = c.get("tool") or ""
         cmod.append(intern(m) if m else "")
         ctool.append(intern(tl) if tl else "")
         ccr.append(float(c.get("credit") or 0.0))
-        ccost.append(cost_fn(m, pin_v, hit_v, pout_v) or 0.0)
+        ccost.append(cost_fn(m, pin_v, hit_v, pout_v, ts_v) or 0.0)
         cturn.append(tn if tn > 0 else 0)
     return (BlockRows(tuple(bk), tuple(bl), tuple(bc), tuple(bp), bn, be, bts),
             CallRows(cseq, cpin, chit, cpout, cts, tuple(cmod), tuple(ctool), ccr, cturn, ccost),

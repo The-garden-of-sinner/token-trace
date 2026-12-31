@@ -1181,7 +1181,8 @@ def main():
         if wb0:
             sd0 = T.STORE.get(wb0["id"])
             direct0 = sum((T.pricing.cost_cny(c.get("model"), c.get("pin"),
-                                              c.get("hit"), c.get("pout")) or 0.0)
+                                              c.get("hit"), c.get("pout"),
+                                              c.get("ts")) or 0.0)
                           for c in sd0["calls"])
             check(abs((wb0.get("cost") or 0.0) - direct0)
                   <= max(1e-9, abs(direct0) * 1e-9),
@@ -1415,18 +1416,17 @@ def main():
                 has_pager = b'class="pager"' in h
                 check(len(h) <= MAX_HTML and has_pager == (n > T.PAGE_SESSIONS)
                       and rows <= T.PAGE_SESSIONS and h.count(b'class="session-list"') == 1
-                      and b'<div class="session-list"><div class="workspace-group" style="contain-intrinsic-size:auto ' in h,
+                      and b'<div class="session-list"><div class="workspace-group">' in h,
                       "放大索引 %3d 会话：首页 %5.1f KB / 本页 %d 行 / 分页=%s"
                       % (n, len(h) / 1024.0, rows, "有" if has_pager else "单页隐藏"))
 
-            # 长分组（32 个会话同工作区）：占位高度必须随行数增长，不能仍固定 260px。
+            # 长分组（32 个会话同工作区）：不再输出无效的 .workspace-group 内联 contain-intrinsic-size。
             T.STORE = _FakeStore([dict(_sess(i), ws="D:/ws/big") for i in range(32)])
             h_big = T.v_index({})
-            m_big = re.search(
-                r'workspace-group" style="contain-intrinsic-size:auto (\d+)px"', h_big)
-            check(bool(m_big) and int(m_big.group(1)) >= 54 * 32,
-                  "长分组占位高度随会话数增长（%s px，不再固定 260px）"
-                  % (m_big.group(1) if m_big else "?"))
+            check('<div class="workspace-group">' in h_big
+                  and 'workspace-group" style="contain-intrinsic-size' not in h_big
+                  and h_big.count('class="session-row"') == 32,
+                  "长分组（32 会话）正常渲染且不带无效内联 contain-intrinsic-size")
 
             T.STORE = _FakeStore([])
             h = T.v_index({})
@@ -1625,21 +1625,23 @@ def main():
               and "::view-transition-new(trace-overview){animation:tt-overview-in .34s .06s" in T.CSS
               and "::view-transition-old(.metric-value):only-child{animation:tt-value-out .14s" in T.CSS
               and "::view-transition-new(.metric-value):only-child{animation:tt-value-in .32s .08s" in T.CSS
-              and ":root:active-view-transition .ovgrid .donut-arcs{animation:none;--tt-sweep:360deg}" in T.CSS
+              and ":root:active-view-transition .ovgrid .donut-arcs{animation-name:tt-ring-sweep;animation-delay:-.48s;animation-fill-mode:both;--tt-sweep:360deg}" in T.CSS
               and "@keyframes tt-ring-sweep{from{--tt-sweep:0deg}to{--tt-sweep:360deg}}" in T.CSS_VIZ
               and "clip-path:polygon" not in T.CSS_VIZ
-              and "#ttboot.now~.wrap .ovgrid .donut-arcs{animation:tt-ring-sweep .62s .26s" in T.BOOT_OFF
+              and "#ttboot.now~.wrap .ovgrid .donut-arcs{animation:tt-ring-sweep .46s .2s" in T.BOOT_OFF
               and "#ttboot.now~.wrap .hero .kpi b.kpi-value{animation:tt-kpi-in" in T.BOOT_OFF
               and "#ttboot.now~.wrap .ovgrid .cal-m{animation:tt-kpi-in" in T.BOOT_OFF
               and "@starting-style{.hero{opacity:.52;" in T.CSS_INDEX
               and ".session-row{display:grid;" in T.CSS_INDEX
-              and "content-visibility:auto;contain-intrinsic-size:auto 60px" in T.CSS_INDEX
+              and "content-visibility:auto" not in T._squeeze_css(T.CSS_INDEX)
+              and ".row.srow{display:block;padding:9px 12px;content-visibility:visible}" in T.CSS
+              and ".row:hover{border-color:var(--accent);background:var(--panel);color:var(--fg);box-shadow:none}" in T.CSS
               and ".subtree{contain:layout style}" in T.CSS_INDEX
               and "var(--page-motion-duration)" in T.CSS_INDEX
               and "dmask" not in T.CSS_INDEX
               and "animation-trigger:" not in T.CSS_INDEX
               and "::view-transition-new(root)" not in T.CSS,
-              "跨文档视图过渡旧 KPI 140ms 快退防残影、固定滚动条槽位、每条 session-row/subtree 离屏跳过绘制、过渡期跳过环图扫圈、加载完成衔接扫圈")
+              "跨文档视图过渡旧 KPI 140ms 快退防残影、VT 期间环图负延迟停在完成态不重扫、冷启动环图同步收尾、首页行与搜索卡片无高度跳变且悬停无阴影重绘")
         boot_h = T.boot_page_head("会话索引", [("索引", "")], "加载中")
         stream_h = T.page_head_block("会话详情", [("索引", "/"), ("详情", "")], "加载中")
         from_hd = T.page_from_header(index)
@@ -2022,13 +2024,19 @@ def main():
                   "money_label：有积分显示分，无积分显示 ¥，都没有留破折号")
             import pricing
             fx = pricing.FX_USD_CNY
-            check(fx == 6.71
+            check(fx == 6.70
                   and pricing.rates_for("deepseek-v4.1-flash")[:3] == (1.0, 0.02, 4.0)
                   and pricing.rates_for("deepseek-v4-pro")[:3] == (4.5, 0.15, 13.5)
                   and pricing.rates_for("glm-5.4")[:3] == (8.0, 2.0, 28.0)
+                  and pricing.rates_for("hy4.1-flash")[:3] == (0.5, 0.02, 2.0)
+                  and pricing.rates_for("kimi-k3.2-flash")[:3] == (2.0, 0.04, 8.0)
+                  and pricing.rates_for("ling-3.2-flash")[:3] == (2.0, 0.4, 6.0)
+                  and pricing.rates_for("glm-5.3-flashx")[:3] == (2.0, 0.57, 7.0)
+                  and pricing.rates_for("claude-opus-5-6")[:3]
+                  == (4.0 * fx, 0.20 * fx, 20.0 * fx)
                   and pricing.price_src("glm-5.2") == "approx"
                   and pricing.price_src("unknown-model") == "fallback",
-                  "价目表：汇率 6.71、DeepSeek/GLM-5.4 用官方人民币价、近似档与未收录分开标记")
+                  "价目表：汇率 6.70、DeepSeek/GLM/Hy4.1/Kimi3.2/Ling3.2 更新、近似档与未收录分开标记")
             check(pricing.rates_for("gemini-4-neon")[:3]
                   == (3.00 * fx, 0.15 * fx, 15.0 * fx)
                   and pricing.rates_for("gemini-helium")[:3]
@@ -2036,7 +2044,7 @@ def main():
                   and pricing.rates_for("gemini-4-carbon")[:3]
                   == (4.00 * fx, 0.20 * fx, 20.0 * fx)
                   and pricing.rates_for("gemini-3.8-flash")[:3]
-                  == (0.75 * fx, 0.075 * fx, 3.75 * fx)
+                  == (1.50 * fx, 0.15 * fx, 7.50 * fx)
                   and pricing.price_src("gemini-3.8-flash-tiered") == "approx"
                   and pricing.price_src("claude-sonnet-5-5-medium") == "list"
                   and pricing.rates_for("claude-opus-5-5")[:3]
@@ -2070,6 +2078,21 @@ def main():
                   and pricing.price_src("hy4-20261201") == "list"
                   and pricing.price_src("kimi-k3-turbo") == "list",
                   "价目表：前缀匹配必须带 '-' 分隔符，新代模型不误标官方价")
+            _peak_ts = 1798682400000   # 2026-12-31 10:00 北京时间（周四，峰段）
+            _off_ts = 1798689600000    # 2026-12-31 12:00 北京时间（峰段边界）
+            check(pricing.deepseek_is_peak(_peak_ts)
+                  and not pricing.deepseek_is_peak(_off_ts)
+                  and not pricing.deepseek_is_peak(1798768800000)  # 2027-01-01 元旦
+                  and not pricing.deepseek_is_peak(1799460000000)  # 2027-01-09 周六
+                  and abs(pricing.cost_cny("DeepSeek-V4.1-Flash", 1_000_000, 0, 0,
+                                           _peak_ts) - 2.0) < 1e-9
+                  and abs(pricing.cost_cny("DeepSeek-V4.1-Flash", 1_000_000, 0, 0,
+                                           _off_ts) - 1.0) < 1e-9
+                  and abs(pricing.cost_cny("Gemini-3.8-Flash", 1_000_000, 0, 0,
+                                           _peak_ts) - 0.75 * fx) < 1e-9
+                  and abs(pricing.cost_cny("Gemini-3.8-Flash", 1_000_000, 0, 0,
+                                           1798732800000) - 1.50 * fx) < 1e-9,
+                  "价目表：DeepSeek 工作日峰段 ×2（跳过法定节假日与周末），Gemini 3.8 Flash 元旦切标准价")
         finally:
             T.STORE = orig_store
         # 平台切换：没有会话的平台置灰并写明原因，有数据的可点
@@ -3275,7 +3298,8 @@ def main():
             _rc_n += len(_rc)
             for _i in range(len(_rc)):
                 _exp = T.pricing.cost_cny(_rc.model[_i], _rc.pin[_i],
-                                          _rc.hit[_i], _rc.pout[_i]) or 0.0
+                                          _rc.hit[_i], _rc.pout[_i],
+                                          _rc.ts[_i]) or 0.0
                 if _rc.cost[_i] != _exp or _rc[_i]["cost"] != _exp:
                     _rc_ok = False
                     break
@@ -3456,10 +3480,12 @@ def main():
               and b"grid-template-rows:repeat(7,auto)" in hm_rule.group(0)
               and b"grid-template-columns:18px repeat(var(--hmc)" in hm_rule.group(0),
               "热力图容器不裁切气泡，显式 7 行且首列留给星期标签")
-        # 色阶不能再用 opacity：它会把格子里的 ::after 气泡一起带淡
-        check(b"color-mix(in srgb,var(--accent) 26%,var(--panel))" in stats_css
-              and b"opacity:.3}.hm i.h2" not in stats_css,
-              "色阶用 color-mix 混色，气泡不被格子 opacity 带淡")
+        # 色阶使用预计算 sRGB 令牌 --hm1..--hm4（零运行时 color-mix，也不把 ::after 气泡一起带淡）
+        check(b".hm i.h1{background:var(--hm1)}" in stats_css
+              and b"--hm1:#C5D9D4" in stats_css
+              and b"opacity:.3}.hm i.h2" not in stats_css
+              and b"color-mix(" not in stats_css[stats_css.index(b".hm{"):],
+              "热力图色阶使用预计算 sRGB 令牌，零运行时 color-mix 且气泡不被 opacity 带淡")
         check(b"width:max-content" in stats_css,
               "气泡宽度用 max-content，不被小格子的包含块压成竖条")
         check(b"--ease-in:cubic-bezier(.4,0,.2,1)" in stats_css
@@ -4756,11 +4782,11 @@ def main():
         check("<link " not in _bh and 'id="ttboot"' in _bh and "<style>" in _bh
               and ("<link rel=\"stylesheet\"" in _bt[:_bt.index("<header>")]
                    or "<style>" in _bt[:_bt.index("<header>")])
-              and T.BOOT_OFF in _bt and _m_kb is not None
+              and T.BOOT_OFF in _bt[:_bt.index("<header>")] and _m_kb is not None
               and abs(float(_m_kb.group(1)) - _total_kb) <= 0.15
               and "ttboot-done" in T.BOOT_CSS and "ttboot-pg-in" in T.BOOT_CSS
               and "#ttboot.now~.wrap" in T.BOOT_OFF,
-              "boot_page_head 首段零阻塞外链即刻绘制加载动画，撤场具备冲顶/淡出/正文上浮过渡且精确计字节")
+              "boot_page_head 首段零阻塞外链即刻绘制加载动画，BOOT_OFF 置于页眉前避免环图抢跑且精确计字节")
 
         # 3) --listen-fd 预绑定套接字接管 + desktop 并发弹出浏览器
         if os.name == "posix":

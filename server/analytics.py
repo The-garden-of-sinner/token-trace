@@ -1002,7 +1002,7 @@ def analytics_aggregate(q):
             hit = int(c.get("hit") or 0)
             pout = int(c.get("pout") or 0)
             cr = float(c.get("credit") or 0)
-            cost = cost_fn(raw_m, pin, hit, pout) or 0.0
+            cost = cost_fn(raw_m, pin, hit, pout, ts) or 0.0
             if billed_only and not (cr > 0 or cost > 0):
                 continue
             unp = unpriced_cache.get(raw_m)

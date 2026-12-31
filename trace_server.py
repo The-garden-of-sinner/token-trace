@@ -3871,7 +3871,7 @@ def tool_stats(sid=None, src=None, base=None):
                     cr = c["credit"]
                     t["calls"] += 1
                     t["credit"] += cr
-                    t["cost"] += cost_fn(c["model"], pin, hit, pout) or 0.0
+                    t["cost"] += cost_fn(c["model"], pin, hit, pout, c["ts"]) or 0.0
                     t["pin"] += pin
                     t["hit"] += hit
                     t["pout"] += pout
@@ -4016,7 +4016,7 @@ def tool_calls(sid, tool, offset=0, limit=40, src=None, by_cost=False):
                 continue
             cr = c.get("credit") or 0
             cost = pricing.cost_cny(c.get("model"), c["pin"],
-                                    c["hit"], c.get("pout")) or 0.0
+                                    c["hit"], c.get("pout"), c.get("ts") or 0) or 0.0
             metric = cost if by_cost else cr
             entries.append((-metric, idx, s_id, s_ws, c["seq"], c.get("turn") or 0,
                             cr, c["pin"], c["hit"], c.get("ts") or 0, cost, i + 1))
@@ -4166,7 +4166,7 @@ BOOT_OFF = (
     '#ttboot.now~.wrap .hero .kpi>div:nth-child(4) b.kpi-value{animation-delay:.33s}'
     '#ttboot.now~.wrap .hero .kpi>div:nth-child(5) b.kpi-value{animation-delay:.36s}'
     '#ttboot.now~.wrap .hero .kpi>div:nth-child(n+6) b.kpi-value{animation-delay:.39s}'
-    '#ttboot.now~.wrap .ovgrid .donut-arcs{animation:tt-ring-sweep .62s .26s var(--ease-in,cubic-bezier(.4,0,.2,1)) backwards}'
+    '#ttboot.now~.wrap .ovgrid .donut-arcs{animation:tt-ring-sweep .46s .2s var(--ease,cubic-bezier(.22,.68,.24,1)) backwards}'
     '#ttboot.now~.wrap .ovgrid .cal-m{animation:tt-kpi-in .44s var(--ease-in,cubic-bezier(.4,0,.2,1)) .28s backwards}'
     '#ttboot.now~.wrap .ovgrid .cal-m:nth-child(2){animation-delay:.33s}'
     '#ttboot.now~.wrap .ovgrid .cal-m:nth-child(3){animation-delay:.38s}'
@@ -4409,12 +4409,8 @@ def page_from_header(doc, head_bytes=0):
         return page_tail(doc, head_bytes)
     t_end = doc.find("</title>", 0, i)
     css_part = doc[t_end + 8:i] if t_end >= 0 else ""
-    rest = css_part + doc[i:]
-    # 先插撤场样式再报口径：BOOT_OFF 也占真实字节，先算后插会少报 0.15~0.2 KB。
-    if "</html>" in rest:
-        rest = rest.replace("</html>", BOOT_OFF + "</html>", 1)
-    else:
-        rest = rest + BOOT_OFF
+    # BOOT_OFF 置于 <header> 之前：先覆盖动画延迟/时长再解析正文，避免环图在骨架撤场前抢跑。
+    rest = css_part + BOOT_OFF + doc[i:]
     return _fix_footer_kb(rest, head_bytes)
 
 
@@ -5929,7 +5925,7 @@ def money_label(credit, cost=None):
 def call_cost(c):
     """一次调用的刊例价估算，供各个列表行复用。"""
     return pricing.cost_cny(c.get("model"), c.get("pin"), c.get("hit"),
-                            c.get("pout")) or 0.0
+                            c.get("pout"), c.get("ts")) or 0.0
 
 
 def call_row(d, c, sid, show_turn=True):
