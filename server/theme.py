@@ -92,13 +92,14 @@ h1{grid-column:1;grid-row:2;font-size:20px;font-weight:550;letter-spacing:-.01em
 /* 首页页眉：平台条在上、时间条下一行右对齐；左侧只留隐私范围开关，与时间条同行左右呼应 */
 header:has(.wrap.idx-hd){padding:21px 0 18px}
 .idx-hd{grid-template-rows:16px auto auto auto;row-gap:10px;align-items:end}
-.idx-hd .updbox{grid-column:2;grid-row:1;align-self:start;justify-self:end;margin-top:-1px}
+.idx-hd .updbox{grid-column:2;grid-row:1;align-self:start;justify-self:end;margin-top:7px}
 .idx-hd .platbar{grid-column:2;grid-row:3;align-self:center;margin:0}
 .idx-hd .timebar{grid-column:2;grid-row:4;justify-self:end;align-self:end;
  justify-content:flex-end;margin:2px 0 0 0}
 .idx-hd .timebar .sfilt-g{justify-content:flex-end}
 .idx-hd .left-toggles{grid-column:1;grid-row:4;justify-self:start;align-self:end;
- display:inline-flex;align-items:center;gap:6px;margin:2px 0 0 0;flex-wrap:wrap}
+ display:inline-flex;align-items:center;gap:8px;margin:2px 0 0 0;flex-wrap:wrap}
+.idx-hd .left-toggles .tb-lab{font-size:10.5px;letter-spacing:.06em;color:var(--faint)}
 .plat-mark{position:absolute;inset:auto 9px 3px;height:2px;border-radius:2px;background:var(--pc,var(--accent));pointer-events:none}
 /* 平台多、其中两个全称偏长：常规宽度一律显示全称，只有很窄的视口才换短名，
    免得把「大标题 + 平台」这一栏挤成两行；hover 的 title 始终给全称。 */
@@ -433,6 +434,9 @@ form.searchbox button:hover{background:var(--link-h);border-color:var(--link-h);
  white-space:nowrap;transition:background-color .2s var(--ease),color .2s var(--ease)}
 .tquick a:hover{color:var(--link-h)}
 .tquick a.on{background:var(--bg);color:var(--fg);font-weight:600;box-shadow:var(--shadow)}
+/* 口径 / 范围模式开关：圆角收小，更接近方形键帽；时间预设仍保持圆形胶囊 */
+.tquick.mode{border-radius:6px}
+.tquick.mode a{border-radius:4px}
 .sfilt-reset{margin-left:auto;font-size:11px;color:var(--muted);text-decoration:none;padding:3px 10px;
  border:1px solid var(--line);border-radius:999px;white-space:nowrap}
 .sfilt-reset:hover{color:var(--link-h);border-color:var(--accent)}

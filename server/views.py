@@ -522,7 +522,8 @@ def v_index(q, can_manage=True):
                 sub="%s%d 个会话 · 点击会话进入完整调用轨迹" % (rng_sub, total_shown),
                 need=("index",), topbar=plat,
                 timebar='<div class="timebar">%s</div>' % time_ctrl,
-                leftbar=('<div class="left-toggles">%s</div>' % vis_toggle) if vis_toggle else "",
+                leftbar=('<div class="left-toggles"><span class="tb-lab">统计口径</span>%s</div>' % vis_toggle)
+                        if vis_toggle else "",
                 hdr_cls="idx-hd",
                 with_motion=_T.qstr(q, "_privacy_changed") != "1")
 
@@ -1351,14 +1352,14 @@ def _search_time_controls(q, base_path, base_params, dfrom, dto, group_name="sea
     vis_toggle = ""
     if index:
         by_mtime = current.get("time_by") == "mtime"
-        label = ('<span class="tquick" aria-label="日期口径">'
+        label = ('<span class="tquick mode" aria-label="日期口径">'
                  '<a class="%s" href="%s" title="只计所选日期内的模型调用">调用日</a>'
                  '<a class="%s" href="%s" title="按最后修改日计入整段会话">修改日</a></span>' %
                  ("" if by_mtime else "on", _href({"time_by": ""}),
                   "on" if by_mtime else "", _href({"time_by": "mtime"})))
     if visibility:
         public = current.get("public") == "1"
-        vis_toggle = ('<span class="tquick" aria-label="统计范围">'
+        vis_toggle = ('<span class="tquick mode" aria-label="统计范围">'
                       '<a class="%s" href="%s" title="包含隐私会话的汇总用量">含隐私统计</a>'
                       '<a class="%s" href="%s" title="和公开 API 使用相同的会话范围">仅公开</a></span>' %
                       ("" if public else "on", _href({"public": ""}),
