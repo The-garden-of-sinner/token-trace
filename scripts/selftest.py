@@ -1569,7 +1569,9 @@ def main():
               "每格都有「日期 + 合计 + 平台拆分」气泡（%d 格）" % len(tips))
         check(any(t.endswith("无记录") for t in tips),
               "没有会话的那天留空格（--track 底），不写成 0 token")
-        check('class="cal-c fut"' in ov and 'class="cal-c pad"' in ov
+        _today_d = datetime.date(*time.localtime()[:3])
+        _has_future = (_today_d + datetime.timedelta(days=1)).month == _today_d.month
+        check('class="cal-c pad"' in ov and (not _has_future or 'class="cal-c fut"' in ov)
               and '.cal-c.pad,.cal-c.fut{background:transparent}' in T.CSS_VIZ,
               "本月未到与月初补位都只占位、不显示任何底色或边框")
         check('.cal-c.fut{background:transparent;box-shadow' not in T.CSS_VIZ,
