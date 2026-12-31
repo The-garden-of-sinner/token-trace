@@ -29,15 +29,25 @@ jobs:
       - name: Run regression suites
         shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
           ${{ matrix.python }} --version
-          ${{ matrix.python }} -B -m unittest scripts.test_windows
-          ${{ matrix.python }} -B -m unittest scripts.test_wheel
-          ${{ matrix.python }} -B -m unittest scripts.test_handoff
-          ${{ matrix.python }} -B -m unittest scripts.test_wait_sources
-          ${{ matrix.python }} -B -m unittest scripts.test_turn_status
-          ${{ matrix.python }} -B -m unittest scripts.test_docs
-          ${{ matrix.python }} -B -m unittest scripts.test_agent
+          for mod in test_windows test_wheel test_handoff test_wait_sources test_turn_status test_docs test_agent; do
+            echo "::group::$mod"
+            log="ci-$mod.log"
+            set +e
+            ${{ matrix.python }} -u -B -m unittest scripts.$mod >"$log" 2>&1
+            rc=$?
+            set -e
+            cat "$log"
+            echo "::endgroup::"
+            if [ "$rc" -ne 0 ]; then
+              msg=$(${{ matrix.python }} -c 'import sys, urllib.parse; print(urllib.parse.quote("".join(sys.stdin.readlines()[-40:])))' < "$log" 2>/dev/null || true)
+              rm -f "$log"
+              echo "::error title=scripts.$mod failed::$msg"
+              exit "$rc"
+            fi
+            rm -f "$log"
+          done
 
       - name: Run hermetic selftest
         shell: bash
