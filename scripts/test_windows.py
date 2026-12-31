@@ -223,6 +223,8 @@ class PackagedServer(unittest.TestCase):
                         TRACE_MONITOR_URL=" ", TRACE_INDEX_CACHE="", XDG_CONFIG_HOME=str(self.home))
         if os.name != "nt":
             self.env["SystemRoot"] = str(self.home)
+        else:
+            self.env["TRACE_TEST_SKIP_REGISTER"] = "1"
         for name in ("CODEX_HOME", "DSH_HOME", "WORKBUDDY_HOME", "ZCODE_HOME", "AG_HOME"):
             self.env[name] = str(self.home/name)
         self.addCleanup(self.stop)
@@ -257,7 +259,6 @@ class PackagedServer(unittest.TestCase):
         finally:
             conn.close()
 
-    @unittest.skipIf(os.name == "nt", "Windows 无隔离的伪造 PowerShell，安装注册路径由 NativeShortcuts 覆盖")
     def test_update_and_query(self):
         self.app.mkdir(parents=True)
         (self.app/".shortcut-done").write_bytes(b"")
@@ -266,7 +267,8 @@ class PackagedServer(unittest.TestCase):
         installed = self.app/"TokenTrace.bat"
         pid, ver = self.live()
         self.assertEqual(ver, "2.2.0")
-        self.assertEqual(self.registration.read_text().splitlines(), [str(self.app)])
+        if os.name != "nt":
+            self.assertEqual(self.registration.read_text().splitlines(), [str(self.app)])
         stamps = {p: p.stat().st_mtime_ns for p in self.app.iterdir()}
         self.bat(installed)
         self.bat(self.new, "start")
@@ -278,7 +280,8 @@ class PackagedServer(unittest.TestCase):
         new_pid, new_ver = self.live()
         self.assertNotEqual(pid, new_pid)
         self.assertEqual(new_ver, "2.3.0")
-        self.assertEqual(self.registration.read_text().splitlines(), [str(self.app)] * 2)
+        if os.name != "nt":
+            self.assertEqual(self.registration.read_text().splitlines(), [str(self.app)] * 2)
         self.assertEqual(installed.read_bytes(), self.new.read_bytes())
         self.new.unlink()
         self.bat(installed, "q", "sessions", "--json")
@@ -288,7 +291,8 @@ class PackagedServer(unittest.TestCase):
         self.assertEqual(self.live(), (new_pid, new_ver))
         self.bat(installed, "shortcut")
         self.assertEqual(self.live(), (new_pid, new_ver))
-        self.assertEqual(len(self.registration.read_text().splitlines()), 3)
+        if os.name != "nt":
+            self.assertEqual(len(self.registration.read_text().splitlines()), 3)
 
     def test_portable_query(self):
         self.assertTrue(json.loads(self.bat(self.new, "q", "sessions", "--json"))["ok"])

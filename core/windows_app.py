@@ -43,6 +43,9 @@ def write_changed(path, data):
 
 
 def register(root):
+    # 打包服务回归用：隔离环境跳过真实快捷方式与用户 PATH 注册。
+    if os.environ.get("TRACE_TEST_SKIP_REGISTER") == "1":
+        return
     # PowerShell 脚本与源码版共享。目录由环境变量传递，避免引号和中文路径的转义。
     script = sys._tt_bundle_files["windows/install-shortcut.ps1"]
     command = "& {\n" + script + "\n} -PackageRoot $env:TT_PACKAGE_ROOT"
