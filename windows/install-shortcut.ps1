@@ -93,16 +93,22 @@ if ($Remove) {
 if (-not $PackageRoot -and -not (Test-Path -LiteralPath $Launcher)) { throw "找不到 $Launcher" }
 if (-not (Test-Path -LiteralPath $Target)) { throw "找不到 $Target" }
 if (-not (Test-Path -LiteralPath (Join-Path $BinDir 'tt.cmd'))) { throw "找不到 tt.cmd" }
-$sh = New-Object -ComObject WScript.Shell
+$shell = New-Object -ComObject Shell.Application
 foreach ($p in $Targets) {
     $folder = Split-Path -Parent $p
     if (-not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
-    $lnk = $sh.CreateShortcut($p)
-    $lnk.TargetPath = $Target
+    # WScript.Shell 的 TargetPath 不接受非 ANSI 路径（中文用户名等会报 ArgumentException），
+    # 改用 ShellLinkObject 写入，原生支持 Unicode。
+    [System.IO.File]::WriteAllBytes($p, [byte[]]@())
+    $item = $shell.NameSpace($folder).ParseName((Split-Path -Leaf $p))
+    $lnk = $item.GetLink
+    $lnk.Path = $Target
     $lnk.Arguments = $Arguments
     $lnk.WorkingDirectory = $WorkDir
     $lnk.Description = '一键启动本地 Token 轨迹服务并在浏览器打开'
-    $lnk.IconLocation = $IconLocation
+    if ($IconLocation -match '^(.*),(-?\d+)$') {
+        $lnk.SetIconLocation($Matches[1], [int]$Matches[2])
+    }
     $lnk.Save()
 }
 Update-TokenTraceUserPath -Directory $BinDir
