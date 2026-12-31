@@ -54,6 +54,14 @@ jobs:
         shell: bash
         env:
           TRACE_SELFTEST_DEMO: "1"
+          PYTHONUTF8: "1"
         run: |
-          set -euo pipefail
-          ${{ matrix.python }} -u -B scripts/selftest.py
+          set -uo pipefail
+          ${{ matrix.python }} -X utf8 -u -B scripts/selftest.py 2>&1 | tee selftest.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            msg=$(${{ matrix.python }} -X utf8 -c 'import sys, urllib.parse; ls=open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines(); print(urllib.parse.quote("\n".join(ls[-18:])[-900:]))' selftest.log 2>/dev/null || true)
+            if [ -z "$msg" ]; then msg="(no captured output)"; fi
+            echo "::error title=selftest failed::$msg"
+            exit "$rc"
+          fi
