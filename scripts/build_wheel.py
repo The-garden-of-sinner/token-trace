@@ -17,6 +17,12 @@ ENTRY = b"""def main():
     import os
     import sys
     sys.dont_write_bytecode = True
+    # Windows pipes default to GBK/cp936; emit UTF-8 for JSON/text consumers.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            pass
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from core.cli import main as cli_main
     return cli_main()
