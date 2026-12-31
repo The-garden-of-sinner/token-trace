@@ -18,6 +18,8 @@ from sources import antigravity, zcode
 
 USER = ("user", "<user_query>检查本次改动</user_query>")
 ANSWER = ("assistant", "候选正文")
+# 真实日志时间戳是毫秒级 epoch；过小的纯数字会被 _ms 当作秒归一，导致断言失真。
+BASE = 1_700_000_000_000
 
 
 def query(d, **params):
@@ -60,27 +62,27 @@ class WeakSources(unittest.TestCase):
 
         def turn(req, stop=None, answer="完成"):
             rows = [
-                {"type": "message", "role": "user", "timestamp": 1100,
+                {"type": "message", "role": "user", "timestamp": BASE + 1100,
                  "content": [{"type": "text", "text": "<user_query>检查</user_query>"}],
                  "providerData": {"agent": "cli", "conversationRequestId": req,
                                   "startsNewUserRequest": True}},
-                {"type": "message", "role": "assistant", "timestamp": 1200,
+                {"type": "message", "role": "assistant", "timestamp": BASE + 1200,
                  "content": [{"type": "text", "text": answer}],
                  "providerData": {"agent": "cli", "conversationRequestId": req, "status": "completed"}},
             ]
             if stop is not None:
-                rows.append({"type": "acp-terminal-state", "timestamp": 1300,
+                rows.append({"type": "acp-terminal-state", "timestamp": BASE + 1300,
                              "requestId": req, "rootRequestId": req, "stopReason": stop,
                              "providerData": {"acpTerminalState": True}})
             return rows
 
-        meta = [{"type": "session-meta", "sessionId": "wb-native", "timestamp": 1000,
+        meta = [{"type": "session-meta", "sessionId": "wb-native", "timestamp": BASE + 1000,
                  "cwd": "/work/demo", "aiTitle": "t"}]
         for stop, want in (("end_turn", "completed"), ("cancelled", "aborted"),
                            ("error", "failed"), ("refusal", "completed")):
             doc = query(build(meta + turn("req-" + stop, stop)), reply=1)
             self.assertEqual((doc["data"]["status"], doc["data"]["basis"]), (want, "acp_" + stop))
-            self.assertEqual(doc["data"]["ended_at"], iso(1300))
+            self.assertEqual(doc["data"]["ended_at"], iso(BASE + 1300))
             self.assertEqual(doc["data"]["final_reply"], "完成")
             self.assertEqual(doc["data"]["refs"], [0, 1])
         # 有终态记录的新格式会话里，最后一个尚未写终态的轮次是 running。
@@ -103,7 +105,7 @@ class WeakSources(unittest.TestCase):
             return dict(s=dict(id="wb-legacy", src="workbuddy", path="x", is_sub=0),
                         ctx=ctx, calls=calls, meta=meta)
 
-        def turn(req, status="completed", usage=True, answer="旧版完成", ts=1200, extra=()):
+        def turn(req, status="completed", usage=True, answer="旧版完成", ts=BASE + 1200, extra=()):
             rows = [
                 {"type": "message", "role": "user", "timestamp": ts - 100,
                  "content": [{"type": "text", "text": "<user_query>检查</user_query>"}],
@@ -117,22 +119,22 @@ class WeakSources(unittest.TestCase):
                 rows[-1]["message"] = {"usage": {"input_tokens": 10, "output_tokens": 2}}
             return rows + list(extra)
 
-        meta = [{"type": "session-meta", "sessionId": "wb-legacy", "timestamp": 1000,
+        meta = [{"type": "session-meta", "sessionId": "wb-legacy", "timestamp": BASE + 1000,
                  "cwd": "/work/demo", "aiTitle": "t"}]
         doc = query(build(meta + turn("req-old")), reply=1)
         self.assertEqual((doc["data"]["status"], doc["data"]["basis"]), ("completed", "inferred_final_reply"))
-        self.assertEqual(doc["data"]["ended_at"], iso(1200))
+        self.assertEqual(doc["data"]["ended_at"], iso(BASE + 1200))
         self.assertEqual(doc["data"]["final_reply"], "旧版完成")
         self.assertEqual(doc["data"]["refs"], [0, 1])
         # 缺少 message.usage、非 completed 状态或其后仍有工具调用时都不能推断。
         for kwargs in ({"usage": False}, {"status": "incomplete"},
-                       {"extra": [{"type": "function_call", "timestamp": 1300, "name": "bash",
+                       {"extra": [{"type": "function_call", "timestamp": BASE + 1300, "name": "bash",
                                    "callId": "c1", "arguments": "{}"}]}):
             bad = query(build(meta + turn("req-bad", **kwargs)))
             self.assertEqual(bad["data"]["status"], "unknown")
             self.assertEqual(bad["data"]["reason"], "no_terminal_signal")
         # 前面能推断、最新一轮不能推断时，最新轮仍是未知，不能继承旧轮完成或变成 running。
-        mixed = query(build(meta + turn("req-1", ts=1200) + turn("req-2", usage=False, ts=2200)))
+        mixed = query(build(meta + turn("req-1", ts=BASE + 1200) + turn("req-2", usage=False, ts=BASE + 2200)))
         self.assertEqual(mixed["data"]["status"], "unknown")
         self.assertEqual(mixed["data"]["reason"], "no_terminal_signal")
         # 无原生终态时不能用旧轮推断终态覆盖后续新请求之外的状态。
