@@ -30,7 +30,7 @@ jobs:
         if: matrix.os == 'windows-latest'
         shell: bash
         run: |
-          ${{ matrix.python }} - <<'PY'
+          ${{ matrix.python }} -X utf8 - <<'PY'
           from pathlib import Path
           root = Path.cwd()
           script = (root/"windows/install-shortcut.ps1").read_text(encoding="utf-8-sig")
