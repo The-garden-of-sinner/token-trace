@@ -178,6 +178,7 @@ def test_session_privacy():
                           "/api/find?sid=" + sid, "/api/tools?sid=" + sid,
                           "/api/s/" + sid + "/brief", "/api/s/" + sid + "/timeline",
                           "/api/s/" + sid + "/handoff",
+                          "/api/s/" + sid + "/audit",
                           "/s/" + sid + "?view=handoff",
                           "/s/" + sid + "?view=cost",
                           "/s/" + sid + "?view=compare",

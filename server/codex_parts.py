@@ -62,7 +62,8 @@ def _index(store, s, stamp):
     r = codex.parse(stamp[0], turn_index=True)
     result = None
     if _verify(s, r, selecting=True):
-        result = r["meta"].get("_turn_events", ()), bool(r["bad"])
+        result = (r["meta"].get("_turn_events", ()), bool(r["bad"]),
+                  tuple(r["meta"].get("_compactions", ())))
     with store.lock:
         if not store.privacy.enabled(s):
             cache[key] = result
@@ -106,6 +107,7 @@ def _answer(options, end, main):
 def merge(parts, main):
     """返回按原生轮次排序的轻量证据，part 和 at 始终是各自快照内的编号。"""
     starts, ends, invalid = {}, {}, set()
+    start_parts, end_parts = {}, {}
     users, answers, activity = {}, defaultdict(list), defaultdict(int)
     prompts, unbound = {}, defaultdict(list)
     last_users = {}
@@ -162,7 +164,9 @@ def merge(parts, main):
                 seq.append(tid)
                 if tid in starts and starts[tid]["ts"] != ts:
                     invalid.add(tid)
-                starts.setdefault(tid, e)
+                elif tid not in starts or (part == main and start_parts[tid] != main):
+                    starts[tid] = e
+                    start_parts[tid] = part
                 activity[tid] = max(activity[tid], ts)
                 continue
             if active and active != tid:
@@ -174,9 +178,14 @@ def merge(parts, main):
                 answers[tid].append((part, detached))
             active, detached = None, None
             prior = ends.setdefault(tid, e)
+            if tid not in end_parts:
+                end_parts[tid] = part
             if (prior["kind"] != kind or prior.get("reply_digest") != e.get("reply_digest")
                     or (prior.get("completed_at") or prior["ts"]) != (e.get("completed_at") or ts)):
                 invalid.add(tid)
+            elif part == main and end_parts[tid] != main:
+                ends[tid] = e
+                end_parts[tid] = part
         suffixes.append((part, None, prefix))
 
     if not starts:
@@ -219,6 +228,7 @@ def merge(parts, main):
                        if start["ts"] <= m["ts"] < upper]
         reply = _answer(matches, end, main) if end else None
         rows.append(dict(start=start, end=end, tid=tid, invalid=tid in invalid,
+                         start_part=start_parts[tid], end_part=end_parts.get(tid),
                          user_idx=users.get(tid), last_user=last_users.get(tid),
                          reply=reply, activity=activity[tid]))
     return rows, tail
@@ -242,8 +252,24 @@ def collect(store, s):
         raise Incomplete("unverified_parts", "target_missing")
     dirty = any(piece[1] for piece in pieces if piece is not None)
     rows, tail = merge([piece[0] if piece is not None else () for piece in pieces], main)
+    all_compacts = [(i, m) for i, piece in enumerate(pieces) if piece is not None
+                    for m in (piece[2] if len(piece) > 2 else ())]
+    compaction = None
+    if all_compacts:
+        has_missing_ts = (any(not m.get("ts") for _, m in all_compacts)
+                          and len({i for i, _ in all_compacts}) > 1)
+        best_part, best_m = max(
+            all_compacts,
+            key=lambda pair: (pair[1].get("ts") or 0, pair[0] == main, pair[1].get("at", -1)))
+        compaction = dict(part=best_part + 1, idx=best_m["at"], ts=best_m.get("ts"),
+                          kind=best_m.get("kind") or "compacted",
+                          marker_only=bool(best_m.get("marker_only", True)))
+        if has_missing_ts:
+            compaction["ambiguous"] = True
+        if dirty:
+            compaction["incomplete"] = True
     return dict(rows=rows, tail=tail, group=group, stamps=before, main=main, dirty=dirty,
-                target=s, thread_parts=count)
+                target=s, thread_parts=count, compaction=compaction)
 
 
 def snapshot_change(joined):

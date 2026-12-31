@@ -52,7 +52,8 @@ ACTIONS = {"修改请求": "edit request", "读取": "read", "CI 查询": "CI qu
            "命令": "command", "异步操作": "background task", "其他工具": "other tool"}
 REASONS = {"有修改和验证记录": "Edits and checks", "有修改请求": "Edit requests",
            "有验证记录": "Checks", "有 CI 查询": "CI queries",
-           "未识别到修改或验证记录": "No edits or checks identified"}
+           "未识别到修改或验证记录": "No edits or checks identified",
+           "仅基于索引列出（未解析全文）": "Listed from index (not parsed)"}
 
 # All prose comes from a controlled vocabulary. Preserve only file labels, run IDs and counts.
 _FACTS = {

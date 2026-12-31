@@ -404,7 +404,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
         if top_t != b"response_item" or pt is None:
             return False
         if pt not in _RESPONSE_BLOCK_TYPES:
-            return not (keep_ctx and pt == b"compaction")
+            return not ((keep_ctx or turn_index) and pt == b"compaction")
         if keep_ctx or (turn_index and pt == b"message"):
             return False
         if pt == b"message":

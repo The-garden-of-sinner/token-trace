@@ -286,52 +286,154 @@ def _loopback_response(port, url, headers, timeout):
         raise
 
 
-def fetch(path, params, port, token, *, timeout=120, start=True, no_start=False, scan=False, progress=None):
+_SLOW_HINT_SECONDS = 1.0
+_SLOW_MIN_BYTES = 5 * 1024 * 1024
+_SLOW_FALLBACK = "当前查询耗时较长（超过 1 秒），请耐心等待"
+
+
+def _estimate_wait_seconds(size_bytes, src=""):
+    """按文件体积估算剩余解析秒数区间（已等待 _SLOW_HINT_SECONDS）。"""
+    import math
+    mb = size_bytes / (1024.0 * 1024.0)
+    if src == "dsh":
+        lo_rate, hi_rate = 1.0, 2.5
+    elif src == "codex":
+        lo_rate, hi_rate = 3.5, 8.5
+    else:
+        lo_rate, hi_rate = 4.0, 12.0
+    lo = max(1, int(round(mb / hi_rate - _SLOW_HINT_SECONDS)))
+    hi = max(lo + 1, int(math.ceil(mb / lo_rate - _SLOW_HINT_SECONDS)))
+    return lo, hi
+
+
+def _format_slow_hint(total_bytes, count=1, src="", compressed=False):
+    if total_bytes < _SLOW_MIN_BYTES:
+        return _SLOW_FALLBACK
+    mb = total_bytes / (1024.0 * 1024.0)
+    size_text = ("%.0f MB" if mb >= 100 else "%.1f MB") % mb
+    lo, hi = _estimate_wait_seconds(total_bytes, src)
+    if count > 1:
+        return "正在解析 %d 个候选会话（共 %s），预估还需 %d~%d 秒，请耐心等待" % (count, size_text, lo, hi)
+    if compressed:
+        return "当前文件较大（%s 压缩文件），预估还需解析 %d~%d 秒，请耐心等待" % (size_text, lo, hi)
+    return "当前文件较大（%s），预估还需解析 %d~%d 秒，请耐心等待" % (size_text, lo, hi)
+
+
+def _slow_message(path, params, port, token):
+    """查询超过 1 秒后做一次轻量内存探测（绝不触发全文解析），拼装一次性等待提示。"""
+    try:
+        m = re.match(r"^/api/s/([0-9A-Za-z_-]+)(?:/|$)", path)
+        sid = m.group(1) if m else params.get("sid")
+        if sid and isinstance(sid, str) and re.fullmatch(r"[0-9A-Za-z_-]+", sid):
+            doc = fetch("/api/s/%s/diagnose" % sid, {"detail": 0}, port, token,
+                        timeout=1.0, start=False, notify_slow=False)
+            sess = (doc.get("data") or {}).get("session") or {}
+            size = int(sess.get("source_bytes") or 0)
+            src = sess.get("src") or ""
+            return _format_slow_hint(size, 1, src, compressed=(src == "dsh"))
+        if path in ("/api/handoff", "/api/audit") and params.get("ws"):
+            if path == "/api/handoff" and params.get("preview") == 0:
+                return _SLOW_FALLBACK
+            default_limit = 3 if path == "/api/handoff" else 5
+            limit = int(params.get("limit") or default_limit)
+            if path == "/api/audit" and params.get("status"):
+                limit = min(int(params.get("max_sessions") or 10), 10)
+            probe = {"ws": params["ws"], "ws_mode": params.get("ws_mode") or "here",
+                     "sort": "latest", "fields": "id,src,source_bytes",
+                     "limit": limit, "offset": int(params.get("offset") or 0)}
+            for key in ("src", "exclude_sid"):
+                if params.get(key):
+                    probe[key] = params[key]
+            doc = fetch("/api/sessions", probe, port, token,
+                        timeout=1.0, start=False, notify_slow=False)
+            rows = doc.get("data")
+            if isinstance(rows, list) and rows:
+                total = sum(int(r.get("source_bytes") or 0) for r in rows if isinstance(r, dict))
+                srcs = {r.get("src") or "" for r in rows if isinstance(r, dict) and r.get("source_bytes")}
+                src_kind = "codex" if "codex" in srcs else ("dsh" if srcs == {"dsh"} else "")
+                return _format_slow_hint(total, len(rows), src_kind,
+                                         compressed=(srcs == {"dsh"} and len(rows) == 1))
+    except Exception:
+        pass
+    return _SLOW_FALLBACK
+
+
+def fetch(path, params, port, token, *, timeout=120, start=True, no_start=False,
+          scan=False, progress=None, notify_slow=False):
     # 热态直发业务请求，仅在 ConnectionRefusedError 时才走 ready() 拉起服务并重试一次，省去一趟 /health RTT。
     auto_started = False
     url, headers = desktop._auth_req(path + "?" + desktop._encode_query(params), token)
     if scan:
         headers["X-Token-Trace-Progress"] = "1"
-    for attempt in range(2):
-        response = None
-        try:
+    done = timer = lock = None
+    if notify_slow and progress is not False:
+        import threading
+        done = threading.Event()
+        lock = threading.Lock()
+
+        def _notify():
+            if done.is_set():
+                return
+            msg = _slow_message(path, params, port, token)
+            with lock:
+                if not done.is_set():
+                    print(msg, file=sys.stderr, flush=True)
+
+        timer = threading.Timer(_SLOW_HINT_SECONDS, _notify)
+        timer.daemon = True
+        timer.start()
+
+    def _stop_hint():
+        if done is not None:
+            with lock:
+                done.set()
+            timer.cancel()
+
+    try:
+        for attempt in range(2):
+            response = None
             try:
-                response = _loopback_response(port, url, headers, timeout)
-            except ConnectionRefusedError:
-                if not start or attempt > 0:
-                    raise
-                auto_started = ready(port, token, no_start=no_start)
-                continue
-            server = response.headers.get("server", "")
-            if not server.lower().startswith("tokentrace/"):
-                raise RuntimeError("端口上的服务未通过 TokenTrace 校验")
-            _check_stale_source(port, response.headers.get(desktop.SOURCE_HEADER.lower(), ""))
-            status = response.status
-            if scan and response.headers.get("content-type", "").split(";")[0] == "application/x-ndjson":
-                if progress is None and sys.stderr.isatty() and params.get("max_sessions") == 0:
-                    progress = True
-                status, body = _read_scan(response, progress)
-            else:
-                if scan and progress and status == 200:
-                    print("当前服务不支持扫描进度，已按普通查询返回。", file=sys.stderr)
-                body = json.loads(response.read())
-            if status != 200 or not body.get("ok"):
-                msg = body.get("error", "查询失败")
-                if status == 404:
-                    msg = "记录不可访问或当前服务版本不支持此查询"
-                raise RuntimeError("HTTP %d %s" % (status, msg))
-            if auto_started:
-                body.setdefault("meta", {})["auto_started"] = True
-                data = body.get("data")
-                if (path in ("/api/sessions", "/api/handoff")
-                        and ((isinstance(data, list) and not data)
-                             or (isinstance(data, dict) and data.get("mode") == "empty"))):
-                    print("提示：未检测到运行中的服务，已自动启动本机服务；当前索引为空，请核对数据目录或目标端口。",
-                          file=sys.stderr)
-            return body
-        finally:
-            if response is not None:
-                response.close()
+                try:
+                    response = _loopback_response(port, url, headers, timeout)
+                except ConnectionRefusedError:
+                    if not start or attempt > 0:
+                        raise
+                    auto_started = ready(port, token, no_start=no_start)
+                    continue
+                server = response.headers.get("server", "")
+                if not server.lower().startswith("tokentrace/"):
+                    raise RuntimeError("端口上的服务未通过 TokenTrace 校验")
+                _check_stale_source(port, response.headers.get(desktop.SOURCE_HEADER.lower(), ""))
+                status = response.status
+                if scan and response.headers.get("content-type", "").split(";")[0] == "application/x-ndjson":
+                    if progress is None and sys.stderr.isatty() and params.get("max_sessions") == 0:
+                        progress = True
+                    if progress:
+                        _stop_hint()
+                    status, body = _read_scan(response, progress)
+                else:
+                    if scan and progress and status == 200:
+                        print("当前服务不支持扫描进度，已按普通查询返回。", file=sys.stderr)
+                    body = json.loads(response.read())
+                if status != 200 or not body.get("ok"):
+                    msg = body.get("error", "查询失败")
+                    if status == 404:
+                        msg = "记录不可访问或当前服务版本不支持此查询"
+                    raise RuntimeError("HTTP %d %s" % (status, msg))
+                if auto_started:
+                    body.setdefault("meta", {})["auto_started"] = True
+                    data = body.get("data")
+                    if (path in ("/api/sessions", "/api/handoff")
+                            and ((isinstance(data, list) and not data)
+                                 or (isinstance(data, dict) and data.get("mode") == "empty"))):
+                        print("提示：未检测到运行中的服务，已自动启动本机服务；当前索引为空，请核对数据目录或目标端口。",
+                              file=sys.stderr)
+                return body
+            finally:
+                if response is not None:
+                    response.close()
+    finally:
+        _stop_hint()
 
 
 def _wait_reader(port, token, *, start=True):
@@ -518,6 +620,7 @@ def parser():
     for name, help_text in (
             ("sessions", "最近的会话"), ("search", "查找历史消息"), ("brief", "读取接续摘录"),
             ("handoff", "按证据交接开发进度"),
+            ("audit", "核验助手完成声明与执行证据"),
             ("compare", "对照相邻等长日期区间的输入、缓存未命中与失败后重试"),
             ("around", "查看命中块前后文"), ("timeline", "读取最近或新增消息"),
             ("block", "读取原文片段"), ("actions", "查询工具和文件操作"),
@@ -538,10 +641,28 @@ def parser():
             p.add_argument("--exclude-sid", help="另排除指定会话，多个用逗号隔开")
             p.add_argument("--limit", type=int, help="候选条数，默认 3，最多 10")
             p.add_argument("--offset", type=int, help="跳过前 N 个候选")
+            p.add_argument("--no-preview", action="store_true",
+                           help="候选列表仅读取索引元数据，不解析会话全文")
             p.add_argument("--evidence-only", action="store_true",
                            help="只输出证据，不附最近对话节选（含 JSON）")
             p.add_argument("--context-chars", type=int,
                            help="对话节选总字数，含 JSON 默认 1600，0 关闭。候选每条最多 160 字")
+        elif name == "audit":
+            g = p.add_mutually_exclusive_group(required=True)
+            g.add_argument("sid", nargs="?", metavar="SID", help="已选定的会话 ID")
+            g.add_argument("--here", action="store_true", help="审计当前工作区的最近会话")
+            g.add_argument("--ws", help="审计指定工作区的最近会话")
+            p.add_argument("--src", choices=("workbuddy", "codex", "antigravity", "dsh", "zcode"))
+            p.add_argument("--exclude-sid", help="排除会话，多个用逗号隔开")
+            p.add_argument("--days", type=int, help="含今天的最近 N 天")
+            p.add_argument("--status", help="按核验状态筛选：verified,unverified,contradicted,stale（逗号分隔）")
+            p.add_argument("--limit", type=int, help="最多返回的会话条数，默认 5，最多 20")
+            p.add_argument("--offset", type=int, help="跳过前 N 个匹配会话")
+            p.add_argument("--max-sessions", type=int, help="单次最多深查的会话数，默认 10，最多 30")
+            p.add_argument("--evidence-only", action="store_true",
+                           help="不附断言原文摘录，只输出固定类型标签")
+            p.add_argument("--context-chars", type=int,
+                           help="每条断言原文摘录字数上限，默认 160，0 关闭")
         elif name in ("brief", "around", "timeline", "tree", "block"):
             p.add_argument("sid")
         else:
@@ -552,7 +673,7 @@ def parser():
             g.add_argument("--here", action="store_true", help="当前目录最近的上级工作区")
             g.add_argument("--ws", help="指定工作区路径")
             p.add_argument("--exclude-sid", help="排除会话，多个用逗号隔开")
-        if name not in ("brief", "handoff", "compare", "around", "tree"):
+        if name not in ("brief", "handoff", "audit", "compare", "around", "tree"):
             p.add_argument("--limit", type=int, default=2000 if name == "block" else 10)
         if name in ("sessions", "actions", "commands", "waste", "search", "compare"):
             p.add_argument("--days", type=int, help="含今天的最近 N 天")
@@ -633,13 +754,29 @@ def build_request(args):
             if re.fullmatch(r"[0-9A-Za-z_-]+", thread):
                 current = thread if thread.startswith("codex-") else "codex-" + thread
                 params["exclude_sid"] = ",".join(filter(None, (params.get("exclude_sid"), current)))
-    elif cmd == "handoff" and any(k in params for k in ("src", "exclude_sid", "limit", "offset")):
+    elif cmd == "handoff" and (any(k in params for k in ("src", "exclude_sid", "limit", "offset"))
+                               or params.get("no_preview")):
         raise ValueError("候选筛选和分页参数只能与 --here 同用")
+    no_preview = bool(params.pop("no_preview", False))
     evidence_only = bool(params.pop("evidence_only", False))
     if cmd == "handoff":
         if evidence_only and params.get("context_chars"):
             raise ValueError("--evidence-only 与 --context-chars 不能同时指定非零值")
         params.setdefault("context_chars", 0 if evidence_only else 1600)
+        if no_preview:
+            params["preview"] = 0
+    if cmd == "audit":
+        if evidence_only and params.get("context_chars"):
+            raise ValueError("--evidence-only 与 --context-chars 不能同时指定非零值")
+        params.setdefault("context_chars", 0 if evidence_only else 160)
+        if "sid" in params and any(k in params for k in ("src", "exclude_sid", "days", "status", "limit", "offset", "max_sessions")):
+            raise ValueError("单会话审计不支持工作区筛选或分页参数")
+        if "status" in params:
+            vals = [x.strip() for x in params["status"].split(",") if x.strip()]
+            valid = {"verified", "unverified", "contradicted", "stale"}
+            if not vals or any(x not in valid for x in vals):
+                raise ValueError("--status 仅支持 verified,unverified,contradicted,stale")
+            params["status"] = ",".join(vals)
     if cmd == "compare":
         if "sid" not in params and "ws" not in params:
             raise ValueError("compare 需要 --here、--ws 或 --sid 指定比较范围")
@@ -650,7 +787,7 @@ def build_request(args):
                 raise ValueError("--from 与 --to 必须成对出现，不能与 --days 同用")
         else:
             params.setdefault("days", 7)
-    if params.pop("fresh", False) or cmd in ("brief", "handoff", "around", "timeline"):
+    if params.pop("fresh", False) or cmd in ("brief", "handoff", "audit", "around", "timeline"):
         params["fresh"] = 1
     if params.pop("failed", False):
         params["status"] = "failed"
@@ -673,6 +810,10 @@ def build_request(args):
             params["per_turn"] = 1
     if cmd == "handoff" and "ws" in params:
         return "/api/handoff", params
+    if cmd == "audit":
+        if "sid" in params:
+            return "/api/s/%s/audit" % params.pop("sid"), params
+        return "/api/audit", params
     if cmd in ("brief", "handoff", "timeline", "around", "tree", "block"):
         suffix = "timeline" if cmd == "around" else cmd
         if cmd == "block":
@@ -724,6 +865,8 @@ def render(doc, cmd, lang="zh"):
     data, meta = doc["data"], doc["meta"]
     if cmd == "handoff":
         return print_handoff(data, meta, lang)
+    if cmd == "audit":
+        return print_audit(data, meta)
     scope = meta.get("scope", {})
     if scope.get("partial"):
         selected, matched = scope["selected_sessions"], scope["matched_sessions"]
@@ -900,6 +1043,61 @@ def _print_waste_totals(meta):
         print("另有未计入清单的大块：" + other_s)
 
 
+def _claim_ref_label(row):
+    if "part" in row:
+        return "分片 %d #%d" % (row["part"], row["idx"])
+    return " → ".join("#%d" % i for i in row.get("refs") or ())
+
+
+def print_audit(data, meta):
+    labels = {"verified": "已印证", "unverified": "未见印证",
+              "contradicted": "与记录矛盾", "stale": "已过期"}
+    types = {"test": "测试", "build": "构建", "ci": "CI",
+             "push": "推送", "commit": "提交", "deploy": "部署/发布"}
+
+    def _print_claims(rows):
+        for c in rows:
+            ev = " · 证据 " + " ".join("#%d" % i for i in c["evidence_refs"]) if c.get("evidence_refs") else ""
+            retry = " · 此前失败 " + " ".join("#%d" % i for i in c["retry_refs"]) if c.get("retry_refs") else ""
+            print("  [%s] %s · %s  %s" % (labels.get(c["status"], c["status"]),
+                                          types.get(c["type"], c["type"]),
+                                          _claim_ref_label(c), c["text"]))
+            print("    依据：%s%s%s" % (c["reason"], ev, retry))
+
+    if data["mode"] == "empty":
+        print("未找到符合条件的声明记录。")
+        if meta.get("truncated") and meta.get("next_offset") is not None:
+            print("仅检查了前 %d 个会话（共匹配 %d 个），可加 --offset %d 继续。"
+                  % (meta["audited_sessions"], meta["matched_sessions"], meta["next_offset"]))
+        return
+    if data["mode"] == "audit":
+        s = data["summary"]
+        print("%s · %s · %d 条声明（已印证 %d · 未见印证 %d · 矛盾 %d · 过期 %d）"
+              % (data["src"], data["sid"], s["total"], s["verified"],
+                 s["unverified"], s["contradicted"], s["stale"]))
+        if data.get("evidence_scope") == "main_part_only":
+            print("范围：多分片会话，操作证据仅来自主分片。")
+        if not data["claims"]:
+            print("最近一轮答复未识别到待核验的完成声明。")
+        else:
+            _print_claims(data["claims"])
+        return
+    s = data["summary"]
+    print("匹配 %d 个会话 · 已检查 %d 个 · 命中 %d 个会话 · %d 条声明（已印证 %d · 未见印证 %d · 矛盾 %d · 过期 %d）"
+          % (meta["matched_sessions"], meta["audited_sessions"], len(data["sessions"]),
+             s["total"], s["verified"], s["unverified"], s["contradicted"], s["stale"]))
+    for item in data["sessions"]:
+        try:
+            stamp = datetime.fromtimestamp(item["mtime"]).strftime("%Y-%m-%d %H:%M")
+        except (TypeError, ValueError, OverflowError, OSError):
+            stamp = "时间未知"
+        extra = " · 仅主分片证据" if item.get("evidence_scope") == "main_part_only" else ""
+        print("\n%s · %s · %s%s" % (stamp, item["src"], item["sid"], extra))
+        _print_claims(item["claims"])
+    if meta.get("truncated") and meta.get("next_offset") is not None:
+        print("\n未全部检查，继续请在原命令中加 --offset %d。" % meta["next_offset"])
+
+
 def print_handoff(data, meta, lang="zh"):
     en = lang == "en"
     if data["mode"] == "empty":
@@ -933,7 +1131,14 @@ def print_handoff(data, meta, lang="zh"):
                           if last else "No tool record")
                 reason = REASONS.get(row["reason"], "Review this candidate")
             else:
-                detail = "最近 %s #%d" % (last["label"], last["idx"]) if last else "无工具记录"
+                if last:
+                    detail = "最近 %s #%d" % (last["label"], last["idx"])
+                elif row.get("source_bytes"):
+                    mb = row["source_bytes"] / (1024.0 * 1024.0)
+                    sz = ("%.1f MB" % mb) if mb >= 0.1 else ("%d KB" % max(1, row["source_bytes"] // 1024))
+                    detail = "%s · %d 次调用" % (sz, row.get("calls") or 0)
+                else:
+                    detail = "无工具记录"
                 reason = row["reason"]
             if row.get("topic"):
                 topic = GOALS.get(row["topic"], "Review request") if en else row["topic"]
@@ -1030,7 +1235,9 @@ def main(argv=None):
             raise ValueError("TRACE_PORT 必须在 1..65535 内")
         doc = fetch(path, params, port, os.environ.get("TRACE_TOKEN", ""),
                     no_start=getattr(args, "no_start", False),
-                    scan=hasattr(args, "progress"), progress=getattr(args, "progress", None))
+                    scan=args.cmd in ("actions", "commands", "waste", "carry", "compare"),
+                    progress=getattr(args, "progress", None),
+                    notify_slow=(getattr(args, "progress", None) is not False))
         # 旧服务可能忽略筛选参数并返回全库结果。拒绝把它当成本次查询。
         if (args.cmd == "search" and "time_by" not in doc["meta"]
                 or args.cmd == "waste" and args.view == "priority" and doc["meta"].get("view") != "priority"
@@ -1038,6 +1245,8 @@ def main(argv=None):
                     or not {"before", "after", "delta"}.issubset(doc["data"]))
                 or args.cmd == "handoff" and (not isinstance(doc["data"], dict)
                     or doc["data"].get("mode") not in ("handoff", "candidates", "empty"))
+                or args.cmd == "audit" and (not isinstance(doc["data"], dict)
+                    or doc["data"].get("mode") not in ("audit", "audit_list", "empty"))
                 or args.cmd == "sessions" and doc["meta"].get("sort") != "latest"
                 or args.cmd == "carry" and not doc["meta"].get("estimated")
                 or args.cmd == "brief" and any(k in params for k in ("actions", "background", "per_turn", "kind"))

@@ -59,15 +59,60 @@ def basis(row, en=False):
     return basis
 
 
+def status_source(st, en=False):
+    part = st.get("source_part")
+    if not part or st.get("key") == "unknown" or not (st.get("other_part") or not st.get("refs")):
+        return ""
+    start_part = st.get("start_part")
+    if start_part and start_part != part:
+        return ("(start part %d, status part %d)" if en else "（起始分片 %d，状态来自分片 %d）") % (start_part, part)
+    return ("(status from part %d)" if en else "（状态来自分片 %d）") % part
+
+
+def _fmt_range(bounds, en=False):
+    if not isinstance(bounds, dict):
+        return ""
+    lo, hi = bounds.get("from") or "", bounds.get("to") or ""
+    if not (lo and hi):
+        return ""
+    lo_s = lo[:16].replace("T", " ")
+    hi_s = hi[:16].replace("T", " ")
+    if lo_s[:4] == hi_s[:4]:
+        lo_s = lo_s[5:]
+        hi_s = hi_s[5:]
+    if lo_s == hi_s:
+        return lo_s
+    return ("%s to %s" if en else "%s 至 %s") % (lo_s, hi_s)
+
+
 def scope_notes(meta, en=False):
     notes = []
     if not meta["tool_results"]:
         notes.append("No tool results" if en else "未见工具返回")
     if meta["parts"] > 1:
-        notes.append(("%d parts, actions from the main part" if en else "共 %d 个分片，操作证据仅来自主分片") % meta["parts"])
+        span = _fmt_range(meta.get("main_part_range"), en)
+        if span:
+            notes.append(("%d parts, actions from the main part (%s)" if en else
+                          "共 %d 个分片，操作证据仅来自主分片（%s）") % (meta["parts"], span))
+        else:
+            notes.append(("%d parts, actions from the main part" if en else "共 %d 个分片，操作证据仅来自主分片") % meta["parts"])
     if meta["skipped_lines"]:
         notes.append(("Skipped lines %d" if en else "跳过 %d 行") % meta["skipped_lines"])
-    if meta["last_compaction"] is not None:
+    comp_ref = meta.get("compaction_ref")
+    if isinstance(comp_ref, dict) and "part" in comp_ref and "idx" in comp_ref:
+        flags = []
+        if comp_ref.get("marker_only", True) or meta["coverage"] == "markers":
+            flags.append("marker only" if en else "只有标记")
+        if comp_ref.get("ambiguous"):
+            flags.append("order unverified" if en else "顺序待核实")
+        if comp_ref.get("incomplete"):
+            flags.append("partial parts" if en else "部分分片读取残缺")
+        if meta["last_compaction"] is not None:
+            flags.append(("main part #%d" if en else "主分片最近 #%d") % meta["last_compaction"])
+        suffix = ((", " if en else "，") + (", " if en else "，").join(flags)) if flags else ""
+        notes.append(("Last compaction part %d #%d%s" if en else "最近压缩 分片 %d #%d%s")
+                     % (comp_ref["part"], comp_ref["idx"], suffix))
+    elif meta["last_compaction"] is not None:
         marker = (", marker only" if en else "，只有标记") if meta["coverage"] == "markers" else ""
         notes.append(("Last compaction #%d%s" if en else "最近压缩 #%d%s") % (meta["last_compaction"], marker))
     if sum(meta["omitted"].values()):
@@ -108,6 +153,9 @@ def sheet(data, meta, en=False):
     st_line = ("Current status  " if en else "当前状态  ") + _status_label(st, en)
     if st.get("refs"):
         st_line += "  " + refs(st)
+    src_note = status_source(st, en)
+    if src_note:
+        st_line += " " + src_note
     lines.append(st_line)
     user_rows = [r for r in (ctx_info.get("user_requests") or ()) if r.get("text")]
     if user_rows:

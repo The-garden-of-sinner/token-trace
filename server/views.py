@@ -581,10 +581,12 @@ def _handoff_page(d, q=None):
     st = ctx_info.get("status") or {}
     goal, first = data["goal"], data["next"]
     body = _session_nav(sid, "handoff")
+    src_note = handoff_text.status_source(st)
+    status_refs = references(st) + ((' <span class="proof-refs">%s</span>' % esc(src_note)) if src_note else "")
     body += ('<main class="handoff"><section class="focus-step"><div>'
              '<span>当前状态 · %s</span> %s</div><div>'
              '<span>%s · %s</span> %s</div><strong>下一步 · %s</strong> %s</section>'
-             % (esc(handoff_text._status_label(st)), references(st),
+             % (esc(handoff_text._status_label(st)), status_refs,
                 "主分片请求主题" if st.get("other_part") else "最近请求主题",
                 esc(goal["text"] if goal else "见分片记录" if st.get("other_part") else "未定位用户请求"), references(goal),
                 esc(first["text"]), references(first)))

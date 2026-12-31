@@ -430,6 +430,89 @@ class MultipartWait(unittest.TestCase):
         self.assertEqual(no_more["meta"]["wait_cursor"], cursor)
         self.assertNotIn("next_cursor", no_more["meta"])
 
+    def test_status_source_part_and_non_main_compaction(self):
+        from core import handoff_text
+
+        def fetch_handoff(chars=1600):
+            return cli.fetch("/api/s/" + test_wait_e2e.SID + "/handoff",
+                             {"fresh": 1, "context_chars": chars}, self.proc.port,
+                             self.proc.env["TRACE_TOKEN"], start=False, timeout=5)
+
+        # 1) 最新轮次起始在主分片，终态与答复在分片 2；同时分片 1 有旧压缩，分片 2 有更新压缩(response_item compaction)。
+        a = turn("A", 0, calls=3, extra=(record("compacted"),))
+        b = turn("B", 10, extra=(record("response_item", type="compaction"),))
+        self.old.write_bytes(rollout(a + b[:2]))
+        self.new.write_bytes(rollout(b[2:]))
+        doc = fetch_handoff()
+        data, meta = doc["data"], doc["meta"]
+        st = data["context"]["status"]
+        self.assertEqual(st["key"], "completed")
+        self.assertTrue(st["other_part"])
+        self.assertEqual(st["start_part"], 1)
+        self.assertEqual(st["source_part"], 2)
+        rendered = handoff_text.sheet(data, meta)
+        self.assertIn("起始分片 1，状态来自分片 2", rendered)
+        # 压缩标记来自分片 2（索引按该分片计），主分片 last_compaction 不混片号。
+        comp = meta["compaction_ref"]
+        self.assertEqual(comp["part"], 2)
+        self.assertEqual(comp["kind"], "compaction")
+        self.assertIn("最近压缩 分片 2 #0，只有标记", rendered)
+        self.assertIn("主分片最近 #", rendered)
+        self.assertIsInstance(meta["last_compaction"], int)
+        # 跨分片答复时，audit 不会用主分片旧操作误证新轮次。
+        b_push = at(10, event("task_started", "B"),
+                    message("push", role="user"),
+                    message("已推送，且全部测试通过", phase="final_answer", turn_id="B"),
+                    event("task_complete", "B", last_agent_message="已推送，且全部测试通过"))
+        self.old.write_bytes(rollout(a))
+        self.new.write_bytes(rollout(b_push))
+        audit_doc = cli.fetch("/api/s/" + test_wait_e2e.SID + "/audit",
+                              {"fresh": 1}, self.proc.port,
+                              self.proc.env["TRACE_TOKEN"], start=False, timeout=5)
+        self.assertEqual(audit_doc["data"]["evidence_scope"], "main_part_only")
+        self.assertTrue(all(c["status"] == "unverified" for c in audit_doc["data"]["claims"]))
+        self.assertTrue(all("操作证据仅来自主分片" in c["reason"] for c in audit_doc["data"]["claims"]))
+
+        # 2) 起始、终态、答复分别在 3 个分片：source_part 指向终态分片，refs 不串片。
+        third = self.old.with_name("rollout-reply-only.jsonl")
+        self.addCleanup(third.unlink, missing_ok=True)
+        c = turn("C", 20)
+        self.old.write_bytes(rollout(a + c[:2]))
+        self.new.write_bytes(rollout(c[-1:]))
+        third.write_bytes(rollout(c[2:3]))
+        split_doc = fetch_handoff()
+        split_st = split_doc["data"]["context"]["status"]
+        self.assertEqual(split_st["key"], "completed")
+        self.assertTrue(split_st["other_part"])
+        self.assertEqual(split_st["start_part"], 1)
+        self.assertIn(split_st["source_part"], (2, 3))
+        self.assertTrue(all(0 <= i < 10 for i in split_st["refs"]))
+        # 3) 跨分片缺失压缩时间戳时标明顺序待核实，不伪造完整排序。
+        no_ts_old = dict(record("compacted"))
+        no_ts_old.pop("timestamp", None)
+        self.old.write_bytes(rollout(turn("A", 0, calls=3) + [no_ts_old]))
+        self.new.write_bytes(rollout(turn("B", 10, extra=(record("compacted"),))))
+        amb_doc = fetch_handoff()
+        self.assertTrue(amb_doc["meta"]["compaction_ref"]["ambiguous"])
+        self.assertIn("顺序待核实", handoff_text.sheet(amb_doc["data"], amb_doc["meta"]))
+        third.unlink(missing_ok=True)
+
+        # 4) 主分片操作证据时间范围出现在 meta 与范围说明中；同轮重放时主分片优先不误报 other_part。
+        replay_turn = turn("A", 0, calls=3, extra=[
+            record("response_item", type="function_call", name="exec_command", call_id="c1",
+                   arguments=json.dumps({"cmd": "pytest"})),
+            record("response_item", type="function_call_output", call_id="c1",
+                   output=json.dumps({"chunk_id": "x", "wall_time_seconds": 0.1, "exit_code": 0, "output": "1 passed"})),
+        ])
+        self.old.write_bytes(rollout(replay_turn))
+        self.new.write_bytes(rollout(replay_turn))
+        replay_doc = fetch_handoff()
+        self.assertIn("main_part_range", replay_doc["meta"])
+        expected_stamp = replay_doc["meta"]["main_part_range"]["from"][5:16].replace("T", " ")
+        self.assertIn(expected_stamp, handoff_text.scope_notes(replay_doc["meta"]))
+        self.assertNotIn("other_part", replay_doc["data"]["context"]["status"])
+        self.assertEqual(replay_doc["data"]["context"]["status"]["source_part"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

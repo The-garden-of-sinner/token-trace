@@ -646,6 +646,239 @@ class PublicAPI(unittest.TestCase):
         with patch.dict(os.environ, CODEX_THREAD_ID="bad,other"):
             self.assertEqual(cli.build_request(args)[1]["exclude_sid"], "old")
 
+    def test_no_preview_index_only_and_slow_hint(self):
+        import time as _time
+        ws = agent.T.STORE.by_id(agent.sid("workbuddy"))["ws"]
+        with patch.object(handoff.retrieval, "content", side_effect=AssertionError("should not parse")):
+            doc = agent.query("/api/handoff", ws=ws, preview=0, limit=2)
+        self.assertEqual(doc["data"]["mode"], "candidates")
+        self.assertEqual(doc["meta"]["preview"], 0)
+        self.assertTrue(all(r["last"] is None and r["source_bytes"] >= 0 for r in doc["data"]["candidates"]))
+        rendered = text(doc)
+        self.assertIn("仅基于索引列出", rendered)
+        plain = agent.query("/api/handoff", ws=ws, preview=0, context_chars=0, limit=2)
+        self.assertTrue(all("preview" not in r for r in plain["data"]["candidates"]))
+        self.assertNotRegex(text(doc, "en"), r"[\u4e00-\u9fff]")
+
+        # CLI 单次慢查询提示：超阈值仅输出一行到 stderr，stdout 保持完整 JSON；快请求与 --no-progress 无提示。
+        self.assertEqual(cli._estimate_wait_seconds(10 * 1024 * 1024, "codex"), (1, 2))
+        lo, hi = cli._estimate_wait_seconds(100 * 1024 * 1024, "codex")
+        self.assertTrue(5 <= lo < hi <= 40, (lo, hi))
+        self.assertIn("50.0 MB", cli._format_slow_hint(50 * 1024 * 1024, 1, "codex"))
+        self.assertIn("2 个候选会话", cli._format_slow_hint(80 * 1024 * 1024, 2, "codex"))
+        self.assertIn("压缩文件", cli._format_slow_hint(20 * 1024 * 1024, 1, "dsh", compressed=True))
+        self.assertEqual(cli._format_slow_hint(1024, 1, "codex"), cli._SLOW_FALLBACK)
+
+        class _FakeResp:
+            status = 200
+            headers = {"server": "TokenTrace/test", "content-type": "application/json"}
+            def __init__(self, payload, delay):
+                self._payload = payload
+                self._delay = delay
+            def read(self):
+                if self._delay:
+                    _time.sleep(self._delay)
+                return self._payload
+            def close(self):
+                pass
+
+        payload = json.dumps({"ok": True, "data": {"mode": "handoff"}, "meta": {}}).encode()
+        diag = json.dumps({"ok": True, "data": {"session": {"source_bytes": 60 * 1024 * 1024, "src": "codex"}}, "meta": {}}).encode()
+
+        def fake_conn(port, url, headers, timeout):
+            if "/diagnose" in url:
+                return _FakeResp(diag, 0)
+            return _FakeResp(payload, 0.35)
+
+        stderr_buf = io.StringIO()
+        stdout_buf = io.StringIO()
+        with patch.object(cli, "_SLOW_HINT_SECONDS", 0.08), \
+                patch.object(cli, "_loopback_response", side_effect=fake_conn), \
+                redirect_stderr(stderr_buf), redirect_stdout(stdout_buf):
+            code = cli.main(["handoff", "codex-demo", "--json"])
+        self.assertEqual(code, 0)
+        lines = [ln for ln in stderr_buf.getvalue().splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("60.0 MB", lines[0])
+        self.assertIn("预估还需解析", lines[0])
+        self.assertEqual(json.loads(stdout_buf.getvalue())["data"]["mode"], "handoff")
+
+        # 快请求无提示
+        fast_err = io.StringIO()
+        with patch.object(cli, "_SLOW_HINT_SECONDS", 0.5), \
+                patch.object(cli, "_loopback_response", return_value=_FakeResp(payload, 0)), \
+                redirect_stderr(fast_err), redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["handoff", "codex-demo", "--json"]), 0)
+        self.assertEqual(fast_err.getvalue(), "")
+
+        # 候选页慢查询探测 /api/sessions 汇总体积
+        sessions_probe = json.dumps({"ok": True, "data": [
+            {"id": "a", "src": "codex", "source_bytes": 40 * 1024 * 1024},
+            {"id": "b", "src": "codex", "source_bytes": 60 * 1024 * 1024},
+        ], "meta": {}}).encode()
+
+        def fake_cand_conn(port, url, headers, timeout):
+            if url.startswith("/api/sessions"):
+                return _FakeResp(sessions_probe, 0)
+            return _FakeResp(json.dumps({"ok": True, "data": {"mode": "candidates", "candidates": []}, "meta": {}}).encode(), 0.35)
+
+        cand_err = io.StringIO()
+        with patch.object(cli, "_SLOW_HINT_SECONDS", 0.08), \
+                patch.object(cli, "_loopback_response", side_effect=fake_cand_conn), \
+                redirect_stderr(cand_err), redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["handoff", "--here", "--json"]), 0)
+        self.assertIn("2 个候选会话", cand_err.getvalue())
+        self.assertIn("100 MB", cand_err.getvalue())
+
+        # 探测失败时退回通用提示，不编造文件体积
+        def fake_err_conn(port, url, headers, timeout):
+            if "/diagnose" in url:
+                raise OSError("boom")
+            return _FakeResp(payload, 0.35)
+
+        fb_err = io.StringIO()
+        with patch.object(cli, "_SLOW_HINT_SECONDS", 0.08), \
+                patch.object(cli, "_loopback_response", side_effect=fake_err_conn), \
+                redirect_stderr(fb_err), redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["handoff", "codex-demo", "--json"]), 0)
+        self.assertEqual(fb_err.getvalue().strip(), cli._SLOW_FALLBACK)
+
+        # --no-progress 关闭慢查询提示
+        silent_err = io.StringIO()
+        with patch.object(cli, "_SLOW_HINT_SECONDS", 0.05), \
+                patch.object(cli, "_loopback_response", side_effect=fake_conn), \
+                redirect_stderr(silent_err):
+            cli.fetch("/api/s/codex-demo/handoff", {}, 8765, "", notify_slow=True, progress=False)
+        self.assertEqual(silent_err.getvalue(), "")
+
+    def test_claim_audit_rules_evidence_and_api(self):
+        # 1) 否定、问句、假设、代码块、引用和日志陈述不误报。
+        non_claims = (
+            "测试未全部通过",
+            "测试尚未全部通过，仍需排查",
+            "Not all tests passed",
+            "Tests have not passed yet",
+            "not yet deployed",
+            "never pushed to origin",
+            "测试全部通过了吗？",
+            "是否已推送？",
+            "Are all tests passed?",
+            "如果测试通过，我就推送",
+            "测试通过后再提交",
+            "If all tests passed, we can release.",
+            "日志显示全部通过",
+            "```\nall tests passed\n已部署\n```",
+            "> 已上线",
+            "检查 `all tests passed` 关键字",
+            "不要说已经推送了",
+        )
+        for msg in non_claims:
+            with self.subTest(msg=msg):
+                self.assertEqual(handoff.claims(sample(("assistant", msg))), [])
+
+        # 逗号前有否定不影响逗号后的肯定断言
+        pos = handoff.claims(sample(("assistant", "未发现异常，全部测试通过。")))
+        self.assertEqual([(c["type"], c["status"]) for c in pos], [("test", "unverified")])
+
+        # 2) 多项断言不再被 push 回执短路
+        push = shell("git push origin main", "To https://example.com/r.git\n  abcdef0..1234567 main -> main\n", 0)
+        both = sample(push, ("assistant", "代码已推送，且所有测试通过"))
+        both_claims = {c["type"]: c for c in handoff.claims(both)}
+        self.assertEqual(both_claims["push"]["status"], "verified")
+        self.assertEqual(both_claims["test"]["status"], "unverified")
+        self.assertTrue(any(r["kind"] == "claim" for r in report(both)["data"]["pending"]))
+
+        # 3) 证据关联：stale / verified / retry_refs / contradicted / unverified
+        stale_d = sample(shell("pytest", "5 passed", 0), edit(), ("assistant", "全部测试通过"))
+        stale_c = handoff.claims(stale_d)[0]
+        self.assertEqual(stale_c["status"], "stale")
+        self.assertEqual(stale_c["evidence_refs"], [0, 1, 2, 3])
+
+        retried_d = sample(shell("pytest a", "1 failed", 1), edit(), shell("pytest a", "1 passed", 0),
+                           ("assistant", "全部测试通过"))
+        retried_c = handoff.claims(retried_d)[0]
+        self.assertEqual(retried_c["status"], "verified")
+        self.assertEqual(retried_c["evidence_refs"], [4, 5])
+        self.assertEqual(retried_c["retry_refs"], [0, 1])
+
+        contra_d = sample(shell("pytest a", "1 failed", 1), ("assistant", "所有测试通过"))
+        self.assertEqual(handoff.claims(contra_d)[0]["status"], "contradicted")
+
+        push_fail = sample(shell("git push origin main", "rejected", 1), ("assistant", "已经推送"))
+        self.assertEqual(handoff.claims(push_fail)[0]["status"], "contradicted")
+
+        push_stale = sample(push, shell("git commit -m fix", "[main 1234567] fix\n", 0), ("assistant", "已推送"))
+        self.assertEqual(handoff.claims(push_stale)[0]["status"], "stale")
+
+        build_ok = sample(shell("cargo build", "Finished", 0), ("assistant", "构建成功"))
+        self.assertEqual(handoff.claims(build_ok)[0]["status"], "verified")
+
+        ci_fail = sample(shell("gh run view 99 --log-failed", "FAIL: boom", 0), ("assistant", "CI 通过"))
+        self.assertEqual(handoff.claims(ci_fail)[0]["status"], "contradicted")
+
+        deploy_c = handoff.claims(sample(("assistant", "已部署到生产环境")))[0]
+        self.assertEqual(deploy_c["status"], "unverified")
+        self.assertIn("不表示未发生", deploy_c["reason"])
+
+        # 运行中或用户尾块不误审上一轮答复
+        running_d = sample(("user", "req1"), ("assistant", "已部署"), ("user", "req2"))
+        running_d["meta"]["_turn_events"] = [
+            dict(kind="start", basis="task_started", turn_id="t1", at=0, ts=1),
+            dict(kind="completed", basis="task_complete", turn_id="t1", at=2, ts=2),
+            dict(kind="start", basis="task_started", turn_id="t2", at=2, ts=3),
+        ]
+        audit_run = handoff.audit(analytics, running_d, {})
+        self.assertEqual(audit_run["data"]["claims"], [])
+        self.assertEqual(audit_run["meta"]["claim_scope"], "none")
+
+        # 脱敏：context_chars=0 隐藏摘录，绝对路径与敏感文件隐去
+        priv_d = sample(("assistant", "已推送 /work/demo/secret.env 配置"))
+        priv_d["s"]["ws"] = "/work/demo"
+        shown = handoff.audit(analytics, priv_d, {"context_chars": ["160"]})["data"]["claims"][0]
+        self.assertNotIn("/work/demo", shown["text"])
+        self.assertNotIn("secret.env", shown["text"])
+        hidden = handoff.audit(analytics, priv_d, {"context_chars": ["0"]})["data"]["claims"][0]
+        self.assertEqual(hidden["text"], handoff._CLAIM_SAFE_LABELS["push"])
+
+        # 4) HTTP API 与 CLI 渲染/解析
+        sid = agent.sid("workbuddy")
+        ws = agent.T.STORE.by_id(sid)["ws"]
+        single = agent.query("/api/s/" + sid + "/audit")
+        self.assertEqual(single["data"]["mode"], "audit")
+        self.assertIn("summary", single["data"])
+        out_single = io.StringIO()
+        with redirect_stdout(out_single):
+            cli.render(single, "audit")
+        self.assertIn(sid, out_single.getvalue())
+        agent.query("/api/audit", expected=400)
+        agent.query("/api/audit", ws=ws, status="bogus", expected=400)
+        agent.query("/api/audit", ws=ws, **{"from": "bad"}, expected=400)
+        lst = agent.query("/api/audit", ws=ws, limit=1, max_sessions=1)
+        self.assertIn(lst["data"]["mode"], ("audit_list", "empty"))
+        self.assertIn("audited_sessions", lst["meta"])
+        out_list = io.StringIO()
+        with redirect_stdout(out_list):
+            cli.render(lst, "audit")
+        self.assertTrue(out_list.getvalue().strip())
+        from core.privacy import PrivacyRules
+        token = agent.T.PUBLIC_VIEW.set({"rules": PrivacyRules(sessions={sid: True}), "display": {}})
+        try:
+            agent.query("/api/s/" + sid + "/audit", expected=404)
+        finally:
+            agent.T.PUBLIC_VIEW.reset(token)
+
+        p = cli.parser()
+        self.assertEqual(cli.build_request(p.parse_args(["audit", "codex-demo", "--evidence-only"])),
+                         ("/api/s/codex-demo/audit", {"context_chars": 0, "fresh": 1}))
+        path, params = cli.build_request(p.parse_args(["audit", "--here", "--days", "7", "--status", "contradicted,unverified"]))
+        self.assertEqual(path, "/api/audit")
+        self.assertEqual(params["status"], "contradicted,unverified")
+        self.assertIn("from", params)
+        with self.assertRaises(ValueError):
+            cli.build_request(p.parse_args(["audit", "codex-demo", "--limit", "2"]))
+        with self.assertRaises(ValueError):
+            cli.build_request(p.parse_args(["audit", "--here", "--status", "unknown"]))
+
 
 class Layer2Evidence(unittest.TestCase):
     """第二层：Codex 同步 exec / 补丁闭环 / claim 文案与 agy 结果配对的回归与安全边界。"""

@@ -33,7 +33,7 @@ flowchart TB
 
     subgraph L3["③ 输出层"]
         H["可视化页面<br/><code>page()</code> 统一外壳 · 按页注入 CSS<br/>分页与折叠 · <code>a href</code> + <code>details</code>"]
-        I["只读 JSON API<br/>32 个端点 · <code>{ok, data, meta}</code><br/><code>offset/limit</code> 分页 · <code>ROUTE_SPEC</code> 生成文档"]
+        I["只读 JSON API<br/>34 个端点 · <code>{ok, data, meta}</code><br/><code>offset/limit</code> 分页 · <code>ROUTE_SPEC</code> 生成文档"]
     end
 
     H --> J["浏览器 · Agent · 数据分析程序"]

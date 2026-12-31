@@ -18,7 +18,7 @@ curl --noproxy '*' "$BASE/api/sessions?sort=latest&fields=id,src,mtime&limit=3"
 
 - 端口取 `TRACE_PORT`。探活应返回 200 且响应头含 `Server: TokenTrace/`。设置了 `TRACE_TOKEN` 时，每个请求都要加 `Authorization: Bearer <令牌>`。不要在 URL 里放令牌。
 - 将返回的 `data[].id` 原样填入下表的 `<sid>`，保留平台前缀。例子中的 `<idx>` 是从 0 起的块号，`<seq>` 是从 1 起的调用号。
-- 本文对应 **v2.3.1**（含本轮开发更新），共 32 个 JSON 端点。v2.3.1 发布时为 31 个，v2.3.0 有 30 个（缺少 `turn-status`）。在本机打开 `/api`，或读 `/api/schema` 的 `data.endpoints[].route` 确认版本支持，比较路径前去掉查询串。
+- 本文对应 **v2.3.1**（含本轮开发更新），共 34 个 JSON 端点。v2.3.1 发布时为 31 个，v2.3.0 有 30 个（缺少 `turn-status`）。在本机打开 `/api`，或读 `/api/schema` 的 `data.endpoints[].route` 确认版本支持，比较路径前去掉查询串。
 
 <a id="3-统一约定"></a><a id="时间戳量纲易错点"></a>
 
@@ -62,8 +62,10 @@ curl --noproxy '*' "$BASE/api/sessions?sort=latest&fields=id,src,mtime&limit=3"
 | `GET /api/s/<sid>/brief` | 按字符预算摘录需求、回答和操作 |
 | `GET /api/s/<sid>/timeline` | 读附近消息或 `after_idx` 之后的新增块 |
 | `GET /api/actions` | 按文件、工具或命令关联请求和结果 |
-| `GET /api/handoff` | 用 `ws` 和 `ws_mode=here` 找候选，唯一匹配时给交接单 |
+| `GET /api/handoff` | 用 `ws` 和 `ws_mode=here` 找候选，唯一匹配时给交接单；`preview=0` 仅读索引 |
 | `GET /api/s/<sid>/handoff` | 列出已完成、曾失败和待验证的记录，附原文块号 |
+| `GET /api/audit` | 按工作区或日期范围批量核验助手最近一轮的完成声明 |
+| `GET /api/s/<sid>/audit` | 抽取单会话最近一轮的完成声明并标注 `verified` / `unverified` / `contradicted` / `stale` |
 | `GET /api/s/<sid>/turn-status` | 单次状态快照，持续等待用 [`tt wait`](USAGE.md#轮次等待) |
 | `GET /api/s/<sid>/tree` | 父子会话、关联依据和公开后代用量 |
 

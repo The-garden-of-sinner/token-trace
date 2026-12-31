@@ -1811,10 +1811,10 @@ def _route(path, q):
             resp["meta"]["to"] = dto
         return json_bytes(resp)
 
-    if path in ("/api/actions", "/api/waste", "/api/handoff", "/api/compare") or (
+    if path in ("/api/actions", "/api/waste", "/api/handoff", "/api/audit", "/api/compare") or (
             path == "/api/tools" and _T.qstr(q, "view") == "carry"):
         if path != "/api/tools" and _T.qstr(q, "fresh") == "1":
-            _T.STORE.fresh(_T.qstr(q, "sid") or None, light_ok=path == "/api/handoff")
+            _T.STORE.fresh(_T.qstr(q, "sid") or None, light_ok=path in ("/api/handoff", "/api/audit"))
         if path == "/api/actions":
             from . import actions
             fn = actions.query
@@ -1824,6 +1824,9 @@ def _route(path, q):
         elif path == "/api/handoff":
             from . import handoff
             fn = handoff.select
+        elif path == "/api/audit":
+            from . import handoff
+            fn = handoff.audit_select
         elif path == "/api/compare":
             from . import comparison
             fn = comparison.query
@@ -1869,7 +1872,7 @@ def _route(path, q):
         except KeyError:
             return json_bytes({"ok": False, "error": "unknown session"}, 404)
     if _T.qstr(q, "fresh") == "1" or _T.qstr(q, "refresh") == "1":
-        _T.STORE.fresh(sid, light_ok=rest in ("/handoff", "/brief", "/timeline"))
+        _T.STORE.fresh(sid, light_ok=rest in ("/handoff", "/audit", "/brief", "/timeline"))
     if rest == "/tree":
         from . import actions
         try:
@@ -1891,6 +1894,9 @@ def _route(path, q):
     if rest == "/handoff":
         from . import handoff
         return json_bytes(handoff.report(_T, d, q))
+    if rest == "/audit":
+        from . import handoff
+        return json_bytes(handoff.audit(_T, d, q))
     if rest == "/timeline":
         from . import history
         try:

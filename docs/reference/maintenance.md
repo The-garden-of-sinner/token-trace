@@ -54,7 +54,7 @@ README 使用的中英文 SVG 放在 `docs/figure/`。
 
 ## 路由声明与自检
 
-`server/routing.py` 定义并由 `trace_server.py` 重导出的 `ROUTE_SPEC` 是 **53 条**（21 HTML + 32 JSON）路由 / 端点的单一事实源。
+`server/routing.py` 定义并由 `trace_server.py` 重导出的 `ROUTE_SPEC` 是 **55 条**（21 HTML + 34 JSON）路由 / 端点的单一事实源。
 每条声明带 `pattern`（HTML 正则）、`view`（处理函数）、`route`（文档路径）、
 `doc`（说明）与 `sample`（自检样例）；`HTML_ROUTES` 分发表和 `/api` 文档页的两张表
 都从它生成。新增 JSON 端点需要同步 `server/analytics.py` 的分发和路由声明，新增模块还需纳入 Windows 打包清单。
