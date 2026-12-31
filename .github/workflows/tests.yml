@@ -26,48 +26,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Probe PowerShell behaviors
-        if: matrix.os == 'windows-latest'
-        shell: bash
-        run: |
-          ${{ matrix.python }} -X utf8 - <<'PY'
-          from pathlib import Path
-          root = Path.cwd()
-          script = (root/"windows/install-shortcut.ps1").read_text(encoding="utf-8-sig")
-          script = script.replace("[Environment]::GetFolderPath('Desktop')", "(Join-Path $PackageRoot 'Desktop')")
-          script = script.replace("[Environment]::GetFolderPath('Programs')", "(Join-Path $PackageRoot 'Programs')")
-          fake_key = r"""
-              $key = New-Object PSObject
-              $key | Add-Member ScriptMethod GetValue { Get-Content -LiteralPath $env:TEST_STORE -Raw }
-              $key | Add-Member ScriptMethod GetValueKind { [Microsoft.Win32.RegistryValueKind]::ExpandString }
-              $key | Add-Member ScriptMethod SetValue { Set-Content -LiteralPath $env:TEST_STORE -Value $args[1] -NoNewline -Encoding UTF8 }
-              $key | Add-Member ScriptMethod Close {}
-          """
-          script = script.replace("$key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')", fake_key).replace("# 让 Explorer", "return # 让 Explorer")
-          base = root/"probe-root"/"中文 O'Brien (1)"
-          base.mkdir(parents=True, exist_ok=True)
-          (base/"TokenTrace.bat").write_text("x")
-          (base/"TokenTrace.ico").write_bytes(b"x")
-          (base/"test-path.txt").write_text(r"%SystemRoot%\System32", encoding="ascii")
-          Path("probe-env.txt").write_text(str(base.resolve()))
-          Path("probe-mod.ps1").write_text(script, encoding="utf-8-sig")
-          wrapped = ("try {\n& {\n" + script + "\n} -PackageRoot $env:TT_PACKAGE_ROOT\n} catch {\n"
-                     " Write-Output ('CAUGHT: ' + $_.Exception.Message)\n"
-                     " Write-Output ('STACK: ' + $_.ScriptStackTrace)\n"
-                     " Write-Output ('AT: ' + ($_.InvocationInfo.PositionMessage -replace '\\s+', ' '))\n"
-                     " exit 1\n}\n")
-          Path("probe-wrap.ps1").write_text(wrapped, encoding="utf-8-sig")
-          PY
-          export TT_PACKAGE_ROOT="$(cat probe-env.txt)"
-          export TEST_STORE="$TT_PACKAGE_ROOT/test-path.txt"
-          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(cygpath -w "$PWD/probe-mod.ps1")" -PackageRoot "$TT_PACKAGE_ROOT" > probe2.out 2>&1 || true
-          msg=$(${{ matrix.python }} -c 'import sys, urllib.parse; print(urllib.parse.quote(open(sys.argv[1], encoding="utf-8", errors="replace").read()[-2000:]))' probe2.out)
-          echo "::error title=probe-file::$msg"
-          printf '%s' '%SystemRoot%\System32' > "$TEST_STORE"
-          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(cygpath -w "$PWD/probe-wrap.ps1")" > probe3.out 2>&1 || true
-          msg=$(${{ matrix.python }} -c 'import sys, urllib.parse; print(urllib.parse.quote(open(sys.argv[1], encoding="utf-8", errors="replace").read()[-3000:]))' probe3.out)
-          echo "::error title=probe-wrap::$msg"
-
       - name: Run regression suites
         shell: bash
         run: |
@@ -77,13 +35,14 @@ jobs:
             echo "::group::$mod"
             log="ci-$mod.log"
             set +e
-            ${{ matrix.python }} -u -B -m unittest scripts.$mod >"$log" 2>&1
+            ${{ matrix.python }} -X utf8 -u -B -m unittest scripts.$mod >"$log" 2>&1
             rc=$?
             set -e
             cat "$log"
             echo "::endgroup::"
             if [ "$rc" -ne 0 ]; then
-              msg=$(${{ matrix.python }} -c 'import sys, urllib.parse; print(urllib.parse.quote("".join(sys.stdin.readlines()[-40:])))' < "$log" 2>/dev/null || true)
+              msg=$(${{ matrix.python }} -X utf8 -c 'import sys, urllib.parse; ls=[l for l in open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines() if "CLIXML" not in l and "<Objs" not in l and not l.startswith("......")]; print(urllib.parse.quote("\n".join(ls[-18:])[-900:]))' "$log" 2>/dev/null || true)
+              if [ -z "$msg" ]; then msg="(no captured output)"; fi
               rm -f "$log"
               echo "::error title=scripts.$mod failed::$msg"
               exit "$rc"
@@ -95,6 +54,14 @@ jobs:
         shell: bash
         env:
           TRACE_SELFTEST_DEMO: "1"
+          PYTHONUTF8: "1"
         run: |
-          set -euo pipefail
-          ${{ matrix.python }} -u -B scripts/selftest.py
+          set -uo pipefail
+          ${{ matrix.python }} -X utf8 -u -B scripts/selftest.py 2>&1 | tee selftest.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            msg=$(${{ matrix.python }} -X utf8 -c 'import sys, urllib.parse; ls=open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines(); print(urllib.parse.quote("\n".join(ls[-18:])[-900:]))' selftest.log 2>/dev/null || true)
+            if [ -z "$msg" ]; then msg="(no captured output)"; fi
+            echo "::error title=selftest failed::$msg"
+            exit "$rc"
+          fi

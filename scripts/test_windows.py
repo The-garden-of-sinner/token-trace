@@ -146,7 +146,7 @@ class Deployment(unittest.TestCase):
             self.assertLess(len(subprocess.list2cmdline(call.args[0])), 32767)
 
 
-@unittest.skipUnless(os.name == "nt", "需要 Windows 原生 cmd、PowerShell 和 WScript.Shell")
+@unittest.skipUnless(os.name == "nt", "需要 Windows 原生 cmd、PowerShell 和 Shell COM")
 class NativeShortcuts(unittest.TestCase):
     def test_native_links_and_command(self):
         # 真实 COM 和 cmd，快捷方式、PATH 存储只用临时目录，不接触用户的注册表或桌面。
@@ -180,8 +180,12 @@ class NativeShortcuts(unittest.TestCase):
             for location in ("Desktop", "Programs"):
                 link = root/location/"Token Trace.lnk"
                 # 快捷方式会把 8.3 短路径展开为长路径；按文件身份比较，不比较原始字符串。
+                # WScript.Shell 读不了含非 ANSI 字符的 .lnk 路径，改用 ShellLinkObject。
                 check = ("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
-                         "(New-Object -ComObject WScript.Shell).CreateShortcut($env:TEST_LINK).TargetPath")
+                         "$s = New-Object -ComObject Shell.Application; "
+                         "$f = Split-Path -Parent $env:TEST_LINK; "
+                         "$item = $s.NameSpace($f).ParseName((Split-Path -Leaf $env:TEST_LINK)); "
+                         "$item.GetLink.Path")
                 target = subprocess.check_output(["powershell.exe", "-NoProfile", "-Command", check],
                                                  env=dict(os.environ, TEST_LINK=str(link)),
                                                  text=True, encoding="utf-8").strip().lstrip("\ufeff")
