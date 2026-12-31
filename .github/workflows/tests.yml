@@ -1,0 +1,48 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            python: python3
+          - os: windows-latest
+            python: python
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Run regression suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          ${{ matrix.python }} --version
+          ${{ matrix.python }} -B -m unittest scripts.test_windows
+          ${{ matrix.python }} -B -m unittest scripts.test_wheel
+          ${{ matrix.python }} -B -m unittest scripts.test_handoff
+          ${{ matrix.python }} -B -m unittest scripts.test_wait_sources
+          ${{ matrix.python }} -B -m unittest scripts.test_turn_status
+          ${{ matrix.python }} -B -m unittest scripts.test_docs
+          ${{ matrix.python }} -B -m unittest scripts.test_agent
+
+      - name: Run hermetic selftest
+        shell: bash
+        env:
+          TRACE_SELFTEST_DEMO: "1"
+        run: |
+          set -euo pipefail
+          ${{ matrix.python }} -u -B scripts/selftest.py
