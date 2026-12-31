@@ -48,6 +48,7 @@ jobs:
           base.mkdir(parents=True, exist_ok=True)
           (base/"TokenTrace.bat").write_text("x")
           (base/"TokenTrace.ico").write_bytes(b"x")
+          (base/"tt.cmd").write_bytes(b"@echo off\r\n")
           (base/"test-path.txt").write_text(r"%SystemRoot%\System32", encoding="ascii")
           Path("probe-env.txt").write_text(str(base.resolve()))
           Path("probe-mod.ps1").write_text(script, encoding="utf-8-sig")
