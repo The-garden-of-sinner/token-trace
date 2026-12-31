@@ -179,10 +179,13 @@ class NativeShortcuts(unittest.TestCase):
             self.assertEqual(store.read_text(encoding="utf-8-sig"), r"%SystemRoot%\System32;" + str(root))
             for location in ("Desktop", "Programs"):
                 link = root/location/"Token Trace.lnk"
-                check = ("$lnk = (New-Object -ComObject WScript.Shell).CreateShortcut($env:TEST_LINK); "
-                         "if ($lnk.TargetPath -ine $env:TEST_BAT) {exit 1}")
-                subprocess.run(["powershell.exe", "-NoProfile", "-Command", check], check=True,
-                               env=dict(os.environ, TEST_LINK=str(link), TEST_BAT=str(src)))
+                # 快捷方式会把 8.3 短路径展开为长路径；按文件身份比较，不比较原始字符串。
+                check = ("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+                         "(New-Object -ComObject WScript.Shell).CreateShortcut($env:TEST_LINK).TargetPath")
+                target = subprocess.check_output(["powershell.exe", "-NoProfile", "-Command", check],
+                                                 env=dict(os.environ, TEST_LINK=str(link)),
+                                                 text=True, encoding="utf-8").strip().lstrip("\ufeff")
+                self.assertTrue(os.path.samefile(target, src), (target, src))
             result = subprocess.run(["cmd.exe", "/d", "/c", "tt --help"], cwd=folder,
                                     env=dict(os.environ, PATH=str(root)+";"+os.environ["PATH"],
                                              TRACE_PYTHON=sys.executable),
