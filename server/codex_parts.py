@@ -62,7 +62,8 @@ def _index(store, s, stamp):
         if key in cache:
             cache.move_to_end(key)
             return cache[key]
-    r = codex.parse(stamp[0], turn_index=True)
+        allow_cache = not store.privacy.enabled(s)
+    r = codex.parse_turns(stamp[0], cache=allow_cache)
     result = None
     if _verify(s, r, selecting=True):
         result = (r["meta"].get("_turn_events", ()), bool(r["bad"]),
@@ -72,6 +73,8 @@ def _index(store, s, stamp):
             cache[key] = result
             while len(cache) > _WAIT_PARTS_MAX:
                 cache.popitem(last=False)
+        elif allow_cache:
+            codex.drop_turn_ckpt(stamp[0])
     return result
 
 

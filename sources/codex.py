@@ -337,6 +337,77 @@ def _lean_output_metrics(obj, bloom):
     return total_len, cjk_total + (total_len - cjk_total + 3) // 4
 
 
+_JSON_CTRL_BYTES = bytes(range(32))
+_OUTPUT_PTYPES = ("function_call_output", "custom_tool_call_output")
+
+
+def _fast_output_row(raw, need_text, want_est):
+    """lean 详情的工具返回快路径：仅对无歧义字符串 output 跳过整行 json.loads。
+
+    覆盖两类常见形状（其余含 \\" / \\t / \\u / 嵌套或重复键 / 非字符串 / 异常编码时
+    立即返回 None，零重复扫描回退 C json.loads）：
+      1. 纯字符（无 \\ 与 "、无控制字节）：need_text=False 且 ASCII 时零解码计长。
+      2. 仅含 \\n 转义（replace(b"\\n", b"") 后无 \\ 与 "、无控制字节）：C 层替换/计长。
+    """
+    e = len(raw)
+    while e > 0 and raw[e - 1] in _JSON_WS:
+        e -= 1
+    vs = -1
+    ve = -1
+    # 常见形状：output 位于 payload 末尾（"}} 结尾），O(1) 定位右边界，避开 Python 转义扫描循环。
+    if e >= 16 and raw[e - 3:e] == b'"}}':
+        p = raw.find(b'"output":"', 0, min(e, 512))
+        if p > 0 and raw[p - 1] in (44, 123) and p + 10 <= e - 3:
+            vs = p + 10
+            ve = e - 3
+    if vs < 0:
+        # 非末尾字段：仅在整行不含 \" 时才用 _json_str_value_span，防止密集转义触发 Python 循环。
+        if raw.find(b'\\"') >= 0:
+            return None
+        span = _json_str_value_span(raw, b'"output"')
+        if span is None:
+            return None
+        vs, ve = span
+    seg = raw[vs:ve]
+    has_bs = b"\\" in seg
+    if has_bs:
+        # b"\\\\n".replace(b"\\n", b"") 会残留 b"\\"，因此 b"\\" not in s 严格保证只含独立 \\n。
+        s = seg.replace(b"\\n", b"")
+        if b"\\" in s or b'"' in s or len(s.translate(None, _JSON_CTRL_BYTES)) != len(s):
+            return None
+    else:
+        if b'"' in seg or len(seg.translate(None, _JSON_CTRL_BYTES)) != len(seg):
+            return None
+        s = seg
+    red = raw[:vs] + raw[ve:]
+    # 未转义的 "output" 只可能是键或整值；恰好一处且 payload.output 为空串，
+    # 且剥离后不含 \u 转义（排除 \u006futput 等键名变形与字段编码歧义），
+    # 才能确定剥离的正是 payload.output 本身（排除 metadata.output 等嵌套同名键与重复键）。
+    if red.count(b'"output"') != 1 or b"\\u" in red:
+        return None
+    try:
+        d = _JDEC(red.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None
+    if type(d) is not dict or d.get("type") != "response_item":
+        return None
+    pl = d.get("payload")
+    if type(pl) is not dict or pl.get("output") != "" or pl.get("type") not in _OUTPUT_PTYPES:
+        return None
+    if not need_text and s.isascii():
+        n = len(s) + (len(seg) - len(s)) // 2 if has_bs else (ve - vs)
+        d["_fo"] = (n, (n + 3) // 4 if want_est else 0, None)
+        return d
+    try:
+        txt = seg.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if has_bs:
+        txt = txt.replace("\\n", "\n")
+    d["_fo"] = (len(txt), _est(txt) if want_est else 0, txt)
+    return d
+
+
 def peek_sid(path):
     """快速读取 rollout 首行 session_meta 的 session_id（失败返回 None）。"""
     try:
@@ -615,13 +686,24 @@ _JDEC = json.JSONDecoder().decode
 
 
 def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_index=False, reply_key=None,
-          message_keys=None, _start_offset=0, _init_state=None, _ckpt_out=None):
+          message_keys=None, keep_outputs=True, _start_offset=0, _init_state=None, _ckpt_out=None,
+          _ckpt_every=0):
     """解析单个 rollout，返回会话摘要 + ctx + calls，字段与 gen_trace 对齐。
 
     keep_ctx=False 供 scan() 用：只数块、只留少量 user 文本做标题，不构造
     完整块列表；对 function_call_output / reasoning / 非前 8 条 user 的
     message / 带简单 name 的 function_call 跳过整行 json.loads（实测提速 10x+），
     任何非常规行自动回退到完整 json.loads 保证零漂移。
+
+    keep_outputs=False：保留完整 ctx 与 calls（配对、压缩标记不变），但不收集
+    calls[].out（思考摘要与助手回复副本），reasoning 行与 lean 一样在字节层跳过。
+
+    lean=True 且 keep_ctx=True 时，纯字符串 output 的 function_call_output /
+    custom_tool_call_output 行只解码去掉 output 后的短行，output 字符串单独计长
+    （无转义 ASCII 且无 bloom 时零解码），结构不确定时回退整行 json.loads。
+
+    _ckpt_out 收集行边界检查点（offset/state）；_ckpt_every>0 时另按字节间隔在
+    _ckpt_out["marks"] 追加 (offset, state)，供跨分片前缀复用。
     """
     from core.events import command, exit_code, is_shell
     # 守候跨分片时只需要事件边界和消息指纹。沿用同一读行器和计块规则，
@@ -640,6 +722,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
         reset_pending = bool(_init_state["reset_pending"])
         bad = _init_state["bad"]
         calls = [dict(c) for c in _init_state["calls"]]
+        events = [dict(e) for e in _init_state.get("events", ())]
     else:
         meta, model = {}, ""
         calls, head = [], []
@@ -651,23 +734,35 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
         enc_stats = [0, 0, 0, 0]
         reset_pending = False
         bad = 0
+        events = []
     matched_reply = None
     matched_messages = {}
     ctx = []
     response = []
     want_turns = turn_index or (keep_ctx and not lean)
-    want_reason_out = keep_ctx and not lean and not turn_index
+    want_reason_out = keep_ctx and not lean and not turn_index and keep_outputs
+    # lean 详情：纯字符串工具返回走字节级快路径（仅需长度/估算/bloom 文本）。
+    fast_out = keep_ctx and lean and not turn_index
     reason_out = []
     is_reasoning = [False]
-    events, messages = [], {}
+    is_output = [False]
+    messages = {}
+    # 检查点里的 calls/events 条目冻结成不可变副本，多个检查点共享同一批 dict。
+    # 行边界时此前的记录已处理完毕，之后不会再被修改。
+    frozen_calls, frozen_events, frozen_n = [], [], [0, 0]
+    next_mark = [(_start_offset + _ckpt_every) if (_ckpt_out is not None and _ckpt_every > 0)
+                 else float("inf")]
 
-    def _snapshot_state(complete_off):
-        if _ckpt_out is None or "offset" in _ckpt_out:
-            return
-        keep_calls = ([dict(c) for c in calls if "_legacy" not in c]
-                      if has_fresh[0] else [dict(c) for c in calls])
-        _ckpt_out["offset"] = complete_off
-        _ckpt_out["state"] = {
+    def _state_now():
+        while frozen_n[0] < len(calls):
+            frozen_calls.append(dict(calls[frozen_n[0]]))
+            frozen_n[0] += 1
+        while frozen_n[1] < len(events):
+            frozen_events.append(dict(events[frozen_n[1]]))
+            frozen_n[1] += 1
+        keep_calls = ([c for c in frozen_calls if "_legacy" not in c]
+                      if has_fresh[0] else list(frozen_calls))
+        state = {
             "meta": dict(meta),
             "model": model,
             "head": [dict(h) for h in head],
@@ -680,6 +775,20 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
             "bad": bad,
             "calls": keep_calls,
         }
+        if frozen_events:
+            state["events"] = list(frozen_events)
+        return state
+
+    def _snapshot_state(complete_off):
+        if _ckpt_out is None or "offset" in _ckpt_out:
+            return
+        _ckpt_out["offset"] = complete_off
+        _ckpt_out["state"] = _state_now()
+
+    def _mark_state(complete_off):
+        next_mark[0] = complete_off + _ckpt_every
+        if "offset" not in _ckpt_out:
+            _ckpt_out.setdefault("marks", []).append((complete_off, _state_now()))
 
     def _handle_compacted_head(hb):
         nonlocal reset_pending
@@ -733,6 +842,9 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
                 is_reasoning[0] = True
                 return False
             return not ((keep_ctx or turn_index) and pt == b"compaction")
+        if fast_out and (pt == b"function_call_output" or pt == b"custom_tool_call_output"):
+            is_output[0] = True
+            return False
         if keep_ctx or (turn_index and pt == b"message"):
             return False
         if pt == b"message":
@@ -793,6 +905,8 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
         def _scan_buf(buf, base_off, size):
             pos = 0
             while pos < size:
+                if base_off + pos >= next_mark[0]:
+                    _mark_state(base_off + pos)
                 nl = buf.find(b"\n", pos)
                 if nl < 0:
                     _snapshot_state(base_off + pos)
@@ -822,6 +936,13 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
                         pos = end + 1
                         continue
                 raw_b = strip_image_payloads(raw_b)
+                if is_output[0]:
+                    is_output[0] = False
+                    row = _fast_output_row(raw_b, bloom is not None, tokens)
+                    if row is not None:
+                        yield row
+                        pos = end + 1
+                        continue
                 try:
                     row = jdec(raw_b.decode("utf-8"))
                 except UnicodeDecodeError:
@@ -878,6 +999,12 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
                 if raw is None:
                     continue
             raw = strip_image_payloads(raw)
+            if is_output[0]:
+                is_output[0] = False
+                row = _fast_output_row(raw, bloom is not None, tokens)
+                if row is not None:
+                    yield row
+                    continue
             try:
                 row = jdec(raw.decode("utf-8"))
             except UnicodeDecodeError:
@@ -1034,6 +1161,18 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
                         head.append({"k": "user", "t": txt})
                 continue
             if k:
+                fo = d.get("_fo") if fast_out else None
+                if fo is not None:
+                    # 与下方 lean 字符串路径逐字段一致：bloom 文本、长度、估算、工具名、call_id、退出码。
+                    n_txt, e_txt, f_txt = fo
+                    if bloom is not None:
+                        bloom.add(f_txt)
+                    tool = pl.get("name") or ""
+                    ctx.append({"k": k, "l": "工具返回 · %s" % tool, "n": n_txt, "t": "",
+                                "c": "", "ts": _ms(d.get("timestamp")),
+                                "e": e_txt if tokens else 0, "src": "codex"})
+                    ctx[-1].update(tool=tool, cid=pl.get("call_id"), exit_code=exit_code(pl))
+                    continue
                 txt = _text(pl) if pt in ("message", "agent_message") else (
                     pl.get("arguments") or pl.get("input") or "")
                 if pt in ("function_call_output", "custom_tool_call_output"):
@@ -1115,7 +1254,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
         for idx in c.pop("_response", ()):
             b = ctx[idx]
             b["seq"] = c["seq"]
-            if b["k"] == "assistant" and not lean:
+            if b["k"] == "assistant" and not lean and keep_outputs:
                 c.setdefault("out", []).append({"kind": "assistant", "label": "助手回复",
                                                 "text": b["t"], "idx": idx})
         ro = c.pop("_reason_out", None)
@@ -1214,24 +1353,39 @@ def _merge_calls(parts):
 # 每次都把 100+ MB 历史重新解压一遍。
 _PARSED = {}
 _PARSED_PRUNE_AT = 4096
-# 活跃纯 .jsonl 尾部增量检查点：path -> ((dev, ino), offset, prefix_len, prefix_sha256, state)
-# 文件仅尾部追加时 seek(offset) 只解新增字节；截断/inode 变动/文件头变更自动回退全量解析。
+# 纯 .jsonl 行边界检查点：path -> ((dev, ino), offset, prefix_len, prefix_sha256, state, marks, fsig)
+#   offset/state  文件末（或末尾残行起点）的解析状态；文件仅尾部追加时 seek(offset) 只解新增字节，
+#                 截断/inode 变动/文件头变更自动回退全量解析。
+#   marks         文件中段按字节间隔记录的 ((offset, state), ...)，供同源分片借用较短的公共前缀。
+#   fsig          解析期间文件未变时的 (dev, ino, size, mtime_ns, ctime_ns)；None 表示本条只能
+#                 用于同路径尾部续解，不能借给其他分片（同路径续解只核验文件头，不算逐字节核验）。
+# 跨分片借用（_borrow_prefix）：同模式、同 4 KB 文件头、来源文件签名未变，且来源与目标的
+# [0:offset) 逐字节相等（mmap 分块比较）才复用来源的状态，只解析目标的 [offset:)。
+# 浅解析（keep_ctx=False）与守候轮次索引（turn_index=True）各用一张表，绝不混用。
 _TAIL_CKPT = collections.OrderedDict()
+_TURN_CKPT = collections.OrderedDict()
 _TAIL_CKPT_MAX = 32
 _TAIL_CKPT_MRU_KEEP = 8
 _TAIL_CKPT_MIN_BYTES = 256 * 1024
 _TAIL_HEAD_BYTES = 4096
 _TAIL_LOCK = threading.Lock()
+_PREFIX_MARKS = 4
+_PREFIX_MARK_MIN = 1 << 20
+_PREFIX_CMP_CHUNK = 1 << 20
+_PREFIX_CANDIDATES = 4
+# 仅供观测/测试：borrow=跨分片借用次数，borrow_bytes=借用跳过的字节，tail=同路径续解，reject=核验未过
+_PREFIX_STATS = {"borrow": 0, "borrow_bytes": 0, "tail": 0, "reject": 0}
 
 
-def _evict_tail_ckpt_locked():
+def _evict_tail_ckpt_locked(store=None):
     """按大小优先淘汰检查点，同时保留最近访问的 _TAIL_CKPT_MRU_KEEP 个活跃文件。"""
-    keys = list(_TAIL_CKPT.keys())
+    store = _TAIL_CKPT if store is None else store
+    keys = list(store.keys())
     candidates = keys[:-_TAIL_CKPT_MRU_KEEP] if _TAIL_CKPT_MRU_KEEP > 0 else keys
     if not candidates:
         candidates = keys
-    victim = min(candidates, key=lambda k: _TAIL_CKPT[k][1])
-    _TAIL_CKPT.pop(victim, None)
+    victim = min(candidates, key=lambda k: store[k][1])
+    store.pop(victim, None)
 
 
 def _file_prefix_hash(fh, nbytes):
@@ -1239,16 +1393,129 @@ def _file_prefix_hash(fh, nbytes):
     return hashlib.sha256(fh.read(nbytes)).hexdigest()
 
 
-def _parse_with_tail_ckpt(p, st):
-    if not p.endswith(".jsonl") or st.st_size < _TAIL_CKPT_MIN_BYTES:
-        return parse(p, keep_ctx=False)
+def _ckpt_sig(st):
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _common_prefix_len(ma, mb, limit):
+    """ma/mb 在 [0:limit) 内的逐字节公共前缀长度（分块比较，首个不等块内二分定位）。"""
+    pos = 0
+    step = _PREFIX_CMP_CHUNK
+    while pos < limit:
+        end = min(pos + step, limit)
+        a = ma[pos:end]
+        b = mb[pos:end]
+        if a != b:
+            lo, hi = 0, min(len(a), len(b))
+            if a[:hi] == b[:hi]:
+                return pos + hi
+            # 不变式：a[:lo] == b[:lo]，a[:hi] != b[:hi]
+            while hi - lo > 1:
+                mid = (lo + hi) // 2
+                if a[lo:mid] == b[lo:mid]:
+                    lo = mid
+                else:
+                    hi = mid
+            return pos + lo
+        pos = end
+    return limit
+
+
+def _thin_marks(marks, end_off, limit):
+    """保留至多 limit 个中段检查点：反复去掉左右邻距最小的一个，使剩余点尽量均匀。"""
+    uniq = sorted({o: s for o, s in marks if 0 < o < end_off}.items())
+    while len(uniq) > limit:
+        best_i, best_gap = 0, None
+        for i in range(len(uniq)):
+            lo = uniq[i - 1][0] if i else 0
+            hi = uniq[i + 1][0] if i + 1 < len(uniq) else end_off
+            if best_gap is None or hi - lo < best_gap:
+                best_i, best_gap = i, hi - lo
+        uniq.pop(best_i)
+    return tuple(uniq)
+
+
+def _borrow_prefix(p, st, store, mm_b):
+    """在同模式检查点表里找与 p 逐字节共享前缀的其他分片，返回 (offset, state, 可继承中段点)。"""
+    import mmap as _mmap
+    size = st.st_size
     dev_ino = (st.st_dev, st.st_ino)
     with _TAIL_LOCK:
-        ck = _TAIL_CKPT.get(p)
+        cands = []
+        for k, v in store.items():
+            if k == p or v[6] is None or v[0] == dev_ino:
+                continue
+            top = max([o for o in [v[1]] + [m[0] for m in v[5]] if 0 < o <= size] or [0])
+            if top:
+                cands.append((top, k, v))
+    if not cands:
+        return 0, None, ()
+    cands.sort(key=lambda x: -x[0])
+    heads = {}
+    best_off, best_state, best_marks = 0, None, ()
+    for top, k, v in cands[:_PREFIX_CANDIDATES]:
+        if top <= best_off:
+            break
+        plen = v[2]
+        if plen > size:
+            continue
+        h = heads.get(plen)
+        if h is None:
+            h = heads[plen] = hashlib.sha256(mm_b[:plen]).hexdigest()
+        if h != v[3]:
+            continue
+        try:
+            if _ckpt_sig(os.stat(k)) != v[6]:
+                continue
+            with open(k, "rb") as fa:
+                with _mmap.mmap(fa.fileno(), 0, access=_mmap.ACCESS_READ) as ma:
+                    eq = _common_prefix_len(ma, mm_b, top)
+                # 比较期间来源被改写则作废（ctime 不可伪造回退）。
+                if _ckpt_sig(os.fstat(fa.fileno())) != v[6]:
+                    continue
+        except (OSError, ValueError):
+            continue
+        ok = [(o, s) for o, s in ((v[1], v[4]),) + tuple(v[5]) if 0 < o <= eq]
+        if not ok:
+            with _TAIL_LOCK:
+                _PREFIX_STATS["reject"] += 1
+            continue
+        o, s = max(ok, key=lambda x: x[0])
+        if o > best_off:
+            best_off, best_state = o, s
+            best_marks = tuple(m for m in v[5] if m[0] < o)
+    return best_off, best_state, best_marks
+
+
+def _mode_parse(p, mode, **kw):
+    if mode == "turn":
+        return parse(p, turn_index=True, **kw)
+    return parse(p, keep_ctx=False, **kw)
+
+
+def _parse_shared(p, st, mode="light", cache=True):
+    """浅解析 / 轮次索引的检查点入口：同路径尾部续解 → 跨分片前缀借用 → 全量解析。
+
+    cache=False（隐私会话）时不写入并清掉该路径旧检查点，仍可借用其他分片的已缓存前缀。
+    """
+    store = _TURN_CKPT if mode == "turn" else _TAIL_CKPT
+    if not p.endswith(".jsonl") or st.st_size < _TAIL_CKPT_MIN_BYTES:
+        if not cache:
+            with _TAIL_LOCK:
+                store.pop(p, None)
+        return _mode_parse(p, mode)
+    dev_ino = (st.st_dev, st.st_ino)
+    with _TAIL_LOCK:
+        ck = store.get(p)
         if ck is not None:
-            _TAIL_CKPT.move_to_end(p)
+            if cache:
+                store.move_to_end(p)
+            else:
+                store.pop(p, None)
     start_off = 0
     init_state = None
+    keep_marks = ()
+    trusted = True
     if ck is not None and ck[0] == dev_ino and st.st_size > ck[1]:
         ck_off, ck_plen, ck_phash, ck_state = ck[1], ck[2], ck[3], ck[4]
         try:
@@ -1256,25 +1523,73 @@ def _parse_with_tail_ckpt(p, st):
                 if _file_prefix_hash(fh, ck_plen) == ck_phash:
                     start_off = ck_off
                     init_state = ck_state
+                    trusted = False
+                    with _TAIL_LOCK:
+                        _PREFIX_STATS["tail"] += 1
         except OSError:
             pass
+    if init_state is None:
+        import mmap as _mmap
+        try:
+            with open(p, "rb") as fh:
+                with _mmap.mmap(fh.fileno(), 0, access=_mmap.ACCESS_READ) as mm_b:
+                    b_off, b_state, b_marks = _borrow_prefix(p, st, store, mm_b)
+        except (OSError, ValueError):
+            b_off, b_state, b_marks = 0, None, ()
+        if b_state is not None:
+            start_off, init_state = b_off, b_state
+            keep_marks = b_marks + ((b_off, b_state),)
+            with _TAIL_LOCK:
+                _PREFIX_STATS["borrow"] += 1
+                _PREFIX_STATS["borrow_bytes"] += b_off
     new_ck = {}
-    r = parse(p, keep_ctx=False, _start_offset=start_off,
-              _init_state=init_state, _ckpt_out=new_ck)
+    every = max(_PREFIX_MARK_MIN, st.st_size // (_PREFIX_MARKS + 1)) if (cache and trusted) else 0
+    r = _mode_parse(p, mode, _start_offset=start_off, _init_state=init_state,
+                    _ckpt_out=new_ck, _ckpt_every=every)
+    if not cache:
+        return r
     off = new_ck.get("offset")
     if off and off >= _TAIL_CKPT_MIN_BYTES and "state" in new_ck:
         try:
             plen = min(_TAIL_HEAD_BYTES, off)
             with open(p, "rb") as fh:
                 phash = _file_prefix_hash(fh, plen)
+                st2 = os.fstat(fh.fileno())
+            fsig = None
+            marks = ()
+            if trusted and _ckpt_sig(st2) == _ckpt_sig(st):
+                fsig = _ckpt_sig(st2)
+                marks = _thin_marks(keep_marks + tuple(new_ck.get("marks", ())), off, _PREFIX_MARKS)
             with _TAIL_LOCK:
-                _TAIL_CKPT[p] = (dev_ino, off, plen, phash, new_ck["state"])
-                _TAIL_CKPT.move_to_end(p)
-                while len(_TAIL_CKPT) > _TAIL_CKPT_MAX:
-                    _evict_tail_ckpt_locked()
+                store[p] = (dev_ino, off, plen, phash, new_ck["state"], marks, fsig)
+                store.move_to_end(p)
+                while len(store) > _TAIL_CKPT_MAX:
+                    _evict_tail_ckpt_locked(store)
         except OSError:
             pass
     return r
+
+
+def _parse_with_tail_ckpt(p, st):
+    return _parse_shared(p, st, "light")
+
+
+def parse_turns(path, cache=True):
+    """turn_index=True 的检查点入口（codex_parts 冷索引多分片时跳过重放的父分片前缀）。
+
+    只用于不取正文的轮次索引；带 reply_key / message_keys 的取文调用仍直接走 parse()。
+    """
+    try:
+        st = os.stat(path)
+    except OSError:
+        return parse(path, turn_index=True)
+    return _parse_shared(path, st, "turn", cache=cache)
+
+
+def drop_turn_ckpt(path):
+    """移除指定路径的轮次索引检查点（隐私开启等场景）。"""
+    with _TAIL_LOCK:
+        _TURN_CKPT.pop(path, None)
 
 
 def _parse_cached(p):
@@ -1298,6 +1613,8 @@ def _parse_cached(p):
         with _TAIL_LOCK:
             for k in [k for k in _TAIL_CKPT if k not in live]:
                 _TAIL_CKPT.pop(k, None)
+            for k in [k for k in _TURN_CKPT if k not in live]:
+                _TURN_CKPT.pop(k, None)
         _PARSED_PRUNE_AT = max(4096, len(_PARSED) + max(1024, len(_PARSED) // 2))
     return r
 
@@ -1476,7 +1793,7 @@ def merge_parsed(items, mtime_map=None):
     return out
 
 
-def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
+def build(path, file_hint=None, tokens=True, lean=False, bloom=None, keep_outputs=True):
     """伪路径 codex://<sid> → (ctx, calls, meta, turns)。
 
     同一 sid 的多个分片里取 calls 最多的那份：块级详情必须与 calls 同源，
@@ -1508,7 +1825,7 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
     if file_hint and os.path.isfile(file_hint):
         seen.add(file_hint)
         try:
-            r = parse(file_hint, tokens=tokens, lean=lean, bloom=bloom)
+            r = parse(file_hint, tokens=tokens, lean=lean, bloom=bloom, keep_outputs=keep_outputs)
             if _is_exact_sub_tid(r):
                 best = r
             elif r["sid"] == sid:
@@ -1537,7 +1854,7 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
             ranked.sort()
             for _, _, _, best_p in ranked:
                 try:
-                    r = parse(best_p, tokens=tokens, lean=lean, bloom=bloom)
+                    r = parse(best_p, tokens=tokens, lean=lean, bloom=bloom, keep_outputs=keep_outputs)
                     if _matches_target(r):
                         if _is_exact_sub_tid(r) or not _is_sub(r):
                             best = r
@@ -1551,7 +1868,7 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
             for p in cand:
                 seen.add(p)
                 try:
-                    r = parse(p, tokens=tokens, lean=lean, bloom=bloom)
+                    r = parse(p, tokens=tokens, lean=lean, bloom=bloom, keep_outputs=keep_outputs)
                 except Exception:
                     continue
                 if _matches_target(r):
@@ -1579,7 +1896,7 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
         ranked.sort()
         for _, _, _, best_p in ranked:
             try:
-                r = parse(best_p, tokens=tokens, lean=lean, bloom=bloom)
+                r = parse(best_p, tokens=tokens, lean=lean, bloom=bloom, keep_outputs=keep_outputs)
                 if _matches_target(r):
                     best = r
                     break
