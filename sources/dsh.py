@@ -137,6 +137,7 @@ def _apply_settled(rblk, info):
 
 # path → ((mtime_ns, size), 轻量结果)，只在文件变动时重新解压
 _PARSED = {}
+_PARSED_PRUNE_AT = 4096
 
 
 def session_file_sigs(home=None):
@@ -797,16 +798,18 @@ def _parse_cached(p):
         st = os.stat(p)
     except OSError:
         return None
+    global _PARSED_PRUNE_AT
     key = (st.st_mtime_ns, st.st_size)
     hit = _PARSED.get(p)
     if hit and hit[0] == key:
         return hit[1]
     r = parse(p, keep_ctx=False)
     _PARSED[p] = (key, r)
-    if len(_PARSED) > 4096:          # 防止长期运行堆积已删除的路径
+    if len(_PARSED) > _PARSED_PRUNE_AT:          # 动态抬高水位，避免超过 4096 文件时退化为 O(N^2)
         live = set(session_files())
         for k in [k for k in _PARSED if k not in live]:
             _PARSED.pop(k, None)
+        _PARSED_PRUNE_AT = max(4096, len(_PARSED) * 2)
     return r
 
 

@@ -3085,9 +3085,9 @@ def _scan_sources(changed, force, light=False, local_ws=None):
     agy_sizes = {p: sum(sig[1] for sig in sig_maps["antigravity"][p] if sig)
                  for p in agy_changed}
     total_bytes = total_local_bytes + total_codex_bytes + reuse_ext_bytes + sum(agy_sizes.values())
-    # 轻量路径单核已达 ~200 MB/s，小库启进程池反而多出 spawn 开销；
+    # 轻量路径单核已达 ~200 MB/s，实测 82 MiB 启 7 核仅省 238 ms 却抬高 4.1× 峰值 PSS；
     # 仅在待扫变更语料足够大时启用并行（活跃会话单文件追加直接走进程内增量快路径）。
-    min_mb = (96 if os.name == "nt" else 64) if light else (32 if os.name == "nt" else 24)
+    min_mb = (192 if os.name == "nt" else 128) if light else (32 if os.name == "nt" else 24)
     big_enough = total_bytes >= min_mb * 1024 * 1024
     ext_task_cnt = (len(ext_light_reuse) if ext_light_reuse is not None
                     else (len(codex_changed) + len(agy_changed) + len(dsh_changed) + len(dirty_whole_srcs)))
@@ -3105,9 +3105,9 @@ def _scan_sources(changed, force, light=False, local_ws=None):
             from concurrent.futures import FIRST_COMPLETED, wait
             est_tasks = len(paths) + (ext_task_cnt if need_ext else 0)
             cpu = _cpu_workers()
-            # 首页 light 维持最高 8 核保首屏速度；后台 deep 封顶 6 核（8 核实测 6→8 仅省 0.22s/+56 MiB），
+            # 首页 light 封顶 4 核控制峰值 PSS；后台 deep 封顶 6 核（8 核实测 6→8 仅省 0.22s/+56 MiB），
             # 避免 16~24 核桌面机拉起过多解析子进程推高峰值 PSS。
-            cap = 8 if light else 6
+            cap = 4 if light else 6
             by_size = max(2, int(total_bytes // (16 * 1024 * 1024)))
             workers = min(cap, cpu, max(2, est_tasks), by_size)
             try:

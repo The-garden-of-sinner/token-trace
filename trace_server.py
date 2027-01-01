@@ -1045,6 +1045,23 @@ INLINE_CSS = ContextVar("inline_css", default=False)
 CURRENT_URL = ContextVar("current_url", default="")
 
 
+def _est_derived_bytes(d):
+    """估算单个已解析派生会话的内存占用（保守按 2 B/字符 + 元数据常数）。"""
+    ctx = d.get("ctx") or ()
+    calls = d.get("calls") or ()
+    txt = 0
+    for b in ctx:
+        t = b.get("t")
+        if t:
+            txt += len(t)
+    for c in calls:
+        for o in c.get("out") or ():
+            ot = o.get("text")
+            if ot:
+                txt += len(ot)
+    return 65536 + len(ctx) * 256 + len(calls) * 384 + txt * 2
+
+
 class Store(object):
     """会话索引 + 按需解析 + LRU 缓存。
 
@@ -1073,6 +1090,9 @@ class Store(object):
         self._public_rules = None
         self._public_by_id = {}
         self._cache = OrderedDict()
+        self._cache_est = {}
+        self._cache_bytes = 0
+        self.budget_bytes = None
         # 跨会话查询只复用计数、分类和块号，避免把全文装进详情缓存。
         self._metrics = OrderedDict()
         self._metrics_bytes = 0
@@ -1141,7 +1161,7 @@ class Store(object):
         dropped = False
         for sid in list(self._cache):
             if rules.enabled(self._cache[sid]["s"]):
-                del self._cache[sid]
+                self._cache_drop_locked(sid)
                 dropped = True
         for sid in list(self._digests):
             s = self._by_id.get(sid)
@@ -1262,6 +1282,34 @@ class Store(object):
         with self.lock:
             return sid in self._cache
 
+    def _cache_drop_locked(self, sid):
+        hit = self._cache.pop(sid, None)
+        self._cache_bytes -= self._cache_est.pop(sid, 0)
+        if self._cache_bytes < 0:
+            self._cache_bytes = 0
+        return hit is not None
+
+    def _cache_evict_locked(self):
+        dropped = False
+        while len(self._cache) > self.cap or (
+                self.budget_bytes is not None and self._cache_bytes > self.budget_bytes
+                and len(self._cache) > 1):
+            old_sid, _ = self._cache.popitem(last=False)
+            self._cache_bytes -= self._cache_est.pop(old_sid, 0)
+            dropped = True
+        if self._cache_bytes < 0:
+            self._cache_bytes = 0
+        return dropped
+
+    def _cache_set_locked(self, sid, d):
+        est = _est_derived_bytes(d)
+        self._cache_bytes -= self._cache_est.get(sid, 0)
+        self._cache_est[sid] = est
+        self._cache_bytes += est
+        self._cache[sid] = d
+        self._cache.move_to_end(sid)
+        return self._cache_evict_locked()
+
     def put_derived(self, sid, d):
         """把子进程派生好的会话放进缓存（预热用，主线程只剩这一步）。
 
@@ -1276,9 +1324,7 @@ class Store(object):
             if d["s"].get("_rev") != s.get("_rev"):
                 return False
             d["s"] = s
-            self._cache[sid] = d
-            while len(self._cache) > self.cap:
-                self._cache.popitem(last=False)
+            self._cache_set_locked(sid, d)
             return True
 
     def digest(self, sid):
@@ -1362,17 +1408,16 @@ class Store(object):
             cap = min(want, CACHE_FALLBACK_MAX)
         else:
             cap = max(CACHE_MIN, min(want, int(budget / SESSION_MB)))
-        if not force and cap < self.cap and cap > self.cap * 0.75:
+        if not force and self.budget_bytes is not None and cap < self.cap and cap > self.cap * 0.75:
             return                      # 小幅回落不动，避免缓存洗牌
         self.cap = cap
+        self.budget_bytes = int(budget * 1048576) if budget is not None else None
         # 缩容后立刻淘汰，不等下一次 get 才发现超容
-        dropped = False
-        while len(self._cache) > self.cap:
-            self._cache.popitem(last=False)
-            dropped = True
+        dropped = self._cache_evict_locked()
         if dropped:
             trim_heap()
         self.plan = {"cap": self.cap, "want": want, "budget_mb": budget,
+                     "cache_est_mb": round(self._cache_bytes / 1048576.0, 2),
                      "total_mb": mem.total_mb(), "avail_mb": mem.live_available_mb()}
 
     def is_index_ready(self):
@@ -1468,9 +1513,10 @@ class Store(object):
             if self._by_id.get(key[0], {}).get("_rev") != stamp[0]:
                 self._metrics_bytes -= len(payload)
                 del self._metrics[key]
-        for cache in (self._cache, self._digests):
-            for sid in cache.keys() - self._by_id.keys():
-                del cache[sid]
+        for sid in self._cache.keys() - self._by_id.keys():
+            self._cache_drop_locked(sid)
+        for sid in self._digests.keys() - self._by_id.keys():
+            del self._digests[sid]
         self._public_base = None
         # 释放持有旧 rows_b / rows_c 的概览与 API 缓存。
         _drop_derived_caches()
@@ -1727,7 +1773,7 @@ class Store(object):
                 if (d["s"].get("_rev") != s.get("_rev") or d["s"]["path"] != s["path"]
                         or d.get("_mtime") != s.get("mtime")
                         or d.get("_calls") != s.get("raw_calls", s.get("calls"))):
-                    self._cache.pop(sid, None)
+                    self._cache_drop_locked(sid)
                 else:
                     self._cache.move_to_end(sid)
                     if d["s"] is not s:
@@ -1750,9 +1796,7 @@ class Store(object):
             d["parse_ms"] = int((time.time() - t0) * 1000)
             with self.lock:
                 if index is self._index and not self.privacy.enabled(s):
-                    self._cache[sid] = d
-                    while len(self._cache) > self.cap:
-                        self._cache.popitem(last=False)
+                    self._cache_set_locked(sid, d)
             return d
         finally:
             with self.lock:

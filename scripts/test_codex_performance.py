@@ -532,6 +532,25 @@ class Streaming(unittest.TestCase):
             self.assertEqual(hits[0], [])
             self.assertEqual(rsm.call_count, 1)
 
+    def test_store_byte_budget_lru_evicts_heavy_sessions(self):
+        import trace_server as T
+
+        st = T.Store(cap=10)
+        st.budget_bytes = 2 * 1024 * 1024
+        with st.lock:
+            def make_d(sid, chars):
+                return {"s": {"id": sid, "path": "/tmp/" + sid, "_rev": (1,)},
+                        "ctx": [{"t": "x" * chars}], "calls": []}
+            st._cache_set_locked("a", make_d("a", 600_000))
+            st._cache_set_locked("b", make_d("b", 600_000))
+            self.assertEqual(list(st._cache.keys()), ["b"])
+            self.assertLessEqual(st._cache_bytes, st.budget_bytes)
+            st._cache_set_locked("huge", make_d("huge", 2_000_000))
+            # 超预算单条仍保留自身，避免当前查看的巨型会话立刻自淘汰
+            self.assertEqual(list(st._cache.keys()), ["huge"])
+            st._cache_drop_locked("huge")
+            self.assertEqual(st._cache_bytes, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

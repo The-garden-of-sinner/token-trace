@@ -48,6 +48,7 @@ except ImportError:
 AG_HOME = os.environ.get("AG_HOME", os.path.expanduser("~/.gemini/antigravity"))
 _PREFIX = "antigravity://"
 _PARSED = {}          # path -> ((mtime_ns, size), 轻量结果)
+_PARSED_PRUNE_AT = 4096
 # Antigravity 会在模型名后拼推理档位（如 gemini-4-neon-high / -xhigh、
 # claude-sonnet-5-5-medium）。档位只是同一模型的一次调用配置，不是不同模型，
 # 解析时统一去掉，会话/首页/明细按基础模型聚合，价格仍按基础模型档位取。
@@ -987,15 +988,17 @@ def session_signature(path, home=None):
 
 
 def _parse_cached(path, key, home=None):
+    global _PARSED_PRUNE_AT
     hit = _PARSED.get(path)
     if hit and hit[0] == key:
         return hit[1]
     r = parse(path, keep_ctx=False, home=home)
     _PARSED[path] = (key, r)
-    if len(_PARSED) > 4096:
+    if len(_PARSED) > _PARSED_PRUNE_AT:
         live = set(session_files())
         for k in [k for k in _PARSED if k not in live]:
             _PARSED.pop(k, None)
+        _PARSED_PRUNE_AT = max(4096, len(_PARSED) * 2)
     return r
 
 
