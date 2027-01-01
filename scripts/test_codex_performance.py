@@ -499,6 +499,39 @@ class Streaming(unittest.TestCase):
             self.assertTrue(full["calls"][0].get("reset_before"))
             self.assertEqual(len(full["ctx"]), 2)
 
+    def test_bloom_cjk_and_early_saturation(self):
+        from core import bloom as bl
+
+        sample = "性能分析与缓存优化 TokenTrace_2027 索引构建速度测试\n".encode("utf-8") * 5
+        bf = bl.bloom_from_raw_bytes(sample)
+        bf_g, grams = bl.bloom_from_raw_bytes(sample, keep_grams=True)
+        self.assertEqual(bf, bf_g)
+        self.assertIsNotNone(grams)
+        for term in ("性能", "缓存优化", "tokentrace", "索引构建"):
+            self.assertTrue(bl.may_contain(bf, bl.query_checks(term)), term)
+        # 超过 2 MiB 的高熵 ASCII 块应在 _feed 阶段早停返回全 1 位图且不入倒排。
+        big_ascii = b" ".join(b"a%06d" % i for i in range(120_000))
+        self.assertEqual(bl.bloom_from_raw_bytes(big_ascii, keep_grams=False), b"\xff" * bl.BLOOM_BYTES)
+
+    def test_search_scope_all_skips_codex_blocks_when_bloom_misses(self):
+        from core import bloom as bl
+        import trace_server as T
+
+        bb = bl.BloomBuilder()
+        bb.add("only_present_token")
+        blm = bb.finish()
+        fake = {"id": "codex-miss", "ws": "/tmp", "src": "codex", "path": "codex://miss",
+                "file": "/tmp/fake.jsonl", "mtime": 1000, "bloom": blm, "bloom_scope": "blocks"}
+        with patch.object(T.STORE, "sessions", return_value=[fake]), \
+                patch.object(T.STORE, "_cache", {}), \
+                patch.object(T, "_block_rows_ext", return_value=None), \
+                patch.object(codex, "search_blocks_early", side_effect=AssertionError("should skip blocks")), \
+                patch.object(codex, "reasoning_summaries_may_match", return_value=False) as rsm:
+            T.SEARCH_CACHE.clear()
+            hits = T.search("absent_needle_zzqxv", scope="all")
+            self.assertEqual(hits[0], [])
+            self.assertEqual(rsm.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

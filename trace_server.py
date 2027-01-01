@@ -3146,9 +3146,21 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None,
                        or os.environ.get("TRACE_NO_PREFILTER"))
     bchecks = () if os.environ.get("TRACE_NO_PREFILTER") else bloom_mod.query_checks(q)
     ic_cand = None
+    ic_blocks_cand = None
     if not sid and _IC.enabled() and not os.environ.get("TRACE_NO_PREFILTER"):
         ic_cand = _IC.candidate_sids(
             q, _get_fp(), require_all_scope=(scope in ("all", "outputs")))
+        if scope == "all" and any(s.get("src") == "codex" for s in targets):
+            ic_blocks_cand = _IC.candidate_sids(q, _get_fp(), require_all_scope=False)
+
+    def _blocks_may_hit(s):
+        if ic_blocks_cand is not None:
+            matched_b, synced_b = ic_blocks_cand
+            if s["id"] in synced_b and s["id"] not in matched_b:
+                return False
+        if bchecks and s.get("bloom") and s.get("bloom_scope") in ("blocks", "all"):
+            return bloom_mod.may_contain(s["bloom"], bchecks)
+        return True
 
     def _bloom_may_hit(s, sc):
         if ic_cand is not None:
@@ -3218,7 +3230,12 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None,
                     return False
                 rem = limit - len(hits)
                 want = min(cap, rem) if cap else rem
-                st_e, rows_e = _ext_early(s, want)
+                # Codex 的 lean Bloom / 倒排仅覆盖 blocks 作用域：scope=all 判定块无命中时
+                # 跳过 search_blocks_early，仅核查 reasoning 可见摘要（零假阴性）。
+                if scope == "all" and path.startswith("codex://") and not _blocks_may_hit(s):
+                    st_e, rows_e = "empty", []
+                else:
+                    st_e, rows_e = _ext_early(s, want)
                 # Codex 助手回答文本在块里（c["out"] 带 idx 的段 scope="all" 会跳过），但 reasoning 可见摘要
                 # 是无 idx 的 out 段；search_blocks_early 的 "empty" 仅指无块命中，不能据此否定 reasoning 摘要。
                 # 已收满配额（full/complete）时无需再扫摘要；否则若 summary 字节预筛可能命中，回退完整 G.build。
@@ -6819,7 +6836,7 @@ def warm_local_blooms(sessions, keep_grams=False):
         p = s.get("path") or ""
         if not p or "://" in p or STORE.privacy.enabled(s):
             continue
-        if not keep_grams and s.get("bloom"):
+        if not keep_grams and s.get("bloom") and s.get("bloom_scope") == "all":
             continue
         try:
             st = os.stat(p)

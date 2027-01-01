@@ -2170,22 +2170,16 @@ def scan_file(f):
     原先这里是独立的一遍轻量扫描（只解 rawUsage 那几行），和预热里的 build 各跑
     一遍全量 json.loads —— 本机 11.0 s + 21.8 s，合并后只跑一遍。
     """
-    keep_g = bool(os.environ.get("_TT_CACHE_GRAMS"))
     # 默认冷启动不在 deep 主路径里为 540 MB 本地 JSONL 构 Bloom（避免拖慢 deep 与 /stats）：
-    # 本地 Bloom 改由 deep 就绪后的后台预热线程从页缓存原始字节零 json.loads 补齐；
-    # 仅显式启用磁盘倒排同步（_TT_CACHE_GRAMS=1）时随扫描一并生成。
-    bb = BloomBuilder(keep_grams=True) if keep_g else None
-    ctx, calls, meta, turns = build(f, full=True, lean=True, scan=True, bloom=bb)
+    # 本地 Bloom 改由 deep 就绪后从页缓存原始字节零 json.loads 补齐为 scope='all'，
+    # 供 search(scope='all') 与倒排索引直接剪枝，避免在 scan_file 里重复构 blocks 级 Bloom。
+    ctx, calls, meta, turns = build(f, full=True, lean=True, scan=True, bloom=None)
     s = meta["_scan"]
     s["path"] = f
     s["id"] = os.path.basename(f)[:-6]
     uses = _block_uses(calls, len(ctx))
     # ws / 标题由调用方从 db 补齐，这里先留空（见 scan_all）
     s["digest"] = session_summary(ctx, calls, meta, turns, s["id"], "", uses=uses)
-    if bb is not None:
-        s["bloom"] = bb.finish()
-        s["bloom_scope"] = "blocks"
-        s["_grams"] = bb.grams_u32()
     if not os.environ.get("TRACE_NO_ROWS"):
         # /rank 的块行 / 调用行。关掉可省约 40 MB 常驻，代价是那三个页面
         # 退回全库现解析（本机 20 s 级）。只在扫描 worker 里算，不必回主进程重算。
@@ -4037,26 +4031,41 @@ def scan_all(force=False, light=False):
                 else:
                     still_changed.append((f, fsig))
             changed = still_changed
+    ext, local = _scan_sources(changed, force, light=light, local_ws=local_ws)
     need_ngrams = []
     if not light and _IC.can_write(explicit=force) and _IC.options().get("save_ngrams"):
         ng_fps = _IC.synced_ngram_fps()
-        in_changed = {f for f, _ in changed}
         for f, st in file_stats.items():
-            if f in in_changed:
-                continue
             fsig = (st.st_mtime_ns, st.st_size)
             sid = os.path.basename(f)[:-6]
             hit_s = _SCAN_FILES.get(f)
-            if hit_s is not None and (hit_s[1].get("_priv_stub") or _IC.is_private(hit_s[1])):
+            if hit_s is None or hit_s[1].get("_priv_stub") or _IC.is_private(hit_s[1]):
                 continue
-            if ng_fps.get(sid) not in ((repr(fsig), "blocks"), (repr(fsig), "all")):
-                if hit_s is not None:
-                    need_ngrams.append((sid, f, fsig))
-                else:
-                    changed.append((f, fsig))
-    ext, local = _scan_sources(changed, force, light=light, local_ws=local_ws)
+            if ng_fps.get(sid) != (repr(fsig), "all"):
+                need_ngrams.append((sid, f, fsig))
     if need_ngrams:
-        ng_rows = _raw_bloom_worker((need_ngrams, True))
+        ng_rows = []
+        ng_total = sum(x[2][1] for x in need_ngrams)
+        ng_par = False
+        if len(need_ngrams) >= 4 and ng_total >= 4 * 1024 * 1024 and _can_spawn_pool():
+            try:
+                import multiprocessing
+                from concurrent.futures import ProcessPoolExecutor
+                workers = min(4, len(need_ngrams), _cpu_workers())
+                if workers >= 2 and not multiprocessing.current_process().daemon:
+                    ordered_ng = sorted(need_ngrams, key=lambda x: -x[2][1])
+                    chunks = [[] for _ in range(workers)]
+                    for idx_ng, item_ng in enumerate(ordered_ng):
+                        chunks[idx_ng % workers].append(item_ng)
+                    with ProcessPoolExecutor(workers, mp_context=_mp_ctx()) as pool:
+                        futs_ng = [pool.submit(_raw_bloom_worker, (ch, True)) for ch in chunks if ch]
+                        for fut_ng in futs_ng:
+                            ng_rows.extend(fut_ng.result())
+                    ng_par = True
+            except (ImportError, OSError, RuntimeError):
+                ng_par = False
+        if not ng_par:
+            ng_rows = _raw_bloom_worker((need_ngrams, True))
         ng_entries = []
         for sid, f, fsig, bf, gbytes in ng_rows:
             hit = _SCAN_FILES.get(f)

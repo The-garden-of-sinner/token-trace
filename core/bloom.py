@@ -110,22 +110,23 @@ def _hashes_from_tokens(seen_b, cap=None, raw_cap=None):
                 cjk_tokens.append(tok)
     if cjk_tokens:
         text_u = b" ".join(cjk_tokens).decode("utf-8", "ignore")
-        for run in set(_RUN_RE.findall(text_u)):
+        runs = set(_RUN_RE.findall(text_u))
+        if raw_cap is not None:
+            for run in runs:
+                raw_cnt += (len(run) - 2) if ord(run[0]) < 128 else (len(run) - 1)
+                if raw_cnt > raw_cap:
+                    return None
+        for run in runs:
             if ord(run[0]) < 128:
                 raw = run.encode("ascii")
                 span = len(raw) - 2
-                raw_cnt += span
-                if raw_cap is not None and raw_cnt > raw_cap:
-                    return None
                 for i in range(span):
                     g_raw.add(raw[i:i + 3])
             else:
-                span = len(run) - 1
-                raw_cnt += span
-                if raw_cap is not None and raw_cnt > raw_cap:
-                    return None
-                for i in range(span):
-                    g_raw.add(run[i:i + 2].encode("utf-8"))
+                # _RUN_RE 保证非 ASCII 段全落在 [\u4e00-\u9fff]，UTF-8 恒为 3 字节/字。
+                rb = run.encode("utf-8")
+                for i in range(0, len(rb) - 3, 3):
+                    g_raw.add(rb[i:i + 6])
             if cap is not None and len(g_raw) > cap:
                 return None
     crc = zlib.crc32
@@ -230,16 +231,38 @@ def bloom_from_raw_bytes(raw_bytes, keep_grams=False):
         return (empty, b"") if keep_grams else empty
     seen_b = set()
     chunk = 2 * 1024 * 1024
+    raw_cap = KEEP_RAW_GRAM_CAP if keep_grams else RAW_GRAM_CAP
+    saturated = [False]
+    next_check = [0]
+
+    def _check_sat():
+        if len(seen_b) >= next_check[0]:
+            next_check[0] = max(1, len(seen_b) * 2)
+            rem = raw_cap
+            for tok in seen_b:
+                if tok.isascii() and len(tok) > 2:
+                    rem -= len(tok) - 2
+                    if rem < 0:
+                        saturated[0] = True
+                        seen_b.clear()
+                        return True
+        return False
 
     def _feed(buf):
+        if saturated[0]:
+            return
         n = len(buf)
         if n <= chunk:
             seen_b.update(buf.translate(_T256).split())
+            if _check_sat():
+                return
         else:
             # 2 MB 块切分时保留 64 字节边界重叠，防止词被跨块截断造成漏 gram
             for off in range(0, n, chunk):
                 lo = max(0, off - 64) if off else 0
                 seen_b.update(buf[lo:off + chunk].translate(_T256).split())
+                if _check_sat():
+                    return
         # JSON 里若含 \uXXXX 转义的中文/ASCII，用 C 层 bytes.find 定位并跳过 \u0000-\u002f
         # （含海量 ANSI \u001b 颜色码）等非词字符区间，避免 Python 正则全文件逐字节扫描。
         if b"\\u" in buf:
@@ -283,7 +306,7 @@ def bloom_from_raw_bytes(raw_bytes, keep_grams=False):
         # 图片 base64 属于高熵编码字节，提 gram 会瞬间打满 3-gram 空间（甚至触发饱和退出倒排）。
         # 按换行对齐分块剥离并直接流式喂入 seen_b，避免合并回整份大 bytes 造成双倍峰值内存。
         pos, total, step = 0, len(raw_bytes), 8 * 1024 * 1024
-        while pos < total:
+        while pos < total and not saturated[0]:
             end = min(total, pos + step)
             if end < total:
                 nl = raw_bytes.find(b"\n", end)
@@ -292,10 +315,13 @@ def bloom_from_raw_bytes(raw_bytes, keep_grams=False):
             pos = end + 1 if end < total else total
     else:
         _feed(raw_bytes)
+    if saturated[0]:
+        bf = b"\xff" * BLOOM_BYTES
+        return (bf, None) if keep_grams else bf
     u32 = _hashes_from_tokens(
         seen_b,
         cap=KEEP_GRAM_CAP if keep_grams else GRAM_CAP,
-        raw_cap=KEEP_RAW_GRAM_CAP if keep_grams else RAW_GRAM_CAP)
+        raw_cap=raw_cap)
     if u32 is None:                     # 饱和：全 1 位图，keep_grams 返回 None 跳过入倒排（零假阴性）
         bf = b"\xff" * BLOOM_BYTES
         return (bf, None) if keep_grams else bf
