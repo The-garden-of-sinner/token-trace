@@ -551,6 +551,71 @@ class Streaming(unittest.TestCase):
             st._cache_drop_locked("huge")
             self.assertEqual(st._cache_bytes, 0)
 
+    def test_codex_tail_append_checkpoint_parity_and_invalidation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "live.jsonl"
+            base_rows = [
+                record("response_item", type="message", role="user",
+                       content=[{"type": "input_text", "text": "start"}]),
+                record("response_item", type="function_call", name="shell", call_id="c1",
+                       arguments='{"cmd":"ls"}'),
+                record("token_usage_record", usage={"input_tokens": 100, "output_tokens": 10}),
+            ]
+            p.write_bytes(rollout(base_rows))
+            with patch.object(codex, "_TAIL_CKPT_MIN_BYTES", 0):
+                codex._TAIL_CKPT.pop(str(p), None)
+                codex._PARSED.pop(str(p), None)
+                try:
+                    # 1. 初次建点
+                    r1 = codex.parse_one(str(p))[1]
+                    self.assertEqual(r1, codex.parse(str(p), keep_ctx=False))
+                    self.assertIn(str(p), codex._TAIL_CKPT)
+                    off1 = codex._TAIL_CKPT[str(p)][1]
+
+                    # 2. 追加含未终止残行的尾部，再补完该行 + compacted + 新调用
+                    extra1 = json.dumps({"timestamp": "2026-03-01T00:00:05.000Z",
+                                         "type": "compacted", "payload": {"replacement_history": []}}) + "\n"
+                    partial = '{"timestamp":"2026-03-01T00:00:06.000Z","type":"token_usage_record","payload":{"usage":{"input_tokens":200,"output_tokens":20}}}'
+                    with p.open("ab") as fh:
+                        fh.write((extra1 + partial).encode("utf-8"))
+                    r2 = codex._parse_cached(str(p))
+                    self.assertEqual(r2, codex.parse(str(p), keep_ctx=False))
+                    # 残行未带换行，检查点不能越过残行起点
+                    self.assertGreater(codex._TAIL_CKPT[str(p)][1], off1)
+                    self.assertLess(codex._TAIL_CKPT[str(p)][1], p.stat().st_size)
+
+                    # 3. 补全换行并再追加一条调用（验证不重复、不漏记）
+                    with p.open("ab") as fh:
+                        fh.write(b"\n" + (json.dumps(record(
+                            "token_usage_record", usage={"input_tokens": 300, "output_tokens": 30})) + "\n").encode())
+                    r3 = codex.parse_one(str(p))[1]
+                    self.assertEqual(r3, codex.parse(str(p), keep_ctx=False))
+                    self.assertEqual([c["pin"] for c in r3["calls"]], [100, 200, 300])
+                    self.assertTrue(r3["calls"][1].get("reset_before"))
+
+                    # 4. 截断/重写（更大体积但头部变化）必须回退全量解析
+                    rewritten = rollout([
+                        record("response_item", type="message", role="user",
+                               content=[{"type": "input_text", "text": "rewritten " * 120}]),
+                        record("token_usage_record", usage={"input_tokens": 77, "output_tokens": 7}),
+                    ], sid="new-sid")
+                    p.write_bytes(rewritten)
+                    r4 = codex.parse_one(str(p))[1]
+                    self.assertEqual(r4, codex.parse(str(p), keep_ctx=False))
+                    self.assertEqual(r4["sid"], "new-sid")
+                    self.assertEqual([c["pin"] for c in r4["calls"]], [77])
+
+                    # 5. 截断到更短尺寸
+                    short = rollout([record("token_usage_record", usage={"input_tokens": 11, "output_tokens": 1})],
+                                    sid="short-sid")
+                    p.write_bytes(short)
+                    r5 = codex.parse_one(str(p))[1]
+                    self.assertEqual(r5, codex.parse(str(p), keep_ctx=False))
+                    self.assertEqual([c["pin"] for c in r5["calls"]], [11])
+                finally:
+                    codex._TAIL_CKPT.pop(str(p), None)
+                    codex._PARSED.pop(str(p), None)
+
 
 if __name__ == "__main__":
     unittest.main()

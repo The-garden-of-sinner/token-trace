@@ -24,6 +24,7 @@ import io
 import json
 import os
 import re
+import threading
 import time
 
 try:                                  # 作为包导入（gen_trace / trace_server）
@@ -610,7 +611,7 @@ _JDEC = json.JSONDecoder().decode
 
 
 def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_index=False, reply_key=None,
-          message_keys=None):
+          message_keys=None, _start_offset=0, _init_state=None, _ckpt_out=None):
     """解析单个 rollout，返回会话摘要 + ctx + calls，字段与 gen_trace 对齐。
 
     keep_ctx=False 供 scan() 用：只数块、只留少量 user 文本做标题，不构造
@@ -623,23 +624,58 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
     # 不把多份重放历史、工具返回和正文放进详情缓存。
     if turn_index:
         keep_ctx = False
-    meta, model, matched_reply = {}, "", None
+    if _init_state is not None:
+        meta = dict(_init_state["meta"])
+        model = _init_state["model"]
+        head = [dict(h) for h in _init_state["head"]]
+        nblocks = _init_state["nblocks"]
+        has_fresh = [bool(_init_state["has_fresh"])]
+        pending = list(_init_state["pending"])
+        markers = [dict(m) for m in _init_state["markers"]]
+        enc_stats = list(_init_state["enc_stats"])
+        reset_pending = bool(_init_state["reset_pending"])
+        bad = _init_state["bad"]
+        calls = [dict(c) for c in _init_state["calls"]]
+    else:
+        meta, model = {}, ""
+        calls, head = [], []
+        nblocks = 0
+        has_fresh = [False]   # 已出现逐次 token_usage_record → token_count 累积量会被整体丢弃
+        pending = []
+        markers = []
+        # 加密思考字节级统计：[enc_count, enc_bytes, summary_count, reasoning_output_tokens]
+        enc_stats = [0, 0, 0, 0]
+        reset_pending = False
+        bad = 0
+    matched_reply = None
     matched_messages = {}
-    ctx, calls, head = [], [], []
-    nblocks = 0
-    has_fresh = [False]   # 已出现逐次 token_usage_record → token_count 累积量会被整体丢弃
-    pending = []
+    ctx = []
     response = []
-    markers = []
     want_turns = turn_index or (keep_ctx and not lean)
     want_reason_out = keep_ctx and not lean and not turn_index
     reason_out = []
-    # 加密思考字节级统计：[enc_count, enc_bytes, summary_count, reasoning_output_tokens]
-    enc_stats = [0, 0, 0, 0]
     is_reasoning = [False]
     events, messages = [], {}
-    reset_pending = False
-    bad = 0
+
+    def _snapshot_state(complete_off):
+        if _ckpt_out is None or "offset" in _ckpt_out:
+            return
+        keep_calls = ([dict(c) for c in calls if "_legacy" not in c]
+                      if has_fresh[0] else [dict(c) for c in calls])
+        _ckpt_out["offset"] = complete_off
+        _ckpt_out["state"] = {
+            "meta": dict(meta),
+            "model": model,
+            "head": [dict(h) for h in head],
+            "nblocks": nblocks,
+            "has_fresh": has_fresh[0],
+            "pending": list(pending),
+            "markers": [dict(m) for m in markers],
+            "enc_stats": list(enc_stats),
+            "reset_pending": reset_pending,
+            "bad": bad,
+            "calls": keep_calls,
+        }
 
     def _handle_compacted_head(hb):
         nonlocal reset_pending
@@ -749,11 +785,69 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
 
     def _iter_records():
         jdec = _JDEC
+
+        def _scan_buf(buf, base_off, size):
+            pos = 0
+            while pos < size:
+                nl = buf.find(b"\n", pos)
+                if nl < 0:
+                    _snapshot_state(base_off + pos)
+                    end = size
+                else:
+                    end = nl
+                if end == pos or (buf[pos] in (13, 32, 9) and not buf[pos:end].strip()):
+                    pos = end + 1
+                    continue
+                e = end
+                while e > pos and buf[e - 1] in (13, 32, 9):
+                    e -= 1
+                if e > pos and buf[e - 1] == 125:
+                    is_long = end - pos > 512
+                    hb = buf[pos:pos + 512] if is_long else buf[pos:end]
+                    if _try_skip_head(
+                            hb,
+                            (lambda: buf.find(b'"token_count"', pos, end) >= 0) if is_long else None,
+                            (lambda: buf[pos:min(pos + 4096, end)]) if is_long else None):
+                        pos = end + 1
+                        continue
+                raw_b = buf[pos:end]
+                if is_reasoning[0]:
+                    is_reasoning[0] = False
+                    raw_b = _filter_reasoning_raw(raw_b, hb)
+                    if raw_b is None:
+                        pos = end + 1
+                        continue
+                raw_b = strip_image_payloads(raw_b)
+                try:
+                    row = jdec(raw_b.decode("utf-8"))
+                except UnicodeDecodeError:
+                    try:
+                        row = jdec(raw_b.decode("utf-8", "replace"))
+                    except (ValueError, RecursionError):
+                        row = None
+                except (ValueError, RecursionError):
+                    row = None
+                    if raw_b.startswith(b"\xef\xbb\xbf"):
+                        try:
+                            row = jdec(raw_b[3:].decode("utf-8", "replace"))
+                        except (ValueError, RecursionError):
+                            pass
+                yield row if isinstance(row, dict) else {"_bad": 1}
+                pos = end + 1
+            _snapshot_state(base_off + size)
+
         if not path.endswith(".zst"):
+            if _start_offset > 0:
+                with open(path, "rb") as fh:
+                    fh.seek(_start_offset)
+                    tail_buf = fh.read()
+                yield from _scan_buf(tail_buf, _start_offset, len(tail_buf))
+                return
             import mmap as _mmap
             with open(path, "rb") as fh:
                 size = os.fstat(fh.fileno()).st_size
                 if not size:
+                    _snapshot_state(0)
                     return
                 try:
                     mm = _mmap.mmap(fh.fileno(), 0, access=_mmap.ACCESS_READ)
@@ -761,49 +855,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
                     mm = None
                 if mm is not None:
                     try:
-                        pos = 0
-                        while pos < size:
-                            nl = mm.find(b"\n", pos)
-                            end = nl if nl >= 0 else size
-                            if end == pos or (mm[pos] in (13, 32, 9) and not mm[pos:end].strip()):
-                                pos = end + 1
-                                continue
-                            e = end
-                            while e > pos and mm[e - 1] in (13, 32, 9):
-                                e -= 1
-                            if e > pos and mm[e - 1] == 125:
-                                is_long = end - pos > 512
-                                hb = mm[pos:pos + 512] if is_long else mm[pos:end]
-                                if _try_skip_head(
-                                        hb,
-                                        (lambda: mm.find(b'"token_count"', pos, end) >= 0) if is_long else None,
-                                        (lambda: mm[pos:min(pos + 4096, end)]) if is_long else None):
-                                    pos = end + 1
-                                    continue
-                            raw_b = mm[pos:end]
-                            if is_reasoning[0]:
-                                is_reasoning[0] = False
-                                raw_b = _filter_reasoning_raw(raw_b, hb)
-                                if raw_b is None:
-                                    pos = end + 1
-                                    continue
-                            raw_b = strip_image_payloads(raw_b)
-                            try:
-                                row = jdec(raw_b.decode("utf-8"))
-                            except UnicodeDecodeError:
-                                try:
-                                    row = jdec(raw_b.decode("utf-8", "replace"))
-                                except (ValueError, RecursionError):
-                                    row = None
-                            except (ValueError, RecursionError):
-                                row = None
-                                if raw_b.startswith(b"\xef\xbb\xbf"):
-                                    try:
-                                        row = jdec(raw_b[3:].decode("utf-8", "replace"))
-                                    except (ValueError, RecursionError):
-                                        pass
-                            yield row if isinstance(row, dict) else {"_bad": 1}
-                            pos = end + 1
+                        yield from _scan_buf(mm, 0, size)
                     finally:
                         mm.close()
                     return
@@ -1158,6 +1210,56 @@ def _merge_calls(parts):
 # 每次都把 100+ MB 历史重新解压一遍。
 _PARSED = {}
 _PARSED_PRUNE_AT = 4096
+# 活跃纯 .jsonl 尾部增量检查点：path -> ((dev, ino), offset, prefix_len, prefix_sha256, state)
+# 文件仅尾部追加时 seek(offset) 只解新增字节；截断/inode 变动/文件头变更自动回退全量解析。
+_TAIL_CKPT = collections.OrderedDict()
+_TAIL_CKPT_MAX = 64
+_TAIL_CKPT_MIN_BYTES = 256 * 1024
+_TAIL_HEAD_BYTES = 4096
+_TAIL_LOCK = threading.Lock()
+
+
+def _file_prefix_hash(fh, nbytes):
+    fh.seek(0)
+    return hashlib.sha256(fh.read(nbytes)).hexdigest()
+
+
+def _parse_with_tail_ckpt(p, st):
+    if not p.endswith(".jsonl") or st.st_size < _TAIL_CKPT_MIN_BYTES:
+        return parse(p, keep_ctx=False)
+    dev_ino = (st.st_dev, st.st_ino)
+    with _TAIL_LOCK:
+        ck = _TAIL_CKPT.get(p)
+        if ck is not None:
+            _TAIL_CKPT.move_to_end(p)
+    start_off = 0
+    init_state = None
+    if ck is not None and ck[0] == dev_ino and st.st_size > ck[1]:
+        ck_off, ck_plen, ck_phash, ck_state = ck[1], ck[2], ck[3], ck[4]
+        try:
+            with open(p, "rb") as fh:
+                if _file_prefix_hash(fh, ck_plen) == ck_phash:
+                    start_off = ck_off
+                    init_state = ck_state
+        except OSError:
+            pass
+    new_ck = {}
+    r = parse(p, keep_ctx=False, _start_offset=start_off,
+              _init_state=init_state, _ckpt_out=new_ck)
+    off = new_ck.get("offset")
+    if off and off >= _TAIL_CKPT_MIN_BYTES and "state" in new_ck:
+        try:
+            plen = min(_TAIL_HEAD_BYTES, off)
+            with open(p, "rb") as fh:
+                phash = _file_prefix_hash(fh, plen)
+            with _TAIL_LOCK:
+                _TAIL_CKPT[p] = (dev_ino, off, plen, phash, new_ck["state"])
+                _TAIL_CKPT.move_to_end(p)
+                while len(_TAIL_CKPT) > _TAIL_CKPT_MAX:
+                    _TAIL_CKPT.popitem(last=False)
+        except OSError:
+            pass
+    return r
 
 
 def _parse_cached(p):
@@ -1170,7 +1272,7 @@ def _parse_cached(p):
     hit = _PARSED.get(p)
     if hit and hit[0] == key:
         return hit[1]
-    r = parse(p, keep_ctx=False)     # 只要摘要，不构造块列表
+    r = _parse_with_tail_ckpt(p, st)
     _PARSED[p] = (key, r)
     # 超过阈值时按当前存活文件数动态抬高下次清理水位，避免真实 rollout > 4096 时
     # 每次未命中都重走全盘 session_files() 退化成 O(N^2)。
@@ -1178,6 +1280,9 @@ def _parse_cached(p):
         live = set(session_files())
         for k in [k for k in _PARSED if k not in live]:
             _PARSED.pop(k, None)
+        with _TAIL_LOCK:
+            for k in [k for k in _TAIL_CKPT if k not in live]:
+                _TAIL_CKPT.pop(k, None)
         _PARSED_PRUNE_AT = max(4096, len(_PARSED) + max(1024, len(_PARSED) // 2))
     return r
 
@@ -1210,7 +1315,11 @@ def parse_one(path):
 
     返回值必须可 pickle，且不带 _PARSED 缓存（子进程生命周期短）。
     """
-    return path, parse(path, keep_ctx=False)
+    try:
+        st = os.stat(path)
+    except OSError:
+        return path, parse(path, keep_ctx=False)
+    return path, _parse_with_tail_ckpt(path, st)
 
 
 def _build_codex_summary(sid_id, pool, files_count, mtime, *, is_sub=0, root="", agent="codex",
