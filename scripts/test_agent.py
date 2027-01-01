@@ -1357,7 +1357,7 @@ class CodexRunTests(unittest.TestCase):
             g_rows.append(message(replay if k == 0 else "guardian follow %d" % k, role="user"))
             g_rows.append(message("guardian verdict %d" % k, phase="final_answer", turn_id="gt%d" % k))
             g_rows.append(record("token_usage_record", turn_id="gt%d" % k,
-                                 usage=dict(input_tokens=5000)))
+                                 usage=dict(input_tokens=5000 + k)))
         g_path = folder/"rollout-mt-guardian.jsonl"
         g_path.write_text("".join(json.dumps(r) + "\n" for r in g_rows), encoding="utf-8")
 
@@ -1369,7 +1369,7 @@ class CodexRunTests(unittest.TestCase):
         for k in range(3):
             c_rows.append(message("child task %d" % k, role="user"))
             c_rows.append(record("token_usage_record", turn_id="ct%d" % k,
-                                 usage=dict(input_tokens=7000)))
+                                 usage=dict(input_tokens=7000 + k)))
         c_path = folder/"rollout-mt-child.jsonl"
         c_path.write_text("".join(json.dumps(r) + "\n" for r in c_rows), encoding="utf-8")
 
@@ -1428,6 +1428,30 @@ class CodexRunTests(unittest.TestCase):
         self.assertEqual(enc_hits, [])
         out_only = get("/api/search", q="ThinkSumZq9Xv7Unique2027", sid=s, scope="outputs")
         self.assertTrue(out_only)
+
+        # 方案 B：Guardian 与 thread_spawn 独立作为 is_sub=1 子会话保留真实用量，并在 /tree 与首页默认折叠中挂载
+        g_sid = "codex-" + guardian_id
+        c_sid = "codex-" + child_id
+        g_item = next(x for x in listed if x["id"] == g_sid)
+        c_item = next(x for x in listed if x["id"] == c_sid)
+        self.assertEqual((g_item["is_sub"], g_item["root"], g_item["agent"]), (1, root_sid, "codex-guardian"))
+        self.assertEqual((c_item["is_sub"], c_item["root"], c_item["agent"]), (1, root_sid, "codex-subagent"))
+        self.assertEqual((g_item["pin"], g_item["calls"]), (25010, 5))
+        self.assertEqual((c_item["pin"], c_item["calls"]), (21003, 3))
+        g_det = get("/api/s/" + g_sid, fresh=1)
+        c_det = get("/api/s/" + c_sid, fresh=1)
+        self.assertEqual((g_det["stats"]["pin"], g_det["stats"]["calls"]), (25010, 5))
+        self.assertEqual((c_det["stats"]["pin"], c_det["stats"]["calls"]), (21003, 3))
+        tree = query("/api/s/" + s + "/tree")
+        self.assertEqual(len(tree["data"]), 3)
+        self.assertEqual(tree["meta"]["totals"]["pin"], 2200 + 25010 + 21003)
+        agg_inc = query("/api/analytics/aggregate", by="src", sid=s, include_children=1)
+        self.assertEqual(agg_inc["meta"]["totals"]["pin"], 2200 + 25010 + 21003)
+        idx_html = T.v_index({"src": ["codex"]})
+        self.assertIn('<details class="subtree">', idx_html)
+        self.assertNotIn('<details class="subtree" open', idx_html)
+        self.assertIn("子代理 · 审查", idx_html)
+        self.assertIn("子代理 · Codex", idx_html)
 
         # turn-status 仍把同 session_id 的全部文件计入 parts 核验，但原生轮次只取主线程
         res_ts = query("/api/s/%s/turn-status" % s, reply=1, fresh=1)

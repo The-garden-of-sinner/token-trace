@@ -163,12 +163,28 @@ def v_index(q, can_manage=True):
     else:
         shown = sorted(shown, key=lambda s: s["mtime"], reverse=not asc)
 
-    # 首页也分页：会话列表随使用线性增长，全量渲染迟早会顶破 96 KB 硬闸
-    # （实测 132 个会话 94.8 KB）。分页后单页体积与总会话数无关。
-    total_shown = len(shown)
+    # 子代理关系基于全量公开索引算（父/子在筛选视图或其它页时也保留归属）；按索引对象缓存，
+    # 切平台 / 工作区 / 排序不再重扫数百会话与子代理时间窗。
+    rel, _unmatched = _T._subagent_relations_cached(ss_all)
+    sub_count = {k: len(v) for k, v in rel.items()}
+    shown_by_id = {s["id"]: s for s in shown}
+    shown_ids = set(shown_by_id)
+    parent_of, children_of, folded_ids = {}, {}, set()
+    for p, kids in rel.items():
+        for k in kids:
+            kid_id = k["id"]
+            parent_of[kid_id] = p
+            if p in shown_ids and kid_id in shown_ids and kid_id != p:
+                children_of.setdefault(p, []).append(shown_by_id[kid_id])
+                folded_ids.add(kid_id)
+    # 首页按顶层会话分页：父会话的子会话统一折叠挂载到父行下，避免单个父会话的
+    # 数十个审查/子代理会话挤占首页分页；KPI 与工作区总账仍计入全部会话（含子会话）。
+    top_shown = [s for s in shown if s["id"] not in folded_ids]
+    total_shown = len(top_shown)
+    total_folded = len(shown) - total_shown
     pg = _T.clamp_p(q, total_shown, _T.PAGE_SESSIONS)
     lo = pg * _T.PAGE_SESSIONS
-    page_items = shown[lo:lo + _T.PAGE_SESSIONS]
+    page_items = top_shown[lo:lo + _T.PAGE_SESSIONS]
 
     has_ext = any((s.get("src") or "workbuddy") != "workbuddy" for s in ss_all)
     # 首页金额一律走 sc 快速扫口径（G.session_cost 按模型 token 占比分摊），
@@ -261,20 +277,16 @@ def v_index(q, can_manage=True):
                     '<a href="/demo?lang=en">Try in English</a></div>')
     elif incomplete:
         body += '<div class="warn">部分会话缺少逐日明细，无法核实的输出、积分和成本显示为「—」。</div>'
-    # 子代理关系基于全量公开索引算（父/子在筛选视图或其它页时也保留归属）；按索引对象缓存，
-    # 切平台 / 工作区 / 排序不再重扫数百会话与子代理时间窗。
-    rel, _unmatched = _T._subagent_relations_cached(ss_all)
-    sub_count = {k: len(v) for k, v in rel.items()}
-    page_by_id = {s["id"]: s for s in page_items}
-    page_ids = set(page_by_id)
-    parent_of, children_of, nested_ids = {}, {}, set()
-    for p, kids in rel.items():
-        for k in kids:
-            parent_of[k["id"]] = p
-            if p in page_ids and k["id"] in page_ids:
-                children_of.setdefault(p, []).append(page_by_id[k["id"]])
-                nested_ids.add(k["id"])
-    need_titles = page_ids | {parent_of[sid] for sid in page_ids if sid in parent_of}
+    # 收集当前页顶层会话及其所有折叠后代标题（含跨页父级标题）
+    vis_ids = {s["id"] for s in page_items}
+    stack = list(vis_ids)
+    while stack:
+        cur = stack.pop()
+        for k in children_of.get(cur) or ():
+            if k["id"] not in vis_ids:
+                vis_ids.add(k["id"])
+                stack.append(k["id"])
+    need_titles = vis_ids | {parent_of[sid] for sid in vis_ids if sid in parent_of}
     ptitle = {s["id"]: "隐私会话" if rules.enabled(s) else s["title"]
               for s in ss_all if s["id"] in need_titles}
     meta_warn = ""
@@ -399,7 +411,7 @@ def v_index(q, can_manage=True):
 
     groups = _T.OrderedDict()
     for s in page_items:
-        if s["id"] in nested_ids:
+        if s["id"] in folded_ids:
             continue                      # 已收编到父会话的子树，不再平铺一次
         groups.setdefault(s["ws"], []).append(s)
     # 分组标题按「该工作区的全部会话」统计，不能拿本页切片算：分页条写「共 60」，
@@ -442,14 +454,25 @@ def v_index(q, can_manage=True):
                  s["turns"], s["calls"], _T.kh(s["pin"]),
                  "—" if s.get("_partial_usage") else _T.kh(s["pout"]), money, t, control))
 
-    def sub_row(k, parent, nested):
-        tag = '<span class="chip ks">子代理</span>' if rules.enabled(k) else (
-            '<span class="chip ks" title="子代理会话 · %s">子代理 · %s</span>' %
-            (_T.esc(k["agent"] or "?"), _T.esc(k["agent"] or "?")))
+    def sub_row(k, parent, nested, seen_ids=None):
+        if rules.enabled(k):
+            tag = '<span class="chip ks">子代理</span>'
+        elif k.get("agent") == "codex-guardian":
+            tag = '<span class="chip ks" title="Codex 自动审查会话">子代理 · 审查</span>'
+        elif k.get("agent") == "codex-subagent":
+            tag = '<span class="chip ks" title="Codex 子代理会话">子代理 · Codex</span>'
+        else:
+            tag = ('<span class="chip ks" title="子代理会话 · %s">子代理 · %s</span>' %
+                   (_T.esc(k["agent"] or "?"), _T.esc(k["agent"] or "?")))
         title = "派生子代理" if k["title"] == "(无标题)" else None
         if nested:
             note = ' · 派生自「%s」' % _T.esc(_T.cut(ptitle[parent["id"]], 20))
-            return session_row(k, tag, "row subagent child", note, True, title)
+            row = session_row(k, tag, "row subagent child", note, True, title)
+            sub_kids = children_of.get(k["id"]) or []
+            if sub_kids and (seen_ids is None or k["id"] not in seen_ids):
+                nxt_seen = set(seen_ids or ()) | {k["id"]}
+                row += sub_tree(sub_kids, k, sub_count.get(k["id"], len(sub_kids)), nxt_seen)
+            return row
         par = parent_of.get(k["id"])
         if par:
             note = ' · 派生自「%s」（父级不在本页）' % _T.esc(_T.cut(ptitle.get(par, "?"), 18))
@@ -457,14 +480,58 @@ def v_index(q, can_manage=True):
             note = " · 未能定位父级"
         return session_row(k, tag, "row subagent", note, False, title)
 
-    def sub_tree(kids, parent, total_n):
-        more = (" · 另有 %d 个在其它页" % (total_n - len(kids))) if total_n > len(kids) else ""
-        rows = "".join(sub_row(k, parent, True) for k in kids)
+    def _collect_descendants(kids, seen_ids=None):
+        acc = []
+        seen = set(seen_ids or ())
+        st_k = list(kids)
+        while st_k:
+            cur = st_k.pop()
+            if cur["id"] in seen:
+                continue
+            seen.add(cur["id"])
+            acc.append(cur)
+            for nxt in children_of.get(cur["id"]) or ():
+                st_k.append(nxt)
+        return acc
+
+    def sub_tree(kids, parent, total_n, seen_ids=None):
+        ordered = sorted(
+            kids,
+            key=lambda x: (1 if x.get("agent") == "codex-guardian" else 0, -(x.get("mtime") or 0)),
+        )
+        desc = _collect_descendants(ordered, seen_ids)
+        n_guard = sum(1 for x in desc if x.get("agent") == "codex-guardian")
+        n_other = len(desc) - n_guard
+        if n_guard and n_other:
+            kind_txt = "（%d 审查 · %d 子代理）" % (n_guard, n_other)
+        elif n_guard:
+            kind_txt = "（%d 审查）" % n_guard
+        else:
+            kind_txt = ""
+        tot_pin = sum(x.get("pin") or 0 for x in desc)
+        tot_miss = sum(x.get("miss") or 0 for x in desc)
+        tok_txt = ""
+        if tot_pin > 0:
+            tok_txt = " · 输入 %s · 未命中 %s" % (_T.kh(tot_pin), _T.kh(tot_miss))
+        more = (" · 另有 %d 个不在当前筛选" % (total_n - len(kids))) if total_n > len(kids) else ""
+        expand_all = _T.qstr(q, "expand_subs") == parent["id"]
+        sub_cap = 0 if expand_all else 6
+        shown_kids = ordered if (not sub_cap or len(ordered) <= sub_cap) else ordered[:sub_cap]
+        omitted = len(ordered) - len(shown_kids)
+        next_seen = set(seen_ids or ()) | {parent["id"]}
+        rows = "".join(sub_row(k, parent, True, next_seen) for k in shown_kids)
+        if omitted:
+            exp_q = [(k, v[0]) for k, v in q.items() if k != "expand_subs" and v]
+            exp_q.append(("expand_subs", parent["id"]))
+            rows += ('<div class="fine" style="padding:6px 12px">默认仅列前 %d 条，已省略其余 %d 个子会话 · '
+                     '<a href="/?%s">查看全部</a> · <a href="/api/s/%s/tree">完整树 JSON</a></div>'
+                     % (sub_cap, omitted, _T.esc(urlencode(exp_q)), _T.esc(parent["id"])))
+        # 子会话一律默认折叠（仅显式 expand_subs 指定本父会话时展开）
         return ('<details class="subtree"%s><summary>'
-                '<span class="st-n">由本会话派生%s</span>'
+                '<span class="st-n">由本会话派生 · %d 个子会话%s%s%s</span>'
                 '<span class="st-h">展开</span></summary>'
                 '<div class="in">%s</div></details>' %
-                (" open" if len(kids) <= 3 else "", more, rows))
+                (" open" if expand_all else "", len(desc), kind_txt, tok_txt, more, rows))
 
     group_html = []
     for name in sorted(groups, key=lambda w: -max(x["mtime"] for x in groups[w])):
@@ -484,8 +551,8 @@ def v_index(q, can_manage=True):
         n_all, cr_all, cost_all = ws_stat.get(name) or (
             len(items), sum(s["credit"] for s in items),
             sum(_sess_cost(s) for s in items))
-        part = "" if len(items) >= n_all else " · 本页 %d" % len(items)
-        n_kids = sum(len(children_of.get(s["id"]) or []) for s in items)
+        n_kids = sum(len(_collect_descendants(children_of.get(s["id"]) or [], {s["id"]})) for s in items)
+        part = "" if (len(items) + n_kids) >= n_all else " · 本页 %d" % (len(items) + n_kids)
         kid_note = " · 含 %d 个子代理" % n_kids if n_kids else ""
         if name in incomplete:
             money_note = ""
@@ -533,8 +600,9 @@ def v_index(q, can_manage=True):
         rng_sub += "按调用日统计用量，轮次与修改时间为整段会话信息 · "
         if date_fallback:
             rng_sub += "%d 个会话缺调用日期，按修改日计 · " % date_fallback
+    sub_note = ("%d 个主会话（含 %d 个折叠子会话）" % (total_shown, total_folded)) if total_folded else ("%d 个会话" % total_shown)
     return _T.page("会话索引", [("索引", "")], body,
-                sub="%s%d 个会话 · 点击会话进入完整调用轨迹" % (rng_sub, total_shown),
+                sub="%s%s · 点击会话进入完整调用轨迹" % (rng_sub, sub_note),
                 need=("index",), topbar=plat,
                 timebar='<div class="timebar">%s</div>' % time_ctrl,
                 leftbar=('<div class="left-toggles"><span class="tb-lab">统计口径</span>%s</div>' % vis_toggle)

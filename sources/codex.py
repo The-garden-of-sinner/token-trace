@@ -70,6 +70,20 @@ _CODEX_INJ_PREFIXES = (
 )
 
 
+def _sub_thread_kind(pl):
+    """返回子线程类别：'guardian' / 'thread_spawn' / 'subagent' / ''（主线程）。"""
+    if not _is_sub_thread(pl):
+        return ""
+    source = pl.get("source")
+    sub = source.get("subagent") if isinstance(source, dict) else None
+    spawn = sub.get("thread_spawn") if isinstance(sub, dict) else None
+    if pl.get("thread_source") == "guardian_review" or (isinstance(sub, dict) and sub.get("other") == "guardian"):
+        return "guardian"
+    if pl.get("thread_source") == "subagent" or isinstance(spawn, dict) or pl.get("parent_thread_id"):
+        return "thread_spawn"
+    return "subagent"
+
+
 def _is_sub_thread(pl):
     """是否为非主线程的子会话/审查会话（Guardian、thread_spawn 或与 session_id 不同的当前线程）。
 
@@ -764,10 +778,17 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
             sub = source.get("subagent") if isinstance(source, dict) else None
             spawn = sub.get("thread_spawn") if isinstance(sub, dict) else None
             parent = spawn.get("parent_thread_id") if isinstance(spawn, dict) else None
-            meta = {"sid": pl.get("session_id") or pl.get("id") or "", "cwd": pl.get("cwd") or "",
+            root_sid = pl.get("session_id") or pl.get("id") or ""
+            tid = pl.get("id") if isinstance(pl.get("id"), str) else ""
+            sub_kind = _sub_thread_kind(pl)
+            p_raw = pl.get("parent_thread_id") if isinstance(pl.get("parent_thread_id"), str) else ""
+            parent_root = (parent if isinstance(parent, str) and parent else (p_raw or root_sid)) if sub_kind else ""
+            meta = {"sid": root_sid, "cwd": pl.get("cwd") or "",
                     "parent": parent if isinstance(parent, str) else "",
-                    "tid": pl.get("id") if isinstance(pl.get("id"), str) else "",
-                    "is_sub_thread": _is_sub_thread(pl),
+                    "tid": tid,
+                    "is_sub_thread": bool(sub_kind),
+                    "sub_kind": sub_kind,
+                    "parent_root": parent_root,
                     "cli": pl.get("cli_version") or "",
                     "provider": pl.get("model_provider") or "",
                     "ts": _ms(d.get("timestamp"))}
@@ -1111,13 +1132,53 @@ def parse_one(path):
     return path, parse(path, keep_ctx=False)
 
 
-def merge_parsed(items, mtime_map=None):
-    """把 [(path, parse 结果)] 按 sid（根线程 session_id）汇总成会话摘要（scan 的纯后半段）。
+def _build_codex_summary(sid_id, pool, files_count, mtime, *, is_sub=0, root="", agent="codex",
+                          agent_reqs=None, fallback_ws="", title_override=None):
+    best_p, best_mt, best_r = pool[0]
+    for p, mt, r_cand in pool[1:]:
+        if (len(r_cand["calls"]), mt) > (len(best_r["calls"]), best_mt):
+            best_p, best_mt, best_r = p, mt, r_cand
+    r = best_r
+    cs = _merge_calls([item[2]["calls"] for item in pool])
+    billed = [c for c in cs if c["pin"]]
+    pin = sum(c["pin"] for c in billed)
+    hit = sum(c["hit"] for c in billed)
+    pout = sum(c["pout"] for c in billed)
+    models, days, day_models, daily = {}, {}, {}, {}
+    turns = set()
+    for c in billed:      # days 与 calls/pin 同口径
+        m = c["model"]
+        if m and c["pin"]:
+            models[m] = models.get(m, 0) + c["pin"]
+        add_day_usage(days, day_models, daily, _day(c["ts"]), m, c["pin"], c["hit"], c["pout"])
+        if c["turn"]:
+            turns.add(c["turn"])
+    title = title_override if title_override is not None else r["title"]
+    return {
+        "path": "codex://" + sid_id, "id": "codex-" + sid_id,
+        "ai": title, "turns": len(turns), "calls": len(billed),
+        "credit": 0, "pin": pin, "pout": pout, "hit": hit,
+        "miss": pin - hit, "rate": (hit / pin) if pin else 0,
+        "models": models, "votes": {k: {k: v} for k, v in models.items()},
+        "days": days, "day_models": day_models, "_day_usage": daily, "agent": agent,
+        "is_sub": int(bool(is_sub)), "root": root,
+        "first_ts": cs[0]["ts"] if cs else 0,
+        "agent_calls": [], "agent_reqs": list(agent_reqs) if agent_reqs is not None else [sid_id],
+        "skipped": r["bad"], "meta_ok": True,
+        "ws": r["cwd"] or fallback_ws or "(未知工作区)", "src": "codex",
+        "raw_calls": len(cs), "file": best_p,
+        "mtime": mtime, "parts": files_count,
+    }
 
-    同组文件仍全部计入 files / parts（供 codex_parts 核验同 session_id 的所有物理分片），
-    但会话自身的 calls / pin / turns / ctx 主文件只从主线程分片（非 Guardian / thread_spawn 等
-    子线程）合并：子线程有独立上下文与独立用量，混进主会话会让摘要层与详情 stats 分裂、
-    并产生上千条 Guardian turn_id。仅当整组找不到主线程分片时才回退到全组（兼容残缺/旧记录）。
+
+def merge_parsed(items, mtime_map=None):
+    """把 [(path, parse 结果)] 按根 session_id 汇总成会话摘要（scan 的纯后半段）。
+
+    主会话保留根 session_id 与全部物理分片数 parts（供 codex_parts / tt wait 核验），
+    但自身 calls / pin / turns / ctx 主文件只从主线程分片合并。
+    当组内存在主线程时，Guardian / thread_spawn 等子线程按各自线程 ID（meta.tid）
+    独立输出为 is_sub=1、root=父线程 ID 的子会话摘要，避免 18% 总输入与近半未命中
+    token 从 /stats 和费用账本中蒸发；整组无主线程时回退为单条兜底汇总。
     """
     groups = collections.OrderedDict()
     for p, r in items:
@@ -1132,49 +1193,60 @@ def merge_parsed(items, mtime_map=None):
         is_main = not rm.get("is_sub_thread") and not rm.get("parent")
         g = groups.get(r["sid"])
         if g is None:
-            g = groups[r["sid"]] = {"all": [], "main": [], "mtime": mt, "files": 0}
+            g = groups[r["sid"]] = {"all": [], "main": [], "subs": [], "mtime": mt, "files": 0}
         g["all"].append((p, mt, r))
         g["files"] += 1
         g["mtime"] = max(g["mtime"], mt)
         if is_main:
             g["main"].append((p, mt, r))
+        else:
+            g["subs"].append((p, mt, r))
 
     out = []
     for sid, g in groups.items():
-        pool = g["main"] or g["all"]
-        best_p, best_mt, best_r = pool[0]
-        for p, mt, r_cand in pool[1:]:
-            if (len(r_cand["calls"]), mt) > (len(best_r["calls"]), best_mt):
-                best_p, best_mt, best_r = p, mt, r_cand
-        r = best_r          # 块级上下文取主线程中最完整的那份
-        cs = _merge_calls([item[2]["calls"] for item in pool])
-        billed = [c for c in cs if c["pin"]]
-        pin = sum(c["pin"] for c in billed)
-        hit = sum(c["hit"] for c in billed)
-        pout = sum(c["pout"] for c in billed)
-        models, days, day_models, daily = {}, {}, {}, {}
-        turns = set()
-        for c in billed:      # days 与 calls/pin 同口径
-            m = c["model"]
-            if m and c["pin"]:
-                models[m] = models.get(m, 0) + c["pin"]
-            add_day_usage(days, day_models, daily, _day(c["ts"]), m, c["pin"], c["hit"], c["pout"])
-            if c["turn"]:
-                turns.add(c["turn"])
-        out.append({
-            "path": "codex://" + sid, "id": "codex-" + sid,
-            "ai": r["title"], "turns": len(turns), "calls": len(billed),
-            "credit": 0, "pin": pin, "pout": pout, "hit": hit,
-            "miss": pin - hit, "rate": (hit / pin) if pin else 0,
-            "models": models, "votes": {k: {k: v} for k, v in models.items()},
-            "days": days, "day_models": day_models, "_day_usage": daily, "agent": "codex",
-            "is_sub": int(bool(r["meta"].get("parent"))), "root": r["meta"].get("parent") or "",
-            "first_ts": cs[0]["ts"] if cs else 0,
-            "agent_calls": [], "agent_reqs": [sid], "skipped": r["bad"], "meta_ok": True,
-            "ws": r["cwd"] or "(未知工作区)", "src": "codex",
-            "raw_calls": len(cs), "file": best_p,
-            "mtime": g["mtime"], "parts": g["files"],
-        })
+        if g["main"]:
+            main_summ = _build_codex_summary(
+                sid, g["main"], g["files"], g["mtime"],
+                is_sub=0, root="", agent="codex", agent_reqs=[sid],
+            )
+            out.append(main_summ)
+            main_ws = main_summ["ws"]
+            sub_groups = collections.OrderedDict()
+            for p, mt, r_sub in g["subs"]:
+                rm = r_sub.get("meta") or {}
+                tid = rm.get("tid") or os.path.basename(p).replace("rollout-", "").split(".")[0]
+                if not tid or tid == sid:
+                    continue
+                sg = sub_groups.get(tid)
+                if sg is None:
+                    sg = sub_groups[tid] = {"pool": [], "mtime": mt, "sub_kind": rm.get("sub_kind") or "subagent",
+                                            "parent_root": rm.get("parent_root") or rm.get("parent") or sid}
+                sg["pool"].append((p, mt, r_sub))
+                sg["mtime"] = max(sg["mtime"], mt)
+            for tid, sg in sorted(sub_groups.items(), key=lambda kv: -kv[1]["mtime"]):
+                sk = sg["sub_kind"]
+                agent = "codex-guardian" if sk == "guardian" else "codex-subagent"
+                proot = sg["parent_root"]
+                if proot == tid:
+                    proot = sid
+                title_ovr = None
+                if sk == "guardian":
+                    cand_t = sg["pool"][0][2]["title"]
+                    if not cand_t or cand_t in ("(无标题)", os.path.basename(sg["pool"][0][2]["cwd"] or "")):
+                        title_ovr = "Guardian 自动审查"
+                out.append(_build_codex_summary(
+                    tid, sg["pool"], len(sg["pool"]), sg["mtime"],
+                    is_sub=1, root=proot, agent=agent, agent_reqs=[tid],
+                    fallback_ws=main_ws, title_override=title_ovr,
+                ))
+        else:
+            best_r = g["all"][0][2]
+            out.append(_build_codex_summary(
+                sid, g["all"], g["files"], g["mtime"],
+                is_sub=int(bool(best_r["meta"].get("parent"))),
+                root=best_r["meta"].get("parent") or "",
+                agent="codex", agent_reqs=[sid],
+            ))
     return out
 
 
@@ -1195,16 +1267,25 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
         rm = r.get("meta") or {}
         return bool(rm.get("is_sub_thread") or rm.get("parent"))
 
+    def _is_exact_sub_tid(r):
+        return _is_sub(r) and (r.get("meta") or {}).get("tid") == sid
+
+    def _matches_target(r):
+        return r["sid"] == sid or _is_exact_sub_tid(r)
+
     best = None
     sub_fallback = None
     seen = set()
     # 调用方已知最完整分片路径时直接解析，避免枚举全部 rollout 并避免文件名 uuid
-    # 不匹配时退回全库扫描；若 file_hint 指向子线程，保留兜底并继续寻找主线程分片。
+    # 不匹配时退回全库扫描；查根 sid 时若 file_hint 指向子线程，保留兜底并继续寻找主线程分片；
+    # 查独立子会话 codex://<tid> 时直接命中该子线程文件。
     if file_hint and os.path.isfile(file_hint):
         seen.add(file_hint)
         try:
             r = parse(file_hint, tokens=tokens, lean=lean, bloom=bloom)
-            if r["sid"] == sid:
+            if _is_exact_sub_tid(r):
+                best = r
+            elif r["sid"] == sid:
                 if _is_sub(r):
                     sub_fallback = r
                 else:
@@ -1216,13 +1297,6 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
         # 文件名里带 sid 的前 8 位（uuid 足够唯一），先缩小到 1–3 个文件再解析，
         # 否则每次打开会话都要把上百个 rollout 全解一遍。
         cand = [p for p in files if p not in seen and sid[:8] in os.path.basename(p)]
-        # 先在候选里直接完整解析：命中就只解一遍。旧写法是「_parse_cached 定位 →
-        # parse 完整解析」，同一个文件被读两遍（冷进程里 _PARSED 空，代价翻倍，
-        # 实测外部源摘要预热 6.6 s 里一半是这重复）。候选通常 1–3 个文件，直接
-        # 完整解析反而更快。
-        # 多候选文件时（resume 多分片或 8 位前缀碰撞）：先用轻量 _parse_cached 挑出
-        # 唯一胜出分片，再对它执行一次目标解析，避免 lean=True 被迫退回 False 并
-        # 给所有无关/次要分片构造完整 ctx 正文。
         if len(cand) > 1 and (lean or bloom is not None):
             ranked = []
             for p in cand:
@@ -1231,19 +1305,19 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
                     r = _parse_cached(p)
                 except Exception:
                     continue
-                if r is not None and r["sid"] == sid:
-                    ranked.append((1 if _is_sub(r) else 0, -len(r["calls"]), -_file_mtime(p), p))
+                if r is not None and _matches_target(r):
+                    prio = 0 if _is_exact_sub_tid(r) else (1 if not _is_sub(r) else 2)
+                    ranked.append((prio, -len(r["calls"]), -_file_mtime(p), p))
             ranked.sort()
             for _, _, _, best_p in ranked:
                 try:
                     r = parse(best_p, tokens=tokens, lean=lean, bloom=bloom)
-                    if r["sid"] == sid:
-                        if _is_sub(r):
-                            if sub_fallback is None:
-                                sub_fallback = r
-                        else:
+                    if _matches_target(r):
+                        if _is_exact_sub_tid(r) or not _is_sub(r):
                             best = r
                             break
+                        if sub_fallback is None:
+                            sub_fallback = r
                 except Exception:
                     continue
         else:
@@ -1254,20 +1328,16 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
                     r = parse(p, tokens=tokens, lean=lean, bloom=bloom)
                 except Exception:
                     continue
-                if r["sid"] == sid:
-                    rk = (1 if _is_sub(r) else 0, -len(r["calls"]), -_file_mtime(p), p)
+                if _matches_target(r):
+                    prio = 0 if _is_exact_sub_tid(r) else (1 if not _is_sub(r) else 2)
+                    rk = (prio, -len(r["calls"]), -_file_mtime(p), p)
                     if best_rk is None or rk < best_rk:
                         best, best_rk = r, rk
-            if best is not None and _is_sub(best):
+            if best is not None and _is_sub(best) and not _is_exact_sub_tid(best):
                 if sub_fallback is None:
                     sub_fallback = best
                 best = None
     if best is None:
-        # 前缀只是加速：Codex resume 时新 rollout 的文件名 uuid 与内部 session_id
-        # 可能不同，只看前缀会漏（实测 01a2334a 命中 3 个无关文件，真正的 sid 在
-        # 01a2334b 文件里）。回退全量时用 _parse_cached 的轻量结果定位（scan 首页
-        # 已经解析过，走缓存），只对真正命中的分片做完整解析。否则一次回退要把
-        # 1300 个 rollout、几百 MB 全部重解一遍，实测 49 秒。
         ranked = []
         for p in files:
             if p in seen:
@@ -1277,13 +1347,14 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
                 r = _parse_cached(p)
             except Exception:
                 continue
-            if r is not None and r["sid"] == sid:
-                ranked.append((1 if _is_sub(r) else 0, -len(r["calls"]), -_file_mtime(p), p))
+            if r is not None and _matches_target(r):
+                prio = 0 if _is_exact_sub_tid(r) else (1 if not _is_sub(r) else 2)
+                ranked.append((prio, -len(r["calls"]), -_file_mtime(p), p))
         ranked.sort()
         for _, _, _, best_p in ranked:
             try:
                 r = parse(best_p, tokens=tokens, lean=lean, bloom=bloom)
-                if r["sid"] == sid:
+                if _matches_target(r):
                     best = r
                     break
             except Exception:

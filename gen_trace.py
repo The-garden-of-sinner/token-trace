@@ -1870,7 +1870,7 @@ _EXT_DEEP_CACHE = {"sig": None, "no_rows": None, "out": None}
 # 不再整包作废重扫全部 1,000+ 历史文件与 400+ 会话摘要，而是只重扫变更的那一两个文件。
 _EXT_CODEX_FILES = {}   # path -> ((mtime_ns, size), parsed_dict)
 _EXT_CODEX_PENDING = set()  # 轻索引已解析、待全量阶段写入 SQLite 的路径
-_EXT_CODEX_MERGED = {}  # sid -> (group_sig, merged_summary_dict)
+_EXT_CODEX_MERGED = {}  # root_sid -> (group_sig, [main_summ, *sub_summs])
 _EXT_AGY_FILES = {}     # path -> (agy_sig, summary_dict)
 _EXT_DSH_FILES = {}     # path -> ((mtime_ns, size), summary_dict)
 _EXT_SRC_CACHE = {}     # "zcode" -> (src_sig_tuple, [summary_dict, ...])
@@ -2979,7 +2979,7 @@ def _scan_sources(changed, force, light=False, local_ws=None):
             gsig = tuple((p, fsig) for p, fsig, _ in members)
             mhit = _EXT_CODEX_MERGED.get(sid)
             if mhit is not None and mhit[0] == gsig:
-                out_cx.append(dict(mhit[1]))
+                out_cx.extend(dict(x) for x in mhit[1])
             else:
                 dirty_slots[sid] = len(out_cx)
                 out_cx.append(None)
@@ -2989,14 +2989,31 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                     dirty_mtimes[p] = fsig[0] / 1e9
         if dirty_items:
             merged_list = bridge.merge_files("codex", dirty_items, mtime_map=dirty_mtimes)
+            file_to_group = {p: r["sid"] for p, r in dirty_items}
+            by_group = {}
             for summ in merged_list:
                 raw_sid = summ["id"][6:] if summ["id"].startswith("codex-") else summ["id"]
-                slot = dirty_slots.get(raw_sid)
+                gs = file_to_group.get(summ.get("file")) or raw_sid
+                if raw_sid == gs:
+                    summ["_ver"] = dirty_sigs[gs]
+                else:
+                    summ["_ver"] = tuple(
+                        (p, fsig) for p, fsig, r in groups[gs]
+                        if (r.get("meta") or {}).get("tid") == raw_sid
+                    ) or dirty_sigs[gs]
+                by_group.setdefault(gs, []).append(summ)
+            for gs, summs in by_group.items():
+                slot = dirty_slots.get(gs)
                 if slot is not None:
-                    summ["_ver"] = dirty_sigs[raw_sid]
-                    _EXT_CODEX_MERGED[raw_sid] = (dirty_sigs[raw_sid], summ)
-                    out_cx[slot] = dict(summ)
-        return [s for s in out_cx if s is not None]
+                    _EXT_CODEX_MERGED[gs] = (dirty_sigs[gs], summs)
+                    out_cx[slot] = [dict(x) for x in summs]
+        flat_cx = []
+        for entry in out_cx:
+            if isinstance(entry, list):
+                flat_cx.extend(entry)
+            elif entry is not None:
+                flat_cx.append(entry)
+        return flat_cx
 
     def _assemble_agy(new_items):
         for p, s in new_items:
@@ -3331,7 +3348,7 @@ def _scan_sources(changed, force, light=False, local_ws=None):
         new_cx = []
         cx_packs = {}
         known_cx_winners = (
-            {v[1].get("file") for v in _EXT_CODEX_MERGED.values() if v[1].get("file")}
+            {d.get("file") for _, ds in _EXT_CODEX_MERGED.values() for d in ds if d.get("file")}
             if (not light and len(codex_changed) == 1) else set()
         )
         for p in codex_changed:
