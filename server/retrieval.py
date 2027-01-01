@@ -247,7 +247,7 @@ def search(host, q, base, find=False):
                             after_idx=after_idx, before_idx=before_idx)
     targets = selected(host, q, base)
     if not sid_arg and param(q, "include_guardian") not in ("1", "true", "yes"):
-        targets = [s for s in targets if s.get("agent") != "codex-guardian"]
+        targets = [s for s in targets if not host.G.skip_codex_deep(s)]
     if mode == "mtime":
         targets = host._filter_sessions_mtime(targets, start, end, sorted_desc=True)
     use_prefilter = not os.environ.get("TRACE_NO_PREFILTER")

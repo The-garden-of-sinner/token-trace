@@ -116,6 +116,8 @@ def load_pref():
     if not isinstance(data, dict):
         return None
     gzip_static = bool(data["gzip_static"]) if isinstance(data.get("gzip_static"), bool) else True
+    skip_subagents = (bool(data["skip_subagents"])
+                      if isinstance(data.get("skip_subagents"), bool) else False)
     enabled = bool(data.get("enabled"))
     if enabled:
         raw_path = data.get("path")
@@ -129,7 +131,7 @@ def load_pref():
     else:
         raw_path = ""
         mode = "auto"
-    if not enabled and gzip_static:
+    if not enabled and gzip_static and not skip_subagents:
         return None
     return {
         "enabled": enabled,
@@ -139,15 +141,17 @@ def load_pref():
         "save_lines": bool(data.get("save_lines", True)),
         "save_ngrams": bool(data.get("save_ngrams", True)),
         "gzip_static": gzip_static,
+        "skip_subagents": skip_subagents,
     }
 
 
 def save_pref(path="", mode="auto", save_index=True, save_lines=True, save_ngrams=True,
-              enabled=True, gzip_static=True):
+              enabled=True, gzip_static=True, skip_subagents=False):
     """仅在用户开启磁盘缓存或修改非默认偏好时原子写入；全恢复默认时删文件保持零写盘。"""
     enabled = bool(enabled)
     gzip_static = bool(gzip_static)
-    if not enabled and gzip_static:
+    skip_subagents = bool(skip_subagents)
+    if not enabled and gzip_static and not skip_subagents:
         clear_pref()
         return
     if mode not in UPDATE_MODES:
@@ -156,6 +160,7 @@ def save_pref(path="", mode="auto", save_index=True, save_lines=True, save_ngram
     data = {
         "enabled": enabled,
         "gzip_static": gzip_static,
+        "skip_subagents": skip_subagents,
     }
     if enabled:
         data.update({

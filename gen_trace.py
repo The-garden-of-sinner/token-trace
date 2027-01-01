@@ -2253,6 +2253,26 @@ def _scan_ext_file(job):
         return path, None
 
 
+# 可选性能开关：默认 False（保留 codex-subagent 深索引与默认跨会话检索）；
+# 开启后同步 _TT_SKIP_SUBAGENTS 供 Windows spawn 子进程继承。
+SKIP_SUBAGENTS = False
+
+
+def set_skip_subagents(enabled):
+    global SKIP_SUBAGENTS
+    SKIP_SUBAGENTS = bool(enabled)
+    if SKIP_SUBAGENTS:
+        os.environ["_TT_SKIP_SUBAGENTS"] = "1"
+    else:
+        os.environ.pop("_TT_SKIP_SUBAGENTS", None)
+
+
+def skip_codex_deep(s):
+    """该 Codex 会话是否跳过后台 deep 摘要/Bloom 与默认跨会话检索。"""
+    agent = s.get("agent")
+    return agent == "codex-guardian" or (SKIP_SUBAGENTS and agent == "codex-subagent")
+
+
 _EXT_SOURCES = ("codex", "zcode", "dsh", "antigravity")
 
 
@@ -3006,7 +3026,7 @@ def _scan_sources(changed, force, light=False, local_ws=None):
         wanted = {}
         by_sid = {}
         for s in part:
-            if s.get("src") != "codex" or s.get("digest") or s.get("agent") == "codex-guardian":
+            if s.get("src") != "codex" or s.get("digest") or skip_codex_deep(s):
                 continue
             sid = s.get("id") or ""
             dkey = _ext_digest_key(s, sig_maps, no_rows, keep_g)
@@ -3037,7 +3057,7 @@ def _scan_sources(changed, force, light=False, local_ws=None):
             return
         for s in part:
             pack = cx_packs.pop(s.get("file"), None)
-            if pack is None or s.get("digest") or s.get("agent") == "codex-guardian":
+            if pack is None or s.get("digest") or skip_codex_deep(s):
                 continue
             d, rows, blm, grams = pack
             dkey = _ext_digest_key(s, sig_maps, no_rows, keep_g)
@@ -3223,7 +3243,7 @@ def _scan_sources(changed, force, light=False, local_ws=None):
 
                     def _submit_digests(part, weight_fn):
                         todo = [s for s in part
-                                if s.get("agent") != "codex-guardian" and not _apply_cached_digest(s)]
+                                if not skip_codex_deep(s) and not _apply_cached_digest(s)]
                         for s in sorted(todo, key=lambda x: -weight_fn(x)):
                             dkey = _ext_digest_key(s, sig_maps, no_rows, keep_g)
                             dig_futs[pool.submit(_ext_digest_worker, s)] = (s.get("id") or "", dkey)
@@ -3479,7 +3499,7 @@ def _scan_sources(changed, force, light=False, local_ws=None):
         cx_packs = {}
         known_cx_winners = (
             {d.get("file") for _, ds in _EXT_CODEX_MERGED.values() for d in ds
-             if d.get("file") and d.get("agent") != "codex-guardian"}
+             if d.get("file") and not skip_codex_deep(d)}
             if (not light and len(codex_changed) == 1) else set()
         )
         for p in codex_changed:

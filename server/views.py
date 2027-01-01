@@ -2668,6 +2668,14 @@ def v_perf(q, can_manage=True):
         '<input type="hidden" name="gzip_static_present" value="1">'
         '<span class="perf-sw"><input type="checkbox" name="gzip_static" value="1"%s%s><span class="perf-sw-track"><i></i></span></span>'
         '</label>'
+        '<label class="perf-toggle-row">'
+        '<div class="perf-toggle-copy">'
+        '<b>跳过 Codex 子代理深索引 <span class="perf-tag off">默认关闭</span></b>'
+        '<small>开启后 <code>codex-subagent</code> 与审查会话一样跳过后台摘要/Bloom 预建及默认跨会话检索；显式传 <code>sid</code> 或 <code>include_guardian=1</code> 仍可搜，<code>/stats</code> 沿用轻索引账单，单会话详情不受影响，修改后会在后台重建索引。</small>'
+        '</div>'
+        '<input type="hidden" name="skip_subagents_present" value="1">'
+        '<span class="perf-sw"><input type="checkbox" name="skip_subagents" value="1"%s%s><span class="perf-sw-track"><i></i></span></span>'
+        '</label>'
         '<div class="perf-builtin">'
         '<div class="perf-bi">%s<div><b>4 KB 关键词预筛</b>'
         '<span>跨会话搜索时先用位图排除无关历史，减少不必要的解压与读取。</span></div></div>'
@@ -2740,7 +2748,8 @@ def v_perf(q, can_manage=True):
         '</div>'
         '<span class="perf-save-note">修改立即生效；非默认选项或磁盘缓存会记住到用户配置目录，绝不写项目目录</span>'
         '</div></form>'
-        % (ic_zap, _chk(_T.PERF_OPT), dis, _chk(_T.GZIP_STATIC), dis, ic_shield, ic_shield,
+        % (ic_zap, _chk(_T.PERF_OPT), dis, _chk(_T.GZIP_STATIC), dis,
+           _chk(_T.G.SKIP_SUBAGENTS), dis, ic_shield, ic_shield,
            ic_db,
            "disk" if st["enabled"] else "off",
            "已开启 · 会写缓存文件" if st["enabled"] else "默认关闭 · 可选落盘",

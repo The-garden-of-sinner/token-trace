@@ -396,6 +396,8 @@ def peek_deep_key(path):
             tid = m_tid[1].decode("utf-8", "replace") if m_tid else ""
             if (tsrc == b"subagent" or b'"thread_spawn"' in head
                     or _FAST_PTID_RX.search(head)):
+                if os.environ.get("_TT_SKIP_SUBAGENTS") == "1":
+                    return None
                 return ("sub:" + (tid or sid)) if (tid or sid) else None
             if sid:
                 return "main:" + sid
@@ -413,6 +415,8 @@ def peek_deep_key(path):
             sid = pl.get("session_id") or pl.get("id") or ""
             tid = pl.get("id") if isinstance(pl.get("id"), str) else ""
             if sk:
+                if os.environ.get("_TT_SKIP_SUBAGENTS") == "1":
+                    return None
                 return ("sub:" + (tid or sid)) if (tid or sid) else None
             return ("main:" + sid) if isinstance(sid, str) and sid else None
     except Exception:
@@ -1350,7 +1354,8 @@ def _build_codex_summary(sid_id, pool, files_count, mtime, *, is_sub=0, root="",
     cost_fresh = cost_cache = cost_out = 0.0
     unpriced = 0
     _cost_split = None
-    if agent == "codex-guardian":
+    if agent == "codex-guardian" or (
+            agent == "codex-subagent" and os.environ.get("_TT_SKIP_SUBAGENTS") == "1"):
         try:
             import pricing as _pricing
             _cost_split = _pricing.cost_split

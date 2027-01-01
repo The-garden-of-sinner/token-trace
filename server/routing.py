@@ -665,7 +665,7 @@ class Handler(BaseHTTPRequestHandler):
                             src = _T.qstr(qp, "src")
                             gh = _T._GS_CACHE.get(src)
                             if (gh is None or gh[0] is not idx) and any(
-                                    not s.get("digest") and s.get("agent") != "codex-guardian" for s in idx):
+                                    not s.get("digest") and not _T.G.skip_codex_deep(s) for s in idx):
                                 return (t_name, ("viz", "hm"),
                                         "正在汇总全库统计数据<br>完成后自动呈现")
                         elif p_path == "/tools" and n_ss >= 100:
@@ -906,10 +906,11 @@ class Handler(BaseHTTPRequestHandler):
             self._drain_body()
             if action == "clear":
                 _T._IC.delete_files()
-                if _T.GZIP_STATIC:
+                if _T.GZIP_STATIC and not _T.G.SKIP_SUBAGENTS:
                     _T._IC.clear_pref()
                 else:
-                    _T._IC.save_pref(enabled=False, gzip_static=False)
+                    _T._IC.save_pref(enabled=False, gzip_static=_T.GZIP_STATIC,
+                                     skip_subagents=_T.G.SKIP_SUBAGENTS)
                 _T.SEARCH_CACHE.clear()
                 _T.FIND_CACHE.clear()
                 print("已关闭持久化索引缓存并清理磁盘缓存文件")
@@ -936,7 +937,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(body) != size:
                 raise ValueError("incomplete perf form")
             fields = (parse_qs(body.decode("utf-8"), keep_blank_values=True,
-                               strict_parsing=True, errors="strict", max_num_fields=16)
+                               strict_parsing=True, errors="strict", max_num_fields=24)
                       if body else {})
         except (ValueError, UnicodeDecodeError):
             self._perf_redirect("err=bad_form")
@@ -945,6 +946,10 @@ class Handler(BaseHTTPRequestHandler):
         has_gz_field = ("gzip_static_present" in fields or "gzip_static" in fields)
         new_gzip_static = (_T.qstr(fields, "gzip_static") == "1"
                            if has_gz_field else _T.GZIP_STATIC)
+        has_ss_field = ("skip_subagents_present" in fields or "skip_subagents" in fields)
+        old_skip_sub = _T.G.SKIP_SUBAGENTS
+        new_skip_sub = (_T.qstr(fields, "skip_subagents") == "1"
+                        if has_ss_field else old_skip_sub)
         cache_on = _T.qstr(fields, "cache_enabled") == "1"
         mode = _T.qstr(fields, "update_mode", "auto")
         if mode not in _T._IC.UPDATE_MODES:
@@ -974,22 +979,34 @@ class Handler(BaseHTTPRequestHandler):
                 return
             _T.PERF_OPT = new_perf_opt
             _T.GZIP_STATIC = new_gzip_static
+            _T.G.set_skip_subagents(new_skip_sub)
             _T._IC.save_pref(_T._IC.cache_path(), mode=mode, save_index=save_index,
                           save_lines=save_lines, save_ngrams=save_ngrams,
-                          enabled=True, gzip_static=_T.GZIP_STATIC)
-            print("已更新持久化索引缓存: %s（mode=%s，gzip=%s，已保存跨重启偏好）"
-                  % (_T._IC.cache_path(), mode, "on" if _T.GZIP_STATIC else "off"))
+                          enabled=True, gzip_static=_T.GZIP_STATIC,
+                          skip_subagents=new_skip_sub)
+            print("已更新持久化索引缓存: %s（mode=%s，gzip=%s，skip_subagents=%s，已保存跨重启偏好）"
+                  % (_T._IC.cache_path(), mode, "on" if _T.GZIP_STATIC else "off",
+                     "on" if new_skip_sub else "off"))
         else:
             _T.PERF_OPT = new_perf_opt
             _T.GZIP_STATIC = new_gzip_static
+            _T.G.set_skip_subagents(new_skip_sub)
             _T._IC.configure("", mode=mode, save_index=save_index,
                           save_lines=save_lines, save_ngrams=save_ngrams)
-            if _T.GZIP_STATIC:
+            if _T.GZIP_STATIC and not new_skip_sub:
                 _T._IC.clear_pref()
             else:
-                _T._IC.save_pref(enabled=False, gzip_static=False)
-            print("持久化索引缓存已关闭（纯内存零写盘，gzip=%s）"
-                  % ("on" if _T.GZIP_STATIC else "off"))
+                _T._IC.save_pref(enabled=False, gzip_static=_T.GZIP_STATIC,
+                                 skip_subagents=new_skip_sub)
+            print("持久化索引缓存已关闭（纯内存零写盘，gzip=%s，skip_subagents=%s）"
+                  % ("on" if _T.GZIP_STATIC else "off", "on" if new_skip_sub else "off"))
+        if new_skip_sub != old_skip_sub:
+            _T.G._EXT_DEEP_CACHE["sig"] = None
+            _T.G._EXT_CODEX_MERGED.clear()
+            _T._drop_derived_caches()
+            with _T.STORE.lock:
+                _T.STORE._index_at = 0.0
+            _T.STORE._start_bg_refresh()
         _T.SEARCH_CACHE.clear()
         _T.FIND_CACHE.clear()
         self._perf_redirect("saved=1")

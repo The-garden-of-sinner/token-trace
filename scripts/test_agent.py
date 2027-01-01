@@ -1469,6 +1469,24 @@ class CodexRunTests(unittest.TestCase):
         self.assertEqual(T.find_blocks("guardian verdict 2", src="codex")[0], [])
         self.assertTrue(T.find_blocks("guardian verdict 2", src="codex", include_guardian=True)[0])
         self.assertTrue(T.find_blocks("guardian verdict 2", sid=g_sid)[0])
+        # 开启可选 skip_subagents 后，codex-subagent 与 Guardian 同口径跳过深索引与默认跨会话检索
+        T.G.set_skip_subagents(True)
+        T.SEARCH_CACHE.clear()
+        T.FIND_CACHE.clear()
+        try:
+            self.assertIsNone(C.peek_deep_key(str(c_path)))
+            self.assertTrue(T.G.skip_codex_deep({"agent": "codex-subagent"}))
+            self.assertNotIn(c_sid, {x["id"] for x in T.warm_pick(listed, 50, False, include_ext=True)})
+            self.assertEqual(get("/api/search", q="child task 1", scope="all", src="codex"), [])
+            self.assertTrue(get("/api/search", q="child task 1", scope="all", src="codex", include_guardian=1))
+            self.assertTrue(get("/api/search", q="child task 1", sid=c_sid, scope="all"))
+            self.assertEqual(T.find_blocks("child task 1", src="codex")[0], [])
+            self.assertTrue(T.find_blocks("child task 1", src="codex", include_guardian=True)[0])
+            self.assertTrue(T.find_blocks("child task 1", sid=c_sid)[0])
+        finally:
+            T.G.set_skip_subagents(False)
+            T.SEARCH_CACHE.clear()
+            T.FIND_CACHE.clear()
         # global_stats 不得对无 digest 的 Guardian 触发同步 STORE.digest_of，且仍保留其 light 账单口径
         gs_base = [dict(x) for x in T.STORE.sessions() if x["id"] in (s, g_sid, c_sid)]
         for x in gs_base:

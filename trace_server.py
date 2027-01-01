@@ -294,9 +294,19 @@ def _env_no_gzip():
     return True
 
 
+def _env_skip_subagents():
+    raw = (os.environ.get("TRACE_SKIP_SUBAGENTS") or "").strip().lower()
+    if not raw:
+        return None
+    if raw in ("0", "false", "off", "no"):
+        return False
+    return True
+
+
 # 静态 CSS 预压缩 gzip 开关（默认开启）：全部模块压缩后约 20 KB 内存，传输缩小约 4.3×。
 # 可在 /perf 页切换并跨重启记忆；关闭后按需停用且不再生成预压缩缓冲。
 GZIP_STATIC = (_env_no_gzip() is not True)
+G.set_skip_subagents(_env_skip_subagents() is True)
 
 # 空闲退出：只记成功请求的时间，后台预热线程不参与。默认 10 小时无访问就
 # 主动停服，避免服务长期挂在后台占内存；--idle-timeout 0 可完全关闭。
@@ -1007,7 +1017,7 @@ def warm_pick(sessions, cap, auto, include_ext=True):
     解析的会话立刻被后来的挤掉，等于白烧 CPU 和磁盘，还顺手驱逐用户马上要
     打开的会话。
     """
-    pool = [s for s in sessions if s.get("agent") != "codex-guardian"] if include_ext else [
+    pool = [s for s in sessions if not G.skip_codex_deep(s)] if include_ext else [
         s for s in sessions if not is_ext_summary(s)]
     if auto:
         room = min(max(0, cap - 8), len(pool))
@@ -2256,7 +2266,7 @@ def global_stats(ss=None, tag="", base=None):
     for s in ss:
         # 索引扫描时已经算好摘要（本地会话），外部源还没有 → 退回预热缓存或现算。
         dig = s.get("digest") or STORE.digest(s["id"])
-        if dig is None and s.get("agent") == "codex-guardian":
+        if dig is None and G.skip_codex_deep(s):
             # Guardian 默认跳过 deep 摘要解析：账单与刊例成本沿用 light 摘要，避免 /stats 同步重解上百个审查文件。
             out["calls"] += s.get("calls") or 0
             out["turns"] += s.get("turns") or 0
@@ -3219,7 +3229,7 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None,
     targets = [STORE.by_id(sid)] if sid else (
         [s for s in base if (s.get("src") or "workbuddy") == src] if src else base)
     if not sid and not include_guardian:
-        targets = [s for s in targets if s.get("agent") != "codex-guardian"]
+        targets = [s for s in targets if not G.skip_codex_deep(s)]
     if not sid:
         # 索引按 (ws, -mtime) 排序是给首页按工作区分组用的；检索必须按「最近活跃」
         # 全局降序，同时借 mtime 降序对时间范围做剪枝与触底早停。
@@ -3515,7 +3525,7 @@ def _find_targets(base, sid, src, include_guardian=False):
     else:
         out = base
     if not include_guardian:
-        out = [s for s in out if s.get("agent") != "codex-guardian"]
+        out = [s for s in out if not G.skip_codex_deep(s)]
     return out
 
 
@@ -7225,6 +7235,11 @@ def main():
         GZIP_STATIC = not env_no_gz
     elif saved_pref is not None:
         GZIP_STATIC = bool(saved_pref.get("gzip_static", True))
+    env_skip_sub = _env_skip_subagents()
+    if env_skip_sub is not None:
+        G.set_skip_subagents(env_skip_sub)
+    elif saved_pref is not None:
+        G.set_skip_subagents(bool(saved_pref.get("skip_subagents", False)))
     cache_target = a.cache_db or _IC.resolve_env_path()
     cache_pref = (saved_pref if (not cache_target and saved_pref and saved_pref.get("enabled"))
                   else None)

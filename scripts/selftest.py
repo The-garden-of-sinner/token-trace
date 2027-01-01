@@ -4571,7 +4571,30 @@ def main():
                           and _enc_on2 == "gzip"
                           and T._IC.load_pref() is None and not os.path.exists(_test_perf_file),
                           "/perf 静态 CSS gzip 开关生效、关闭态跨重启保留且恢复默认即删偏好文件")
+                    # 测试 skip_subagents 开关：默认关闭、开启态跨重启保留且 /perf/clear 后保留、恢复默认即删偏好文件
+                    with patch.object(T.STORE, "_start_bg_refresh"):
+                        st_ss1, _, _ = _post_form("/perf", {
+                            "perf_opt": "1", "gzip_static_present": "1", "gzip_static": "1",
+                            "skip_subagents_present": "1", "skip_subagents": "1",
+                            "update_mode": "auto",
+                        })
+                        pf_ss1 = T._IC.load_pref()
+                        _post_form("/perf/clear")
+                        pf_ss_cl = T._IC.load_pref()
+                        st_ss0, _, _ = _post_form("/perf", {
+                            "perf_opt": "1", "gzip_static_present": "1", "gzip_static": "1",
+                            "skip_subagents_present": "1",
+                            "update_mode": "auto",
+                        })
+                    check(st_ss1 == 303 and T.G.SKIP_SUBAGENTS is False
+                          and pf_ss1 is not None and pf_ss1["enabled"] is False
+                          and pf_ss1["skip_subagents"] is True
+                          and pf_ss_cl is not None and pf_ss_cl["skip_subagents"] is True
+                          and st_ss0 == 303
+                          and T._IC.load_pref() is None and not os.path.exists(_test_perf_file),
+                          "/perf 跳过 Codex 子代理深索引开关默认关闭、开启态跨重启保留且恢复默认即删偏好文件")
                 finally:
+                    T.G.set_skip_subagents(False)
                     os.environ.pop("TRACE_PERF_FILE", None)
         finally:
             shutil.rmtree(_pf_tmp, ignore_errors=True)
