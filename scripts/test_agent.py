@@ -1044,7 +1044,8 @@ class CodexRunTests(unittest.TestCase):
                         + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff))
 
             ihdr = struct.pack(">II", w, h) + b"\x08\x06\x00\x00\x00"
-            return base64.b64encode(sig + ck(b"IHDR", ihdr) + ck(b"IDAT", rng.randbytes(150000))
+            return base64.b64encode(sig + ck(b"IHDR", ihdr)
+                                    + ck(b"IDAT", rng.getrandbits(150000 * 8).to_bytes(150000, "little"))
                                     + ck(b"IEND", b"")).decode("ascii")
 
         def data_url(w, h):
@@ -1484,6 +1485,186 @@ class CodexRunTests(unittest.TestCase):
         # 最后一次压缩后的调用：comp 里 user 只含压缩后新提问/工具等，不含上一轮的 8 万字摘要块（lo>=vf）
         last_comp = trend[-1]["comp"]
         self.assertLess(last_comp["injected"], len(comp_text) + 1000)
+
+    def test_strip_image_payloads_edge_cases(self):
+        import base64
+        import struct
+        from core.bloom import bloom_from_raw_bytes, may_contain, query_checks
+        from core.text import strip_image_payloads
+        from sources import codex as cx
+
+        # 1. 嵌套 OpenAI Chat Completions 格式保留 _tt_img 占位元信息
+        png_1x1 = (
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        )
+        nested = json.dumps({"type": "image_url", "image_url": {"url": "data:image/png;base64," + png_1x1}}).encode()
+        obj = json.loads(strip_image_payloads(nested))
+        self.assertIn("_tt_img", obj["image_url"])
+        self.assertEqual(cx._img_placeholder(obj), "[图片 %s]" % obj["image_url"]["_tt_img"])
+
+        # 2. JSON 转义斜杠 \/ 在 base64 开头或中段都完整剥离
+        esc1 = b'{"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgo\\/AAA' + b"A" * 600 + b'"}'
+        self.assertNotIn(b"A" * 40, strip_image_payloads(esc1))
+        esc2 = b'{"type":"input_image","image_url":"data:image/png;base64,' + b"B" * 260 + b"\\/" + b"C" * 600 + b'"}'
+        s2 = strip_image_payloads(esc2)
+        self.assertNotIn(b"B" * 40, s2)
+        self.assertNotIn(b"C" * 40, s2)
+
+        # 3. Anthropic source 键序打乱、带附加键、以及 ;charset=utf-8;base64,
+        ant_re = b'{"source":{"media_type":"image/png","type":"base64","extra":1,"data":"' + b"D" * 600 + b'"}}'
+        self.assertNotIn(b"D" * 40, strip_image_payloads(ant_re))
+        charset = b'{"type":"input_image","image_url":"data:image/png;charset=utf-8;base64,' + b"E" * 600 + b'"}'
+        self.assertNotIn(b"E" * 40, strip_image_payloads(charset))
+
+        # 4. GIF / WebP (VP8L) / JPEG (SOF0) 尺寸解析
+        gif_b = b"GIF89a" + struct.pack("<HH", 320, 240) + b"\x00" * 16
+        gif_row = b'{"image_url":"data:image/gif;base64,' + base64.b64encode(gif_b) + b'"}'
+        self.assertIn(b"gif 320x240 ", strip_image_payloads(gif_row))
+
+        bits = (640 - 1) | ((480 - 1) << 14)
+        vp8l = b"RIFF" + struct.pack("<I", 20) + b"WEBPVP8L" + struct.pack("<I", 5) + b"\x2f" + struct.pack("<I", bits)
+        webp_row = b'{"image_url":"data:image/webp;base64,' + base64.b64encode(vp8l) + b'"}'
+        self.assertIn(b"webp 640x480 ", strip_image_payloads(webp_row))
+
+        jpeg_b = b"\xff\xd8\xff\xc0" + struct.pack(">HBHH", 11, 8, 120, 160) + b"\x01\x01\x11\x00\xff\xd9"
+        jpeg_row = b'{"image_url":"data:image/jpeg;base64,' + base64.b64encode(jpeg_b) + b'"}'
+        self.assertIn(b"jpeg 160x120 ", strip_image_payloads(jpeg_row))
+
+        # 5. 流式分块 Bloom 不丢失文本 token 且剔除高熵图片编码
+        big_img = b'{"image_url":"data:image/png;base64,' + b"Q" * 12000 + b'","note":"BeforeNeedle"}\n'
+        tail = b'{"text":"AfterChunkNeedle"}\n'
+        blob = big_img + b'{"pad":"' + b"x" * (8 * 1024 * 1024) + b'"}\n' + tail
+        bf = bloom_from_raw_bytes(blob)
+        self.assertTrue(may_contain(bf, query_checks("BeforeNeedle")))
+        self.assertTrue(may_contain(bf, query_checks("AfterChunkNeedle")))
+
+    def test_codex_reasoning_stats_prescan_and_index_cache(self):
+        from core import bloom as blm, index_cache as ic
+        from scripts.test_codex_turns import message, record
+        from server import views as V
+        from sources import codex as cx
+
+        sid = "01a3c0de-aaaa-bbbb-cccc-1234567890ab"
+        sub_id = "01a3c0de-dddd-eeee-ffff-999999999999"
+        folder = HOME/"codex/sessions/2026/12/31"
+        folder.mkdir(parents=True, exist_ok=True)
+        enc_secret = "ENCONLY_GIT_TODO_HTTP_" + "Z" * 1200
+        png_1x1 = (
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        )
+        main_p = folder/("rollout-2026-12-31T01-00-00-" + sid + ".jsonl")
+        sub_p = folder/("rollout-2026-12-31T01-00-01-" + sub_id + ".jsonl")
+
+        rows = [
+            record("session_meta", id=sid, session_id=sid, cwd="/tmp/proj", thread_source="user"),
+            record("response_item", type="message", role="user",
+                   content=[{"type": "input_text", "text": "hello img"},
+                            {"type": "input_image", "image_url": "data:image/png;base64," + png_1x1}]),
+            record("response_item", type="reasoning", id="rs1", summary=[], encrypted_content=enc_secret),
+            record("response_item", type="reasoning", id="rs2",
+                   summary=[{"type": "summary_text", "text": "VisibleOnlySummaryToken99"}],
+                   encrypted_content=enc_secret),
+            message("done reply", "assistant"),
+            record("token_usage_record", turn_id="t1",
+                   usage={"input_tokens": 500, "cached_input_tokens": 100,
+                          "output_tokens": 80, "reasoning_output_tokens": 35}),
+        ]
+        # 故意混入一条带空格的 JSON 格式 reasoning 行验证 _REASONING_TYPE_RX 兼容性
+        spaced = json.dumps(
+            record("response_item", type="reasoning", id="rs3",
+                   summary=[{"type": "summary_text", "text": "SpacedSummaryToken77"}],
+                   encrypted_content=enc_secret),
+            separators=(", ", ": "),
+        )
+        main_p.write_text(
+            "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows) + spaced + "\n",
+            encoding="utf-8",
+        )
+        sub_rows = [
+            record("session_meta", id=sub_id, session_id=sid, cwd="/tmp/proj", thread_source="subagent"),
+            message("sub prompt", "user"),
+            message("sub reply", "assistant"),
+            record("token_usage_record", turn_id="st1", usage={"input_tokens": 10, "output_tokens": 5}),
+            record("token_usage_record", turn_id="st2", usage={"input_tokens": 10, "output_tokens": 5}),
+        ]
+        sub_p.write_text("".join(json.dumps(r) + "\n" for r in sub_rows), encoding="utf-8")
+
+        # 1. 验证空 summary 不进 JSON 解码器，且密文字符串绝不传给 JSON 解码器
+        seen_json = []
+        orig_jdec = cx._JDEC
+        try:
+            def _probe(s):
+                seen_json.append(s)
+                return orig_jdec(s)
+            cx._JDEC = _probe
+            parsed = cx.parse(str(main_p), tokens=True, lean=False)
+        finally:
+            cx._JDEC = orig_jdec
+        self.assertFalse(any("rs1" in s for s in seen_json), "空 summary reasoning 不应进入 JSON 解码")
+        self.assertFalse(any("ENCONLY_GIT_TODO_HTTP_" in s for s in seen_json), "密文不应进入 JSON 解码")
+        self.assertEqual(parsed["meta"]["_enc_reasoning_count"], 3)
+        self.assertEqual(parsed["meta"]["_enc_reasoning_bytes"], len(enc_secret) * 3)
+        self.assertEqual(parsed["meta"]["_reasoning_summary_count"], 2)
+        self.assertEqual(parsed["meta"]["_reasoning_tokens"], 35)
+
+        # 2. reasoning_summaries_may_match 不被密文误触发，且能识别带空格 JSON 的非空摘要
+        self.assertFalse(cx.reasoning_summaries_may_match(str(main_p), [b"enconly_git_todo_http"], True))
+        self.assertTrue(cx.reasoning_summaries_may_match(str(main_p), [b"visibleonlysummarytoken99"], True))
+        self.assertTrue(cx.reasoning_summaries_may_match(str(main_p), [b"spacedsummarytoken77"], True))
+
+        # 3. _block_rows_ext 保留图片占位放行语义
+        s_stub = {"path": "codex://" + sid, "file": str(main_p), "src": "codex", "id": "codex-" + sid}
+        self.assertIsNone(T._block_rows_ext(s_stub, "1x1", [b"1x1"], True, None))
+
+        # 4. build() 遇到子线程 file_hint 时仍优先选主线程分片
+        orig_sf = cx.session_files
+        try:
+            cx.session_files = lambda: [str(main_p), str(sub_p)]
+            ctx_b, calls_b, meta_b, _ = cx.build("codex://" + sid, file_hint=str(sub_p), lean=False)
+        finally:
+            cx.session_files = orig_sf
+        self.assertEqual(len(calls_b), 1)
+        self.assertEqual(meta_b["_enc_reasoning_count"], 3)
+        self.assertTrue(any("1x1" in b["t"] for b in ctx_b))
+
+        # 5. Store._detail stats 与 v_session 展示加密思考口径说明
+        s_full = "codex-" + sid
+        detail = T.STORE._derive(dict(s_stub, ws="/tmp/proj"), ctx_b, calls_b, meta_b, [])
+        detail["parse_ms"] = 1
+        self.assertEqual(detail["stats"]["enc_reasoning_count"], 3)
+        self.assertEqual(detail["stats"]["enc_reasoning_bytes"], len(enc_secret) * 3)
+        self.assertEqual(detail["stats"]["reasoning_summary_count"], 2)
+        self.assertEqual(detail["stats"]["reasoning_tokens"], 35)
+        orig_get = T.STORE.get
+        T.STORE.get = lambda _s: detail
+        try:
+            html = V.v_session({}, s_full)
+        finally:
+            T.STORE.get = orig_get
+        self.assertIn("服务端加密思考记录", html)
+        self.assertIn("35 tok", html)
+
+        # 6. index_cache 按 scope="blocks" 存储 Codex grams 时，scope="all" 不漏检思考摘要
+        db_p = HOME/"ic_codex_scope.sqlite"
+        bb = blm.BloomBuilder(keep_grams=True)
+        cx.parse(str(main_p), tokens=True, lean=True, bloom=bb)
+        gbytes = bb.grams_u32()
+        fp = (10, 20, 30, 40)
+        prev_cfg = (ic._STATE["enabled"], ic._STATE["path"], ic._STATE["save_ngrams"])
+        try:
+            ic.configure(mode="on", path=str(db_p), save_ngrams=True)
+            ic.update_ngrams([(s_full, fp, "blocks", gbytes)], explicit=True)
+            res_all = ic.candidate_sids("VisibleOnlySummaryToken99", {s_full: fp}, require_all_scope=True)
+            self.assertIsNone(res_all)
+            m_blk, syn_blk = ic.candidate_sids("VisibleOnlySummaryToken99", {s_full: fp}, require_all_scope=False)
+            self.assertIn(s_full, syn_blk)
+            self.assertNotIn(s_full, m_blk)
+        finally:
+            ic.close()
+            if prev_cfg[0]:
+                ic.configure(mode="on", path=prev_cfg[1], save_ngrams=prev_cfg[2])
+            else:
+                ic.configure(mode="off")
 
 
 _HOME_TMP = None

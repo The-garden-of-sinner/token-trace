@@ -91,6 +91,10 @@ def _is_sub_thread(pl):
     return False
 
 
+_REASONING_TYPE_RX = re.compile(rb'"type"[ \t]*:[ \t]*"reasoning"')
+_JSON_WS = b" \t\r\n"
+
+
 def _reasoning_summary_text(pl):
     """提取 reasoning 的可见 summary 文本（不碰服务端加密的 encrypted_content）。"""
     s = pl.get("summary")
@@ -103,6 +107,119 @@ def _reasoning_summary_text(pl):
             if isinstance(t, str) and t.strip():
                 parts.append(t.strip())
     return "\n".join(parts)
+
+
+def _skip_json_ws(buf, pos, limit):
+    while pos < limit and buf[pos] in _JSON_WS:
+        pos += 1
+    return pos
+
+
+def _find_json_key(buf, key_tok, start=0, end=None):
+    """定位位于对象键位置（前导 '{' 或 ','、后跟 ':'）的 key_tok，返回 ':' 后索引或 -1。"""
+    limit = len(buf) if end is None else end
+    klen = len(key_tok)
+    pos = buf.find(key_tok, start, limit)
+    while pos >= 0:
+        b = pos - 1
+        while b >= 0 and buf[b] in _JSON_WS:
+            b -= 1
+        if b >= 0 and buf[b] in (123, 44):  # '{' or ','
+            a = _skip_json_ws(buf, pos + klen, limit)
+            if a < limit and buf[a] == 58:  # ':'
+                return a + 1
+        pos = buf.find(key_tok, pos + klen, limit)
+    return -1
+
+
+def _json_str_value_span(buf, key_tok, start=0, end=None):
+    """字节级定位 JSON 字符串字段值（不含两端引号），返回 (val_start, val_end) 或 None。"""
+    limit = len(buf) if end is None else end
+    after_colon = _find_json_key(buf, key_tok, start, limit)
+    if after_colon < 0:
+        return None
+    p = _skip_json_ws(buf, after_colon, limit)
+    if p >= limit or buf[p] != 34:  # '"'
+        return None
+    vs = p + 1
+    q = vs
+    while q < limit:
+        nxt = buf.find(b'"', q, limit)
+        if nxt < 0:
+            return None
+        bs = nxt - 1
+        while bs >= vs and buf[bs] == 92:
+            bs -= 1
+        if ((nxt - 1 - bs) & 1) == 0:
+            return vs, nxt
+        q = nxt + 1
+    return None
+
+
+def _reasoning_summary_bounds(buf, limit=None):
+    """定位 reasoning 行中 payload.summary 数组的 (arr_start, arr_end)（含 []），失败返回 None。"""
+    end = len(buf) if limit is None else limit
+    after_colon = _find_json_key(buf, b'"summary"', 0, min(end, 1024))
+    if after_colon < 0:
+        return None
+    p = _skip_json_ws(buf, after_colon, end)
+    if p >= end or buf[p] != 91:  # '['
+        return None
+    arr_start = p
+    depth = 1
+    p += 1
+    n = len(buf)
+    while p < n and depth > 0:
+        c = buf[p]
+        if c == 34:  # '"'
+            p += 1
+            while p < n:
+                q = buf.find(b'"', p, n)
+                if q < 0:
+                    return None
+                bs = q - 1
+                while bs >= p and buf[bs] == 92:
+                    bs -= 1
+                if ((q - 1 - bs) & 1) == 0:
+                    p = q + 1
+                    break
+                p = q + 1
+            continue
+        if c == 91:  # '['
+            depth += 1
+        elif c == 93:  # ']'
+            depth -= 1
+        p += 1
+    if depth != 0:
+        return None
+    return arr_start, p
+
+
+def _is_empty_reasoning_summary(buf):
+    """判断 reasoning 行头部 summary 是否为明确空数组 []（可零解码跳过）。"""
+    limit = min(len(buf), 1024)
+    after_colon = _find_json_key(buf, b'"summary"', 0, limit)
+    if after_colon < 0:
+        return False
+    p = _skip_json_ws(buf, after_colon, limit)
+    if p >= limit or buf[p] != 91:  # '['
+        return False
+    p = _skip_json_ws(buf, p + 1, limit)
+    if p >= limit or buf[p] != 93:  # ']'
+        return False
+    nxt = _skip_json_ws(buf, p + 1, limit)
+    return nxt < limit and buf[nxt] in (44, 125)  # ',' or '}'
+
+
+def _reasoning_summary_slice(buf):
+    """只提取 reasoning 行的 summary 数组字节片；结构异常时剥离 encrypted_content 后返回剩余字节。"""
+    bounds = _reasoning_summary_bounds(buf)
+    if bounds is not None:
+        return buf[bounds[0]:bounds[1]]
+    span = _json_str_value_span(buf, b'"encrypted_content"')
+    if span is not None and span[1] > span[0]:
+        return buf[:span[0]] + buf[span[1]:]
+    return buf
 
 
 def _is_injected_user(txt):
@@ -359,9 +476,14 @@ def rows(path):
             yield row if isinstance(row, dict) else {"_bad": 1}
         return
     with open(path, "rb") as stream:
+        first = True
         for raw in stream:
             raw = strip_image_payloads(raw)
-            line = raw.lstrip(b"\xef\xbb\xbf").decode("utf-8", "replace")
+            if first:
+                first = False
+                if raw.startswith(b"\xef\xbb\xbf"):
+                    raw = raw[3:]
+            line = raw.decode("utf-8", "replace")
             if line.isspace():
                 continue
             try:
@@ -391,6 +513,11 @@ def _is_image_item(it):
 def _img_placeholder(it):
     """图片占位文本：只含格式/尺寸/大小等短元信息，绝不读取 image_url/base64。"""
     meta = it.get("_tt_img")
+    if not (isinstance(meta, str) and meta):
+        # 兼容 OpenAI Chat Completions 嵌套格式：{"type":"image_url","image_url":{"_tt_img":"..."}}
+        nested = it.get("image_url")
+        if isinstance(nested, dict):
+            meta = nested.get("_tt_img")
     if isinstance(meta, str) and meta:
         return "[图片 %s]" % meta
     return "[图片]"
@@ -439,6 +566,8 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
     want_turns = turn_index or (keep_ctx and not lean)
     want_reason_out = keep_ctx and not lean and not turn_index
     reason_out = []
+    # 加密思考字节级统计：[enc_count, enc_bytes, summary_count, reasoning_output_tokens]
+    enc_stats = [0, 0, 0, 0]
     events, messages = [], {}
     reset_pending = False
     bad = 0
@@ -489,6 +618,29 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
         nblocks += 1
         return True
 
+    def _filter_reasoning_raw(raw_b, hb):
+        """对 reasoning 行做字节级加密统计与空摘要快跳；返回 None 表示无需 JSON 解码。"""
+        if not want_reason_out:
+            return raw_b
+        top_t, pt, _ = _record_types(hb)
+        if top_t != b"response_item" or pt != b"reasoning":
+            return raw_b
+        empty_sum = _is_empty_reasoning_summary(hb)
+        search_from = 0
+        if not empty_sum:
+            bounds = _reasoning_summary_bounds(raw_b)
+            if bounds is not None:
+                search_from = bounds[1]
+        enc_span = _json_str_value_span(raw_b, b'"encrypted_content"', start=search_from)
+        if enc_span is not None and enc_span[1] > enc_span[0]:
+            enc_stats[0] += 1
+            enc_stats[1] += enc_span[1] - enc_span[0]
+        if empty_sum:
+            return None
+        if enc_span is not None and enc_span[1] > enc_span[0]:
+            return raw_b[:enc_span[0]] + raw_b[enc_span[1]:]
+        return raw_b
+
     def _iter_records():
         jdec = _JDEC
         if not path.endswith(".zst"):
@@ -522,7 +674,13 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
                                         (lambda: mm[pos:min(pos + 4096, end)]) if is_long else None):
                                     pos = end + 1
                                     continue
-                            raw_b = strip_image_payloads(mm[pos:end])
+                            raw_b = mm[pos:end]
+                            if want_reason_out and b"reasoning" in hb:
+                                raw_b = _filter_reasoning_raw(raw_b, hb)
+                                if raw_b is None:
+                                    pos = end + 1
+                                    continue
+                            raw_b = strip_image_payloads(raw_b)
                             try:
                                 row = jdec(raw_b.decode("utf-8"))
                             except UnicodeDecodeError:
@@ -550,6 +708,10 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
                         hb,
                         (lambda: b'"token_count"' in raw) if is_long else None,
                         (lambda: raw[:4096]) if is_long else None):
+                    continue
+            if want_reason_out and b"reasoning" in raw[:512]:
+                raw = _filter_reasoning_raw(raw, raw[:512])
+                if raw is None:
                     continue
             raw = strip_image_payloads(raw)
             try:
@@ -623,6 +785,9 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
             # 也就是 usage 前紧邻的那批 function_call 属于**本次**调用，不是上一次。
             has_fresh[0] = True
             u = pl.get("usage") or {}
+            rt = u.get("reasoning_output_tokens")
+            if isinstance(rt, int) and not isinstance(rt, bool) and rt > 0:
+                enc_stats[3] += rt
             calls.append({"pin": u.get("input_tokens") or 0,
                           "hit": u.get("cached_input_tokens") or 0,
                           "pout": u.get("output_tokens") or 0,
@@ -648,6 +813,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
                 if want_reason_out:
                     s_txt = _reasoning_summary_text(pl)
                     if s_txt:
+                        enc_stats[2] += 1
                         reason_out.append(s_txt)
                 continue
             if pt == "compaction":
@@ -767,6 +933,13 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
         meta["_turn_events"] = events
     if messages:
         meta["_turn_messages"] = messages
+    if enc_stats[0]:
+        meta["_enc_reasoning_count"] = enc_stats[0]
+        meta["_enc_reasoning_bytes"] = enc_stats[1]
+    if enc_stats[2]:
+        meta["_reasoning_summary_count"] = enc_stats[2]
+    if enc_stats[3]:
+        meta["_reasoning_tokens"] = enc_stats[3]
     for c in calls:
         for idx in c.pop("_response", ()):
             b = ctx[idx]
@@ -999,16 +1172,30 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
     把不同分片的块拼在一起会让 ctxN 错位。会话级统计走 scan() 的合并口径。
     """
     sid = path.split("://", 1)[1]
+    def _file_mtime(p):
+        try:
+            return os.path.getmtime(p)
+        except OSError:
+            return 0
+
+    def _is_sub(r):
+        rm = r.get("meta") or {}
+        return bool(rm.get("is_sub_thread") or rm.get("parent"))
+
     best = None
+    sub_fallback = None
     seen = set()
     # 调用方已知最完整分片路径时直接解析，避免枚举全部 rollout 并避免文件名 uuid
-    # 不匹配时退回全库扫描。
+    # 不匹配时退回全库扫描；若 file_hint 指向子线程，保留兜底并继续寻找主线程分片。
     if file_hint and os.path.isfile(file_hint):
         seen.add(file_hint)
         try:
             r = parse(file_hint, tokens=tokens, lean=lean, bloom=bloom)
             if r["sid"] == sid:
-                best = r
+                if _is_sub(r):
+                    sub_fallback = r
+                else:
+                    best = r
         except Exception:
             pass
     if best is None:
@@ -1032,15 +1219,18 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
                 except Exception:
                     continue
                 if r is not None and r["sid"] == sid:
-                    is_sub_th = (r.get("meta") or {}).get("is_sub_thread", False)
-                    ranked.append((0 if not is_sub_th else 1, -len(r["calls"]), p))
+                    ranked.append((1 if _is_sub(r) else 0, -len(r["calls"]), -_file_mtime(p), p))
             ranked.sort()
-            for _, _, best_p in ranked:
+            for _, _, _, best_p in ranked:
                 try:
                     r = parse(best_p, tokens=tokens, lean=lean, bloom=bloom)
                     if r["sid"] == sid:
-                        best = r
-                        break
+                        if _is_sub(r):
+                            if sub_fallback is None:
+                                sub_fallback = r
+                        else:
+                            best = r
+                            break
                 except Exception:
                     continue
         else:
@@ -1052,9 +1242,13 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
                 except Exception:
                     continue
                 if r["sid"] == sid:
-                    rk = (int(bool((r.get("meta") or {}).get("is_sub_thread"))), -len(r["calls"]))
+                    rk = (1 if _is_sub(r) else 0, -len(r["calls"]), -_file_mtime(p), p)
                     if best_rk is None or rk < best_rk:
                         best, best_rk = r, rk
+            if best is not None and _is_sub(best):
+                if sub_fallback is None:
+                    sub_fallback = best
+                best = None
     if best is None:
         # 前缀只是加速：Codex resume 时新 rollout 的文件名 uuid 与内部 session_id
         # 可能不同，只看前缀会漏（实测 01a2334a 命中 3 个无关文件，真正的 sid 在
@@ -1071,10 +1265,9 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
             except Exception:
                 continue
             if r is not None and r["sid"] == sid:
-                is_sub_th = (r.get("meta") or {}).get("is_sub_thread", False)
-                ranked.append((0 if not is_sub_th else 1, -len(r["calls"]), p))
+                ranked.append((1 if _is_sub(r) else 0, -len(r["calls"]), -_file_mtime(p), p))
         ranked.sort()
-        for _, _, best_p in ranked:
+        for _, _, _, best_p in ranked:
             try:
                 r = parse(best_p, tokens=tokens, lean=lean, bloom=bloom)
                 if r["sid"] == sid:
@@ -1082,6 +1275,8 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
                     break
             except Exception:
                 continue
+    if best is None:
+        best = sub_fallback
     if best is not None:
         r = best
         cs = r["calls"]
@@ -1093,7 +1288,9 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
             c.setdefault("src", "codex")
         turns = sorted({c["turn"] for c in cs if c["turn"]})
         meta = {"aiTitle": r["title"], "_compactions": r["meta"].get("_compactions", []), "_skipped_lines": r["bad"]}
-        for key in ("_turn_events", "_turn_messages", "_turn_other_thread"):
+        for key in ("_turn_events", "_turn_messages", "_turn_other_thread",
+                    "_enc_reasoning_count", "_enc_reasoning_bytes",
+                    "_reasoning_summary_count", "_reasoning_tokens"):
             if key in r["meta"]:
                 meta[key] = r["meta"][key]
         return r["ctx"], cs, meta, turns
@@ -1352,11 +1549,11 @@ def _file_may_match(file_path, needles, fold):
 
 
 def reasoning_summaries_may_match(file_path, needles, fold):
-    """保守预筛：rollout 中是否存在原始字节可能命中检索词的 reasoning 行。
+    """保守预筛：rollout 中是否存在可见 summary 切片可能命中检索词的 reasoning 行。
 
-    只读行头判定类型 + 字节预筛（不解析 JSON、不碰密文进索引）；返回 False 严格保证可见摘要
-    里不可能命中（含 \\uXXXX 转义或超长跨段情况均保守返回 True）。供 scope='all' 决定是否回退
-    到带 outputs 的完整检索。
+    按换行对齐 512 KB 分块直接跳过无 reasoning/summary 标记的块及明确空 summary=[] 行
+    （不做整块 .lower() 复制，避免常见短词在密文块上产生双倍扫描开销），仅检查 summary 数组
+    字节片（不扫描 encrypted_content 密文），兼顾稳定耗时与零假阳性/零假阴性。
     """
     if not file_path or not needles:
         return False
@@ -1365,15 +1562,19 @@ def reasoning_summaries_may_match(file_path, needles, fold):
     u_pat = b"\\u00" if all_ascii else b"\\u"
 
     def _raw_hit(raw):
-        top_t, pt, _ = _record_types(raw[:512])
+        hb = raw[:512]
+        top_t, pt, _ = _record_types(hb)
         if top_t != b"response_item":
             return False
         if pt != b"reasoning":
-            if pt is not None or b'"reasoning"' not in raw[:1024]:
+            if pt is not None or not _REASONING_TYPE_RX.search(raw[:1024]):
                 return False
-        if u_pat in raw:
+        if _is_empty_reasoning_summary(raw):
+            return False
+        seg = _reasoning_summary_slice(raw)
+        if u_pat in seg:
             return True
-        return _line_may_match(raw, needles, fold, overlap)
+        return _line_may_match(seg, needles, fold, overlap)
 
     try:
         if file_path.endswith((".zst", ".zstd")):
@@ -1387,14 +1588,44 @@ def reasoning_summaries_may_match(file_path, needles, fold):
             if not size:
                 return False
             with mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as mm:
-                pos = 0
-                while pos < size:
-                    nl = mm.find(b"\n", pos)
-                    end = size if nl < 0 else nl
-                    if end > pos and mm.find(b"reasoning", pos, min(end, pos + 1024)) >= 0:
-                        if _raw_hit(mm[pos:end]):
+                off = 0
+                while off < size:
+                    end = min(size, off + _PRESCAN_CHUNK)
+                    if end < size:
+                        nl = mm.find(b"\n", end)
+                        end = size if nl < 0 else nl + 1
+                    chunk = mm[off:end]
+                    off = end
+                    if b'"reasoning"' not in chunk or b'"summary"' not in chunk:
+                        continue
+                    has_spaced = (b'"type": "reasoning"' in chunk or b'"type":\t"reasoning"' in chunk
+                                  or b'"type":\r' in chunk or b'"type":\n' in chunk)
+                    if has_spaced:
+                        matches = (m.start() for m in _REASONING_TYPE_RX.finditer(chunk))
+                    else:
+                        def _compact_hits(buf):
+                            p = buf.find(b'"type":"reasoning"')
+                            while p >= 0:
+                                yield p
+                                p = buf.find(b'"type":"reasoning"', p + 18)
+                        matches = _compact_hits(chunk)
+                    last_le = -1
+                    clen = len(chunk)
+                    for hit in matches:
+                        if hit < last_le:
+                            continue
+                        ls = chunk.rfind(b"\n", 0, hit) + 1
+                        le = chunk.find(b"\n", hit)
+                        if le < 0:
+                            le = clen
+                        last_le = le
+                        if hit - ls >= 1024:
+                            continue
+                        sp = chunk.find(b'"summary":[]', hit, min(le, hit + 160))
+                        if sp > hit and chunk[sp - 1] in (44, 123):
+                            continue
+                        if _raw_hit(chunk[ls:le]):
                             return True
-                    pos = end + 1
     except (OSError, ValueError, RuntimeError):
         return True
     return False

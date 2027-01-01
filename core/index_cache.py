@@ -32,7 +32,9 @@ from core.privacy import _write_json, settings_lock
 # v9: 工具返回与消息中的内嵌图片 base64 在解析前剥离为短元信息占位，n/e 与 bloom/grams 只计文本与元信息。
 # v10: Codex 摘要 pin/calls 只合并主线程分片（排除 Guardian/thread_spawn 子线程）、Guardian 回放标 injected，
 #      reasoning 可见 summary 进入调用 out 输出段；compose 与趋势 comp 中压缩摘要改计 injected（块 k 仍为 user）。
-SCHEMA_VER = "10"
+# v11: Codex bloom/grams 改为 scope="blocks"（lean 构建不含 reasoning 可见摘要，避免倒排在 scope=all 漏检）；
+#      记录 encrypted_content 条数/字节数与 reasoning_output_tokens 元数据（密文不入库）。
+SCHEMA_VER = "11"
 _BIN_MAGIC = b"TTB1"
 _CACHE_APP = "token-trace"
 _MAX_DECOMPRESS_BYTES = 128 * 1024 * 1024

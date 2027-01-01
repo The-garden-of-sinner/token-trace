@@ -2598,7 +2598,7 @@ def _attach_ext_digests(external, sig_maps=None, no_rows=False, keep_g=False):
                 s["rows_b"], s["rows_c"], s["uses"] = rows
             if blm:
                 s["bloom"] = blm
-                s["bloom_scope"] = "all"
+                s["bloom_scope"] = "blocks" if s.get("src") == "codex" else "all"
             if grams is not None:
                 s["_grams"] = grams
 
@@ -2872,7 +2872,7 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                 s["rows_b"], s["rows_c"], s["uses"] = rows
             if blm:
                 s["bloom"] = blm
-                s["bloom_scope"] = "all"
+                s["bloom_scope"] = "blocks" if s.get("src") == "codex" else "all"
             if grams is not None:
                 s["_grams"] = grams
         return bool(d)
@@ -2907,7 +2907,7 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                 s["rows_b"], s["rows_c"], s["uses"] = rows
             if blm:
                 s["bloom"] = blm
-                s["bloom_scope"] = "all"
+                s["bloom_scope"] = "blocks"
 
     def _attach_codex_packs(part, cx_packs):
         if not cx_packs:
@@ -2928,7 +2928,7 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                     s["rows_b"], s["rows_c"], s["uses"] = rows
                 if blm:
                     s["bloom"] = blm
-                    s["bloom_scope"] = "all"
+                    s["bloom_scope"] = "blocks"
                 if grams is not None:
                     s["_grams"] = grams
         cx_packs.clear()
@@ -3308,7 +3308,7 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                                             s["rows_b"], s["rows_c"], s["uses"] = rows
                                         if blm:
                                             s["bloom"] = blm
-                                            s["bloom_scope"] = "all"
+                                            s["bloom_scope"] = "blocks" if s.get("src") == "codex" else "all"
                                         if grams is not None:
                                             s["_grams"] = grams
                     if need_ext:

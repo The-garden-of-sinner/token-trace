@@ -202,43 +202,247 @@ def day_key(v):
 # 注：用 bytes.find(b"data:image/") 走 C 层子串定位，避免以引号开头的正则在超长 JSON 行上逐引号尝试回溯；
 # base64 字符集不含引号与反斜杠，定位到 ;base64, 后用锚定 .match 直接取连续编码段。
 _B64_RUN_RX = re.compile(rb'[A-Za-z0-9+/=_-]+')
-_B64_IMG_SOURCE_RX = re.compile(
-    rb'("type"[ \t]*:[ \t]*"base64"[ \t]*,[ \t]*"media_type"[ \t]*:[ \t]*"image/([a-zA-Z0-9.+-]{1,24})"'
-    rb'[ \t]*,[ \t]*"data"[ \t]*:[ \t]*")([A-Za-z0-9+/=_-]{32,})(")'
-)
+
+
+def _match_b64_end(raw, pos):
+    """零回溯扫描 base64 主体（兼容 JSON 转义斜杠 \\/），避免 alternation 爆栈。"""
+    n = len(raw)
+    match = _B64_RUN_RX.match
+    while pos < n:
+        m = match(raw, pos)
+        if m is not None:
+            pos = m.end()
+        if pos + 1 < n and raw[pos] == 92 and raw[pos + 1] == 47:  # '\/'
+            pos += 2
+        else:
+            break
+    return pos
 _B64_FMT_CHARS = frozenset(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.+-")
-_KEY_WS = b" \t"
+_KEY_WS = b" \t\r\n"
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_JPEG_SOF = frozenset((0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF))
+
+
+def _decode_img_dims(fmt, b64_b):
+    """从图片 base64 头部字节解析 (w, h)；不支持或无效时返回 None。"""
+    cap = 65536 if fmt in ("jpeg", "jpg") else 64
+    if len(b64_b) < 16:
+        return None
+    head_b64 = b64_b[:cap]
+    if b"\\/" in head_b64:
+        head_b64 = head_b64.replace(b"\\/", b"/")
+    if b"\\" in head_b64:
+        return None
+    # 按 4 字节对齐截断，防止 base64 解码报 padding 错误
+    head_b64 = head_b64[:len(head_b64) & ~3]
+    if not head_b64:
+        return None
+    try:
+        head = base64.b64decode(head_b64)
+    except Exception:
+        return None
+    w = h = 0
+    if fmt == "png" and len(head) >= 24 and head[:8] == _PNG_MAGIC:
+        w = int.from_bytes(head[16:20], "big")
+        h = int.from_bytes(head[20:24], "big")
+    elif fmt == "gif" and len(head) >= 10 and head[:6] in (b"GIF87a", b"GIF89a"):
+        w = int.from_bytes(head[6:8], "little")
+        h = int.from_bytes(head[8:10], "little")
+    elif fmt == "webp" and len(head) >= 25 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        chunk = head[12:16]
+        if chunk == b"VP8X" and len(head) >= 30:
+            w = int.from_bytes(head[24:27], "little") + 1
+            h = int.from_bytes(head[27:30], "little") + 1
+        elif chunk == b"VP8L" and head[20] == 0x2F:
+            bits = int.from_bytes(head[21:25], "little")
+            w = (bits & 0x3FFF) + 1
+            h = ((bits >> 14) & 0x3FFF) + 1
+        elif chunk == b"VP8 " and len(head) >= 30 and head[23:26] == b"\x9d\x01\x2a":
+            w = int.from_bytes(head[26:28], "little") & 0x3FFF
+            h = int.from_bytes(head[28:30], "little") & 0x3FFF
+    elif fmt in ("jpeg", "jpg") and len(head) >= 4 and head[:2] == b"\xff\xd8":
+        i, ln = 2, len(head)
+        while i + 1 < ln:
+            if head[i] != 0xFF:
+                i += 1
+                continue
+            while i < ln and head[i] == 0xFF:
+                i += 1
+            if i >= ln:
+                break
+            marker = head[i]
+            i += 1
+            if marker in (0xD8, 0xD9, 0x01) or 0xD0 <= marker <= 0xD7:
+                continue
+            if i + 2 > ln:
+                break
+            seg_len = int.from_bytes(head[i:i + 2], "big")
+            if seg_len < 2 or i + seg_len > ln:
+                break
+            if marker in _JPEG_SOF and seg_len >= 7:
+                h = int.from_bytes(head[i + 3:i + 5], "big")
+                w = int.from_bytes(head[i + 5:i + 7], "big")
+                break
+            i += seg_len
+    if 0 < w <= 100000 and 0 < h <= 100000:
+        return w, h
+    return None
 
 
 def _img_meta_bytes(fmt_b, b64_b):
     """从图片格式与 base64 字节片段算一行短元信息（纯 ASCII，如 b'png 1024x800 145KB'）。"""
     fmt = (fmt_b or b"image").decode("ascii", "replace").lower()
-    n = len(b64_b)
+    esc_slashes = b64_b.count(b"\\/") if b"\\" in b64_b else 0
+    n = len(b64_b) - esc_slashes
     pad = (1 if b64_b.endswith(b"=") else 0)
-    if n >= 2 and b64_b[-2:-1] == b"=":
+    if len(b64_b) >= 2 and b64_b[-2:-1] == b"=":
         pad += 1
     size_b = max(0, n * 3 // 4 - pad)
     kb = (size_b + 1023) // 1024
     size_s = ("%dKB" % kb) if kb >= 1 else ("%dB" % size_b)
-    dim_s = ""
-    if fmt == "png" and n >= 32:
-        head_b64 = b64_b[:32]
-        if b"\\" not in head_b64:
-            try:
-                head = base64.b64decode(head_b64)
-                if len(head) >= 24 and head[:8] == _PNG_MAGIC:
-                    w = int.from_bytes(head[16:20], "big")
-                    h = int.from_bytes(head[20:24], "big")
-                    if 0 < w <= 100000 and 0 < h <= 100000:
-                        dim_s = " %dx%d" % (w, h)
-            except Exception:
-                dim_s = ""
+    dims = _decode_img_dims(fmt, b64_b)
+    dim_s = (" %dx%d" % dims) if dims is not None else ""
     return (fmt + dim_s + " " + size_s).encode("ascii")
 
 
-def _b64_source_repl(m):
-    return m.group(1) + m.group(4)
+def _skip_json_str(buf, quote_pos, limit):
+    """从开引号 quote_pos 跳过 JSON 字符串，返回闭引号后一个索引；失败返回 -1。"""
+    p = quote_pos + 1
+    while p < limit:
+        q = buf.find(b'"', p, limit)
+        if q < 0:
+            return -1
+        # 若引号前没有奇数个反斜杠，即为未转义闭引号
+        bs = q - 1
+        while bs >= p and buf[bs] == 92:
+            bs -= 1
+        if ((q - 1 - bs) & 1) == 0:
+            return q + 1
+        p = q + 1
+    return -1
+
+
+def _strip_anthropic_img_sources(raw):
+    """线性扫描清空 Anthropic 图片 base64 source.data，兼容任意键序与附加字段。"""
+    n = len(raw)
+    spans = []
+    pos = raw.find(b'"media_type"')
+    while pos >= 0:
+        # 回退到当前 {...} 对象的左花括号（只在 4 KB 内回找，防跨超大前文误配）
+        floor = max(0, pos - 4096)
+        depth = 0
+        brace = -1
+        i = pos - 1
+        while i >= floor:
+            c = raw[i]
+            if c == 125:  # '}'
+                depth += 1
+            elif c == 123:  # '{'
+                if depth == 0:
+                    brace = i
+                    break
+                depth -= 1
+            i -= 1
+        if brace < 0:
+            pos = raw.find(b'"media_type"', pos + 12)
+            continue
+        p = brace + 1
+        has_b64_type = False
+        has_img_mt = False
+        data_span = None
+        ok = True
+        keys = 0
+        while p < n and keys < 32:
+            while p < n and raw[p] in _KEY_WS:
+                p += 1
+            if p >= n:
+                ok = False
+                break
+            if raw[p] == 125:  # '}'
+                break
+            if raw[p] != 34:  # '"'
+                ok = False
+                break
+            kend = _skip_json_str(raw, p, n)
+            if kend < 0:
+                ok = False
+                break
+            key = raw[p:kend]
+            p = kend
+            while p < n and raw[p] in _KEY_WS:
+                p += 1
+            if p >= n or raw[p] != 58:  # ':'
+                ok = False
+                break
+            p += 1
+            while p < n and raw[p] in _KEY_WS:
+                p += 1
+            if p >= n:
+                ok = False
+                break
+            c = raw[p]
+            if c == 34:  # string value
+                vend = _skip_json_str(raw, p, n)
+                if vend < 0:
+                    ok = False
+                    break
+                if key == b'"type"' and raw[p:vend] == b'"base64"':
+                    has_b64_type = True
+                elif key == b'"media_type"' and raw[p:min(vend, p + 7)] == b'"image/':
+                    has_img_mt = True
+                elif key == b'"data"' and (vend - p - 2) >= 32:
+                    data_span = (p + 1, vend - 1)
+                p = vend
+            elif c in (123, 91):  # nested '{' or '['
+                opener = c
+                closer = 125 if c == 123 else 93
+                nd = 1
+                p += 1
+                while p < n and nd > 0:
+                    ch = raw[p]
+                    if ch == 34:
+                        p = _skip_json_str(raw, p, n)
+                        if p < 0:
+                            ok = False
+                            break
+                        continue
+                    if ch == opener:
+                        nd += 1
+                    elif ch == closer:
+                        nd -= 1
+                    p += 1
+                if not ok or nd != 0:
+                    ok = False
+                    break
+            else:
+                # number / bool / null
+                while p < n and raw[p] not in b",}\t\r\n ":
+                    p += 1
+            while p < n and raw[p] in _KEY_WS:
+                p += 1
+            keys += 1
+            if p < n and raw[p] == 44:  # ','
+                p += 1
+            elif p < n and raw[p] == 125:  # '}'
+                break
+            else:
+                ok = False
+                break
+        if ok and p < n and raw[p] == 125 and has_b64_type and has_img_mt and data_span is not None:
+            spans.append(data_span)
+            pos = raw.find(b'"media_type"', p + 1)
+        else:
+            pos = raw.find(b'"media_type"', pos + 12)
+    if not spans:
+        return raw
+    parts = []
+    last = 0
+    for s, e in spans:
+        if s >= last:
+            parts.append(raw[last:s])
+            last = e
+    parts.append(raw[last:])
+    return b"".join(parts)
 
 
 def strip_image_payloads(raw):
@@ -276,13 +480,16 @@ def strip_image_payloads(raw):
                         key_start = k - 10
                     elif k >= 4 and raw[k-4:k+1] == b'"url"':
                         key_start = k - 4
-            fmt_end = raw.find(b";base64,", pos + 11, pos + 36)
+            fmt_end = raw.find(b";base64,", pos + 11, pos + 64)
             if fmt_end > 0:
-                fmt = raw[pos + 11:fmt_end]
-                if 1 <= len(fmt) <= 24 and all(c in _B64_FMT_CHARS for c in fmt):
+                raw_fmt = raw[pos + 11:fmt_end]
+                fmt = raw_fmt.split(b";", 1)[0]
+                params_ok = (len(raw_fmt) == len(fmt)) or all(
+                    33 <= c <= 126 and c not in (34, 92) for c in raw_fmt[len(fmt):]
+                )
+                if params_ok and 1 <= len(fmt) <= 24 and all(c in _B64_FMT_CHARS for c in fmt):
                     b64_start = fmt_end + 8  # len(";base64,")
-                    m = _B64_RUN_RX.match(raw, b64_start)
-                    b64_end = m.end() if m is not None else b64_start
+                    b64_end = _match_b64_end(raw, b64_start)
                     if (key_start >= 0 and b64_end > b64_start and b64_end < n
                             and raw[b64_end:b64_end + 1] == b'"'):
                         parts.append(raw[last:key_start])
@@ -297,5 +504,5 @@ def strip_image_payloads(raw):
             parts.append(raw[last:])
             out = b"".join(parts)
     if has_b64_src or (b'"media_type"' in out and b"image/" in out and b"base64" in out):
-        out = _B64_IMG_SOURCE_RX.sub(_b64_source_repl, out)
+        out = _strip_anthropic_img_sources(out)
     return out

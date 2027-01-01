@@ -1823,6 +1823,10 @@ class Store(object):
                 "visible_last": vis[-1] if vis else 0,
                 "retired_chars": retired,
                 "skipped_lines": meta.get("_skipped_lines", 0),
+                "enc_reasoning_count": meta.get("_enc_reasoning_count", 0),
+                "enc_reasoning_bytes": meta.get("_enc_reasoning_bytes", 0),
+                "reasoning_summary_count": meta.get("_reasoning_summary_count", 0),
+                "reasoning_tokens": meta.get("_reasoning_tokens", 0),
             },
         }
 
@@ -2669,6 +2673,9 @@ def _block_rows_ext(s, term, needles, fold, rx):
     if (fhint and path.startswith(("codex://", "dsh://"))
             and not str(fhint).endswith((".zst", ".zstd"))
             and os.path.isfile(fhint)):
+        if path.startswith("codex://"):
+            from sources import codex as _codex
+            return None if _codex._file_may_match(fhint, needles, fold) else []
         return None if _file_may_contain(fhint, needles, fold) else []
     files = _ext_files(path)
     if files is None:
@@ -3180,9 +3187,10 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None,
                 st_e, rows_e = _ext_early(s, want)
                 # Codex 助手回答文本在块里（c["out"] 带 idx 的段 scope="all" 会跳过），但 reasoning 可见摘要
                 # 是无 idx 的 out 段；search_blocks_early 的 "empty" 仅指无块命中，不能据此否定 reasoning 摘要。
-                # 若 reasoning 行预筛可能命中，则跳过提前返回，回退完整 G.build 查全 blocks+outputs。
+                # 已收满配额（full/complete）时无需再扫摘要；否则若 summary 字节预筛可能命中，回退完整 G.build。
                 codex_summary_candidate = False
-                if path.startswith("codex://") and scope == "all" and ext_spec is not None and s.get("file"):
+                if (path.startswith("codex://") and scope == "all" and ext_spec is not None
+                        and s.get("file") and st_e in ("empty", "done", "fallback")):
                     from sources import codex as _cx_scan
                     codex_summary_candidate = _cx_scan.reasoning_summaries_may_match(
                         s.get("file"), ext_spec[0], ext_spec[1])
@@ -3191,7 +3199,8 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None,
                 if not codex_summary_candidate and (
                         st_e in ("full", "complete") or (st_e == "done" and path.startswith("codex://"))):
                     return _append_ext_rows(s, rows_e)
-                if will_codex_early and st_e == "fallback" and _block_rows_ext(s, q, ext_spec[0], ext_spec[1], rx) == []:
+                if (will_codex_early and st_e == "fallback" and not codex_summary_candidate
+                        and _block_rows_ext(s, q, ext_spec[0], ext_spec[1], rx) == []):
                     return False
             elif local_spec is not None and path:
                 if (not sid and scope == "all" and not no_linescan):
@@ -6906,11 +6915,12 @@ def _sync_disk_cache_now():
                         _sid, _d, _rows, blm, gbytes = G._ext_digest_worker(s)
                         ext_results.append((s, efp, blm, gbytes))
                 for s, efp, blm, gbytes in ext_results:
+                    sc = "blocks" if s.get("src") == "codex" else "all"
                     if blm:
                         s["bloom"] = blm
-                        s["bloom_scope"] = "all"
+                        s["bloom_scope"] = sc
                     if gbytes is not None:
-                        ng_entries.append((s["id"], efp, "all", gbytes))
+                        ng_entries.append((s["id"], efp, sc, gbytes))
             finally:
                 if prev_env is None:
                     os.environ.pop("_TT_CACHE_GRAMS", None)

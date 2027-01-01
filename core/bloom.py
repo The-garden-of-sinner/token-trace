@@ -228,66 +228,70 @@ def bloom_from_raw_bytes(raw_bytes, keep_grams=False):
     if not raw_bytes:
         empty = bytes(BLOOM_BYTES)
         return (empty, b"") if keep_grams else empty
+    seen_b = set()
+    chunk = 2 * 1024 * 1024
+
+    def _feed(buf):
+        n = len(buf)
+        if n <= chunk:
+            seen_b.update(buf.translate(_T256).split())
+        else:
+            # 2 MB 块切分时保留 64 字节边界重叠，防止词被跨块截断造成漏 gram
+            for off in range(0, n, chunk):
+                lo = max(0, off - 64) if off else 0
+                seen_b.update(buf[lo:off + chunk].translate(_T256).split())
+        # JSON 里若含 \uXXXX 转义的中文/ASCII，用 C 层 bytes.find 定位并跳过 \u0000-\u002f
+        # （含海量 ANSI \u001b 颜色码）等非词字符区间，避免 Python 正则全文件逐字节扫描。
+        if b"\\u" in buf:
+            extra = []
+            find = buf.find
+            hexset = _HEX_B
+            pos = find(b"\\u")
+            while pos >= 0:
+                start = pos
+                cur = pos
+                any_keep = False
+                while cur + 6 <= n and buf[cur] == 92 and buf[cur + 1] == 117:
+                    h0 = buf[cur + 2]
+                    h1 = buf[cur + 3]
+                    h2 = buf[cur + 4]
+                    h3 = buf[cur + 5]
+                    if h0 in hexset and h1 in hexset and h2 in hexset and h3 in hexset:
+                        if (52 <= h0 <= 57) or (h0 == 48 and h1 == 48 and 51 <= h2 <= 55):
+                            any_keep = True
+                            cur += 6
+                            continue
+                        if not any_keep:
+                            cur += 6
+                        break
+                    break
+                if any_keep:
+                    try:
+                        pre = buf[max(0, start - 6):start].decode("utf-8", "ignore")
+                        mid = buf[start:cur].decode("unicode_escape")
+                        suf = buf[cur:min(n, cur + 6)].decode("utf-8", "ignore")
+                        extra.append(pre + mid + suf)
+                    except UnicodeDecodeError:
+                        pass
+                    pos = find(b"\\u", cur)
+                else:
+                    pos = find(b"\\u", cur if cur > pos else pos + 2)
+            if extra:
+                seen_b.update(" ".join(extra).encode("utf-8", "ignore").translate(_T256).split())
+
     if b"base64," in raw_bytes or (b'"media_type"' in raw_bytes and b"image/" in raw_bytes):
         # 图片 base64 属于高熵编码字节，提 gram 会瞬间打满 3-gram 空间（甚至触发饱和退出倒排）。
-        # 按换行对齐切分后剥离图片载荷，避免跨块切断键值对，文本 gram 依然零假阴性。
-        cleaned, pos, total, step = [], 0, len(raw_bytes), 8 * 1024 * 1024
+        # 按换行对齐分块剥离并直接流式喂入 seen_b，避免合并回整份大 bytes 造成双倍峰值内存。
+        pos, total, step = 0, len(raw_bytes), 8 * 1024 * 1024
         while pos < total:
             end = min(total, pos + step)
             if end < total:
                 nl = raw_bytes.find(b"\n", end)
                 end = total if nl < 0 else nl
-            cleaned.append(strip_image_payloads(raw_bytes[pos:end]))
-            pos = end
-        raw_bytes = b"\n".join(cleaned)
-    seen_b = set()
-    chunk = 2 * 1024 * 1024
-    n = len(raw_bytes)
-    if n <= chunk:
-        seen_b.update(raw_bytes.translate(_T256).split())
+            _feed(strip_image_payloads(raw_bytes[pos:end]))
+            pos = end + 1 if end < total else total
     else:
-        # 2 MB 块切分时保留 64 字节边界重叠，防止词被跨块截断造成漏 gram
-        for off in range(0, n, chunk):
-            lo = max(0, off - 64) if off else 0
-            seen_b.update(raw_bytes[lo:off + chunk].translate(_T256).split())
-    # JSON 里若含 \uXXXX 转义的中文/ASCII，用 C 层 bytes.find 定位并跳过 \u0000-\u002f
-    # （含海量 ANSI \u001b 颜色码）等非词字符区间，避免 Python 正则全文件逐字节扫描。
-    if b"\\u" in raw_bytes:
-        extra = []
-        find = raw_bytes.find
-        hexset = _HEX_B
-        pos = find(b"\\u")
-        while pos >= 0:
-            start = pos
-            cur = pos
-            any_keep = False
-            while cur + 6 <= n and raw_bytes[cur] == 92 and raw_bytes[cur + 1] == 117:
-                h0 = raw_bytes[cur + 2]
-                h1 = raw_bytes[cur + 3]
-                h2 = raw_bytes[cur + 4]
-                h3 = raw_bytes[cur + 5]
-                if h0 in hexset and h1 in hexset and h2 in hexset and h3 in hexset:
-                    if (52 <= h0 <= 57) or (h0 == 48 and h1 == 48 and 51 <= h2 <= 55):
-                        any_keep = True
-                        cur += 6
-                        continue
-                    if not any_keep:
-                        cur += 6
-                    break
-                break
-            if any_keep:
-                try:
-                    pre = raw_bytes[max(0, start - 6):start].decode("utf-8", "ignore")
-                    mid = raw_bytes[start:cur].decode("unicode_escape")
-                    suf = raw_bytes[cur:min(n, cur + 6)].decode("utf-8", "ignore")
-                    extra.append(pre + mid + suf)
-                except UnicodeDecodeError:
-                    pass
-                pos = find(b"\\u", cur)
-            else:
-                pos = find(b"\\u", cur if cur > pos else pos + 2)
-        if extra:
-            seen_b.update(" ".join(extra).encode("utf-8", "ignore").translate(_T256).split())
+        _feed(raw_bytes)
     u32 = _hashes_from_tokens(
         seen_b,
         cap=KEEP_GRAM_CAP if keep_grams else GRAM_CAP,

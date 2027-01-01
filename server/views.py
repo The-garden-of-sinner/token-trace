@@ -874,6 +874,17 @@ def v_session(q, sid):
     if st.get("skipped_lines"):
         body += ('<div class="warn">源文件有 %d 行无法解析（多半是 WorkBuddy 写入中途被读到），'
                  '已跳过；本页统计与上下文不含这些行。刷新页面可重试。</div>' % st["skipped_lines"])
+    if st.get("enc_reasoning_count"):
+        enc_b = st.get("enc_reasoning_bytes") or 0
+        enc_sz = ("%.2f MB" % (enc_b / 1048576.0)) if enc_b >= 1048576 else ("%.1f KB" % (enc_b / 1024.0))
+        sum_n = st.get("reasoning_summary_count") or 0
+        sum_txt = ("其中 <b>%s 条</b>非空可见摘要已放入对应调用输出（<code>思考摘要</code>）可查可搜"
+                   % _T.nfmt(sum_n)) if sum_n else "无非空可见摘要"
+        rt_n = st.get("reasoning_tokens") or 0
+        rt_txt = ("；模型报告思考输出 <b>%s tok</b>（已计入总输出，不重复叠加）" % _T.nfmt(rt_n)) if rt_n else ""
+        body += ('<div class="note">含 <b>%s 条</b>服务端加密思考记录（原始密文载荷 <b>%s</b>；'
+                 '仅统计条数与体积，不计入块号、归档字数与构成，不可解密检索）；%s%s。</div>'
+                 % (_T.nfmt(st["enc_reasoning_count"]), enc_sz, sum_txt, rt_txt))
     body += ('<div class="note">这个会话的 %s 次调用、%s 个上下文块、%s 字原文<b>全部可查</b>：'
              '按轮 / 按调用翻页，点任意一次调用看它当时带上的完整块列表，'
              '可点击任意块查看原文明细（超长块自动分片展示）。</div>' %
