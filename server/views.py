@@ -590,15 +590,15 @@ def v_index(q, can_manage=True):
     # 元数据降级提示放在列表之后：它不影响会话列表本身，不该抢占首屏
     body += meta_warn
     rng_sub = ("%s ~ %s · " % (dfrom or "最早", dto or "今天")) if (dfrom or dto) else ""
-    if by_mtime:
-        rng_sub += "按修改日统计整段会话 · "
-    elif dfrom or dto:
+    # 「按修改日统计整段会话」「点击会话进入完整调用轨迹」已裁剪：
+    # 后续改成当前（索引的）时间戳。
+    if dfrom or dto:
         rng_sub += "按调用日统计用量，轮次与修改时间为整段会话信息 · "
         if date_fallback:
             rng_sub += "%d 个会话缺调用日期，按修改日计 · " % date_fallback
     sub_note = ("会话数%d（含子会话%d）" % (total_shown, total_folded)) if total_folded else ("会话数%d" % total_shown)
     return _T.page("会话索引", [("索引", "")], body,
-                sub="%s%s · 点击会话进入完整调用轨迹" % (rng_sub, sub_note),
+                sub="%s%s" % (rng_sub, sub_note),
                 need=("index",), topbar=plat,
                 timebar='<div class="timebar">%s</div>' % time_ctrl,
                 leftbar=('<div class="left-toggles"><span class="tb-lab">统计口径</span>%s</div>' % vis_toggle)
