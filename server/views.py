@@ -886,7 +886,7 @@ def _comparison_page(s, q):
 def v_session(q, sid):
     view = _T.qstr(q, "view", "turns")
     if view in ("handoff", "cost", "compare"):
-        _T.STORE.fresh(sid)
+        _T.STORE.fresh(sid, light_ok=(view != "compare"))
         if view == "compare":
             return _comparison_page(_T.STORE.by_id(sid), q)
         d = _T.STORE.get(sid)

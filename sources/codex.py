@@ -1213,10 +1213,21 @@ _PARSED_PRUNE_AT = 4096
 # 活跃纯 .jsonl 尾部增量检查点：path -> ((dev, ino), offset, prefix_len, prefix_sha256, state)
 # 文件仅尾部追加时 seek(offset) 只解新增字节；截断/inode 变动/文件头变更自动回退全量解析。
 _TAIL_CKPT = collections.OrderedDict()
-_TAIL_CKPT_MAX = 64
+_TAIL_CKPT_MAX = 32
+_TAIL_CKPT_MRU_KEEP = 8
 _TAIL_CKPT_MIN_BYTES = 256 * 1024
 _TAIL_HEAD_BYTES = 4096
 _TAIL_LOCK = threading.Lock()
+
+
+def _evict_tail_ckpt_locked():
+    """按大小优先淘汰检查点，同时保留最近访问的 _TAIL_CKPT_MRU_KEEP 个活跃文件。"""
+    keys = list(_TAIL_CKPT.keys())
+    candidates = keys[:-_TAIL_CKPT_MRU_KEEP] if _TAIL_CKPT_MRU_KEEP > 0 else keys
+    if not candidates:
+        candidates = keys
+    victim = min(candidates, key=lambda k: _TAIL_CKPT[k][1])
+    _TAIL_CKPT.pop(victim, None)
 
 
 def _file_prefix_hash(fh, nbytes):
@@ -1256,7 +1267,7 @@ def _parse_with_tail_ckpt(p, st):
                 _TAIL_CKPT[p] = (dev_ino, off, plen, phash, new_ck["state"])
                 _TAIL_CKPT.move_to_end(p)
                 while len(_TAIL_CKPT) > _TAIL_CKPT_MAX:
-                    _TAIL_CKPT.popitem(last=False)
+                    _evict_tail_ckpt_locked()
         except OSError:
             pass
     return r

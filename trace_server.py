@@ -1499,9 +1499,57 @@ class Store(object):
                                     break
                             else:
                                 return
+                            if light_ok and self._try_refresh_codex_own(sid):
+                                return
             except OSError:
                 pass
         self.sessions(recheck=True, light_ok=light_ok)
+
+    def _try_refresh_codex_own(self, sid):
+        """对单一 Codex 会话的已知分片做增量刷新，避免退回全库 3,000+ 文件枚举重扫。"""
+        with self._scan_lock:
+            with self.lock:
+                index = self._index
+                if index is None:
+                    return False
+                s = self._by_id.get(sid)
+                if not s or s.get("src") != "codex" or s.get("is_sub"):
+                    return False
+                rev = s.get("_rev") or ()
+                if len(rev) < 3 or rev[0] != "codex":
+                    return False
+                own = rev[3] if len(rev) >= 4 and rev[3] else ((s.get("file"), rev[2]),)
+                if not own or not all(p and expected for p, expected in own):
+                    return False
+            updates = G.refresh_codex_own(s, own)
+            if updates is None:
+                return False
+            if not updates:
+                return True
+            with self.lock:
+                if self._index is not index:
+                    return False
+                if not set(updates).issubset(self._by_id):
+                    return False
+                seen_ids = set()
+                new_stats = []
+                for item in index.stats:
+                    uid = item.get("id")
+                    if uid in updates:
+                        new_stats.append(updates[uid])
+                        seen_ids.add(uid)
+                    else:
+                        new_stats.append(item)
+                if seen_ids != set(updates):
+                    return False
+                new_file_sig = dict(index.file_sig)
+                for uid, summ in updates.items():
+                    new_file_sig[uid] = summ["_rev"]
+                    self._digests.pop(uid, None)
+                new_index = G.SessionIndex(new_stats, index.meta, index.meta_ok, new_file_sig)
+                self._replace_index_locked(new_index)
+                self._drop_privacy_from_cache_locked()
+            return True
 
     def _replace_index_locked(self, index):
         """轻索引重查、全量替换和后台刷新使用相同的会话淘汰规则。"""

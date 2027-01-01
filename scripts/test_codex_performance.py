@@ -616,6 +616,109 @@ class Streaming(unittest.TestCase):
                     codex._TAIL_CKPT.pop(str(p), None)
                     codex._PARSED.pop(str(p), None)
 
+    def test_codex_tail_ckpt_size_priority_and_mru_reserve(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+            try:
+                with patch.object(codex, "_TAIL_CKPT_MIN_BYTES", 0), \
+                        patch.object(codex, "_TAIL_CKPT_MAX", 6), \
+                        patch.object(codex, "_TAIL_CKPT_MRU_KEEP", 2):
+                    codex._TAIL_CKPT.clear()
+                    big = Path(tmp) / "big.jsonl"
+                    big.write_bytes(rollout([
+                        record("response_item", type="message", role="user",
+                               content=[{"type": "input_text", "text": "x" * 16000}]),
+                        record("token_usage_record", usage={"input_tokens": 10, "output_tokens": 1}),
+                    ], sid="big-sid"))
+                    paths.append(str(big))
+                    codex.parse_one(str(big))
+                    for i in range(12):
+                        sp = Path(tmp) / ("small-%02d.jsonl" % i)
+                        sp.write_bytes(rollout([
+                            record("token_usage_record", usage={"input_tokens": i + 1, "output_tokens": 1}),
+                        ], sid="s-%02d" % i))
+                        paths.append(str(sp))
+                        codex.parse_one(str(sp))
+                    self.assertEqual(len(codex._TAIL_CKPT), 6)
+                    self.assertIn(str(big), codex._TAIL_CKPT)
+                    self.assertIn(str(Path(tmp) / "small-10.jsonl"), codex._TAIL_CKPT)
+                    self.assertIn(str(Path(tmp) / "small-11.jsonl"), codex._TAIL_CKPT)
+            finally:
+                for p in paths:
+                    codex._TAIL_CKPT.pop(p, None)
+                    codex._PARSED.pop(p, None)
+
+    def test_store_fresh_codex_single_session_incremental_refresh(self):
+        import gen_trace as G
+        import trace_server as T
+        from sources import bridge
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "rollout-inc.jsonl"
+            p.write_bytes(rollout([
+                record("response_item", type="message", role="user",
+                       content=[{"type": "input_text", "text": "hello"}]),
+                record("token_usage_record", usage={"input_tokens": 100, "output_tokens": 10}),
+            ], sid="inc"))
+            st = p.stat()
+            fsig = (st.st_mtime_ns, st.st_size)
+            store = T.Store()
+            with patch.object(codex, "_TAIL_CKPT_MIN_BYTES", 0):
+                try:
+                    r0 = codex._parse_cached(str(p))
+                    summ0 = bridge.merge_files("codex", [(str(p), r0)], mtime_map={str(p): fsig[0] / 1e9})[0]
+                    summ0["_ver"] = ((str(p), fsig),)
+                    rev0 = G._ext_rev(summ0, {"codex": {str(p): fsig}})
+                    summ0["_rev"] = rev0
+                    other = dict(summ0, id="codex-other", path="other", file="other",
+                                 _rev=("codex", "other", fsig, (("other", fsig),), 1, 1, 10, 1))
+                    idx0 = G.SessionIndex([summ0, other], {}, False,
+                                          {"codex-inc": rev0, "codex-other": other["_rev"]})
+                    store._index = idx0
+                    store._by_id = {x["id"]: x for x in idx0}
+                    store._deep = True
+                    store._digests["codex-inc"] = {"cost": 1}
+                    store._cache["codex-other"] = {"s": other}
+                    store._cache_est["codex-other"] = 100
+                    store._cache_bytes = 100
+                    G._EXT_CODEX_FILES[str(p)] = (fsig, r0)
+
+                    # 追加一行后走单会话增量快路径，不触发 G.scan_all()
+                    with p.open("ab") as fh:
+                        fh.write((json.dumps(record(
+                            "token_usage_record", usage={"input_tokens": 250, "output_tokens": 25})) + "\n").encode())
+                    with patch.object(G, "scan_all", side_effect=AssertionError("should not full rescan")):
+                        store.fresh("codex-inc", light_ok=True)
+                    updated = store.peek_by_id("codex-inc")
+                    self.assertEqual(updated["calls"], 2)
+                    self.assertNotEqual(updated["_rev"], rev0)
+                    self.assertTrue(store._deep)
+                    self.assertNotIn("codex-inc", store._digests)
+                    self.assertIn("codex-other", store._cache)
+
+                    # 子会话不能走父组局部替换，必须回退 sessions()
+                    raw_updated = store._index.stats[0]
+                    sub = dict(raw_updated, id="codex-sub", is_sub=1)
+                    store._index = G.SessionIndex([raw_updated, sub], {}, False,
+                                                  {"codex-inc": updated["_rev"], "codex-sub": updated["_rev"]})
+                    store._by_id = {x["id"]: x for x in store._index}
+                    with p.open("ab") as fh:
+                        fh.write((json.dumps(record(
+                            "token_usage_record", usage={"input_tokens": 300, "output_tokens": 30})) + "\n").encode())
+                    with patch.object(store, "sessions") as rescan:
+                        store.fresh("codex-sub", light_ok=True)
+                        self.assertEqual(rescan.call_count, 1)
+                    # 文件删除必须回退 sessions()
+                    p.unlink()
+                    with patch.object(store, "sessions") as rescan:
+                        store.fresh("codex-inc", light_ok=True)
+                        self.assertEqual(rescan.call_count, 1)
+                finally:
+                    codex._TAIL_CKPT.pop(str(p), None)
+                    codex._PARSED.pop(str(p), None)
+                    G._EXT_CODEX_FILES.pop(str(p), None)
+                    G._EXT_CODEX_MERGED.pop("inc", None)
+
 
 if __name__ == "__main__":
     unittest.main()

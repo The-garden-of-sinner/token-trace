@@ -2589,6 +2589,97 @@ def _ext_digest_key(s, sig_maps, no_rows, keep_g):
     return rev + (no_rows, keep_g)
 
 
+def refresh_codex_own(s, own):
+    """仅重解析指定 Codex 会话已知分片（走进程内尾部增量检查点），不枚举全库。
+
+    返回:
+      - {}   : 已知分片均未变
+      - dict : sid -> 新摘要（含 _ver/_rev，不含旧 digest/rows/bloom）
+      - None : 分片缺失、错误、根会话分组变更或出现未预期结构，调用方回退全量重扫
+    """
+    if not own or not s:
+        return None
+    try:
+        from sources import bridge, codex
+    except ImportError:
+        return None
+    new_sigs = {}
+    changed_paths = []
+    for p, expected in own:
+        if not p or not isinstance(expected, tuple):
+            return None
+        try:
+            st = os.stat(p)
+        except OSError:
+            return None
+        fsig = (st.st_mtime_ns, st.st_size)
+        new_sigs[p] = fsig
+        if fsig != expected:
+            changed_paths.append(p)
+    if not changed_paths:
+        return {}
+    items = []
+    parsed_new = {}
+    mtimes = {}
+    root_sids = set()
+    for p, _expected in own:
+        fsig = new_sigs[p]
+        hit = _EXT_CODEX_FILES.get(p) if p not in changed_paths else None
+        if hit is not None and hit[0] == fsig and hit[1] is not None:
+            r = hit[1]
+        else:
+            try:
+                r = codex._parse_cached(p)
+            except Exception:
+                return None
+            if r is None:
+                return None
+            parsed_new[p] = (fsig, r)
+        rsid = r.get("sid")
+        if not rsid:
+            return None
+        root_sids.add(rsid)
+        items.append((p, r))
+        mtimes[p] = fsig[0] / 1e9
+    if len(root_sids) != 1:
+        return None
+    root_sid = next(iter(root_sids))
+    try:
+        merged_list = bridge.merge_files("codex", items, mtime_map=mtimes)
+    except Exception:
+        return None
+    if not merged_list:
+        return None
+    new_group_sig = tuple((p, new_sigs[p]) for p, _ in own)
+    updates = {}
+    for summ in merged_list:
+        sid = summ.get("id") or ""
+        if not sid:
+            return None
+        raw_sid = sid[6:] if sid.startswith("codex-") else sid
+        if raw_sid == root_sid:
+            summ["_ver"] = new_group_sig
+        else:
+            summ["_ver"] = tuple(
+                (p, new_sigs[p]) for p, r in items
+                if (r.get("meta") or {}).get("tid") == raw_sid
+            ) or new_group_sig
+        rev = _ext_rev(summ, {"codex": new_sigs})
+        if not rev:
+            return None
+        summ["_rev"] = rev
+        updates[sid] = summ
+    if s.get("id") != "codex-" + root_sid or s.get("id") not in updates:
+        return None
+    for p, pair in parsed_new.items():
+        _EXT_CODEX_FILES[p] = pair
+        if _IC.enabled():
+            _EXT_CODEX_PENDING.add(p)
+    _EXT_CODEX_MERGED.pop(root_sid, None)
+    _EXT_DEEP_CACHE["sig"] = None
+    return updates
+
+
 def _attach_ext_digests(external, sig_maps=None, no_rows=False, keep_g=False):
     """串行路径下为外部源会话补齐 digest / rows / bloom（命中逐会话增量缓存时零开销）。"""
     for s in external:
@@ -3105,9 +3196,12 @@ def _scan_sources(changed, force, light=False, local_ws=None):
             from concurrent.futures import FIRST_COMPLETED, wait
             est_tasks = len(paths) + (ext_task_cnt if need_ext else 0)
             cpu = _cpu_workers()
-            # 首页 light 封顶 4 核控制峰值 PSS；后台 deep 封顶 6 核（8 核实测 6→8 仅省 0.22s/+56 MiB），
-            # 避免 16~24 核桌面机拉起过多解析子进程推高峰值 PSS。
-            cap = 4 if light else 6
+            # 小/中语料（<512 MiB）light 封顶 4 核控制峰值 PSS；大语料（>=512 MiB，如 5 GB Codex）
+            # 放开至 6/8 核以免拖慢首页冷启动（低内存机仍由下方 avail < 1500 MB 兜底收敛至 2 核）。
+            if light:
+                cap = 4 if total_bytes < 512 * 1024 * 1024 else (6 if total_bytes < 1024 * 1024 * 1024 else 8)
+            else:
+                cap = 6
             by_size = max(2, int(total_bytes // (16 * 1024 * 1024)))
             workers = min(cap, cpu, max(2, est_tasks), by_size)
             try:
