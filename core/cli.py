@@ -660,6 +660,9 @@ def _seconds(raw):
 _ISO_DAY_RX = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _EXCLUDE_SID_HELP = "排除指定会话，多个用逗号隔开（完整 SID 或裸 UUID；会合并环境变量 TT_EXCLUDE_SID）"
 _KIND_CHOICES = ("user", "injected", "tool_result", "tool_call", "assistant")
+# 出现在 tt --help 主列表中的命令。around/carry/relay/demo 保留兼容但不在主列表展开。
+_VISIBLE_COMMANDS = ("sessions", "search", "handoff", "brief", "audit", "compare", "timeline",
+                     "block", "images", "actions", "commands", "waste", "tree", "wait", "mcp")
 
 
 def _iso_day(raw):
@@ -736,9 +739,13 @@ def _check_cursor_option(value):
 
 def parser():
     _prepare_argparse()
-    root = argparse.ArgumentParser(prog="tt", description="查询本机 Token 轨迹")
+    root = argparse.ArgumentParser(
+        prog="tt", description="查询本机 Token 轨迹",
+        epilog="兼容与辅助命令（用 tt CMD --help 查看）：around（等价 timeline --around）、"
+               "carry（等价 waste --by-tool）、relay（接力核对）、demo（离线演示）")
     root.add_argument("--no-start", action="store_true", help="目标端口未运行服务时不自动启动")
-    subs = root.add_subparsers(dest="cmd", required=True)
+    subs = root.add_subparsers(dest="cmd", required=True,
+                               metavar="{" + ",".join(_VISIBLE_COMMANDS) + "}")
     wait = subs.add_parser("wait", help="等待指定会话的当前轮或下一轮任务结束")
     wait.add_argument("sid", metavar="SID", help="公开会话的完整 ID")
     target = wait.add_mutually_exclusive_group()
@@ -749,7 +756,7 @@ def parser():
     wait.add_argument("--timeout", type=_seconds, default=1800, metavar="SEC", help="总等待上限，默认 1800 秒")
     wait.add_argument("--allow-idle", type=_seconds, metavar="SEC", help="允许连续静默后返回疑似结束，退出码 5")
     wait.add_argument("--json", action="store_true", help="只输出一次 JSON 结果")
-    relay = subs.add_parser("relay", help="只读核对 Codex 接力，不投递消息")
+    relay = subs.add_parser("relay")
     modes = relay.add_subparsers(dest="mode", required=True)
     new = modes.add_parser("new", help="离线生成一次性接力编号")
     new.add_argument("--json", action="store_true", help="只输出 JSON")
@@ -770,7 +777,7 @@ def parser():
     scope.add_argument("--sid", help="绑定一个公开会话的完整 ID")
     scope.add_argument("--demo", action="store_true", help="只提供虚构交接，不查询本机历史")
     mcp.add_argument("--with-wait", action="store_true", help="为指定会话开放只读短等待，不返回答复正文")
-    demo = subs.add_parser("demo", help="离线体验虚构会话，不读取本机历史")
+    demo = subs.add_parser("demo")
     demo.add_argument("--lang", choices=("zh", "en"), default="zh", help="演示说明和分享图语言")
     demo.add_argument("--block", type=int, help="查看演示块原文")
     demo.add_argument("--handoff", action="store_true", help="查看虚构会话的交接单")
@@ -787,7 +794,8 @@ def parser():
             ("block", "读取原文片段"), ("images", "按需读取 Codex 块内嵌图片"), ("actions", "查询工具和文件操作"),
             ("commands", "查询 Shell 命令"), ("carry", "按来源统计工具结果累计携带量"),
             ("waste", "定位重复操作和大返回"), ("tree", "主会话和子代理合计")):
-        p = subs.add_parser(name, help=help_text)
+        # 兼容别名不传 help 参数（传 help=SUPPRESS 会渲染出 ==SUPPRESS==），主列表只展示 _VISIBLE_COMMANDS。
+        p = subs.add_parser(name) if name in ("around", "carry") else subs.add_parser(name, help=help_text)
         p.add_argument("--json", action="store_true", help="输出 API 原始 JSON")
         p.add_argument("--fresh", action="store_true", help="立即核对源记录是否有更新")
         p.add_argument("--no-start", action="store_true", default=argparse.SUPPRESS,
@@ -876,7 +884,9 @@ def parser():
             p.add_argument("--from", metavar="YYYY-MM-DD", help="观察期首日，同 --to 一起指定，默认最近 7 天")
             p.add_argument("--to", metavar="YYYY-MM-DD", help="观察期末日，含当天")
         if name in ("actions", "commands", "waste", "carry", "sessions", "search"):
-            p.add_argument("--offset", type=int, help="跳过前 N 条匹配结果（分页偏移）")
+            offset_help = ("跳过前 N 条匹配结果（带关键词时按块精确检索分页，不支持 --group）"
+                           if name == "search" else "跳过前 N 条匹配结果（分页偏移）")
+            p.add_argument("--offset", type=int, help=offset_help)
         if name in ("actions", "commands", "waste", "carry", "compare"):
             progress = p.add_mutually_exclusive_group()
             progress.add_argument("--progress", action="store_true", default=None,
@@ -928,7 +938,14 @@ def parser():
             p.add_argument("--before", type=int, help="中心块之前显示的块数（0..49，默认 5）")
             p.add_argument("--after", type=int, help="中心块之后显示的块数（0..49，默认 8）")
         if name == "timeline":
-            p.add_argument("--after-idx", type=int, help="只读取该块号之后的新增块（不含该块）")
+            p.add_argument("idx", nargs="?", type=int, metavar="idx",
+                           help="可选中心块号：给出后查看该块前后文（等价于 --around）")
+            tg = p.add_mutually_exclusive_group()
+            tg.add_argument("--after-idx", type=int, help="只读取该块号之后的新增块（不含该块）")
+            tg.add_argument("--around", type=int, metavar="CENTER",
+                            help="围绕该中心块号查看前后文（替代 around 命令的推荐写法）")
+            p.add_argument("--before", type=int, help="仅围绕中心块时生效：之前显示的块数（0..49，默认 5）")
+            p.add_argument("--after", type=int, help="仅围绕中心块时生效：之后显示的块数（0..49，默认 8）")
         if name == "block":
             p.add_argument("idx", nargs="+", help="块号，支持多个（如 378 411 或 378,411）")
             p.add_argument("--decode", action="store_true", help="将 tool_call 的 JSON 参数解析为可读字段")
@@ -939,9 +956,12 @@ def parser():
             p.add_argument("--min-tokens", type=int, help="估算 token 达到该阈值才计入大返回（默认 2000）")
             p.add_argument("--reason", choices=("all", "large_result", "repeated_read",
                                                 "repeated_shell", "repeated_failure", "repeated_injection"),
-                           help="只看指定命中原因")
-            p.add_argument("--priority", dest="view", action="store_const", const="priority",
-                           help="合并同一块的多个原因，显示核查依据和建议")
+                           help="只看指定命中原因（--by-tool 视图不支持）")
+            vg = p.add_mutually_exclusive_group()
+            vg.add_argument("--priority", dest="view", action="store_const", const="priority",
+                            help="合并同一块的多个原因，显示核查依据和建议")
+            vg.add_argument("--by-tool", dest="view", action="store_const", const="carry",
+                            help="按平台与工具汇总全部匹配会话的结果携带量（等价原 carry，不受 12 会话扫描上限约束）")
         if name == "actions":
             p.add_argument("--file", help="匹配文件操作的路径或文件名，搜索命令内容请用 commands --q")
             p.add_argument("--operation", choices=("read", "write", "shell", "other"),
@@ -1059,6 +1079,23 @@ def build_request(args):
             if "q" in params and params["q"] != term:
                 raise ValueError("位置关键词与 --q 内容不同，请只指定一个")
             params["q"] = term
+    if cmd == "timeline":
+        pos_idx = params.pop("idx", None)
+        opt_around = params.get("around")
+        if pos_idx is not None and opt_around is not None:
+            raise ValueError("timeline 的位置块号与 --around 不能同时指定")
+        center = pos_idx if pos_idx is not None else opt_around
+        if center is not None:
+            if center < 0:
+                raise ValueError("中心块号必须为非负整数")
+            if "after_idx" in params:
+                raise ValueError("timeline 的中心块号与 --after-idx 不能同时指定")
+            params["around"] = center
+        elif "before" in params or "after" in params:
+            raise ValueError("timeline 的 --before/--after 仅在指定中心块号时支持")
+    if cmd == "waste" and params.get("view") == "carry":
+        if any(k in params for k in ("reason", "min_tokens", "max_sessions")):
+            raise ValueError("waste --by-tool 视图按工具汇总全量结果，不支持 --reason、--min-tokens 或 --max-sessions")
     # 排除项统一在 CLI 合并：显式 --exclude-sid、环境变量 TT_EXCLUDE_SID、当前会话。
     # TT_EXCLUDE_SID 只作用于跨会话查询，避免污染 handoff SID 等单会话调用。
     is_multi = cmd in ("sessions", "search", "actions", "commands", "waste", "carry", "compare") or (
@@ -1145,8 +1182,8 @@ def build_request(args):
         if "q" not in params:
             if "sid" not in params:
                 raise ValueError("不带关键词查询时必须指定 --sid")
-        elif "offset" in params:
-            raise ValueError("--offset 仅支持无关键词的 --sid 列表模式")
+        if "offset" in params and params["offset"] < 0:
+            raise ValueError("--offset 必须为非负整数")
         if ("after" in params or "before" in params) and "sid" not in params:
             raise ValueError("--after / --before 需要配合 --sid 使用")
         params["sort"] = "latest"
@@ -1154,9 +1191,17 @@ def build_request(args):
     if cmd == "commands":
         params["operation"] = "shell"
         cmd = "actions"
-    if cmd == "carry":
+    if cmd == "carry" or (cmd == "waste" and params.get("view") == "carry"):
         cmd = "tools"
         params["view"] = "carry"
+    if cmd == "search" and "q" in params and "offset" in params:
+        # 关键词翻页走块级精确检索 /api/find（原生支持 offset 与分页 meta）。
+        if params.get("group") == "session":
+            raise ValueError("关键词 --offset 翻页不支持 --group，请去掉 --group 后翻页")
+        if params.get("scope", "blocks") not in ("blocks", "all"):
+            raise ValueError("关键词 --offset 翻页仅支持 --scope blocks 或 all")
+        params.pop("per", None)
+        return "/api/find", params
     return "/api/" + cmd, params
 
 
@@ -1243,6 +1288,8 @@ def render(doc, cmd, lang="zh"):
         print("搜索触及上限，可调大每会话条数 --per 和总条数 --limit。")
     elif meta.get("next") or meta.get("has_more") or meta.get("truncated") or meta.get("capped_sessions"):
         print("结果受限，可调整 --limit 或缩小查询范围。")
+    if cmd == "search" and meta.get("next") and "offset" in meta and meta.get("limit"):
+        print("下一页可加 --offset %d（共 %d 块命中）。" % (meta["offset"] + meta["limit"], meta.get("total", 0)))
 
 
 def _print_block(data):
@@ -1549,7 +1596,7 @@ def main(argv=None):
                 or args.cmd == "audit" and (not isinstance(doc["data"], dict)
                     or doc["data"].get("mode") not in ("audit", "audit_list", "empty"))
                 or args.cmd == "sessions" and doc["meta"].get("sort") != "latest"
-                or args.cmd == "carry" and not doc["meta"].get("estimated")
+                or (args.cmd == "carry" or (args.cmd == "waste" and args.view == "carry")) and not doc["meta"].get("estimated")
                 or args.cmd == "brief" and any(k in params for k in ("actions", "background", "per_turn", "kind"))
                     and "actions_included" not in doc["meta"]
                 or args.cmd == "block" and "idxs" in params and not isinstance(doc["data"], list)
@@ -1563,7 +1610,8 @@ def main(argv=None):
             if args.cmd == "handoff" and doc["data"]["mode"] == "candidates":
                 # 旧服务未回传预算。复制候选命令时仍须保留纯证据选择。
                 doc["meta"].setdefault("context_chars", params["context_chars"])
-            render(doc, args.cmd, getattr(args, "lang", "zh"))
+            render_cmd = "carry" if (args.cmd == "waste" and getattr(args, "view", None) == "carry") else args.cmd
+            render(doc, render_cmd, getattr(args, "lang", "zh"))
         return 0
     except KeyboardInterrupt:
         print("已取消本次查询。", file=sys.stderr)

@@ -76,7 +76,7 @@ def query(host, q):
         rows = heapq.nlargest(offset + limit, pages(resolve), key=_action_order)[offset:]
     doc = host.paged(rows, total, offset, limit, "/api/actions", q)
     doc["meta"].update(scope=scope, missing_results=missing, ts_unit="unix_ms",
-                       **exclusion_meta(q, host.STORE.sessions()))
+                       **exclusion_meta(host, q))
     return doc
 
 
@@ -128,7 +128,7 @@ def carry(host, q):
     base = host.STORE.sessions()
     sessions = selected(host, q, base)
     dfrom, dto = dates(host, q)
-    extra = exclusion_meta(q, base)
+    extra = exclusion_meta(host, q, base)
     if dfrom or dto:
         # 携带量来自会话级预聚合 digest，日期只能按会话修改日圈选整段会话。
         sessions = host._filter_sessions_mtime(sessions, dfrom, dto)
@@ -624,7 +624,7 @@ def waste(host, q, *, snapshot=None):
                 coverage_by_src={s["src"]: history.coverage(s) for s in targets},
                 missing_results=stats["missing_results"], skipped_lines=stats["skipped_lines"],
                 multipart_sessions=sum(s.get("_parts", 1) > 1 for s in targets),
-                **exclusion_meta(q, host.STORE.sessions()),
+                **exclusion_meta(host, q),
                 note="重复和大返回仅供核查，观察项可能重叠。累计携带量按块去重，估算仅计有输入 usage 的调用，不能推算节省费用。"
                      "压缩后重读单列。Codex 只有标记，边界未知时可能高估，缺少返回或 usage 时可能低估。")
     for row in page:

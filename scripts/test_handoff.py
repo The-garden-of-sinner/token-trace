@@ -747,6 +747,93 @@ class PublicAPI(unittest.TestCase):
         self.assertEqual(empty_range["meta"]["sessions"], 0)
         self.assertEqual(empty_range["data"], [])
 
+    def test_cli_batch2_views_aliases_and_paging(self):
+        from urllib.parse import parse_qs, urlencode
+        parser = cli.parser()
+        help_buf = io.StringIO()
+        with redirect_stdout(help_buf), self.assertRaises(SystemExit):
+            parser.parse_args(["--help"])
+        help_text = help_buf.getvalue()
+        self.assertNotIn("==SUPPRESS==", help_text)
+        listed = {line.strip().split()[0] for line in help_text.splitlines() if line.startswith("    ") and line.strip()}
+        self.assertTrue({"sessions", "search", "timeline", "waste", "handoff", "wait"} <= listed)
+        self.assertTrue(not ({"around", "carry", "relay", "demo"} & listed), listed)
+        for argv in (["around", "s", "1"], ["carry"], ["relay", "new"], ["demo", "--handoff"]):
+            parser.parse_args(argv)  # 兼容与辅助命令仍可正常解析
+
+        # build_request 映射与互斥约束
+        p1, q1 = cli.build_request(parser.parse_args(["around", "abc", "62", "--before", "2"]))
+        p2, q2 = cli.build_request(parser.parse_args(["timeline", "abc", "--around", "62", "--before", "2"]))
+        self.assertEqual((p1, q1["around"], q1["before"]), (p2, q2["around"], q2["before"]))
+        pw, qw = cli.build_request(parser.parse_args(["waste", "--here", "--by-tool", "--days", "7"]))
+        self.assertEqual((pw, qw["view"], qw["ws_mode"]), ("/api/tools", "carry", "here"))
+        self.assertIn("from", qw)
+        pf, qf = cli.build_request(parser.parse_args(["search", "foo", "--offset", "20"]))
+        self.assertEqual((pf, qf["offset"]), ("/api/find", 20))
+        self.assertNotIn("per", qf)
+        pf0, _ = cli.build_request(parser.parse_args(["search", "foo"]))
+        self.assertEqual(pf0, "/api/search")
+
+        def local_fetch(path, params, port, token, **kw):
+            code, _, body = agent.T.api_route(path, parse_qs(urlencode(params)))
+            doc = json.loads(body)
+            if code != 200 or not doc.get("ok"):
+                raise RuntimeError("HTTP %d %s" % (code, doc.get("error", "")))
+            return json.loads(json.dumps(doc, ensure_ascii=False))
+
+        clean_env = {"CODEBUDDY_SESSION_ID": "", "CLAUDE_SESSION_ID": "",
+                     "CODEX_THREAD_ID": "", "TT_EXCLUDE_SID": ""}
+
+        def run_main(argv):
+            out, err = io.StringIO(), io.StringIO()
+            with patch.object(cli, "fetch", side_effect=local_fetch), \
+                    patch.object(cli, "_check_stale_source"), \
+                    patch.dict(os.environ, clean_env, clear=False), \
+                    redirect_stdout(out), redirect_stderr(err):
+                rc = cli.main(argv)
+            return rc, out.getvalue(), err.getvalue()
+
+        s = agent.sid("workbuddy")
+        rc, out_old, _ = run_main(["around", s, "62", "--json"])
+        rc2, out_new, _ = run_main(["timeline", s, "--around", "62", "--json"])
+        self.assertEqual((rc, rc2), (0, 0))
+        self.assertEqual(json.loads(out_old)["data"], json.loads(out_new)["data"])
+        self.assertEqual(json.loads(out_old)["meta"], json.loads(out_new)["meta"])
+        # 旧 around 与位置参数 timeline 文本输出逐字一致
+        self.assertEqual(run_main(["around", s, "62"])[1], run_main(["timeline", s, "62"])[1])
+
+        # waste --by-tool 与 carry 输出一致
+        c_old = run_main(["carry", "--here", "--json"])
+        c_new = run_main(["waste", "--by-tool", "--here", "--json"])
+        self.assertEqual(c_old[0], 0)
+        self.assertEqual(json.loads(c_old[1])["data"], json.loads(c_new[1])["data"])
+        self.assertEqual(run_main(["carry", "--here"])[1], run_main(["waste", "--by-tool", "--here"])[1])
+        c_excl = json.loads(run_main(["waste", "--by-tool", "--here", "--exclude-sid", s, "--json"])[1])
+        self.assertIn(s, c_excl["meta"]["excluded_sids"])
+
+        # 关键词 --offset 翻页与排除
+        term = "singleflight"
+        first = json.loads(run_main(["search", term, "--limit", "2", "--json"])[1])
+        if len(first["data"]) == 2 and first["meta"].get("next"):
+            second_doc = json.loads(run_main(["search", term, "--limit", "2", "--offset", "2", "--json"])[1])
+            self.assertEqual(second_doc["meta"]["offset"], 2)
+            ids1 = {r["idx"] for r in first["data"]}
+            ids2 = {r["idx"] for r in second_doc["data"]}
+            self.assertFalse(ids1 & ids2, (ids1, ids2))
+            self.assertIn("--offset", run_main(["search", term, "--limit", "2"])[1])
+        third = json.loads(run_main(["search", term, "--limit", "2", "--offset", "0", "--exclude-sid", s, "--json"])[1])
+        self.assertIn(s, third["meta"]["excluded_sids"])
+        self.assertTrue(all(r["sid"] != s for r in third["data"]))
+
+        # 无效组合退出码 1 且 stdout 干净
+        for argv in (["search", term, "--offset", "2", "--group"],
+                     ["search", term, "--offset", "2", "--scope", "turns"],
+                     ["waste", "--by-tool", "--max-sessions", "5"],
+                     ["timeline", s, "62", "--after-idx", "5"]):
+            rc, out, err = run_main(argv)
+            self.assertEqual((rc, out), (1, ""), (argv, out))
+            self.assertTrue(err, argv)
+
     def test_no_preview_index_only_and_slow_hint(self):
         import time as _time
         ws = agent.T.STORE.by_id(agent.sid("workbuddy"))["ws"]

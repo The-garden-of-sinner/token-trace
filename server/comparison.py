@@ -238,6 +238,6 @@ def query(host, q):
     _finish(after)
     return host.env(dict(before=before, after=after, delta=_delta(before, after)),
                     scope=scope, retry_evidence_limit=_EVIDENCE_LIMIT,
-                    **retrieval.exclusion_meta(q, host.STORE.sessions()),
+                    **retrieval.exclusion_meta(host, q),
                     note="差值为观察期减去前一期，每次调用的均值只计 pin > 0 的调用。"
                          "任务量、模型和记录完整性均可能变化，不能据此认定优化节省了多少。")

@@ -57,11 +57,16 @@ def exclude_sid_matcher(raw):
     return match
 
 
-def exclusion_meta(q, base):
-    """显式传入 exclude_sid 时在 meta 顶层回显实际被排除的公开会话 ID，便于核对与旧服务检测。"""
+def exclusion_meta(host, q, base=None):
+    """显式传入 exclude_sid 时在 meta 顶层回显实际被排除的公开会话 ID。
+
+    未传 exclude_sid 时直接返回空字典，绝不求值会话列表（保护快照复用与零重扫路径）。
+    """
     raw = param(q, "exclude_sid")
     if not raw.strip():
         return {}
+    if base is None:
+        base = host.STORE.sessions(light_ok=True)
     match = exclude_sid_matcher(raw)
     return {"excluded_sids": sorted({s["id"] for s in base if match(s["id"])})}
 
@@ -218,7 +223,7 @@ def _list_blocks(host, q, base, *, started, mode, reverse, scope, kinds, limit, 
                         scanned=0, sessions=0, time_by=mode,
                         order="session_mtime_desc, " + ("latest_first" if reverse else "source_order"),
                         scan_ms=int((time.monotonic() - started) * 1000), ts_unit="unix_ms",
-                        **exclusion_meta(q, base))
+                        **exclusion_meta(host, q, base))
     s = targets[0]
     sid = s["id"]
     ctx, _, _, _ = content(host, s, keep_outputs=False)
@@ -239,7 +244,7 @@ def _list_blocks(host, q, base, *, started, mode, reverse, scope, kinds, limit, 
                     scanned=1, sessions=1, time_by=mode,
                     order="session_mtime_desc, " + ("latest_first" if reverse else "source_order"),
                     scan_ms=int((time.monotonic() - started) * 1000), ts_unit="unix_ms",
-                    **exclusion_meta(q, base))
+                    **exclusion_meta(host, q, base))
 
 
 def search(host, q, base, find=False):
@@ -368,8 +373,8 @@ def search(host, q, base, find=False):
     if find:
         result = host.paged(rows[off:off+limit], len(rows), off, limit, "/api/find", q)
         result["meta"].update(meta, total_hits=sum(r["count"] for r in rows),
-                              **exclusion_meta(q, base))
+                              **exclusion_meta(host, q, base))
         return result
     return host.env(rows, total=len(rows), limit=limit, per_session=per, group=group,
                     capped_sessions=capped_sessions, truncated=clipped or len(rows) == limit, **meta,
-                    **exclusion_meta(q, base))
+                    **exclusion_meta(host, q, base))

@@ -20,7 +20,7 @@ description: 用本机 Token Trace（简称 tt）查找历史会话、找回压�
 | 需要核实 | 查询和读法 |
 | --- | --- |
 | 用户原话 | `tt handoff SID` 直接看最近用户要求节选，`tt brief SID` 看最近对话与操作摘录。`tt search "关键词" --sid SID --kind user` 找更早的原始请求，区分摘要和后续更正；指定 `--sid` 时也可省略关键词，按 `--kind` 和 `--after` / `--before` 列块摘要 |
-| 前后文 | `tt around SID 62` 看相邻块，`tt block SID 63` 读原文（支持批量如 `tt block SID 62,63`，`--decode` 把 `tool_call` 的 JSON 参数解为可读字段）。数字换成实际块号。压缩前后优先查 `meta.pre_compaction_user_idx` 和 `meta.post_compaction_user_idx` |
+| 前后文 | `tt timeline SID --around 62` 看相邻块（兼容别名 `tt around SID 62`），`tt block SID 63` 读原文（支持批量如 `tt block SID 62,63`，`--decode` 把 `tool_call` 的 JSON 参数解为可读字段）。数字换成实际块号。压缩前后优先查 `meta.pre_compaction_user_idx` 和 `meta.post_compaction_user_idx` |
 | 块内图片 | Codex 文本里的图片只留 `[图片 ...]` / `_tt_img` 占位，不进入索引。需要原图时 `tt images SID 63` 看元信息，`tt images SID 63 --save DIR` 把可取位图落盘并打印路径；仅主分片，外链图不代下 |
 | 工具执行 | `tt actions --sid SID --json` 把 `idx` 与 `result_idx` 配对。按 `link_basis` 检查关联方式，按 `status_basis` 区分退出码和输出推断 |
 | 后台任务和重试 | `tt commands --sid SID --json` 沿 `execution.steps` 查到最后一次轮询。只有启动记录不能算完成。交接单里的 `retry_refs` 指向后续通过的同一命令 |
@@ -29,7 +29,7 @@ description: 用本机 Token Trace（简称 tt）查找历史会话、找回压�
 
 `actions`、`commands`、`waste` 默认查最近 12 个匹配会话。看 `meta.scope.partial` 判断是否截断，加 `--max-sessions 0` 查全部。`--limit` 只改分页。全库扫描用 `--progress` 看 stderr 的进度，避免重复启动。Ctrl+C 取消返回 130，不使用中途输出。
 
-排除与参数口径：跨会话命令支持 `--exclude-sid SID1,SID2`（完整 SID 或裸 UUID）和 `--exclude-self`（按 `CODEBUDDY_SESSION_ID`/`CLAUDE_SESSION_ID` 或 `CODEX_THREAD_ID` 在 CLI 侧识别当前会话，识别不到时报错退出）。除 `handoff --here` 外默认不排除自己，查本会话压缩前原话时不要加 `--exclude-self`。基准测试或批量脚本可设环境变量 `TT_EXCLUDE_SID` 一次指定排除列表（只作用于跨会话命令），实际排除结果核对 `meta.excluded_sids`（空列表表示未匹配到公开会话）。日期区间用 `--from YYYY-MM-DD --to YYYY-MM-DD`（与 `--days` 互斥；`search` 按消息发生日，`carry` 按会话修改日）。`search` 与 `actions`/`commands` 的关键词都可写位置参数或 `--q`（二选一）。块号区间用 `--from-idx`/`--to-idx`（等价于 `search` 的 `--after`/`--before` 绝对块号），别与 `around` 表示前后条数的 `--before`/`--after` 混淆。`brief --kind` 只取 `user,assistant`。
+排除与参数口径：跨会话命令支持 `--exclude-sid SID1,SID2`（完整 SID 或裸 UUID）和 `--exclude-self`（按 `CODEBUDDY_SESSION_ID`/`CLAUDE_SESSION_ID` 或 `CODEX_THREAD_ID` 在 CLI 侧识别当前会话，识别不到时报错退出）。除 `handoff --here` 外默认不排除自己，查本会话压缩前原话时不要加 `--exclude-self`。基准测试或批量脚本可设环境变量 `TT_EXCLUDE_SID` 一次指定排除列表（只作用于跨会话命令），实际排除结果核对 `meta.excluded_sids`（空列表表示未匹配到公开会话）。日期区间用 `--from YYYY-MM-DD --to YYYY-MM-DD`（与 `--days` 互斥；`search` 按消息发生日，`carry` 按会话修改日）。`search` 与 `actions`/`commands` 的关键词都可写位置参数或 `--q`（二选一）。块号区间用 `--from-idx`/`--to-idx`（等价于 `search` 的 `--after`/`--before` 绝对块号），别与围绕中心块（`timeline --around` 或兼容别名 `around`）表示前后条数的 `--before`/`--after` 混淆。`brief --kind` 只取 `user,assistant`。关键词检索结果超过 `--limit` 时加 `--offset N` 翻页（走 `/api/find` 块级检索，不能与 `--group` 同用）。按工具全量汇总携带量用 `tt waste --here --by-tool`（走轻索引全量汇总，不受 12 会话扫描上限限制；兼容别名 `tt carry`）。`around`、`carry`、`relay`、`demo` 不在 `tt --help` 主列表展开，但都可正常使用。
 
 ## 与另一位 Agent 协作
 

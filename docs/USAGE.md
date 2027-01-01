@@ -50,14 +50,14 @@
 | 等待另一个 Agent（v2.3.1） | `tt wait SID --reply --json` |
 | 跨平台找结论 | `tt search "连接池" --group --kind user,assistant --exclude-sid SID` |
 | 检索时排除当前会话 | `tt search "关键词" --exclude-self` |
-| 核对命中前后文 | `tt around SID 59 --before 5 --after 15` |
+| 核对命中前后文 | `tt timeline SID --around 59 --before 5 --after 15`（或 `tt timeline SID 59`） |
 | 只读新增消息 | `tt timeline SID --after-idx 59 --limit 10` |
 | 展开大块 | `tt block SID 59 --around-pos 12000 --limit 800` |
 | 读取 Codex 块内嵌图片 | `tt images SID 73 --save /tmp/tt-images` |
 | 查文件操作 | `tt actions --file internal/cache/lru.go --operation write --here` |
 | 按命令或输出查文件名 | `tt commands --q lru.go --here` |
 | 查失败命令 | `tt commands --failed --days 7` |
-| 按工具汇总累计携带量 | `tt carry --here` |
+| 按工具汇总累计携带量 | `tt waste --here --by-tool` |
 | 查重复操作 | `tt waste --sid SID --min-tokens 2000` |
 | 按累计携带量核查开销（v2.3.0） | `tt waste --here --days 7 --priority --limit 5` |
 | 只看某类开销命中 | `tt waste --sid SID --priority --reason repeated_injection` |
@@ -65,7 +65,8 @@
 | 对比指定日期及其前一等长区间 | `tt compare --sid SID --from 2026-12-20 --to 2026-12-26 --json` |
 | 合计主会话和子代理的用量 | `tt tree SID` |
 
-- `tt --help` 列出全部命令。`--json` 输出结构化结果。`--fresh` 检查源记录更新，`wait` 和 `relay` 不需要此参数。常规查询失败退出码为 1，参数错误为 2。
+- `tt --help` 列出主命令；`around`、`carry`、`relay`、`demo` 作为兼容或辅助命令保留可用（不在主帮助列表展开，可用 `tt CMD --help` 查看参数，主帮助末尾也会列出它们的入口提示）。`--json` 输出结构化结果。`--fresh` 检查源记录更新，`wait` 和 `relay` 不需要此参数。常规查询失败退出码为 1，参数错误为 2。
+- **视图合并与兼容别名**：`around` 已并入 `timeline`——推荐写 `tt timeline SID --around 62` 或 `tt timeline SID 62`（前后条数用 `--before`/`--after`，默认 5 和 8），`tt around` 是等价兼容别名，交接单和 `waste --priority` 里印出的 `tt around ...` 回查命令保持完全一致的输出。`carry` 已并入 `waste --by-tool`（按平台和工具汇总全部匹配会话的结果携带量，读轻索引 digest，不受 `--max-sessions` 12 会话上限约束；支持 `--days`/`--from`/`--to` 按会话修改日圈选整段会话；不支持 `--reason`/`--min-tokens`/`--max-sessions`），`tt carry` 是等价兼容别名。块级浪费核查 `waste` 仍默认最近 12 个匹配会话。
 - `--here` 与 `--ws` 互斥。`--days` 包含今天，会话列表按最近修改日，检索和操作按消息发生日。`actions`、`commands`、`waste` 默认扫描最近 12 个匹配会话，`--max-sessions 0` 扩到全部匹配项。
 - 日期区间可加 `--from YYYY-MM-DD` / `--to YYYY-MM-DD`（含端点，允许只给一端，与 `--days` 互斥；`compare` 仍须成对）。`search` 的 `--from/--to` 与 `--days` 一样按消息发生日过滤；`carry` 的日期按会话修改日圈选整段会话并在 `meta.date_basis` 标明 `session_mtime`。
 - **排除会话**：跨会话命令（`sessions`、`search`、`actions`、`commands`、`waste`、`carry`、`compare` 以及 `handoff --here`、`audit --here/--ws`）支持 `--exclude-sid SID1,SID2`。每项可写完整 SID 或裸 UUID（自动匹配 `codex-`、`antigravity-`、`dsh-`（如 `dsh-session-<uuid>`）前缀对应的会话，下划线紧邻形式如 `session_<hex>` 不误配），响应 `meta.excluded_sids` 回显实际排除的公开会话 ID（只在传了 `exclude_sid` 时返回；若为空列表说明未匹配到公开会话）。CLI 会检查旧服务是否真的执行了 `exclude_sid`。
@@ -125,6 +126,8 @@ tt commands --sid SID --q "go test"
 ```
 
 指定 `--sid` 且未分组时，`tt search` 默认最多返回 10 条，显式指定 `--per` 可以再限制每个会话的条数。跨会话或分组检索默认每个会话最多 2 条。搜索结果中可能包含压缩摘要。核对消息类型和时间，确认最近的补充或更正是否仍指同一个任务。
+
+带关键词的结果支持翻页：显式传 `--offset N`（含 `--offset 0`）时 `tt search` 走块级精确检索接口 `/api/find` 分页，按块给出 `idx`、`label`、`snippet` 与块内命中次数 `count`，分页信息看 `meta.total`、`meta.offset`、`meta.limit` 与 `meta.next`；文本输出在有下一页时提示「下一页可加 --offset N」。关键词 `--offset` 模式不支持 `--group`（需去掉分组翻页），`--scope` 限 `blocks` 或 `all`；不传 `--offset` 时保持原 `/api/search` 片段列表行为不变。无关键词的 `--sid` 列表模式原本就支持 `--offset`，行为不变。
 
 <a id="块内嵌图片"></a>
 

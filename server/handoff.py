@@ -1442,7 +1442,7 @@ def audit_select(host, q):
         next_offset=pos if truncated else None,
         context_chars=ctx_budget, ts_unit="unix_s",
         **({"status": sorted(want_status)} if want_status else {}),
-        **retrieval.exclusion_meta(q, base))
+        **retrieval.exclusion_meta(host, q, base))
 
 
 def _index_candidate(s, budget):
@@ -1485,7 +1485,7 @@ def select(host, q):
     if total == 1 and not offset:
         doc = report(host, host.STORE.get(matches[0]["id"]), q)
         doc["meta"]["matched_sessions"] = total
-        doc["meta"].update(retrieval.exclusion_meta(q, base))
+        doc["meta"].update(retrieval.exclusion_meta(host, q, base))
         return doc
     page = matches[offset:offset+limit]
     per_row = min(160, budget // max(1, len(page)))
@@ -1497,4 +1497,4 @@ def select(host, q):
                     context_chars=budget, preview_chars_per_session=per_row,
                     next_offset=end if end < total else None,
                     **({"preview": 0} if fast else {}),
-                    **retrieval.exclusion_meta(q, base))
+                    **retrieval.exclusion_meta(host, q, base))
