@@ -129,6 +129,8 @@ def outcome(b, result, cmd):
         return ("ok" if code == 0 else "failed"), "exit_code", code
     if result.get("tool_status") in ("incomplete", "error", "failed", "invalid", "canceled", "cancelled"):
         return "failed", "tool_status", None
+    if result.get("tool_ok"):
+        return "ok", "tool_ok", None
     if cmd and not reading_log and _TEST.search(cmd):
         if has_failure(text):
             return "failed", "heuristic", None
@@ -286,7 +288,8 @@ def _row(sid, idx, b, text):
 
 
 def coverage(s):
-    return {"workbuddy": "visible_range", "codex": "markers", "antigravity": "inferred"}.get(s["src"], "unknown")
+    return {"workbuddy": "visible_range", "dsh": "visible_range",
+            "codex": "markers", "antigravity": "inferred"}.get(s.get("src"), "unknown")
 
 
 def timeline(host, d, q):

@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 from core.events import raw_workspace, workspace_matches
 from core.share import carry_svg
 from core import cost_text, handoff_text
-from . import analytics, retrieval
+from . import analytics, history, retrieval
 
 _T = None
 
@@ -1980,7 +1980,7 @@ def v_compact(q, sid):
                 ("已退役历史", _T.nfmt(st["retired_chars"]) + " 字"),
                 ("真实累计输入", _T.nfmt(st["pin"]) + " token")] +
                ([("真实累计积分", "%.2f" % st["credit"])] if st["credit"] > 0 else []))
-    if d["s"].get("src", "workbuddy") != "workbuddy":
+    if history.coverage(d["s"]) != "visible_range":
         body += '<p class="note">仅展示日志中的压缩标记。此来源无法还原压缩后保留的块。</p>'
         body += "".join("<p>%s · 压缩前最后一个块 #%d</p>" % (_T.fmt_ts(r["ts"]), r["after_idx"])
                         for r in rows if r.get("marker_only"))

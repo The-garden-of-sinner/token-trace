@@ -749,6 +749,10 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
                     rblk["tool_status"] = "error"
                     if isinstance(err, dict) and err.get("code"):
                         rblk["tool_error_code"] = str(err["code"])
+                elif not is_shell(tname) and result.get("isError") is False:
+                    # DSH 原生 message.isError=false 是工具无错返回的明确标记；
+                    # shell 工具成败仍由下方退出码/settled 决定，不在这里标。
+                    rblk["tool_ok"] = True
                 if is_shell(tname):
                     code, sig, running = _marker_status(txt)
                     if not is_err:

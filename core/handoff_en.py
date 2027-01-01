@@ -46,7 +46,7 @@ BASIS = {"exit_code": "exit code", "heuristic": "inferred from output", "diff": 
          "receipt": "tool confirmation", "log": "log", "scope": "scope unclear", "missing": "insufficient evidence",
          "output": "script output summary", "conflict": "conflicting evidence", "git_status": "earlier Git status",
          "assistant": "assistant claim", "git": "Git output", "blocked": "blocked",
-         "tool_status": "tool incomplete or blocked"}
+         "tool_status": "tool incomplete or blocked", "tool_ok": "tool returned without error"}
 
 ACTIONS = {"修改请求": "edit request", "读取": "read", "CI 查询": "CI query", "验证记录": "check",
            "命令": "command", "异步操作": "background task", "其他工具": "other tool"}
@@ -98,6 +98,7 @@ _WRITES = {"写入失败": "write failed", "返回含失败信息": "result cont
            "返回修改差异": "edit produced a diff", "收到编辑回执": "edit acknowledged",
            "收到工具完成回执": "tool reported completion",
            "写入进程正常退出，未见错误输出": "write process exited normally; no error output",
+           "工具返回未见错误": "tool returned without error",
            "写入未确认": "write unconfirmed",
            "有补丁请求，需核对写入结果": "patch requested, application unconfirmed",
            "有补丁请求，未见工具返回": "patch requested, no tool result returned",

@@ -366,6 +366,8 @@ def _operation(a, result, request, raw="", workspace=""):
                 yield "completed", _fact("write", label + " 收到工具完成回执", "receipt", a)
         elif result.strip() in ("Done", "Done!", "Success", "OK"):
             yield "completed", _fact("write", label + " 收到工具完成回执", "receipt", a)
+        elif a["status"] == "ok" and a["status_basis"] == "tool_ok":
+            yield "completed", _fact("write", label + " 工具返回未见错误", "tool_ok", a)
         elif a["status"] == "ok":
             yield "completed", _fact("write", label + " 写入进程正常退出，未见错误输出",
                                      a["status_basis"], a)

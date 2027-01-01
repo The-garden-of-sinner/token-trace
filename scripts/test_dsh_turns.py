@@ -303,6 +303,36 @@ class DshEvidence(unittest.TestCase):
         self.assertTrue(ctx[res["c7"]["result_idx"]].get("running_result"))
         self.assertNotIn("running_result", ctx[res["c3"]["result_idx"]])
 
+    def test_non_shell_native_is_error_and_coverage(self):
+        """run_code 等非 shell 工具的原生 message.isError 结账与可见区间覆盖口径。"""
+        from core import events
+        from server import history
+
+        def rc_call(cid):
+            return event("tool/call", turn=1, step=1, callId=cid, name="run_code",
+                         arguments='{"code":"inspect(1)"}')
+
+        def rc_result(cid, is_error, err=None):
+            msg = dict(role="tool", toolCallId=cid, source=dict(kind="tool", callId=cid),
+                       isError=is_error, content=[dict(type="text", text="ok" if not is_error else "boom")])
+            extra = dict(error=err) if err else {}
+            return event("tool/result", turn=1, step=1, message=msg, **extra)
+
+        rows = [start(), user(),
+                rc_call("c1"), rc_result("c1", False),
+                rc_call("c2"), rc_result("c2", True, dict(code="CODE_RUN_FAILED"))]
+        r = parse_rows(rows)
+        idx_of = {b.get("cid"): i for i, b in enumerate(r["ctx"]) if b["k"] == "tool_call"}
+        events.link_tools(r["ctx"])
+        res = {a["idx"]: a for a in history.actions({"id": "dsh-sample", "src": "dsh"}, r["ctx"])}
+        by_cid = {cid: res[i] for cid, i in idx_of.items()}
+        self.assertEqual((by_cid["c1"]["status"], by_cid["c1"]["status_basis"]),
+                         ("ok", "tool_ok"))
+        self.assertEqual((by_cid["c2"]["status"], by_cid["c2"]["status_basis"],
+                          by_cid["c2"].get("tool_status"), by_cid["c2"].get("tool_error_code")),
+                         ("failed", "tool_status", "error", "CODE_RUN_FAILED"))
+        self.assertEqual(history.coverage({"src": "dsh"}), "visible_range")
+
     def test_source_kinds_compaction_and_per_turn(self):
         from core import events
         from server import analytics, history
