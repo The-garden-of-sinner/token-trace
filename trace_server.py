@@ -95,7 +95,7 @@ API_MAX_LIMIT = 500    # /api/ 单次返回条数上限
 # /api/sessions 与 /api/s/<sid> 共用：索引里挂的 digest / rows_b / rows_c / uses
 # 都是进程内对象（BlockRows/CallRows），json_bytes 的 default=str 会把它们序列化成
 # "<gen_trace.BlockRows object at 0x...>"，既污染 JSON 契约又泄露内存地址。
-_PUBLIC_SESSION_SKIP = frozenset(("path", "_raw_ws", "_day_usage", "digest", "rows_b", "rows_c", "uses",
+_PUBLIC_SESSION_SKIP = frozenset(("path", "_raw_ws", "_day_usage", "_light_cost", "digest", "rows_b", "rows_c", "uses",
                                     "file", "_rev", "_parts", "bloom", "bloom_scope"))
 # /api/sessions 的公开字段白名单：与上面跳过集合互斥，供 fields 投影做 400 校验。
 _PUBLIC_SESSION_FIELDS = ("id", "ws", "src", "title", "model", "models", "agent",
@@ -2154,14 +2154,22 @@ def global_stats(ss=None, tag="", base=None):
         # 索引扫描时已经算好摘要（本地会话），外部源还没有 → 退回预热缓存或现算。
         dig = s.get("digest") or STORE.digest(s["id"])
         if dig is None and s.get("agent") == "codex-guardian":
-            # Guardian 默认跳过 deep 摘要解析：账单口径沿用 light 摘要，避免 /stats 同步重解上百个审查文件。
+            # Guardian 默认跳过 deep 摘要解析：账单与刊例成本沿用 light 摘要，避免 /stats 同步重解上百个审查文件。
             out["calls"] += s.get("calls") or 0
             out["turns"] += s.get("turns") or 0
             out["pin"] += s.get("pin") or 0
             out["hit"] += s.get("hit") or 0
             out["pout"] += s.get("pout") or 0
             out["credit"] += s.get("credit") or 0
-            out["unpriced"] += s.get("calls") or 0
+            lc = s.get("_light_cost")
+            if lc is not None:
+                out["cost_fresh"] += lc[0]
+                out["cost_cache"] += lc[1]
+                out["cost_out"] += lc[2]
+                out["cost"] += lc[0] + lc[1] + lc[2]
+                out["unpriced"] += lc[3]
+            else:
+                out["unpriced"] += s.get("calls") or 0
             continue
         if dig is None:
             dig = STORE.digest_of(s["id"])

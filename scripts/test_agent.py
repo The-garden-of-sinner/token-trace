@@ -1470,7 +1470,7 @@ class CodexRunTests(unittest.TestCase):
         self.assertTrue(T.find_blocks("guardian verdict 2", src="codex", include_guardian=True)[0])
         self.assertTrue(T.find_blocks("guardian verdict 2", sid=g_sid)[0])
         # global_stats 不得对无 digest 的 Guardian 触发同步 STORE.digest_of，且仍保留其 light 账单口径
-        gs_base = [dict(x) for x in listed if x["id"] in (s, g_sid, c_sid)]
+        gs_base = [dict(x) for x in T.STORE.sessions() if x["id"] in (s, g_sid, c_sid)]
         for x in gs_base:
             if x["id"] == g_sid:
                 x.pop("digest", None)
@@ -1485,6 +1485,20 @@ class CodexRunTests(unittest.TestCase):
             gs = T.global_stats(gs_base, tag="codex-guard-test", base=gs_base)
         self.assertNotIn(g_sid, called_dig)
         self.assertEqual(gs["pin"], 2200 + 25010 + 21003)
+        # 校验 Guardian 无 digest 时仍通过 _light_cost 保留精确刊例成本（不误标 unpriced）
+        g_full_dig = orig_dig_of(g_sid)
+        gs_ref_base = [dict(x) for x in gs_base]
+        for x in gs_ref_base:
+            if x["id"] == g_sid:
+                x["digest"] = g_full_dig
+        gs_ref = T.global_stats(gs_ref_base, tag="codex-guard-ref", base=gs_ref_base)
+        self.assertIsNotNone(next(x for x in gs_base if x["id"] == g_sid).get("_light_cost"))
+        self.assertAlmostEqual(gs["cost"], gs_ref["cost"], places=6)
+        self.assertAlmostEqual(gs["cost_fresh"], gs_ref["cost_fresh"], places=6)
+        self.assertAlmostEqual(gs["cost_cache"], gs_ref["cost_cache"], places=6)
+        self.assertAlmostEqual(gs["cost_out"], gs_ref["cost_out"], places=6)
+        self.assertEqual(gs["unpriced"], gs_ref["unpriced"])
+        self.assertNotIn("_light_cost", g_item)
 
         # turn-status 仍把同 session_id 的全部文件计入 parts 核验，但原生轮次只取主线程
         res_ts = query("/api/s/%s/turn-status" % s, reply=1, fresh=1)

@@ -1199,15 +1199,32 @@ def _build_codex_summary(sid_id, pool, files_count, mtime, *, is_sub=0, root="",
     pout = sum(c["pout"] for c in billed)
     models, days, day_models, daily = {}, {}, {}, {}
     turns = set()
+    cost_fresh = cost_cache = cost_out = 0.0
+    unpriced = 0
+    _cost_split = None
+    if agent == "codex-guardian":
+        try:
+            import pricing as _pricing
+            _cost_split = _pricing.cost_split
+        except ImportError:
+            _cost_split = None
     for c in billed:      # days 与 calls/pin 同口径
         m = c["model"]
         if m and c["pin"]:
             models[m] = models.get(m, 0) + c["pin"]
         add_day_usage(days, day_models, daily, _day(c["ts"]), m, c["pin"], c["hit"], c["pout"])
+        if _cost_split is not None:
+            parts = _cost_split(m, c["pin"], c["hit"], c["pout"], c["ts"])
+            if parts is None:
+                unpriced += 1
+            else:
+                cost_fresh += parts[0]
+                cost_cache += parts[1]
+                cost_out += parts[2]
         if c["turn"]:
             turns.add(c["turn"])
     title = title_override if title_override is not None else r["title"]
-    return {
+    summ = {
         "path": "codex://" + sid_id, "id": "codex-" + sid_id,
         "ai": title, "turns": len(turns), "calls": len(billed),
         "credit": 0, "pin": pin, "pout": pout, "hit": hit,
@@ -1222,6 +1239,9 @@ def _build_codex_summary(sid_id, pool, files_count, mtime, *, is_sub=0, root="",
         "raw_calls": len(cs), "file": best_p,
         "mtime": mtime, "parts": files_count,
     }
+    if _cost_split is not None:
+        summ["_light_cost"] = (cost_fresh, cost_cache, cost_out, unpriced)
+    return summ
 
 
 def merge_parsed(items, mtime_map=None):

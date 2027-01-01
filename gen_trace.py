@@ -4198,9 +4198,17 @@ def summarize_sessions(stats, meta, meta_ok):
             entry["_raw_ws"] = raw_ws
         if s.get("src") == "codex" and s.get("parts", 1) > 1:
             entry["_parts"] = s["parts"]
+        lc = s.get("_light_cost")
+        if lc is not None:
+            entry["_light_cost"] = lc
         # 与 /api/stats、/api/analytics/calls 同口径：逐调用按刊例价汇总。
-        # 只有索引尚未拿到摘要（浅索引 / 外部源预热前）才退回按模型占比估算。
-        entry["cost"] = dig["cost"] if dig is not None else session_cost(entry)
+        # Guardian 默认跳过 digest 时复用 _light_cost；其余无摘要条目才退回按模型占比估算。
+        if dig is not None:
+            entry["cost"] = dig["cost"]
+        elif lc is not None:
+            entry["cost"] = lc[0] + lc[1] + lc[2]
+        else:
+            entry["cost"] = session_cost(entry)
         if sid in idx_by_sid:
             out[idx_by_sid[sid]] = entry
         else:
