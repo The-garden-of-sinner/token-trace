@@ -180,7 +180,8 @@ class IndexScope(unittest.TestCase):
     def test_public_scope_follows_navigation_and_clears_independently(self):
         q = dict(self.bounds, public="1", time_by="mtime", ws="/w")
         page = render(q, self.items)
-        self.assertIn("仅公开会话", page)
+        # 副标题不再重复口径文案；公开态由「仅公开」开关的高亮承载。
+        self.assertRegex(page, r'class="on"[^>]*title="和公开 API 使用相同的会话范围"')
         self.assertEqual(follow(page, "to", "28"), dict(q, to="2024-02-28"))
         self.assertEqual(follow(page, "to", "下个月"), dict(q, cal="2024-03", calfield="to"))
         links = [urlsplit(html.unescape(href)) for href in re.findall(r'href="(/[^"]+)"', page)]

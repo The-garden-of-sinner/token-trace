@@ -590,8 +590,6 @@ def v_index(q, can_manage=True):
     # 元数据降级提示放在列表之后：它不影响会话列表本身，不该抢占首屏
     body += meta_warn
     rng_sub = ("%s ~ %s · " % (dfrom or "最早", dto or "今天")) if (dfrom or dto) else ""
-    if public_only:
-        rng_sub += "仅公开会话 · "
     if by_mtime:
         rng_sub += "按修改日统计整段会话 · "
     elif dfrom or dto:
