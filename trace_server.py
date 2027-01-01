@@ -1072,6 +1072,1063 @@ def _est_derived_bytes(d):
     return 65536 + len(ctx) * 256 + len(calls) * 384 + txt * 2
 
 
+TAIL_RESUME_MAX = 8
+_TAIL_HASH_CHUNK = 4 * 1024 * 1024
+
+
+def _tail_buf_sha256(buf, nbytes):
+    h = hashlib.sha256()
+    mv = memoryview(buf)
+    pos = 0
+    while pos < nbytes:
+        end = pos + _TAIL_HASH_CHUNK
+        if end > nbytes:
+            end = nbytes
+        h.update(mv[pos:end])
+        pos = end
+    return h
+
+
+def _tail_prefix_hasher(fh, nbytes):
+    fh.seek(0)
+    h = hashlib.sha256()
+    rem = nbytes
+    while rem > 0:
+        chunk = fh.read(_TAIL_HASH_CHUNK if rem > _TAIL_HASH_CHUNK else rem)
+        if not chunk:
+            return None
+        h.update(chunk)
+        rem -= len(chunk)
+    return h
+
+
+def _link_tools_step(ctx, start_idx, pending, ids, pre_partial=None):
+    """增量版 core.events.link_tools：仅修改 start_idx 之后的新块，旧块走写时复制。"""
+    from core.events import command, is_shell
+    for i in range(start_idx, len(ctx)):
+        b = ctx[i]
+        kind = b["k"]
+        if kind == "user":
+            pending.clear()
+            continue
+        if kind not in ("tool_call", "tool_result"):
+            continue
+        cid, tool = b.pop("cid", None), b.get("tool", "")
+        if kind == "tool_call":
+            pending[i] = tool
+            if cid:
+                ids[cid] = i
+            if is_shell(tool) and not b.get("c"):
+                b["c"] = command(b["t"])
+            continue
+        pre_req = b.get("request_idx")
+        if pre_req is not None:
+            if cid:
+                ids.pop(cid, None)
+            pending.pop(pre_req, None)
+            if 0 <= pre_req < len(ctx) and ctx[pre_req].get("c") and not b.get("c"):
+                b["c"] = ctx[pre_req]["c"]
+            continue
+        if b.get("link_basis") == "id" and not cid:
+            continue
+        start = ids.pop(cid, None) if cid else None
+        basis = "id"
+        if start is None and not cid:
+            possible = [k for k, name in pending.items() if not tool or tool == name]
+            if len(possible) == 1:
+                start = possible[0]
+                basis = "order"
+        if start is None:
+            continue
+        pending.pop(start, None)
+        request = ctx[start]
+        if start < start_idx:
+            if pre_partial is not None and start not in pre_partial:
+                pre_partial[start] = request
+            request = dict(request)
+            ctx[start] = request
+        request["result_idx"] = i
+        b["request_idx"] = start
+        b["link_basis"] = basis
+        b["tool"] = request.get("tool") or tool
+        if not tool and b["tool"]:
+            b["l"] = "工具返回 · " + b["tool"]
+        if request.get("c"):
+            b["c"] = request["c"]
+
+
+def _codex_filter_reasoning(codex_mod, raw_b, hb, enc_stats):
+    """与 sources.codex._filter_reasoning_raw 等价的字节级加密思考统计与空摘要快跳。"""
+    sp = hb.find(b'"summary":[]')
+    if sp > 0 and hb[sp - 1] in (44, 123):
+        empty_sum = True
+        search_from = sp + 12
+    else:
+        empty_sum = codex_mod._is_empty_reasoning_summary(hb)
+        search_from = 0
+        if not empty_sum:
+            bounds = codex_mod._reasoning_summary_bounds(raw_b)
+            if bounds is not None:
+                search_from = bounds[1]
+    ep = raw_b.find(b'"encrypted_content":"', search_from)
+    if ep > 0 and raw_b[ep - 1] in (44, 123):
+        vs = ep + 21
+        ve = raw_b.find(b'"', vs)
+        if ve >= vs and raw_b.find(b"\\", vs, ve) < 0:
+            enc_span = (vs, ve)
+        else:
+            enc_span = codex_mod._json_str_value_span(raw_b, b'"encrypted_content"', start=search_from)
+    else:
+        enc_span = codex_mod._json_str_value_span(raw_b, b'"encrypted_content"', start=search_from)
+    if enc_span is not None and enc_span[1] > enc_span[0]:
+        enc_stats[0] += 1
+        enc_stats[1] += enc_span[1] - enc_span[0]
+    if empty_sum:
+        return None
+    if enc_span is not None and enc_span[1] > enc_span[0]:
+        return raw_b[:enc_span[0]] + raw_b[enc_span[1]:]
+    return raw_b
+
+
+def _codex_title_candidate(codex_mod, txt):
+    t = txt.strip()
+    if not t or codex_mod._CODEX_TAG_RE.match(t) or t.startswith(codex_mod._INJ_HEAD):
+        return False
+    return True
+
+
+def _codex_turn_step(ctx, calls, start_call_idx, end_call_idx, user_blocks, turn_tmap, turns_assigned):
+    """增量版 sources.bridge._turn_objects：只处理 [start_call_idx, end_call_idx) 的新增 calls。"""
+    for ci in range(start_call_idx, end_call_idx):
+        c = calls[ci]
+        tid = c.get("turn")
+        if tid in (None, ""):
+            tid = 1
+        t_pos = turn_tmap.get(tid)
+        if t_pos is None:
+            q = ""
+            before = bisect.bisect_left(user_blocks, c.get("ctxN") or 0)
+            pos = user_blocks[before - 1] if before else None
+            if pos is not None:
+                q = " ".join(ctx[pos]["t"].split())[:120]
+            t = {"i": len(turns_assigned) + 1, "q": q, "n": 0, "inj": 0, "idx": pos,
+                 "ts": ctx[pos].get("ts") if pos is not None else c.get("ts"),
+                 "kind": "user", "disp": q}
+            t_pos = len(turns_assigned)
+            turn_tmap[tid] = t_pos
+            turns_assigned.append(t)
+        c["turn"] = turns_assigned[t_pos]["i"]
+        turns_assigned[t_pos]["n"] += 1
+
+
+def _codex_turns_finish(ctx, user_blocks, turns_assigned):
+    out = [dict(t) for t in turns_assigned]
+    seen = {t["idx"] for t in out}
+    for idx in user_blocks:
+        if idx not in seen:
+            q = " ".join(ctx[idx]["t"].split())[:120]
+            out.append({"i": len(out) + 1, "idx": idx, "ts": ctx[idx].get("ts"),
+                        "q": q, "n": 0, "inj": 0, "kind": "user", "disp": q})
+    return out
+
+
+def _codex_tail_build(sid, path, old_d=None, ck=None):
+    """纯 .jsonl Codex 会话尾部增量解析（keep_ctx=True, lean=False, tokens=True）。
+
+    仅当 (dev, ino) 一致、st_size > offset 且 [0, offset) 全量 SHA-256 校验通过时复用
+    old_d 的已提交前缀；任何不匹配或非常规情况返回 None，由调用方安全回退冷解析。
+    """
+    import mmap as _mmap
+    from core import events as _ev, text as _txt
+    from sources import codex as _cx
+
+    if not (path and path.endswith(".jsonl")):
+        return None
+    resuming = (old_d is not None and ck is not None and ck.get("kind") == "codex"
+                and ck.get("path") == path)
+    if resuming and ck.get("sid") != sid:
+        resuming = False
+    try:
+        fh = open(path, "rb")
+    except OSError:
+        return None
+    mm = None
+    hasher = None
+    try:
+        try:
+            fst = os.fstat(fh.fileno())
+            if not fst.st_size:
+                return None
+            dev_ino = (fst.st_dev, fst.st_ino)
+            if resuming:
+                base_off = ck["offset"]
+                if dev_ino != ck["dev_ino"] or fst.st_size <= base_off:
+                    return None
+                hasher = _tail_prefix_hasher(fh, base_off)
+                if hasher is None or hasher.hexdigest() != ck["prefix_sha256"]:
+                    return None
+                fh.seek(base_off)
+                buf = fh.read()
+                buf_size = len(buf)
+            else:
+                base_off = 0
+                buf_size = fst.st_size
+                try:
+                    mm = _mmap.mmap(fh.fileno(), 0, access=_mmap.ACCESS_READ)
+                    buf = mm
+                except (OSError, ValueError):
+                    fh.seek(0)
+                    buf = fh.read()
+                    buf_size = len(buf)
+        except OSError:
+            return None
+
+        if resuming:
+            old_ctx = old_d["ctx"]
+            old_calls = old_d["calls"]
+            ctx_base = ck["ctx_len"]
+            calls_base = ck["calls_len"]
+            ctx = list(old_ctx[:ctx_base])
+            pre_restore = ck.get("pre_partial_ctx")
+            if pre_restore:
+                for idx, orig in pre_restore.items():
+                    if idx < ctx_base:
+                        ctx[idx] = orig
+            calls = list(old_calls[:calls_base]) if ck["has_fresh"] else []
+            meta = dict(ck["meta"])
+            model = ck["model"]
+            nblocks = ck["nblocks"]
+            has_fresh = bool(ck["has_fresh"])
+            pending = list(ck["pending"])
+            response = list(ck["response"])
+            reason_out = list(ck["reason_out"])
+            markers = [dict(m) for m in ck["markers"]]
+            enc_stats = list(ck["enc_stats"])
+            reset_pending = bool(ck["reset_pending"])
+            bad = ck["bad"]
+            events = list(ck["events"])
+            messages = dict(ck["messages"])
+            legacy_raw = None if has_fresh else [dict(c) for c in ck["legacy_raw"]]
+            user_blocks = list(ck["user_blocks"])
+            title_text = ck["title_text"]
+            link_pending = dict(ck["link_pending"])
+            link_ids = dict(ck["link_ids"])
+            turn_tmap = dict(ck["turn_tmap"])
+            turns_assigned = [dict(t) for t in ck["turns_assigned"]]
+            cow_limit = ctx_base
+        else:
+            ctx_base = 0
+            calls_base = 0
+            ctx = []
+            calls = []
+            meta = {}
+            model = ""
+            nblocks = 0
+            has_fresh = False
+            pending = []
+            response = []
+            reason_out = []
+            markers = []
+            enc_stats = [0, 0, 0, 0]
+            reset_pending = False
+            bad = 0
+            events = []
+            messages = {}
+            legacy_raw = []
+            user_blocks = []
+            title_text = None
+            link_pending = {}
+            link_ids = {}
+            turn_tmap = {}
+            turns_assigned = []
+            cow_limit = 0
+
+        jdec = _cx._JDEC
+        ms_fn = _txt._ms
+        est_fn = _txt.est_tokens
+        strip_img = _txt.strip_image_payloads
+        rec_types = _cx._record_types
+        used_top = _cx._USED_TOP_TYPES
+        resp_blk = _cx._RESPONSE_BLOCK_TYPES
+        turn_bytes = _cx._TURN_BYTES
+        turn_types = _cx._TURN_TYPES
+        block_kind = _cx._BLOCK_KIND
+        fast_ts_rx = _cx._FAST_TS_RX
+        is_inj_user = _cx._is_injected_user
+        text_fn = _cx._text
+        reason_sum_fn = _cx._reasoning_summary_text
+        sub_kind_fn = _cx._sub_thread_kind
+        turn_event_fn = _cx._turn_event
+        tool_label_fn = _cx._tool_label
+        is_shell_fn = _ev.is_shell
+        cmd_fn = _ev.command
+        exit_code_fn = _ev.exit_code
+        snap = None
+        commit_rel = buf_size
+        in_partial = False
+        pre_partial_ctx = {}
+
+        def _capture_snap(rel_off):
+            nonlocal snap, commit_rel
+            commit_rel = rel_off
+            snap = {
+                "meta": dict(meta),
+                "model": model,
+                "nblocks": nblocks,
+                "has_fresh": has_fresh,
+                "pending": list(pending),
+                "response": list(response),
+                "reason_out": list(reason_out),
+                "markers": [dict(m) for m in markers],
+                "enc_stats": list(enc_stats),
+                "reset_pending": reset_pending,
+                "bad": bad,
+                "events": list(events),
+                "messages": dict(messages),
+                "ctx_len": len(ctx),
+                "calls_len": len(calls) if has_fresh else 0,
+                "legacy_raw": None if has_fresh else [dict(c) for c in legacy_raw],
+                "user_blocks": list(user_blocks),
+                "title_text": title_text,
+                "link_pending": dict(link_pending),
+                "link_ids": dict(link_ids),
+                "turn_tmap": dict(turn_tmap),
+                "turns_assigned": [dict(t) for t in turns_assigned],
+            }
+
+        def _handle_compacted_head(hb):
+            nonlocal reset_pending
+            p_pl = hb.find(b'"payload"')
+            if p_pl <= 0:
+                return False
+            m_ts = fast_ts_rx.search(hb, 0, p_pl)
+            if not m_ts or hb.count(b"{", 0, m_ts.start()) != 1:
+                return False
+            raw_ts = m_ts.group(1)
+            if raw_ts is not None:
+                try:
+                    ts_val = ms_fn(raw_ts.decode("ascii"))
+                except (UnicodeDecodeError, ValueError):
+                    return False
+            else:
+                num_b = m_ts.group(2)
+                ts_val = ms_fn(float(num_b) if b"." in num_b else int(num_b))
+            markers.append({"at": nblocks, "ts": ts_val,
+                            "kind": "compacted", "marker_only": True})
+            pending.clear()
+            response.clear()
+            reason_out.clear()
+            reset_pending = True
+            return True
+
+        def _flush_links(up_to_partial):
+            nonlocal cow_limit
+            if up_to_partial:
+                _link_tools_step(ctx, cow_limit, link_pending, link_ids, pre_partial_ctx)
+            else:
+                _link_tools_step(ctx, cow_limit, link_pending, link_ids, None)
+                cow_limit = len(ctx)
+
+        pos = 0
+        while pos < buf_size:
+            nl = buf.find(b"\n", pos)
+            if nl < 0:
+                _flush_links(False)
+                _capture_snap(pos)
+                in_partial = True
+                end = buf_size
+            else:
+                end = nl
+            if end == pos or (buf[pos] in (13, 32, 9) and not buf[pos:end].strip()):
+                pos = end + 1
+                continue
+            is_reasoning = False
+            e = end
+            while e > pos and buf[e - 1] in (13, 32, 9):
+                e -= 1
+            if e > pos and buf[e - 1] == 125:
+                is_long = end - pos > 512
+                hb = buf[pos:pos + 512] if is_long else buf[pos:end]
+                top_t, pt, _after = rec_types(hb)
+                if top_t is not None:
+                    if top_t not in used_top:
+                        pos = end + 1
+                        continue
+                    if top_t == b"compacted":
+                        if _handle_compacted_head(hb):
+                            pos = end + 1
+                            continue
+                    elif top_t == b"event_msg":
+                        if pt is not None and pt not in turn_bytes:
+                            if has_fresh or pt != b"token_count":
+                                pos = end + 1
+                                continue
+                    elif top_t == b"response_item" and pt is not None:
+                        if pt not in resp_blk:
+                            if pt == b"reasoning":
+                                is_reasoning = True
+                            elif pt != b"compaction":
+                                pos = end + 1
+                                continue
+            raw_b = buf[pos:end]
+            if is_reasoning:
+                raw_b = _codex_filter_reasoning(_cx, raw_b, hb, enc_stats)
+                if raw_b is None:
+                    pos = end + 1
+                    continue
+            raw_b = strip_img(raw_b)
+            try:
+                d = jdec(raw_b.decode("utf-8"))
+            except UnicodeDecodeError:
+                try:
+                    d = jdec(raw_b.decode("utf-8", "replace"))
+                except (ValueError, RecursionError):
+                    d = None
+            except (ValueError, RecursionError):
+                d = None
+                if raw_b.startswith(b"\xef\xbb\xbf"):
+                    try:
+                        d = jdec(raw_b[3:].decode("utf-8", "replace"))
+                    except (ValueError, RecursionError):
+                        pass
+            if not isinstance(d, dict):
+                bad += 1
+                pos = end + 1
+                continue
+            pos = end + 1
+
+            t = d.get("type")
+            pl = d.get("payload") or {}
+            pt = pl.get("type") if isinstance(pl, dict) else None
+            if t == "event_msg" and isinstance(pt, str) and pt in turn_types:
+                events.append(turn_event_fn(pl, d.get("timestamp"), nblocks))
+                continue
+            if t == "session_meta":
+                if meta:
+                    continue
+                source = pl.get("source")
+                sub = source.get("subagent") if isinstance(source, dict) else None
+                spawn = sub.get("thread_spawn") if isinstance(sub, dict) else None
+                parent = spawn.get("parent_thread_id") if isinstance(spawn, dict) else None
+                root_sid = pl.get("session_id") or pl.get("id") or ""
+                tid = pl.get("id") if isinstance(pl.get("id"), str) else ""
+                sub_kind = sub_kind_fn(pl)
+                p_raw = pl.get("parent_thread_id") if isinstance(pl.get("parent_thread_id"), str) else ""
+                parent_root = (parent if isinstance(parent, str) and parent else (p_raw or root_sid)) if sub_kind else ""
+                meta = {"sid": root_sid, "cwd": pl.get("cwd") or "",
+                        "parent": parent if isinstance(parent, str) else "",
+                        "tid": tid,
+                        "is_sub_thread": bool(sub_kind),
+                        "sub_kind": sub_kind,
+                        "parent_root": parent_root,
+                        "cli": pl.get("cli_version") or "",
+                        "provider": pl.get("model_provider") or "",
+                        "ts": ms_fn(d.get("timestamp"))}
+                if pl.get("id") and pl["id"] != meta["sid"]:
+                    meta["_turn_other_thread"] = True
+                continue
+            if t == "compacted":
+                markers.append({"at": nblocks, "ts": ms_fn(d.get("timestamp")),
+                                "kind": "compacted", "marker_only": True})
+                pending.clear()
+                response.clear()
+                reason_out.clear()
+                reset_pending = True
+                continue
+            if t == "turn_context":
+                model = pl.get("model") or model
+                continue
+            if t == "token_usage_record":
+                if not has_fresh:
+                    has_fresh = True
+                    legacy_raw = None
+                    calls = []
+                    turn_tmap.clear()
+                    turns_assigned.clear()
+                    calls_base = 0
+                u = pl.get("usage") or {}
+                rt = u.get("reasoning_output_tokens")
+                if isinstance(rt, int) and not isinstance(rt, bool) and rt > 0:
+                    enc_stats[3] += rt
+                seq = len(calls) + 1
+                call = {"pin": u.get("input_tokens") or 0,
+                        "hit": u.get("cached_input_tokens") or 0,
+                        "pout": u.get("output_tokens") or 0,
+                        "ts": ms_fn(d.get("timestamp")), "model": model, "ctxN": nblocks,
+                        "turn": pl.get("turn_id") or pl.get("root_turn_id") or "",
+                        "tool": tool_label_fn(pending),
+                        "seq": seq, "vf": 0, "credit": 0, "src": "codex"}
+                out_list = []
+                if reason_out:
+                    out_list.extend({"kind": "reasoning", "label": "思考摘要", "text": r_txt}
+                                    for r_txt in reason_out)
+                    reason_out.clear()
+                if response:
+                    call["ctxN"] = response[0]
+                    for idx in response:
+                        b = ctx[idx]
+                        if idx < cow_limit:
+                            if in_partial and idx not in pre_partial_ctx:
+                                pre_partial_ctx[idx] = b
+                            b = dict(b)
+                            ctx[idx] = b
+                        b["seq"] = seq
+                        if b["k"] == "assistant":
+                            out_list.append({"kind": "assistant", "label": "助手回复",
+                                             "text": b["t"], "idx": idx})
+                    response = []
+                call["out"] = out_list
+                if reset_pending and call["pin"]:
+                    call["reset_before"] = True
+                    reset_pending = False
+                pending = []
+                calls.append(call)
+                continue
+            if t == "response_item":
+                if pt == "reasoning":
+                    s_txt = reason_sum_fn(pl)
+                    if s_txt:
+                        enc_stats[2] += 1
+                        reason_out.append(s_txt)
+                    continue
+                if pt == "compaction":
+                    markers.append({"at": nblocks, "ts": ms_fn(d.get("timestamp")),
+                                    "kind": "compaction", "marker_only": True})
+                    continue
+                k = block_kind.get(pt)
+                if pt == "message":
+                    role = pl.get("role") or "assistant"
+                    k = {"user": "user", "assistant": "assistant"}.get(role, "injected")
+                if k:
+                    nblocks += 1
+                if pt in ("function_call", "custom_tool_call"):
+                    pending.append(pl.get("name") or "?")
+                if k:
+                    txt = text_fn(pl) if pt in ("message", "agent_message") else (
+                        pl.get("arguments") or pl.get("input") or "")
+                    if pt in ("function_call_output", "custom_tool_call_output"):
+                        txt = pl.get("output") or ""
+                    if not isinstance(txt, str):
+                        txt = json.dumps(txt, ensure_ascii=False)
+                    if k == "user" and is_inj_user(txt):
+                        k = "injected"
+                    if k == "assistant" and pl.get("role") == "assistant":
+                        phase = pl.get("phase")
+                        tid = pl.get("turn_id")
+                        messages[len(ctx)] = (
+                            phase if phase in ("final_answer", "commentary", None) else "other",
+                            tid if isinstance(tid, str) else "")
+                    if k in ("assistant", "tool_call"):
+                        response.append(len(ctx))
+                    elif k == "user":
+                        response.clear()
+                        pending.clear()
+                    if k == "user":
+                        user_blocks.append(len(ctx))
+                        if title_text is None and _codex_title_candidate(_cx, txt):
+                            title_text = txt
+                    kind_label = {"user": "用户输入",
+                                  "assistant": "助手回复",
+                                  "tool_call": "工具参数 · %s" % (pl.get("name") or ""),
+                                  "tool_result": "工具返回 · %s" % (pl.get("name") or ""),
+                                  "injected": "系统提示"}[k]
+                    blk = {"k": k, "l": kind_label, "n": len(txt), "t": txt,
+                           "c": "", "ts": ms_fn(d.get("timestamp")),
+                           "e": est_fn(txt), "src": "codex"}
+                    if k in ("tool_call", "tool_result"):
+                        tool = pl.get("name") or ""
+                        blk.update(tool=tool, cid=pl.get("call_id"),
+                                   exit_code=exit_code_fn(pl) if k == "tool_result" else None)
+                        if k == "tool_call" and is_shell_fn(tool):
+                            blk["c"] = cmd_fn(txt)
+                    ctx.append(blk)
+                continue
+            if t == "event_msg" and pt == "token_count":
+                if not has_fresh:
+                    info = pl.get("info") or {}
+                    tot = info.get("total_token_usage") or {}
+                    last = info.get("last_token_usage") or {}
+                    if tot or last:
+                        legacy_raw.append({"_legacy": (tot, last), "ts": ms_fn(d.get("timestamp")),
+                                           "model": model, "ctxN": nblocks, "turn": "", "tool": ""})
+
+        if snap is None:
+            _flush_links(False)
+            _capture_snap(buf_size)
+        else:
+            _flush_links(True)
+
+        # 验证 file_hint 身份与 sources.codex.build 完全一致，避免多分片误绑
+        r_sid = meta.get("sid") or os.path.basename(path).replace("rollout-", "").split(".")[0]
+        is_sub = bool(meta.get("is_sub_thread") or meta.get("parent"))
+        if not ((is_sub and meta.get("tid") == sid) or (not is_sub and r_sid == sid)):
+            return None
+
+        if has_fresh:
+            out_calls = calls
+            if snap["has_fresh"]:
+                snap_calls_len = snap["calls_len"]
+                turn_start = calls_base if (resuming and ck["has_fresh"]) else 0
+                _codex_turn_step(ctx, out_calls, turn_start, snap_calls_len,
+                                 snap["user_blocks"], turn_tmap, turns_assigned)
+                snap["turn_tmap"] = dict(turn_tmap)
+                snap["turns_assigned"] = [dict(t) for t in turns_assigned]
+                if snap_calls_len < len(out_calls):
+                    part_tmap = dict(turn_tmap)
+                    part_assigned = [dict(t) for t in turns_assigned]
+                    _codex_turn_step(ctx, out_calls, snap_calls_len, len(out_calls),
+                                     user_blocks, part_tmap, part_assigned)
+                    turns = _codex_turns_finish(ctx, user_blocks, part_assigned)
+                else:
+                    turns = _codex_turns_finish(ctx, user_blocks, turns_assigned)
+            else:
+                part_tmap, part_assigned = {}, []
+                _codex_turn_step(ctx, out_calls, 0, len(out_calls),
+                                 user_blocks, part_tmap, part_assigned)
+                turns = _codex_turns_finish(ctx, user_blocks, part_assigned)
+        else:
+            out_calls = _cx._normalize_calls(legacy_raw or [])
+            for c in out_calls:
+                c.setdefault("out", [])
+                c.setdefault("vf", 0)
+                c.setdefault("credit", 0)
+                c.setdefault("src", "codex")
+            part_tmap, part_assigned = {}, []
+            _codex_turn_step(ctx, out_calls, 0, len(out_calls),
+                             user_blocks, part_tmap, part_assigned)
+            turns = _codex_turns_finish(ctx, user_blocks, part_assigned)
+
+        cwd = meta.get("cwd") or ""
+        title = _cx._title([{"k": "user", "t": title_text}], cwd) if title_text is not None else _cx._title([], cwd)
+        out_meta = {"aiTitle": title, "_compactions": markers, "_skipped_lines": bad}
+        if events:
+            out_meta["_turn_events"] = events
+        if messages:
+            out_meta["_turn_messages"] = messages
+        if meta.get("_turn_other_thread"):
+            out_meta["_turn_other_thread"] = True
+        if enc_stats[0]:
+            out_meta["_enc_reasoning_count"] = enc_stats[0]
+            out_meta["_enc_reasoning_bytes"] = enc_stats[1]
+        if enc_stats[2]:
+            out_meta["_reasoning_summary_count"] = enc_stats[2]
+        if enc_stats[3]:
+            out_meta["_reasoning_tokens"] = enc_stats[3]
+
+        new_off = base_off + commit_rel
+        new_ck = None
+        if new_off > 0:
+            if hasher is None:
+                hasher = _tail_buf_sha256(buf, commit_rel)
+            elif commit_rel > 0:
+                hasher.update(memoryview(buf)[:commit_rel])
+            # 若存在 partial 行且它推进了 turn_tmap/turns_assigned，snap 里仍是 commit_rel 之前的干净状态！
+            snap.update(kind="codex", sid=sid, path=path, dev_ino=dev_ino,
+                        offset=new_off, prefix_sha256=hasher.hexdigest(),
+                        pre_partial_ctx=pre_partial_ctx)
+            new_ck = snap
+        return ctx, out_calls, out_meta, turns, new_ck, resuming
+    finally:
+        if mm is not None:
+            mm.close()
+        fh.close()
+
+
+def _wb_tail_build(sid, path, old_d=None, ck=None):
+    """纯 .jsonl WorkBuddy 会话尾部增量解析（full=True, tokens=True, lean=False, keep_outputs=True）。"""
+    import mmap as _mmap
+    from core import events as _ev
+
+    if not (path and path.endswith(".jsonl")):
+        return None
+    resuming = (old_d is not None and ck is not None and ck.get("kind") == "workbuddy"
+                and ck.get("path") == path)
+    if resuming and ck.get("sid") != sid:
+        resuming = False
+    try:
+        fh = open(path, "rb")
+    except OSError:
+        return None
+    mm = None
+    hasher = None
+    try:
+        try:
+            fst = os.fstat(fh.fileno())
+            if not fst.st_size:
+                return None
+            dev_ino = (fst.st_dev, fst.st_ino)
+            if resuming:
+                base_off = ck["offset"]
+                if dev_ino != ck["dev_ino"] or fst.st_size <= base_off:
+                    return None
+                hasher = _tail_prefix_hasher(fh, base_off)
+                if hasher is None or hasher.hexdigest() != ck["prefix_sha256"]:
+                    return None
+                fh.seek(base_off)
+                buf = fh.read()
+                buf_size = len(buf)
+            else:
+                base_off = 0
+                buf_size = fst.st_size
+                try:
+                    mm = _mmap.mmap(fh.fileno(), 0, access=_mmap.ACCESS_READ)
+                    buf = mm
+                except (OSError, ValueError):
+                    fh.seek(0)
+                    buf = fh.read()
+                    buf_size = len(buf)
+        except OSError:
+            return None
+
+        if resuming:
+            ctx_base = ck["ctx_len"]
+            calls_base = ck["calls_len"]
+            turns_base = ck["turns_len"]
+            ctx = list(old_d["ctx"][:ctx_base])
+            pre_restore = ck.get("pre_partial_ctx")
+            if pre_restore:
+                for idx, orig in pre_restore.items():
+                    if idx < ctx_base:
+                        ctx[idx] = orig
+            calls = list(old_d["calls"][:calls_base])
+            turns = [dict(t) for t in old_d["turns"][:turns_base]]
+            for t in turns:
+                t.pop("first_idx", None)
+                t.pop("last_idx", None)
+                t.pop("last_ts", None)
+            meta = dict(ck["meta"])
+            skipped = ck["skipped"]
+            cur_ln = ck["cur_ln"]
+            out_buf = list(ck["out_buf"])
+            call_cmd = dict(ck["call_cmd"])
+            cur_idx = ck["cur_idx"]
+            cur = turns[cur_idx] if cur_idx is not None else None
+            if cur is not None and ck.get("cur_n") is not None:
+                cur["n"] = ck["cur_n"]
+            vf = ck["vf"]
+            compactions = [dict(m) for m in ck["compactions"]]
+            wb_turns = [dict(e) for e in ck["wb_turns"]]
+            wb_starts = dict(ck["wb_starts"])
+            wb_replies = dict(ck["wb_replies"])
+            wb_closed = set(ck["wb_closed"])
+            wb_reply_meta = dict(ck["wb_reply_meta"])
+            wb_has_terminal = bool(ck["wb_has_terminal"])
+            link_pending = dict(ck["link_pending"])
+            link_ids = dict(ck["link_ids"])
+            cow_limit = ctx_base
+        else:
+            ctx = []
+            calls = []
+            turns = []
+            meta = {}
+            skipped = 0
+            cur_ln = 0
+            out_buf = []
+            call_cmd = {}
+            cur_idx = None
+            cur = None
+            vf = 0
+            compactions = []
+            wb_turns = []
+            wb_starts = {}
+            wb_replies = {}
+            wb_closed = set()
+            wb_reply_meta = {}
+            wb_has_terminal = False
+            link_pending = {}
+            link_ids = {}
+            cow_limit = 0
+
+        jdec = G._JDEC
+        ms_fn = G._ms
+        est_fn = G.est_tokens
+        text_of = G.text_of
+        seg_user = G.seg_user
+        user_kind = G.user_kind
+        user_disp = G.user_disp
+        brief_fn = G.brief
+        wb_stop = G._WB_STOP
+        is_shell_fn = _ev.is_shell
+        cmd_fn = _ev.command
+        exit_code_fn = _ev.exit_code
+        is_tool_err = _ev.is_tool_error
+        tool_err_code = _ev.tool_error_code
+        wb_tid_rx = re.compile(r"[a-zA-Z0-9_.:-]{1,160}")
+        snap = None
+        commit_rel = buf_size
+        in_partial = False
+        pre_partial_ctx = {}
+
+        def _usage_of(d):
+            prov = d.get("providerData") or {}
+            ru = prov.get("rawUsage") or {}
+            u = (d.get("message") or {}).get("usage") or {}
+            return prov, ru, u
+
+        def _val(*pairs):
+            for src, k in pairs:
+                v = src.get(k)
+                if v is not None:
+                    return v
+            return 0
+
+        def _push(d, kind, label, text, cmd=""):
+            ctx.append({"k": kind, "l": label, "n": len(text), "t": text,
+                        "c": cmd if cmd else "", "p": "",
+                        "ts": ms_fn(d.get("timestamp")), "ln": cur_ln,
+                        "e": est_fn(text),
+                        "turn": cur["i"] if cur else 0})
+            if kind in ("tool_call", "tool_result"):
+                ctx[-1].update(tool=d.get("name") or "", cid=d.get("callId"))
+                if kind == "tool_result":
+                    ctx[-1]["exit_code"] = exit_code_fn(d)
+                    if d.get("status") == "incomplete":
+                        ctx[-1]["tool_status"] = "incomplete"
+                    elif is_tool_err(d):
+                        ctx[-1]["tool_status"] = "error"
+                    tec = tool_err_code(d)
+                    if tec:
+                        ctx[-1]["tool_error_code"] = tec
+            if kind == "user" and cur:
+                ctx[-1]["origin"] = cur["kind"]
+
+        def _flush_links(up_to_partial):
+            nonlocal cow_limit
+            if up_to_partial:
+                _link_tools_step(ctx, cow_limit, link_pending, link_ids, pre_partial_ctx)
+            else:
+                _link_tools_step(ctx, cow_limit, link_pending, link_ids, None)
+                cow_limit = len(ctx)
+
+        def _capture_snap(rel_off):
+            nonlocal snap, commit_rel
+            commit_rel = rel_off
+            snap = {
+                "meta": dict(meta),
+                "skipped": skipped,
+                "cur_ln": cur_ln,
+                "out_buf": list(out_buf),
+                "call_cmd": dict(call_cmd),
+                "cur_idx": cur_idx,
+                "cur_n": cur["n"] if cur is not None else None,
+                "vf": vf,
+                "compactions": [dict(m) for m in compactions],
+                "wb_turns": [dict(e) for e in wb_turns],
+                "wb_starts": dict(wb_starts),
+                "wb_replies": dict(wb_replies),
+                "wb_closed": set(wb_closed),
+                "wb_reply_meta": dict(wb_reply_meta),
+                "wb_has_terminal": wb_has_terminal,
+                "link_pending": dict(link_pending),
+                "link_ids": dict(link_ids),
+                "ctx_len": len(ctx),
+                "calls_len": len(calls),
+                "turns_len": len(turns),
+            }
+
+        pos = 0
+        while pos < buf_size:
+            nl = buf.find(b"\n", pos)
+            if nl < 0:
+                _flush_links(False)
+                _capture_snap(pos)
+                in_partial = True
+                end = buf_size
+            else:
+                end = nl
+            cur_ln += 1
+            raw = buf[pos:end]
+            pos = end + 1
+            if raw.endswith(b"\r"):
+                raw = raw[:-1]
+            line = raw.decode("utf-8", "replace").strip()
+            if not line:
+                continue
+            if line.startswith("\ufeff"):
+                line = line[1:]
+            try:
+                d = jdec(line)
+            except (ValueError, UnicodeError):
+                d = None
+            if not isinstance(d, dict):
+                skipped += 1
+                continue
+            t = d.get("type")
+            if t == "session-meta" and not meta:
+                meta = d
+            elif t == "function_call":
+                prov, ru, u = _usage_of(d)
+                rec = {
+                    "seq": len(calls) + 1,
+                    "ts": ms_fn(d.get("timestamp")),
+                    "model": prov.get("requestModelName") or prov.get("model") or "?",
+                    "tool": d.get("name") or "",
+                    "pin": _val((ru, "prompt_tokens"), (u, "input_tokens")),
+                    "pout": _val((ru, "completion_tokens"), (u, "output_tokens")),
+                    "hit": _val((ru, "prompt_cache_hit_tokens"), (u, "cache_read_input_tokens")),
+                    "ctxN": len(ctx),
+                    "vf": vf,
+                    "out": out_buf[:],
+                    "credit": _val((ru, "credit")),
+                    "turn": cur["i"] if cur else 0,
+                }
+                calls.append(rec)
+                if cur is not None:
+                    cur["n"] += 1
+                out_buf = []
+                args = d.get("arguments")
+                if isinstance(args, str) and args.strip():
+                    cid = d.get("callId")
+                    has_uesc = "\\u" in args
+                    if cid or has_uesc:
+                        try:
+                            parsed = jdec(args)
+                        except Exception:
+                            parsed = None
+                        if cid:
+                            if is_shell_fn(d.get("name")) and isinstance(parsed, dict):
+                                call_cmd[cid] = cmd_fn(parsed)
+                            else:
+                                call_cmd[cid] = (brief_fn(parsed) if parsed is not None
+                                                 else args.strip().replace("\n", " "))
+                        if has_uesc and parsed is not None:
+                            try:
+                                args = json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
+                            except Exception:
+                                pass
+                    _push(d, "tool_call", "调用 %s 的参数" % d.get("name", ""), args)
+                    ctx[-1]["seq"] = rec["seq"]
+            elif t == "reasoning":
+                out_buf.append({"kind": "reasoning", "label": "思考", "text": text_of(d)})
+            elif t == "function_call_result":
+                cmd = call_cmd.get(d.get("callId") or "", "")
+                _push(d, "tool_result", ("工具结果 · %s" % (d.get("name") or "")).strip(), text_of(d), cmd)
+            elif t == "message" and d.get("role") == "user":
+                raw_t = text_of(d)
+                plain, inj = seg_user(raw_t)
+                prov = d.get("providerData") or {}
+                if prov.get("isCompacted"):
+                    vf = len(ctx)
+                    compactions.append({
+                        "at": vf,
+                        "chars": len(plain) + sum(len(x) for x in inj),
+                        "kind": prov.get("compactType") or "?",
+                        "is_summary": bool(prov.get("isSummary")),
+                        "ts": ms_fn(d.get("timestamp")),
+                        "before_seq": len(calls),
+                    })
+                kind = user_kind(raw_t, prov, plain, inj)
+                tid = prov.get("conversationRequestId") if kind == "user" else None
+                if isinstance(tid, str) and tid not in wb_starts and wb_tid_rx.fullmatch(tid):
+                    ev_obj = dict(kind="start", turn_id=tid, basis="acp_request",
+                                  at=len(ctx), ts=ms_fn(d.get("timestamp")))
+                    wb_starts[tid] = len(wb_turns)
+                    wb_turns.append(ev_obj)
+                cur = {"i": len(turns) + 1,
+                       "q": re.sub(r"</?user_query>", "", plain or "（只有系统注入）").replace("\n", " ").strip()[:120],
+                       "idx": len(ctx) if plain else None, "ts": ms_fn(d.get("timestamp")),
+                       "n": 0, "inj": sum(len(x) for x in inj),
+                       "kind": kind, "disp": user_disp(kind, raw_t, plain)}
+                cur_idx = len(turns)
+                turns.append(cur)
+                if plain:
+                    _push(d, "user", "压缩摘要" if prov.get("isCompacted") else "你的输入", plain)
+                for x in inj:
+                    _push(d, "injected", "系统注入", x)
+            elif t == "message" and d.get("role") == "assistant":
+                prov, ru, u = _usage_of(d)
+                txt = text_of(d)
+                calls.append({
+                    "seq": len(calls) + 1,
+                    "ts": ms_fn(d.get("timestamp")),
+                    "model": prov.get("requestModelName") or prov.get("model") or "?",
+                    "tool": "最终回答",
+                    "pin": _val((ru, "prompt_tokens"), (u, "input_tokens")),
+                    "pout": _val((ru, "completion_tokens"), (u, "output_tokens")),
+                    "hit": _val((ru, "prompt_cache_hit_tokens"), (u, "cache_read_input_tokens")),
+                    "ctxN": len(ctx),
+                    "vf": vf,
+                    "out": out_buf + [{"kind": "assistant", "label": "回答", "text": txt}],
+                    "credit": _val((ru, "credit")),
+                    "turn": cur["i"] if cur else 0,
+                })
+                if cur is not None:
+                    cur["n"] += 1
+                out_buf = []
+                _push(d, "assistant", "助手的回答", txt)
+                reply_tid = prov.get("conversationRequestId")
+                if isinstance(reply_tid, str) and reply_tid in wb_starts:
+                    wb_replies[reply_tid] = len(ctx) - 1
+                    wb_reply_meta[reply_tid] = (
+                        len(ctx) - 1, ms_fn(d.get("timestamp")),
+                        d.get("status") == "completed" and bool((d.get("message") or {}).get("usage")))
+                ctx[-1]["seq"] = len(calls)
+                calls[-1]["out"][-1]["idx"] = len(ctx) - 1
+            elif t == "acp-terminal-state":
+                wb_has_terminal = True
+                tid = d.get("requestId") or d.get("rootRequestId")
+                if tid in wb_starts and tid not in wb_closed:
+                    wb_closed.add(tid)
+                    stop = d.get("stopReason")
+                    ev_obj = dict(kind=wb_stop.get(stop, "unknown"), turn_id=tid,
+                                  basis="acp_" + str(stop or "unknown"), at=len(ctx),
+                                  ts=ms_fn(d.get("timestamp")))
+                    reply = wb_replies.get(tid)
+                    if reply is not None:
+                        ev_obj["reply_idx"] = reply
+                    wb_turns.append(ev_obj)
+
+        if snap is None:
+            _flush_links(False)
+            _capture_snap(buf_size)
+        else:
+            _flush_links(True)
+
+        out_meta = dict(meta)
+        if skipped:
+            out_meta["_skipped_lines"] = skipped
+        if compactions:
+            out_meta["_compactions"] = compactions
+        if wb_turns and wb_has_terminal:
+            out_meta["_turn_events"] = wb_turns
+        elif wb_turns:
+            inferred = []
+            starts = sorted(wb_turns, key=lambda e: e["at"])
+            for s_pos, start in enumerate(starts):
+                tid = start["turn_id"]
+                info = wb_reply_meta.get(tid)
+                if not info:
+                    continue
+                idx, reply_ts, ok = info
+                if not ok or not (start["at"] <= idx < len(ctx)) or ctx[idx]["k"] != "assistant":
+                    continue
+                stop = starts[s_pos + 1]["at"] if s_pos + 1 < len(starts) else len(ctx)
+                if any(b["k"] in ("tool_call", "tool_result") for b in ctx[idx + 1:stop]):
+                    continue
+                inferred.append(start)
+                inferred.append(dict(kind="completed", turn_id=tid, basis="inferred_final_reply",
+                                     at=idx + 1, ts=reply_ts, reply_idx=idx))
+            if inferred:
+                out_meta["_turn_events"] = inferred
+
+        new_off = base_off + commit_rel
+        new_ck = None
+        if new_off > 0:
+            if hasher is None:
+                hasher = _tail_buf_sha256(buf, commit_rel)
+            elif commit_rel > 0:
+                hasher.update(memoryview(buf)[:commit_rel])
+            snap.update(kind="workbuddy", sid=sid, path=path, dev_ino=dev_ino,
+                        offset=new_off, prefix_sha256=hasher.hexdigest(),
+                        pre_partial_ctx=pre_partial_ctx)
+            new_ck = snap
+        return ctx, calls, out_meta, turns, new_ck, resuming
+    finally:
+        if mm is not None:
+            mm.close()
+        fh.close()
+
+
 class Store(object):
     """会话索引 + 按需解析 + LRU 缓存。
 
@@ -1102,6 +2159,7 @@ class Store(object):
         self._cache = OrderedDict()
         self._cache_est = {}
         self._cache_bytes = 0
+        self._tail_ckpt = OrderedDict()
         self.budget_bytes = None
         # 跨会话查询只复用计数、分类和块号，避免把全文装进详情缓存。
         self._metrics = OrderedDict()
@@ -1164,6 +2222,7 @@ class Store(object):
         self._wait_parts.clear()
         self._metrics.clear()
         self._metrics_bytes = 0
+        self._tail_ckpt.clear()
         self._privacy_stamp = stamp
         is_global = (self is globals().get("STORE"))
         if is_global:
@@ -1293,6 +2352,7 @@ class Store(object):
             return sid in self._cache
 
     def _cache_drop_locked(self, sid):
+        self._tail_ckpt.pop(sid, None)
         hit = self._cache.pop(sid, None)
         self._cache_bytes -= self._cache_est.pop(sid, 0)
         if self._cache_bytes < 0:
@@ -1305,6 +2365,7 @@ class Store(object):
                 self.budget_bytes is not None and self._cache_bytes > self.budget_bytes
                 and len(self._cache) > 1):
             old_sid, _ = self._cache.popitem(last=False)
+            self._tail_ckpt.pop(old_sid, None)
             self._cache_bytes -= self._cache_est.pop(old_sid, 0)
             dropped = True
         if self._cache_bytes < 0:
@@ -1333,6 +2394,7 @@ class Store(object):
                 return False
             if d["s"].get("_rev") != s.get("_rev"):
                 return False
+            self._tail_ckpt.pop(sid, None)
             d["s"] = s
             self._cache_set_locked(sid, d)
             return True
@@ -1638,6 +2700,9 @@ class Store(object):
                                 # 显式刷新同时丢弃会话全文缓存：宽表 / 调用明细走 STORE.get()
                                 # 首次解析的快照，源 jsonl 追加新行后不会自动更新。
                                 self._cache.clear()
+                                self._cache_est.clear()
+                                self._cache_bytes = 0
+                                self._tail_ckpt.clear()
                                 self._metrics.clear()
                                 self._metrics_bytes = 0
                             if self.auto:
@@ -1822,18 +2887,51 @@ class Store(object):
             _, by_id_map = self._public_view_locked(all_sessions=all_sessions)
             return by_id_map[sid]
 
+    def _build_with_tail(self, s, old_d=None, ck=None, allow_ckpt=True):
+        """优先尝试纯 .jsonl 活跃会话尾部增量解析；其余或校验失败时安全回退 G.build。"""
+        if allow_ckpt:
+            src = s.get("src")
+            if src == "codex":
+                target = s.get("file") or ""
+                if target.endswith(".jsonl"):
+                    res = _codex_tail_build(s["id"], target, old_d, ck)
+                    if res is None and ck is not None:
+                        res = _codex_tail_build(s["id"], target, None, None)
+                    if res is not None:
+                        return res
+            elif src == "workbuddy":
+                target = s.get("path") or ""
+                if target.endswith(".jsonl") and not target.startswith(
+                        ("codex://", "zcode://", "dsh://", "antigravity://")):
+                    res = _wb_tail_build(s["id"], target, old_d, ck)
+                    if res is None and ck is not None:
+                        res = _wb_tail_build(s["id"], target, None, None)
+                    if res is not None:
+                        return res
+        ctx, calls, meta, turns = G.build(s["path"], full=True, file_hint=s.get("file"))
+        return ctx, calls, meta, turns, None, False
+
     def get(self, sid):
         s = self.by_id(sid)
+        cand_old = None
+        cand_ck = None
         with self.lock:
             index = self._index
+            allow_ckpt = not self.privacy.enabled(s)
             if sid in self._cache:
                 d = self._cache[sid]
                 if (d["s"].get("_rev") != s.get("_rev") or d["s"]["path"] != s["path"]
                         or d.get("_mtime") != s.get("mtime")
                         or d.get("_calls") != s.get("raw_calls", s.get("calls"))):
+                    if allow_ckpt and d["s"]["path"] == s["path"]:
+                        cand_ck = self._tail_ckpt.get(sid)
+                        if cand_ck is not None:
+                            cand_old = d
                     self._cache_drop_locked(sid)
                 else:
                     self._cache.move_to_end(sid)
+                    if sid in self._tail_ckpt:
+                        self._tail_ckpt.move_to_end(sid)
                     if d["s"] is not s:
                         return dict(d, s=s)
                     return d
@@ -1847,14 +2945,24 @@ class Store(object):
             return self.get(sid)      # 缓存已被淘汰或解析失败，重新走一遍
         try:
             t0 = time.time()
-            ctx, calls, meta, turns = G.build(s["path"], full=True, file_hint=s.get("file"))
+            ctx, calls, meta, turns, new_ck, resumed = self._build_with_tail(
+                s, cand_old, cand_ck, allow_ckpt=allow_ckpt)
             d = self._derive(s, ctx, calls, meta, turns)
             d["_mtime"] = s.get("mtime")
             d["_calls"] = s.get("raw_calls", s.get("calls"))
             d["parse_ms"] = int((time.time() - t0) * 1000)
+            if resumed:
+                d["_tail_resumed"] = True
             with self.lock:
                 if index is self._index and not self.privacy.enabled(s):
                     self._cache_set_locked(sid, d)
+                    if new_ck is not None and sid in self._cache:
+                        self._tail_ckpt[sid] = new_ck
+                        self._tail_ckpt.move_to_end(sid)
+                        while len(self._tail_ckpt) > TAIL_RESUME_MAX:
+                            self._tail_ckpt.popitem(last=False)
+                    else:
+                        self._tail_ckpt.pop(sid, None)
             return d
         finally:
             with self.lock:
