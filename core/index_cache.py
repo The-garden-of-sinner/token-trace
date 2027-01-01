@@ -34,8 +34,10 @@ from core.privacy import _write_json, settings_lock
 #      reasoning 可见 summary 进入调用 out 输出段；compose 与趋势 comp 中压缩摘要改计 injected（块 k 仍为 user）。
 # v11: Codex bloom/grams 改为 scope="blocks"（lean 构建不含 reasoning 可见摘要，避免倒排在 scope=all 漏检）；
 #      记录 encrypted_content 条数/字节数与 reasoning_output_tokens 元数据（密文不入库）。
-# v12: Codex Guardian / thread_spawn 子线程独立输出为 is_sub=1、root=父线程 ID 的子会话摘要，首页默认折叠。
-SCHEMA_VER = "12"
+# v12: 补齐外部源落盘路径的 scope 口径，Codex 倒排 sid_map 一律写 blocks；升级 schema 强制重写旧库。
+# v13: Codex Guardian / thread_spawn 子线程独立输出为 is_sub=1、root=父线程 ID 的子会话摘要（首页默认折叠）；
+#      Guardian 默认跳过 deep/Bloom/跨会话检索并保留 _light_cost 供 /stats 复用。
+SCHEMA_VER = "13"
 _BIN_MAGIC = b"TTB1"
 _CACHE_APP = "token-trace"
 _MAX_DECOMPRESS_BYTES = 128 * 1024 * 1024
