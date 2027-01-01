@@ -4200,16 +4200,17 @@ def main():
         # 仅在显式开启磁盘倒排同步时按需调用 warm_local_blooms。
         _ext_deep = [x for x in _ss_deep if T.is_ext_summary(x)]
         _loc_deep = [x for x in _ss_deep if not T.is_ext_summary(x)]
-        check(all(isinstance(x.get("bloom"), bytes) and len(x["bloom"]) == _blm.BLOOM_BYTES
+        _valid_bloom_sizes = (_blm.BLOOM_MIN_BYTES, _blm.BLOOM_MID_BYTES, _blm.BLOOM_BYTES)
+        check(all(isinstance(x.get("bloom"), bytes) and len(x["bloom"]) in _valid_bloom_sizes
                   for x in _ext_deep),
-              "深索引为全部外部源会话构建 16 KiB Bloom 过滤器（%d 个外部源）" % len(_ext_deep))
+              "深索引为全部外部源会话构建自适应 Bloom 过滤器（%d 个外部源）" % len(_ext_deep))
         check(all(x.get("bloom") is None for x in _loc_deep),
               "默认 deep 索引不为本地 .jsonl 构 Bloom（零额外 CPU 开销，%d 个本地会话）" % len(_loc_deep))
         _loc_sample = [dict(x) for x in _loc_deep[:3]]
         T.warm_local_blooms(_loc_sample, keep_grams=False)
-        check(all(isinstance(x.get("bloom"), bytes) and len(x["bloom"]) == _blm.BLOOM_BYTES
+        check(all(isinstance(x.get("bloom"), bytes) and len(x["bloom"]) in _valid_bloom_sizes
                   for x in _loc_sample),
-              "按需 warm_local_blooms 可为本地会话生成 16 KiB Bloom（抽检 %d 个）" % len(_loc_sample))
+              "按需 warm_local_blooms 可为本地会话生成自适应 Bloom（抽检 %d 个）" % len(_loc_sample))
         _api_ss = json.loads(get("/api/sessions")[1])["data"]
         check(all("bloom" not in x and "bloom_scope" not in x and "file" not in x for x in _api_ss),
               "/api/sessions 剥离 bloom / bloom_scope / file 内部字段")
