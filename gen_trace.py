@@ -748,8 +748,15 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
     if isinstance(path, str) and path.startswith(
             ("codex://", "zcode://", "dsh://", "antigravity://")):
         from sources import bridge
-        ctx, calls, meta, turns = bridge.build(
-            path, file_hint=file_hint, tokens=tokens, lean=lean, bloom=bloom)
+        if path.startswith("codex://"):
+            from sources import codex
+            ctx, calls, meta, _ = codex.build(
+                path, file_hint=file_hint, tokens=tokens, lean=lean, bloom=bloom,
+                keep_outputs=keep_outputs)
+            ctx, calls, meta, turns = bridge._turn_objects(ctx, calls, meta)
+        else:
+            ctx, calls, meta, turns = bridge.build(
+                path, file_hint=file_hint, tokens=tokens, lean=lean, bloom=bloom)
         events.link_tools(ctx)
         if bloom is not None:
             for b in ctx:
