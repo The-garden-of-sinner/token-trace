@@ -719,6 +719,40 @@ class Streaming(unittest.TestCase):
                     G._EXT_CODEX_FILES.pop(str(p), None)
                     G._EXT_CODEX_MERGED.pop("inc", None)
 
+    def test_codex_parts_cache_holds_over_128_shards(self):
+        import trace_server as T
+        from server import codex_parts
+
+        store = T.Store()
+        s = {"id": "codex-many", "src": "codex", "ws": "w", "root": "many"}
+        fake_r = {"meta": {"_turn_events": (), "_compactions": ()}, "bad": 0}
+        with patch.object(codex_parts.codex if hasattr(codex_parts, "codex") else codex, "parse", return_value=fake_r), \
+                patch.object(codex_parts, "_verify", return_value=True):
+            for i in range(200):
+                codex_parts._index(store, s, ("p%d.jsonl" % i, i, 1))
+        self.assertEqual(len(store._wait_parts), 200)
+        self.assertIn(("codex-many", codex_parts.session_workspace_key(s), "many", ("p0.jsonl", 0, 1)),
+                      store._wait_parts)
+
+    def test_codex_runs_guards_keep_security_and_skip_plain_json(self):
+        from server import codex_runs
+
+        with patch.object(codex_runs, "_json", wraps=codex_runs._json) as spy:
+            out = codex_runs.unwrap_script(
+                "Script completed\nWall time 0.1 seconds\nOutput:\n"
+                + '{"a":1,"b":2}')
+            self.assertEqual(out["state"], "completed")
+            self.assertEqual(spy.call_count, 0)
+            arr_out = codex_runs.unwrap_script('[{"a":1},{"b":2}]')
+            self.assertEqual(arr_out["state"], "other")
+            self.assertEqual(spy.call_count, 0)
+            # 含 \u 转义的 chunk_id 仍必须走严格 _unique 解析（重复键被拒绝）
+            dup = codex_runs.unwrap_script(
+                '[{"type":"input_text","text":"Script completed\\nWall time 0.1 seconds\\nOutput:\\n"},'
+                '{"type":"input_text","text":"{\\"\\u0063hunk_id\\":\\"a\\",\\"chunk_id\\":\\"b\\",\\"wall_time_seconds\\":0.1,\\"output\\":\\"ok\\",\\"exit_code\\":0}"}]')
+            self.assertIsNone(dup["exit_code"])
+            self.assertGreaterEqual(spy.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

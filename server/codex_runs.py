@@ -69,7 +69,7 @@ def _poll(tool, text):
 def _script(text, polling):
     """只认工具封装层的独立段。session 是脚本提供的线索，不能据此判定脚本成功。"""
     parts = []
-    if text.startswith("["):
+    if text.startswith("[") and ('"input_text"' in text or "\\u" in text):
         items = _json(text)
         if (not isinstance(items, list) or not items or not all(
                 isinstance(item, dict) and (
@@ -84,7 +84,10 @@ def _script(text, polling):
         return ("cell_id", cell[1]), None, None
     if not parts or not _DONE.fullmatch(text):
         return None, None, None
-    obj = _json(parts[-1])
+    last_part = parts[-1]
+    if '"chunk_id"' not in last_part and '"session"' not in last_part and "\\u" not in last_part:
+        return None, None, None
+    obj = _json(last_part)
     if not isinstance(obj, dict):
         return None, None, None
     if set(obj) == {"session"} and type(obj["session"]) is int and obj["session"] > 0:
@@ -307,7 +310,7 @@ def unwrap_script(text):
     是真 int（非 bool）时，才给出 exit_code；伪造的裸 {"exit_code":0} 永远不作退出凭据。
     """
     parts = None
-    if text.startswith("["):
+    if text.startswith("[") and ('"input_text"' in text or "\\u" in text):
         items = _json(text)
         if isinstance(items, list) and items:
             texts = [it["text"] for it in items if isinstance(it, dict) and it.get("type") == "input_text"
@@ -335,7 +338,10 @@ def unwrap_script(text):
         s = p.strip()
         if not s or s == "{}":
             continue
-        obj = _json(s) if s[:1] in ("{", "[") else None
+        obj = (_json(s) if (
+            (s[:1] == "[" and s[1:].lstrip()[:1] == '"')
+            or (s[:1] == "{" and ('"chunk_id"' in s or '"session"' in s or "\\u" in s)))
+               else None)
         if isinstance(obj, list):
             # 自定义轮询包装器常把 (output, session_id, exit_code) 打成 JSON 数组。
             # 只取首段文本还原换行，不把数组元素直接认作原生退出码凭据。

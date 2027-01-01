@@ -179,6 +179,32 @@ class CodexCache(unittest.TestCase):
         self.assertEqual(self.cached_files(), {self.main.name, self.other.name})
         self.assertEqual(self.scan()["parsed"], ["rollout-private.jsonl"])
 
+    def test_adaptive_posting_blob_sparse_and_dense_roundtrip(self):
+        from core import index_cache as cache
+        # 稀疏编码（单命中高 id 只占 5 B，而非 439 B 位图）
+        sparse_ids = [3500]
+        sb = cache._encode_posting_ids(sparse_ids)
+        self.assertEqual(sb[:1], b"\x01")
+        self.assertEqual(len(sb), 5)
+        self.assertEqual(cache._decode_posting_mask(sb), 1 << 3500)
+        self.assertEqual(cache._encode_posting_mask(1 << 3500), sb)
+        # 稠密编码回退位图
+        dense_ids = list(range(0, 200))
+        db = cache._encode_posting_ids(dense_ids)
+        self.assertEqual(db[:1], b"\x00")
+        dmask = cache._decode_posting_mask(db)
+        self.assertEqual(dmask, cache._ids_to_mask(dense_ids))
+        self.assertEqual(cache._encode_posting_mask(dmask), db)
+        # 边界 sid_id=0 与空集合
+        z = cache._encode_posting_ids([0])
+        self.assertEqual(cache._decode_posting_mask(z), 1)
+        self.assertEqual(cache._encode_posting_mask(0), b"")
+        # 全库写入 + 增删交集
+        self.scan()
+        with closing(sqlite3.connect(self.home / "index.sqlite")) as con:
+            rows = con.execute("SELECT sids FROM gram_postings LIMIT 20").fetchall()
+            self.assertTrue(all(r[0][:1] in (b"\x00", b"\x01") for r in rows if r[0]))
+
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--probe"]:

@@ -51,6 +51,9 @@ def _verify(s, r, *, selecting=False):
     return True
 
 
+_WAIT_PARTS_MAX = 1024
+
+
 def _index(store, s, stamp):
     from sources import codex
     key = (s["id"], session_workspace_key(s), s.get("root"), stamp)
@@ -67,7 +70,7 @@ def _index(store, s, stamp):
     with store.lock:
         if not store.privacy.enabled(s):
             cache[key] = result
-            while len(cache) > 128:
+            while len(cache) > _WAIT_PARTS_MAX:
                 cache.popitem(last=False)
     return result
 

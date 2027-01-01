@@ -37,7 +37,8 @@ from core.privacy import _write_json, settings_lock
 # v12: 补齐外部源落盘路径的 scope 口径，Codex 倒排 sid_map 一律写 blocks；升级 schema 强制重写旧库。
 # v13: Codex Guardian / thread_spawn 子线程独立输出为 is_sub=1、root=父线程 ID 的子会话摘要（首页默认折叠）；
 #      Guardian 默认跳过 deep/Bloom/跨会话检索并保留 _light_cost 供 /stats 复用。
-SCHEMA_VER = "13"
+# v14: gram_postings 改用自适应稀疏(0x01 u32 列表)/位图(0x00 LE 位图)编码，update_ngrams 分批落盘释放中间缓冲。
+SCHEMA_VER = "14"
 _BIN_MAGIC = b"TTB1"
 _CACHE_APP = "token-trace"
 _MAX_DECOMPRESS_BYTES = 128 * 1024 * 1024
@@ -1179,8 +1180,59 @@ def _mask_to_bytes(mask):
     return mask.to_bytes((mask.bit_length() + 7) // 8, "little")
 
 
+def _encode_posting_ids(ids):
+    u_ids = sorted(set(ids))
+    if not u_ids:
+        return b""
+    bmap_len = (u_ids[-1] // 8) + 1
+    if len(u_ids) * 4 < bmap_len:
+        arr = array("I", u_ids)
+        if sys.byteorder != "little":
+            arr.byteswap()
+        return b"\x01" + arr.tobytes()
+    return b"\x00" + _mask_to_bytes(_ids_to_mask(u_ids))
+
+
+def _encode_posting_mask(mask):
+    if not mask:
+        return b""
+    bmap_len = (mask.bit_length() + 7) // 8
+    sparse_cap = (bmap_len - 1) // 4
+    if sparse_cap >= 1:
+        ids = []
+        m = mask
+        while m and len(ids) <= sparse_cap:
+            lsb = m & -m
+            ids.append(lsb.bit_length() - 1)
+            m ^= lsb
+        if not m:
+            arr = array("I", ids)
+            if sys.byteorder != "little":
+                arr.byteswap()
+            return b"\x01" + arr.tobytes()
+    return b"\x00" + mask.to_bytes(bmap_len, "little")
+
+
+def _decode_posting_mask(blob):
+    if not blob:
+        return 0
+    tag = blob[0]
+    body = blob[1:]
+    if tag == 1:
+        if not body or (len(body) & 3):
+            return 0
+        arr = array("I")
+        arr.frombytes(body)
+        if sys.byteorder != "little":
+            arr.byteswap()
+        return _ids_to_mask(arr)
+    if tag == 0:
+        return int.from_bytes(body, "little") if body else 0
+    return 0
+
+
 def _apply_posting_deltas(cur, to_add, to_remove):
-    """按 gram 批量更新小端位图 posting-BLOB，体积降 ~93% 且查询走 C 级位与交集。"""
+    """按 gram 批量更新自适应稀疏/位图 posting-BLOB，流式刷盘压低大库建库峰值 RSS。"""
     touched = set(to_add) | set(to_remove)
     if not touched:
         return
@@ -1198,24 +1250,33 @@ def _apply_posting_deltas(cur, to_add, to_remove):
                 existing[g] = blob
     upserts = []
     deletes = []
-    for g in touched:
-        old_blob = existing.get(g)
-        adds = to_add.get(g)
-        rems = to_remove.get(g)
+    flush_at = 4096
+    while touched:
+        g = touched.pop()
+        old_blob = existing.pop(g, None)
+        adds = to_add.pop(g, None)
+        rems = to_remove.pop(g, None)
         if old_blob is None and not rems and adds:
-            mask = _ids_to_mask(adds)
+            enc = _encode_posting_ids(adds)
+            if enc:
+                upserts.append((g, enc))
+        else:
+            mask = _decode_posting_mask(old_blob) if old_blob else 0
+            if rems:
+                mask &= ~_ids_to_mask(rems)
+            if adds:
+                mask |= _ids_to_mask(adds)
             if mask:
-                upserts.append((g, _mask_to_bytes(mask)))
-            continue
-        mask = int.from_bytes(old_blob, "little") if old_blob else 0
-        if rems:
-            mask &= ~_ids_to_mask(rems)
-        if adds:
-            mask |= _ids_to_mask(adds)
-        if mask:
-            upserts.append((g, _mask_to_bytes(mask)))
-        elif old_blob is not None:
-            deletes.append((g,))
+                upserts.append((g, _encode_posting_mask(mask)))
+            elif old_blob is not None:
+                deletes.append((g,))
+        if len(upserts) >= flush_at:
+            cur.executemany(
+                "INSERT OR REPLACE INTO gram_postings (gram, sids) VALUES (?, ?)", upserts)
+            upserts.clear()
+        if len(deletes) >= flush_at:
+            cur.executemany("DELETE FROM gram_postings WHERE gram=?", deletes)
+            deletes.clear()
     if upserts:
         cur.executemany(
             "INSERT OR REPLACE INTO gram_postings (gram, sids) VALUES (?, ?)", upserts)
@@ -1287,7 +1348,7 @@ def update_ngrams(entries, explicit=False):
                     new_arr = array("I", sorted(set(grams or ())))
                     gbytes = new_arr.tobytes()
                 zbytes = zlib.compress(gbytes, level=1) if gbytes else b""
-                old_blob = old_grams.get(sid_id)
+                old_blob = old_grams.pop(sid_id, None)
                 old_set = (set(_unpack_u32(zlib.decompress(old_blob)))
                            if old_blob else set())
                 new_set = set(new_arr)
@@ -1301,6 +1362,11 @@ def update_ngrams(entries, explicit=False):
                     _append_i32(to_add, g, sid_id)
                 map_updates.append((fps, scope, sid_id))
                 gram_upserts.append((sid_id, zbytes))
+                if len(gram_upserts) >= 128:
+                    cur.executemany(
+                        "INSERT OR REPLACE INTO sid_grams (sid_id, grams) VALUES (?, ?)",
+                        gram_upserts)
+                    gram_upserts.clear()
 
             if changed_new:
                 max_row = cur.execute("SELECT COALESCE(MAX(sid_id), 0) FROM sid_map").fetchone()
@@ -1319,6 +1385,11 @@ def update_ngrams(entries, explicit=False):
                     gram_upserts.append((sid_id, zbytes))
                     for g in new_arr:
                         _append_i32(to_add, g, sid_id)
+                    if len(gram_upserts) >= 128:
+                        cur.executemany(
+                            "INSERT OR REPLACE INTO sid_grams (sid_id, grams) VALUES (?, ?)",
+                            gram_upserts)
+                        gram_upserts.clear()
 
             if map_updates:
                 cur.executemany(
@@ -1463,7 +1534,7 @@ def candidate_sids(term, fp_map, require_all_scope=False):
             blobs.sort(key=lambda r: len(r[1]))
             mask = synced_mask
             for _, blob in blobs:
-                mask &= int.from_bytes(blob, "little")
+                mask &= _decode_posting_mask(blob)
                 if not mask:
                     return set(), set(synced.values())
             matched = set()
