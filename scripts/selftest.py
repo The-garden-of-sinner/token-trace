@@ -1475,7 +1475,7 @@ def main():
                   and "全部" in _all and "起始日期" in _all and "结束日期" in _all,
                   "首页页眉提供时间范围控件（默认全部 + 自定义起止日历，零脚本）")
             future = T.v_index({"from": ["2099-01-01"], "to": ["2099-12-31"]})
-            check("0 个会话 · 点击会话进入完整调用轨迹" in future
+            check("会话数0 · 点击会话进入完整调用轨迹" in future
                   and 'class="session-list"' not in future,
                   "首页自定义范围按调用日筛选，范围外无会话时 KPI 归零")
             kept = T.v_index({"from": [_mon0], "to": [_td.isoformat()]})

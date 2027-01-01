@@ -592,15 +592,13 @@ def v_index(q, can_manage=True):
     rng_sub = ("%s ~ %s · " % (dfrom or "最早", dto or "今天")) if (dfrom or dto) else ""
     if public_only:
         rng_sub += "仅公开会话 · "
-    elif has_private:
-        rng_sub += "含隐私会话统计 · "
     if by_mtime:
         rng_sub += "按修改日统计整段会话 · "
     elif dfrom or dto:
         rng_sub += "按调用日统计用量，轮次与修改时间为整段会话信息 · "
         if date_fallback:
             rng_sub += "%d 个会话缺调用日期，按修改日计 · " % date_fallback
-    sub_note = ("%d 个主会话（含 %d 个折叠子会话）" % (total_shown, total_folded)) if total_folded else ("%d 个会话" % total_shown)
+    sub_note = ("会话数%d（含子会话%d）" % (total_shown, total_folded)) if total_folded else ("会话数%d" % total_shown)
     return _T.page("会话索引", [("索引", "")], body,
                 sub="%s%s · 点击会话进入完整调用轨迹" % (rng_sub, sub_note),
                 need=("index",), topbar=plat,
