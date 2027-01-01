@@ -37,6 +37,47 @@ def _size(s):
     return 0
 
 
+def _src(s):
+    src = s.get("src")
+    if src:
+        return src
+    rev = s.get("_rev") or ()
+    if rev and isinstance(rev[0], str):
+        return rev[0]
+    return ""
+
+
+def _is_compressed(s):
+    found = False
+    for key in ("file", "path"):
+        val = s.get(key)
+        if isinstance(val, str) and val:
+            found = True
+            if val.endswith((".zst", ".zstd")):
+                return True
+    return False if found else _src(s) == "dsh"
+
+
+def _weight(s):
+    """LPT 估算耗时权重（沿用 gen_trace 口径：AGY≈1×，JSONL≈3×，.zst/.zstd≈9×）。"""
+    sz = max(0, _size(s))
+    if _is_compressed(s):
+        return sz * 9
+    if _src(s) == "antigravity":
+        return sz
+    return sz * 3
+
+
+def _worker_mem_mb(s, sz):
+    """按来源估算单 worker 内存占用（MiB）；keep_outputs=False 下 Codex .jsonl 明显低于 .zst / WorkBuddy。"""
+    mb = max(0, sz) / _MIB
+    if not _is_compressed(s) and _src(s) == "codex":
+        mult = 1.2
+    else:
+        mult = 3.0
+    return 64.0 + mult * mb
+
+
 def _workers(g, jobs):
     if len(jobs) < 4 or not g._can_spawn_pool():
         return 0
@@ -51,9 +92,9 @@ def _workers(g, jobs):
     if avail is None or avail < 1024:
         return 0
     # 留出桌面和主服务使用的核。超大文件和低内存机器上压低并发。
-    biggest = max(sizes) / _MIB
+    worker_mb = max(_worker_mem_mb(s, sz) for s, sz in zip(jobs, sizes))
     count = min(4, g._cpu_workers() - 1, max(2, size // (24 * _MIB)),
-                int(avail / 3 / (64 + 3 * biggest)))
+                int(avail / 3 / worker_mb))
     return count if count > 1 else 0
 
 
@@ -75,24 +116,33 @@ def prefetch(host, sessions, analyze, options, *, cache="", tokens=False):
 
     from concurrent.futures import ProcessPoolExecutor
     pool, pending = None, {}
-    queue = iter(jobs)
+    # 按估算耗时降序派发（LPT），避免大文件落在队列尾部造成长尾等待；resolve() 仍按调用方原顺序消费。
+    ordered = sorted(jobs, key=_weight, reverse=True)
+    queue = iter(ordered)
+    queued = {item["id"] for item in ordered}
 
     def fill():
-        # 约束待处理数，避免首条大记录阻塞时缓存整库结果。
+        # 约束待处理数，避免首条大记录阻塞时缓存整库结果；跳过主线程已本地消费的会话。
         nonlocal queue
         while pool is not None and len(pending) < 2 * count:
             item = next(queue, None)
             if item is None:
                 break
+            sid = item["id"]
+            if sid not in queued:
+                continue
+            queued.discard(sid)
             small = {k: item[k] for k in ("id", "src", "ws", "_raw_ws", "file", "path") if k in item}
             try:
-                pending[item["id"]] = pool.submit(_read, analyze, small, options, tokens)
+                pending[sid] = pool.submit(_read, analyze, small, options, tokens)
             except (OSError, RuntimeError):
                 queue = iter(())
+                queued.clear()
                 break
 
     def resolve(s, local):
-        task = pending.pop(s["id"], None)
+        sid = s["id"]
+        task = pending.pop(sid, None)
         if task is not None:
             try:
                 result = task.result()
@@ -101,6 +151,7 @@ def prefetch(host, sessions, analyze, options, *, cache="", tokens=False):
                 result = local()
             fill()
             return result
+        queued.discard(sid)
         return local()
 
     try:
