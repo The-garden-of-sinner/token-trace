@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""会话级轻量 3-gram/2-gram Bloom Filter（16 KiB/会话，零写盘、零假阴性）。
+"""会话级轻量 3-gram/2-gram Bloom Filter（自适应 1/4/16 KiB，零写盘、零假阴性）。
 
 设计要点：
 - 仅提取 `[a-z0-9_]{3,}`（ASCII 3-gram）与 `[\\u4e00-\\u9fff]{2,}`（CJK 2-gram）；
 - 只要查询词中包含至少一个 >=3 ASCII 或 >=2 CJK 连续段，该段的所有 n-gram
   必然在包含它的任意原文里出现过 -> 数学上保证零假阴性；
 - 哈希用确定性的 zlib.crc32（不依赖 Python 进程随机 hash seed），单次 32-bit
-  CRC 派生两个 17-bit 位下标（16 KB 位图 = 131,072 bit，避免 90–95% 填充造成假阳性），
+  CRC 派生两个位下标（最大档 16 KiB = 131,072 bit；小档取其低位截断），
   既可跨 spawn 子进程 pickle，又可供可选 SQLite 倒排表直接存 uint32；
 - 用 256 字节 C 层 `bytes.translate().split()` 替代全量 Unicode 正则扫描，
   把单会话构建速度提升 3–4×；并对本地 JSONL 提供 `bloom_from_raw_bytes()`
@@ -19,9 +19,15 @@ import zlib
 
 from core.text import strip_image_payloads
 
+# 自适应位图：按唯一 gram 数在 1 KiB / 4 KiB / 16 KiB 三档 2 次幂尺寸中选最小且保持
+# >=16 bit/gram（双哈希单 gram 假阳性 <=~1.4%，多 gram 查询按乘积再压低）的一档。
+# BLOOM_BYTES 是最大档，也是饱和全 1 位图的尺寸（零假阴性兜底）。
 BLOOM_BYTES = 16384
 _BLOOM_BITS = BLOOM_BYTES * 8
 _MASK = _BLOOM_BITS - 1
+BLOOM_MIN_BYTES = 1024
+BLOOM_MID_BYTES = 4096
+_BITS_PER_GRAM = 16
 _RUN_RE = re.compile(r"[a-z0-9_]{3,}|[\u4e00-\u9fff]{2,}")
 _HEX_B = frozenset(b"0123456789abcdefABCDEF")
 
@@ -133,9 +139,20 @@ def _hashes_from_tokens(seen_b, cap=None, raw_cap=None):
     return {crc(g) & 0xFFFFFFFF for g in g_raw}
 
 
+def bloom_size_for(n_grams):
+    """按唯一 gram 数选位图字节数（1024 / 4096 / 16384，均为 2 次幂）。"""
+    need = n_grams * _BITS_PER_GRAM
+    if need <= BLOOM_MIN_BYTES * 8:
+        return BLOOM_MIN_BYTES
+    if need <= BLOOM_MID_BYTES * 8:
+        return BLOOM_MID_BYTES
+    return BLOOM_BYTES
+
+
 def _bloom_from_u32(u32_set):
-    buf = bytearray(BLOOM_BYTES)
-    mask = _MASK
+    size = bloom_size_for(len(u32_set))
+    buf = bytearray(size)
+    mask = size * 8 - 1
     for h in u32_set:
         h1 = h & mask
         h2 = ((h * 0x9E3779B1) >> 15) & mask
@@ -227,7 +244,7 @@ def bloom_from_raw_bytes(raw_bytes, keep_grams=False):
     若 `keep_grams=True`，返回 `(bloom_bytes, packed_u32_bytes)`；否则返回 `bloom_bytes`。
     """
     if not raw_bytes:
-        empty = bytes(BLOOM_BYTES)
+        empty = bytes(BLOOM_MIN_BYTES)
         return (empty, b"") if keep_grams else empty
     seen_b = set()
     chunk = 2 * 1024 * 1024
@@ -359,7 +376,10 @@ def query_grams_u32(term):
 
 
 def query_checks(term):
-    """提取查询词对应的 (byte_index, bit_mask) 列表；不可筛选时返回空元组。"""
+    """提取查询词对应的 (byte_index, bit_mask) 列表；不可筛选时返回空元组。
+
+    下标按最大档（16 KiB）计算；较小 2 次幂位图的位下标恰为其低位截断，
+    故 may_contain 只需 `byte_index & (len-1)`，bit_mask 不变，对所有档位零假阴性。"""
     u32s = query_grams_u32(term)
     if not u32s:
         return ()
@@ -374,10 +394,19 @@ def query_checks(term):
 
 
 def may_contain(bloom_bytes, checks):
-    """返回 False 表示确定不含该查询词；True 表示可能命中。"""
-    if not bloom_bytes or not checks or len(bloom_bytes) != BLOOM_BYTES:
+    """返回 False 表示确定不含该查询词；True 表示可能命中。
+
+    位图长度须为 <=BLOOM_BYTES 的 2 次幂（自适应档位）；空/非法长度一律返回 True（安全）。"""
+    n = len(bloom_bytes) if bloom_bytes else 0
+    if not n or not checks or n > BLOOM_BYTES or (n & (n - 1)):
         return True
+    if n == BLOOM_BYTES:
+        for bi, bm in checks:
+            if not (bloom_bytes[bi] & bm):
+                return False
+        return True
+    m = n - 1
     for bi, bm in checks:
-        if not (bloom_bytes[bi] & bm):
+        if not (bloom_bytes[bi & m] & bm):
             return False
     return True
