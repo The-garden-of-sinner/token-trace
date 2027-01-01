@@ -9,7 +9,7 @@ description: 用本机 Token Trace（简称 tt）查找历史会话、找回压�
 
 ## 选定会话
 
-- 接手或选定会话：已知完整会话 ID 时用 `tt handoff SID`，保留平台前缀。否则在项目目录运行 `tt handoff --here`。
+- 接手或选定会话：已知完整会话 ID 时用 `tt handoff SID`，保留平台前缀。否则在项目目录运行 `tt handoff --here`（默认排除当前 WorkBuddy/Codex 会话，`--include-self` 可保留）。
 - `data.mode=candidates` 时先看 `preview.requests` 的最近请求和此前追问，结合来源、时间和最近操作选 SID。标题可能过时，多分片预览只代表主分片。按列出的完整 SID 打开，必要时用 `--offset` 翻页。候选默认也带对话，`--evidence-only` 可关闭。`empty` 时核对目录和筛选条件，不自动扩大范围。
 - `tt handoff SID` 和 `tt handoff SID --json` 默认带最近用户要求和助手回复节选，`--here` 唯一匹配时相同。转发前检查内容。只查证据可加 `--evidence-only` 或 `--context-chars 0`。英文文本只显示标签和块号。直接 GET 单会话交接接口默认不附对话，需要时传 `context_chars=1600`。
 - 只想读原文时用 `tt brief SID`，留意条数、截短提示和压缩边界。用 `--last 10 --budget 8000` 扩大摘录，也可用 `--per-turn` 每轮只留末条助手回复，或用 `--kind`、`--no-actions`、`--no-background` 过滤段落。工作区只有未核实的历史记录时，先核对最近请求。WorkBuddy 后台命令结束不能证明整轮完成。Codex 跨分片的 `part`、`idx` 只定位对应分片，不要当作主详情块号。
@@ -28,6 +28,8 @@ description: 用本机 Token Trace（简称 tt）查找历史会话、找回压�
 | 前后对照 | `tt compare --here --days 7` 默认查两期全部匹配会话。核对每期会话数、任务量、模型和缺失记录，差值为 `null` 时不能推算变化 |
 
 `actions`、`commands`、`waste` 默认查最近 12 个匹配会话。看 `meta.scope.partial` 判断是否截断，加 `--max-sessions 0` 查全部。`--limit` 只改分页。全库扫描用 `--progress` 看 stderr 的进度，避免重复启动。Ctrl+C 取消返回 130，不使用中途输出。
+
+排除与参数口径：跨会话命令支持 `--exclude-sid SID1,SID2`（完整 SID 或裸 UUID）和 `--exclude-self`（按 `CODEBUDDY_SESSION_ID`/`CLAUDE_SESSION_ID` 或 `CODEX_THREAD_ID` 在 CLI 侧识别当前会话，识别不到时报错退出）。除 `handoff --here` 外默认不排除自己，查本会话压缩前原话时不要加 `--exclude-self`。基准测试或批量脚本可设环境变量 `TT_EXCLUDE_SID` 一次指定排除列表（只作用于跨会话命令），实际排除结果核对 `meta.excluded_sids`（空列表表示未匹配到公开会话）。日期区间用 `--from YYYY-MM-DD --to YYYY-MM-DD`（与 `--days` 互斥；`search` 按消息发生日，`carry` 按会话修改日）。`search` 与 `actions`/`commands` 的关键词都可写位置参数或 `--q`（二选一）。块号区间用 `--from-idx`/`--to-idx`（等价于 `search` 的 `--after`/`--before` 绝对块号），别与 `around` 表示前后条数的 `--before`/`--after` 混淆。`brief --kind` 只取 `user,assistant`。
 
 ## 与另一位 Agent 协作
 

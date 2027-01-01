@@ -1,6 +1,7 @@
 """Agent 的消息检索和取数范围。只接收 Store 提供的公开会话。"""
 from collections import deque
 import os
+import re
 import time
 from urllib.parse import urlencode
 from core.text import day_key
@@ -32,9 +33,42 @@ def choice(q, name, options):
     return value
 
 
+_UUID_RX = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+_EXCLUDE_PREFIXES = ("codex-", "antigravity-", "dsh-", "zcode-")
+
+
+def exclude_sid_matcher(raw):
+    """排除匹配器：完整 SID 精确匹配；裸 UUID 也匹配已知平台前缀形式（含 dsh-session-<uuid>）。
+
+    裸 UUID 匹配要求 UUID 前为 '-'（如 codex-<uuid>、session-<uuid>），不匹配下划线紧邻的 session_<hex>。
+    """
+    tokens = {x.strip() for x in (raw or "").split(",") if x.strip()}
+    uuids = {t.lower() for t in tokens if _UUID_RX.fullmatch(t)}
+    suffixes = tuple("-" + u for u in uuids)
+
+    def match(sid):
+        if sid in tokens:
+            return True
+        if suffixes and sid.startswith(_EXCLUDE_PREFIXES):
+            body = sid.split("-", 1)[1].lower()
+            if body in uuids or body.endswith(suffixes):
+                return True
+        return False
+    return match
+
+
+def exclusion_meta(q, base):
+    """显式传入 exclude_sid 时在 meta 顶层回显实际被排除的公开会话 ID，便于核对与旧服务检测。"""
+    raw = param(q, "exclude_sid")
+    if not raw.strip():
+        return {}
+    match = exclude_sid_matcher(raw)
+    return {"excluded_sids": sorted({s["id"] for s in base if match(s["id"])})}
+
+
 def selected(host, q, base):
     sid, src = param(q, "sid"), param(q, "src")
-    exclude = {item.strip() for item in param(q, "exclude_sid").split(",")}
+    excluded = exclude_sid_matcher(param(q, "exclude_sid"))
     ws = param(q, "ws")
     mode = choice(q, "ws_mode", ("exact", "tree", "contains", "here"))
     if sid and not any(s["id"] == sid for s in base):
@@ -50,7 +84,7 @@ def selected(host, q, base):
         sessions = [s for k, s in keys if k == parent]
     elif ws:
         sessions = [s for s in sessions if workspace_matches(s, ws, mode)]
-    return sorted((s for s in sessions if s["id"] not in exclude),
+    return sorted((s for s in sessions if not excluded(s["id"])),
                   key=lambda s: -(s.get("mtime") or 0))
 
 
@@ -183,7 +217,8 @@ def _list_blocks(host, q, base, *, started, mode, reverse, scope, kinds, limit, 
                         mode="list", per_session=0, group=False, capped_sessions=0,
                         scanned=0, sessions=0, time_by=mode,
                         order="session_mtime_desc, " + ("latest_first" if reverse else "source_order"),
-                        scan_ms=int((time.monotonic() - started) * 1000), ts_unit="unix_ms")
+                        scan_ms=int((time.monotonic() - started) * 1000), ts_unit="unix_ms",
+                        **exclusion_meta(q, base))
     s = targets[0]
     sid = s["id"]
     ctx, _, _, _ = content(host, s, keep_outputs=False)
@@ -203,7 +238,8 @@ def _list_blocks(host, q, base, *, started, mode, reverse, scope, kinds, limit, 
                     mode="list", per_session=0, group=False, capped_sessions=0,
                     scanned=1, sessions=1, time_by=mode,
                     order="session_mtime_desc, " + ("latest_first" if reverse else "source_order"),
-                    scan_ms=int((time.monotonic() - started) * 1000), ts_unit="unix_ms")
+                    scan_ms=int((time.monotonic() - started) * 1000), ts_unit="unix_ms",
+                    **exclusion_meta(q, base))
 
 
 def search(host, q, base, find=False):
@@ -331,7 +367,9 @@ def search(host, q, base, find=False):
                 scan_ms=int((time.monotonic() - started) * 1000))
     if find:
         result = host.paged(rows[off:off+limit], len(rows), off, limit, "/api/find", q)
-        result["meta"].update(meta, total_hits=sum(r["count"] for r in rows))
+        result["meta"].update(meta, total_hits=sum(r["count"] for r in rows),
+                              **exclusion_meta(q, base))
         return result
     return host.env(rows, total=len(rows), limit=limit, per_session=per, group=group,
-                    capped_sessions=capped_sessions, truncated=clipped or len(rows) == limit, **meta)
+                    capped_sessions=capped_sessions, truncated=clipped or len(rows) == limit, **meta,
+                    **exclusion_meta(q, base))

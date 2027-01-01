@@ -30,7 +30,7 @@
 
 ## 检索与刷新
 
-**工作区**　`sessions`、`search`、`find`、`actions`、`waste` 和 `tools?view=carry` 支持 `ws`、`ws_mode` 与 `exclude_sid`（多个用逗号）。默认 `exact` 精确匹配，`tree` 含子目录，`contains` 忽略大小写匹配子串，`here` 选择 `ws` 最近的上级工作区。Windows 盘符和 UNC 统一斜杠、忽略大小写，POSIX 精确匹配区分大小写。同一 Windows 目录的多种写法可以合并显示，隐私规则仍按来源原路径生效。
+**工作区**　`sessions`、`search`、`find`、`actions`、`waste`、`compare` 和 `tools?view=carry` 支持 `ws`、`ws_mode` 与 `exclude_sid`（多个用逗号），`handoff` 与 `audit` 在按工作区选候选时支持 `exclude_sid`。默认 `exact` 精确匹配，`tree` 含子目录，`contains` 忽略大小写匹配子串，`here` 选择 `ws` 最近的上级工作区。Windows 盘符和 UNC 统一斜杠、忽略大小写，POSIX 精确匹配区分大小写。同一 Windows 目录的多种写法可以合并显示，隐私规则仍按来源原路径生效。`exclude_sid` 每项支持完整 SID 或裸 UUID（匹配 `codex-`、`antigravity-`、`dsh-` 前缀且 UUID 前以 `-` 分隔的形式，如 `codex-<uuid>`、`dsh-session-<uuid>`）；显式传入非空 `exclude_sid` 时，相关端点在顶层 `meta.excluded_sids` 回显实际被排除的公开会话 ID 列表（无匹配则为 `[]`）。
 
 **片段检索**　`/api/search?q=singleflight&kind=user,assistant&sort=latest&group=session&per=2` 按会话分组。`limit` 限制组数，`per` 限制每组命中数，分组时须为正。会话按 `mtime` 倒序，`latest` 优先取后期记录。`meta.capped_sessions` 统计达到上限的会话。指定 `sid` 且未分组时默认 `per=0`，仍受 `limit` 限制。要逐块查全用 `/api/find`。
 

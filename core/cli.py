@@ -657,6 +657,43 @@ def _seconds(raw):
     return n
 
 
+_ISO_DAY_RX = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_EXCLUDE_SID_HELP = "排除指定会话，多个用逗号隔开（完整 SID 或裸 UUID；会合并环境变量 TT_EXCLUDE_SID）"
+_KIND_CHOICES = ("user", "injected", "tool_result", "tool_call", "assistant")
+
+
+def _iso_day(raw):
+    value = raw.strip() if isinstance(raw, str) else ""
+    try:
+        if not _ISO_DAY_RX.fullmatch(value):
+            raise ValueError
+        date.fromisoformat(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("日期需为 YYYY-MM-DD：%r" % raw)
+    return value
+
+
+def _clean_csv(raw):
+    return list(dict.fromkeys(x.strip() for x in (raw or "").split(",") if x.strip()))
+
+
+def _self_session_sids(env=None):
+    """在调用方进程按环境变量识别当前会话在 tt 中的 SID（WB 为裸 UUID，Codex 为 codex-<uuid>）。
+
+    必须在 CLI 侧识别：tt 服务是常驻进程，其环境变量停留在服务启动时刻，不能代表调用者会话。
+    """
+    env = os.environ if env is None else env
+    out = []
+    for key in ("CODEBUDDY_SESSION_ID", "CLAUDE_SESSION_ID"):
+        val = (env.get(key) or "").strip()
+        if re.fullmatch(r"[0-9A-Za-z_-]+", val):
+            out.append(val)
+    thread = (env.get("CODEX_THREAD_ID") or "").strip()
+    if re.fullmatch(r"[0-9A-Za-z_-]+", thread):
+        out.append(thread if thread.startswith("codex-") else "codex-" + thread)
+    return list(dict.fromkeys(out))
+
+
 def _prepare_argparse():
     """缓存 argparse 构建子解析器时重复执行的 gettext 与终端宽度查询。
 
@@ -760,9 +797,15 @@ def parser():
                            help="交接单和候选列表的显示语言，JSON 不变")
             g = p.add_mutually_exclusive_group(required=True)
             g.add_argument("sid", nargs="?", metavar="SID", help="已选定的会话 ID")
-            g.add_argument("--here", action="store_true", help="查当前工作区，有多个候选时先列出")
-            p.add_argument("--src", choices=("workbuddy", "codex", "antigravity", "dsh", "zcode"))
-            p.add_argument("--exclude-sid", help="另排除指定会话，多个用逗号隔开")
+            g.add_argument("--here", action="store_true", help="查当前工作区，有多个候选时先列出（默认排除当前会话）")
+            p.add_argument("--src", choices=("workbuddy", "codex", "antigravity", "dsh", "zcode"),
+                           help="按平台筛选候选会话")
+            p.add_argument("--exclude-sid", help=_EXCLUDE_SID_HELP)
+            sg = p.add_mutually_exclusive_group()
+            sg.add_argument("--exclude-self", action="store_true",
+                            help="排除当前会话（按环境变量识别；--here 默认已排除）")
+            sg.add_argument("--include-self", action="store_true",
+                            help="--here 时保留当前会话（默认自动排除）")
             p.add_argument("--limit", type=int, help="候选条数，默认 3，最多 10")
             p.add_argument("--offset", type=int, help="跳过前 N 个候选")
             p.add_argument("--no-preview", action="store_true",
@@ -776,9 +819,16 @@ def parser():
             g.add_argument("sid", nargs="?", metavar="SID", help="已选定的会话 ID")
             g.add_argument("--here", action="store_true", help="审计当前工作区的最近会话")
             g.add_argument("--ws", help="审计指定工作区的最近会话")
-            p.add_argument("--src", choices=("workbuddy", "codex", "antigravity", "dsh", "zcode"))
-            p.add_argument("--exclude-sid", help="排除会话，多个用逗号隔开")
-            p.add_argument("--days", type=int, help="含今天的最近 N 天")
+            p.add_argument("--src", choices=("workbuddy", "codex", "antigravity", "dsh", "zcode"),
+                           help="按平台筛选会话")
+            p.add_argument("--exclude-sid", help=_EXCLUDE_SID_HELP)
+            p.add_argument("--exclude-self", action="store_true",
+                           help="排除当前会话（按环境变量识别，需配合 --here 或 --ws）")
+            p.add_argument("--days", type=int, help="含今天的最近 N 天（按会话修改日，与 --from/--to 互斥）")
+            p.add_argument("--from", metavar="YYYY-MM-DD", type=_iso_day,
+                           help="起始修改日期 YYYY-MM-DD（含），与 --days 互斥")
+            p.add_argument("--to", metavar="YYYY-MM-DD", type=_iso_day,
+                           help="结束修改日期 YYYY-MM-DD（含），与 --days 互斥")
             p.add_argument("--status", help="按核验状态筛选：verified,unverified,contradicted,stale（逗号分隔）")
             p.add_argument("--limit", type=int, help="最多返回的会话条数，默认 5，最多 20")
             p.add_argument("--offset", type=int, help="跳过前 N 个匹配会话")
@@ -788,9 +838,9 @@ def parser():
             p.add_argument("--context-chars", type=int,
                            help="每条断言原文摘录字数上限，默认 160，0 关闭")
         elif name in ("brief", "around", "timeline", "tree", "block"):
-            p.add_argument("sid")
+            p.add_argument("sid", help="完整会话 ID")
         elif name == "images":
-            p.add_argument("sid")
+            p.add_argument("sid", help="完整会话 ID")
             p.add_argument("idx", nargs="+", help="块号，支持多个（如 378 411 或 378,411）")
             p.add_argument("--image", dest="image_index", type=int,
                            help="只查看或保存块内指定序号的图片（从 0 起）")
@@ -798,21 +848,35 @@ def parser():
                            help="把可取的内嵌图片保存到该目录并打印文件路径")
         else:
             if name != "sessions":
-                p.add_argument("--sid")
-            p.add_argument("--src", choices=("workbuddy", "codex", "antigravity", "dsh", "zcode"))
+                p.add_argument("--sid", help="只查指定会话（完整 SID）")
+            p.add_argument("--src", choices=("workbuddy", "codex", "antigravity", "dsh", "zcode"),
+                           help="按平台筛选（单选）")
             g = p.add_mutually_exclusive_group()
-            g.add_argument("--here", action="store_true", help="当前目录最近的上级工作区")
-            g.add_argument("--ws", help="指定工作区路径")
-            p.add_argument("--exclude-sid", help="排除会话，多个用逗号隔开")
+            g.add_argument("--here", action="store_true", help="当前目录最近的上级工作区（与 --ws 互斥）")
+            g.add_argument("--ws", help="指定工作区路径（与 --here 互斥）")
+            p.add_argument("--exclude-sid", help=_EXCLUDE_SID_HELP)
+            p.add_argument("--exclude-self", action="store_true",
+                           help="排除当前会话（按环境变量识别，如 CODEBUDDY_SESSION_ID / CODEX_THREAD_ID）")
         if name not in ("brief", "handoff", "audit", "compare", "around", "tree", "images"):
-            p.add_argument("--limit", type=int, default=2000 if name == "block" else 10)
-        if name in ("sessions", "actions", "commands", "waste", "search", "compare"):
-            p.add_argument("--days", type=int, help="含今天的最近 N 天")
+            if name == "block":
+                p.add_argument("--limit", type=int, default=2000,
+                               help="单次返回的最大字符数（默认 2000），配合 --offset 续读")
+            else:
+                scope_hint = "；只分页，扫描会话数见 --max-sessions" if name in ("actions", "commands", "waste") else ""
+                p.add_argument("--limit", type=int, default=10,
+                               help="返回条数上限（默认 10%s）" % scope_hint)
+        if name in ("sessions", "actions", "commands", "waste", "carry", "search", "compare"):
+            p.add_argument("--days", type=int, help="含今天的最近 N 天（与 --from/--to 互斥）")
+        if name in ("sessions", "actions", "commands", "waste", "carry", "search"):
+            p.add_argument("--from", metavar="YYYY-MM-DD", type=_iso_day,
+                           help="起始日期 YYYY-MM-DD（含），与 --days 互斥")
+            p.add_argument("--to", metavar="YYYY-MM-DD", type=_iso_day,
+                           help="结束日期 YYYY-MM-DD（含），与 --days 互斥")
         if name == "compare":
             p.add_argument("--from", metavar="YYYY-MM-DD", help="观察期首日，同 --to 一起指定，默认最近 7 天")
             p.add_argument("--to", metavar="YYYY-MM-DD", help="观察期末日，含当天")
         if name in ("actions", "commands", "waste", "carry", "sessions", "search"):
-            p.add_argument("--offset", type=int)
+            p.add_argument("--offset", type=int, help="跳过前 N 条匹配结果（分页偏移）")
         if name in ("actions", "commands", "waste", "carry", "compare"):
             progress = p.add_mutually_exclusive_group()
             progress.add_argument("--progress", action="store_true", default=None,
@@ -824,41 +888,55 @@ def parser():
                 "默认 0，覆盖两期全部匹配会话。正数按最近修改时间限量" if name == "compare" else
                 "默认 12，0 表示全部匹配会话"))
         if name in ("actions", "commands"):
-            p.add_argument("--q", help="匹配工具名、参数或结果正文")
-            p.add_argument("--tool")
+            p.add_argument("term", nargs="?", metavar="q",
+                           help="关键词位置参数，等价于 --q")
+            p.add_argument("--q", help="子串匹配工具名、参数或结果正文（不区分大小写，等价于位置参数）")
+            p.add_argument("--tool", help="按工具名精确筛选（不区分大小写）")
             g = p.add_mutually_exclusive_group()
-            g.add_argument("--failed", action="store_true")
-            g.add_argument("--status", choices=("ok", "failed", "unknown"))
+            g.add_argument("--failed", action="store_true", help="只看失败结果（等价于 --status failed）")
+            g.add_argument("--status", choices=("ok", "failed", "unknown"),
+                           help="按结果状态筛选（与 --failed 互斥）")
         if name in ("search", "around", "timeline", "brief"):
-            p.add_argument("--kind", help="消息类型，多个用逗号隔开")
+            kind_help = ("对话类型筛选：user 和/或 assistant，逗号分隔（默认两者）" if name == "brief"
+                         else "块类型筛选，逗号分隔（可选 %s）" % ",".join(_KIND_CHOICES))
+            p.add_argument("--kind", help=kind_help)
         if name == "search":
-            p.add_argument("q", nargs="?", help="检索关键词（2..200 字）；指定 --sid 时可省略以按类型/块号区间列块")
-            p.add_argument("--after", type=int, help="起始块号（含），需配合 --sid")
-            p.add_argument("--before", type=int, help="结束块号（含），需配合 --sid")
+            p.add_argument("q", nargs="?", help="检索关键词（2..200 字，也可用 --q）；指定 --sid 时可省略以列块")
+            p.add_argument("--q", dest="q_opt", help="检索关键词（与位置参数二选一）")
+            p.add_argument("--from-idx", dest="from_idx", type=int,
+                           help="起始块号（含），等价于 --after，需配合 --sid")
+            p.add_argument("--to-idx", dest="to_idx", type=int,
+                           help="结束块号（含），等价于 --before，需配合 --sid")
+            p.add_argument("--after", type=int,
+                           help="起始绝对块号（含，须 <= --before，需配合 --sid）；也可用 --from-idx")
+            p.add_argument("--before", type=int,
+                           help="结束绝对块号（含，须 >= --after，需配合 --sid）；也可用 --to-idx")
             p.add_argument("--per", type=int, help="每会话上限，默认 2。指定 --sid 且不分组时默认只受 --limit 限制")
-            p.add_argument("--scope", choices=("blocks", "turns", "outputs", "all"), default="blocks")
-            p.add_argument("--group", action="store_const", const="session")
+            p.add_argument("--scope", choices=("blocks", "turns", "outputs", "all"), default="blocks",
+                           help="检索范围：blocks 块正文 / turns 轮次 / outputs 模型输出段 / all 全部（CLI 默认 blocks）")
+            p.add_argument("--group", action="store_const", const="session",
+                           help="按会话分组返回命中（无关键词列表模式不支持）")
         if name in ("brief", "handoff", "timeline", "around"):
             p.add_argument("--budget", dest="budget_chars", type=int, help="正文字符预算")
         if name == "brief":
-            p.add_argument("--last", type=int)
+            p.add_argument("--last", type=int, help="最近用户与助手消息各取几条（1..20，默认 5）")
             p.add_argument("--no-actions", action="store_true", help="不包含操作记录，预算全留给对话")
             p.add_argument("--no-background", action="store_true", help="不包含较早背景和压缩摘要")
             p.add_argument("--per-turn", action="store_true", help="每轮仅保留最后一条助手回复")
         if name == "around":
-            p.add_argument("around", type=int, metavar="idx")
-            p.add_argument("--before", type=int)
-            p.add_argument("--after", type=int)
+            p.add_argument("around", type=int, metavar="idx", help="中心块号")
+            p.add_argument("--before", type=int, help="中心块之前显示的块数（0..49，默认 5）")
+            p.add_argument("--after", type=int, help="中心块之后显示的块数（0..49，默认 8）")
         if name == "timeline":
-            p.add_argument("--after-idx", type=int)
+            p.add_argument("--after-idx", type=int, help="只读取该块号之后的新增块（不含该块）")
         if name == "block":
             p.add_argument("idx", nargs="+", help="块号，支持多个（如 378 411 或 378,411）")
             p.add_argument("--decode", action="store_true", help="将 tool_call 的 JSON 参数解析为可读字段")
             g = p.add_mutually_exclusive_group()
-            g.add_argument("--offset", type=int)
-            g.add_argument("--around-pos", type=int)
+            g.add_argument("--offset", type=int, help="块内起始字符位置（默认 0）")
+            g.add_argument("--around-pos", type=int, help="从块内该字符位置附近开始读取（与 --offset 互斥）")
         if name == "waste":
-            p.add_argument("--min-tokens", type=int)
+            p.add_argument("--min-tokens", type=int, help="估算 token 达到该阈值才计入大返回（默认 2000）")
             p.add_argument("--reason", choices=("all", "large_result", "repeated_read",
                                                 "repeated_shell", "repeated_failure", "repeated_injection"),
                            help="只看指定命中原因")
@@ -866,28 +944,32 @@ def parser():
                            help="合并同一块的多个原因，显示核查依据和建议")
         if name == "actions":
             p.add_argument("--file", help="匹配文件操作的路径或文件名，搜索命令内容请用 commands --q")
-            p.add_argument("--operation", choices=("read", "write", "shell", "other"))
+            p.add_argument("--operation", choices=("read", "write", "shell", "other"),
+                           help="按操作类型筛选（read / write / shell / other）")
     return root
 
 
 def build_request(args):
-    params = {k: v for k, v in vars(args).items()
-              if v is not None and k not in ("cmd", "json", "lang", "progress", "no_start")}
+    internal = ("cmd", "json", "lang", "progress", "no_start",
+                "exclude_self", "include_self", "q_opt", "term", "from_idx", "to_idx")
+    params = {k: v for k, v in vars(args).items() if v is not None and k not in internal}
     cmd = args.cmd
+    exclude_self = bool(getattr(args, "exclude_self", False))
+    include_self = bool(getattr(args, "include_self", False))
     if "sid" in params and not re.fullmatch(r"[0-9A-Za-z_-]+", params["sid"]):
         raise ValueError("会话 ID 格式不正确")
     if "ws" in params and not params["ws"].strip():
         raise ValueError("--ws 需要工作区路径")
-    if params.pop("here", False):
+    here = bool(params.pop("here", False))
+    if here:
         params.update(ws=os.getcwd(), ws_mode="here")
-        if cmd == "handoff":
-            thread = os.environ.get("CODEX_THREAD_ID", "")
-            if re.fullmatch(r"[0-9A-Za-z_-]+", thread):
-                current = thread if thread.startswith("codex-") else "codex-" + thread
-                params["exclude_sid"] = ",".join(filter(None, (params.get("exclude_sid"), current)))
     elif cmd == "handoff" and (any(k in params for k in ("src", "exclude_sid", "limit", "offset"))
                                or params.get("no_preview")):
         raise ValueError("候选筛选和分页参数只能与 --here 同用")
+    if include_self and not (cmd == "handoff" and here):
+        raise ValueError("--include-self 仅用于 handoff --here")
+    if exclude_self and cmd in ("handoff", "audit") and "ws" not in params:
+        raise ValueError("指定单会话时不支持 --exclude-self")
     no_preview = bool(params.pop("no_preview", False))
     evidence_only = bool(params.pop("evidence_only", False))
     if cmd == "handoff":
@@ -900,7 +982,8 @@ def build_request(args):
         if evidence_only and params.get("context_chars"):
             raise ValueError("--evidence-only 与 --context-chars 不能同时指定非零值")
         params.setdefault("context_chars", 0 if evidence_only else 160)
-        if "sid" in params and any(k in params for k in ("src", "exclude_sid", "days", "status", "limit", "offset", "max_sessions")):
+        if "sid" in params and any(k in params for k in (
+                "src", "exclude_sid", "days", "from", "to", "status", "limit", "offset", "max_sessions")):
             raise ValueError("单会话审计不支持工作区筛选或分页参数")
         if "status" in params:
             vals = [x.strip() for x in params["status"].split(",") if x.strip()]
@@ -918,6 +1001,19 @@ def build_request(args):
                 raise ValueError("--from 与 --to 必须成对出现，不能与 --days 同用")
         else:
             params.setdefault("days", 7)
+    if cmd != "compare" and "days" in params and ("from" in params or "to" in params):
+        raise ValueError("--days 与 --from/--to 不能同时指定")
+    if params.get("from") and params.get("to") and params["from"] > params["to"]:
+        raise ValueError("--from 日期不能晚于 --to")
+    if "kind" in params:
+        allowed = {"user", "assistant"} if cmd == "brief" else set(_KIND_CHOICES)
+        vals = _clean_csv(params["kind"])
+        if vals:
+            if any(v not in allowed for v in vals):
+                raise ValueError("--kind 仅支持 %s（逗号分隔）" % ",".join(sorted(allowed)))
+            params["kind"] = ",".join(vals)
+        else:
+            del params["kind"]
     if params.pop("fresh", False) or cmd in ("brief", "handoff", "audit", "around", "timeline"):
         params["fresh"] = 1
     if params.pop("failed", False):
@@ -932,6 +1028,8 @@ def build_request(args):
             params["to"] = today.isoformat()
         if cmd == "search":
             params["time_by"] = "event"
+    elif cmd == "search" and ("from" in params or "to" in params):
+        params["time_by"] = "event"
     if cmd == "brief":
         if params.pop("no_actions", False):
             params["actions"] = 0
@@ -939,6 +1037,53 @@ def build_request(args):
             params["background"] = 0
         if params.pop("per_turn", False):
             params["per_turn"] = 1
+    if cmd == "search":
+        q_opt = getattr(args, "q_opt", None)
+        if q_opt is not None:
+            if "q" in params and params["q"] != q_opt:
+                raise ValueError("位置关键词与 --q 内容不同，请只指定一个")
+            params["q"] = q_opt
+        from_idx, to_idx = getattr(args, "from_idx", None), getattr(args, "to_idx", None)
+        if from_idx is not None or to_idx is not None:
+            if "after" in params or "before" in params:
+                raise ValueError("--from-idx/--to-idx 与 --after/--before 不能同时指定")
+            if from_idx is not None:
+                params["after"] = from_idx
+            if to_idx is not None:
+                params["before"] = to_idx
+        if params.get("kind") and params.get("scope", "blocks") not in ("blocks", "all"):
+            raise ValueError("--kind 仅支持 --scope blocks 或 all")
+    if cmd in ("actions", "commands"):
+        term = getattr(args, "term", None)
+        if term is not None:
+            if "q" in params and params["q"] != term:
+                raise ValueError("位置关键词与 --q 内容不同，请只指定一个")
+            params["q"] = term
+    # 排除项统一在 CLI 合并：显式 --exclude-sid、环境变量 TT_EXCLUDE_SID、当前会话。
+    # TT_EXCLUDE_SID 只作用于跨会话查询，避免污染 handoff SID 等单会话调用。
+    is_multi = cmd in ("sessions", "search", "actions", "commands", "waste", "carry", "compare") or (
+        cmd in ("handoff", "audit") and "ws" in params)
+    manual_excl = _clean_csv(params.get("exclude_sid"))
+    auto_excl = []
+    if cmd == "handoff" and here and not include_self:
+        auto_excl.extend(_self_session_sids())
+    if exclude_self:
+        own = _self_session_sids()
+        if not own:
+            raise ValueError("--exclude-self 未能识别当前会话（需要有效的 CODEBUDDY_SESSION_ID 或 CODEX_THREAD_ID）")
+        auto_excl.extend(own)
+    merged = list(manual_excl)
+    for item in auto_excl:
+        if item not in merged:
+            merged.append(item)
+    if is_multi:
+        for item in _clean_csv(os.environ.get("TT_EXCLUDE_SID")):
+            if item not in merged:
+                merged.append(item)
+    if merged:
+        params["exclude_sid"] = ",".join(merged)
+    elif "exclude_sid" in params:
+        del params["exclude_sid"]
     if cmd == "handoff" and "ws" in params:
         return "/api/handoff", params
     if cmd == "audit":
@@ -1407,8 +1552,11 @@ def main(argv=None):
                 or args.cmd == "carry" and not doc["meta"].get("estimated")
                 or args.cmd == "brief" and any(k in params for k in ("actions", "background", "per_turn", "kind"))
                     and "actions_included" not in doc["meta"]
-                or args.cmd == "block" and "idxs" in params and not isinstance(doc["data"], list)):
+                or args.cmd == "block" and "idxs" in params and not isinstance(doc["data"], list)
+                or (params.get("exclude_sid") and "excluded_sids" not in doc["meta"])):
             raise RuntimeError("当前服务不支持这些筛选条件，请从新版启动器重新启动服务")
+        if getattr(args, "exclude_sid", None) and doc["meta"].get("excluded_sids") == []:
+            print("提示：--exclude-sid 未匹配到任何公开会话（--json 可见 meta.excluded_sids）", file=sys.stderr)
         if args.json:
             print(json.dumps(doc, ensure_ascii=False, separators=(",", ":")))
         else:

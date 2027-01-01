@@ -638,13 +638,114 @@ class PublicAPI(unittest.TestCase):
         with self.assertRaises(ValueError):
             cli.build_request(parser.parse_args(["handoff", "x", "--limit", "1"]))
         args = parser.parse_args(["handoff", "--here", "--exclude-sid", "old"])
-        with patch.dict(os.environ, CODEX_THREAD_ID="new"):
+        clean_env = {"CODEBUDDY_SESSION_ID": "", "CLAUDE_SESSION_ID": "",
+                     "CODEX_THREAD_ID": "", "TT_EXCLUDE_SID": ""}
+        with patch.dict(os.environ, dict(clean_env, CODEX_THREAD_ID="new"), clear=False):
             path, q = cli.build_request(args)
             self.assertEqual((path, q["ws_mode"], q["ws"]), ("/api/handoff", "here", os.getcwd()))
             self.assertEqual(q["exclude_sid"], "old,codex-new")
             self.assertEqual(q["fresh"], 1)
-        with patch.dict(os.environ, CODEX_THREAD_ID="bad,other"):
+        with patch.dict(os.environ, dict(clean_env, CODEX_THREAD_ID="bad,other"), clear=False):
             self.assertEqual(cli.build_request(args)[1]["exclude_sid"], "old")
+
+    def test_cli_self_and_exclusion_options(self):
+        from server.retrieval import exclude_sid_matcher
+        parser = cli.parser()
+        clean_env = {"CODEBUDDY_SESSION_ID": "", "CLAUDE_SESSION_ID": "",
+                     "CODEX_THREAD_ID": "", "TT_EXCLUDE_SID": ""}
+
+        def req(argv, **env):
+            with patch.dict(os.environ, dict(clean_env, **env), clear=False):
+                return cli.build_request(parser.parse_args(argv))[1]
+
+        # handoff --here 同时识别 WorkBuddy 与 Codex 当前会话；--include-self 关闭自动排除
+        q = req(["handoff", "--here"], CODEBUDDY_SESSION_ID="wb-1", CODEX_THREAD_ID="cx-1")
+        self.assertEqual(q["exclude_sid"], "wb-1,codex-cx-1")
+        q = req(["handoff", "--here", "--include-self"], CODEBUDDY_SESSION_ID="wb-1", CODEX_THREAD_ID="cx-1")
+        self.assertNotIn("exclude_sid", q)
+
+        # --exclude-self 显式排除并合并 TT_EXCLUDE_SID；TT_EXCLUDE_SID 不影响单会话命令
+        q = req(["search", "foo", "--exclude-sid", "manual", "--exclude-self"],
+                CODEBUDDY_SESSION_ID="self-wb", TT_EXCLUDE_SID=" bench-1, ,bench-2 ")
+        self.assertEqual(q["exclude_sid"], "manual,self-wb,bench-1,bench-2")
+        q = req(["search", "foo"], TT_EXCLUDE_SID="bench-9")
+        self.assertEqual(q["exclude_sid"], "bench-9")
+        q = req(["brief", "s1"], TT_EXCLUDE_SID="bench-9")
+        self.assertNotIn("exclude_sid", q)
+        q = req(["handoff", "s1"], TT_EXCLUDE_SID="bench-9")
+        self.assertNotIn("exclude_sid", q)
+        with self.assertRaises(ValueError), patch.dict(os.environ, clean_env, clear=False):
+            cli.build_request(parser.parse_args(["search", "foo", "--exclude-self"]))
+        for argv in (["handoff", "s1", "--exclude-self"], ["audit", "s1", "--exclude-self"],
+                     ["handoff", "s1", "--include-self"]):
+            with self.assertRaises(ValueError):
+                cli.build_request(parser.parse_args(argv))
+        for argv in (["handoff", "--here", "--include-self", "--exclude-self"], ["handoff", "--include-self"]):
+            with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+                parser.parse_args(argv)
+
+        # 裸 UUID 规范化匹配：codex-、antigravity-、dsh-session-；完整 SID 与非 UUID 仍精确匹配
+        uid = "da171d1f-7bb2-4d6a-9a70-29dd5f7452ec"
+        match = exclude_sid_matcher("old, " + uid)
+        for sid in ("old", "codex-" + uid, "antigravity-" + uid, "dsh-session-" + uid):
+            self.assertTrue(match(sid), sid)
+        for sid in ("old2", "zcode-session_" + uid, "wb-other", "x" + uid):
+            self.assertFalse(match(sid), sid)
+
+        # --q 与位置参数互容、--from/--to 与 --days 互斥、--kind 枚举校验、--from-idx/--to-idx
+        self.assertEqual(req(["search", "--q", "foo"])["q"], "foo")
+        self.assertEqual(req(["search", "foo"])["q"], "foo")
+        self.assertEqual(req(["commands", "go test"])["q"], "go test")
+        self.assertEqual(req(["commands", "--q", "go test"])["q"], "go test")
+        self.assertEqual(req(["actions", "lru"])["q"], "lru")
+        with self.assertRaises(ValueError):
+            req(["search", "a", "--q", "b"])
+        with self.assertRaises(ValueError):
+            req(["commands", "a", "--q", "b"])
+        q = req(["search", "foo", "--from", "2026-12-01", "--to", "2026-12-10"])
+        self.assertEqual((q["from"], q["to"], q["time_by"]), ("2026-12-01", "2026-12-10", "event"))
+        with self.assertRaises(ValueError):
+            req(["search", "foo", "--days", "3", "--from", "2026-12-01"])
+        with self.assertRaises(ValueError):
+            req(["search", "foo", "--from", "2026-12-10", "--to", "2026-12-01"])
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+            parser.parse_args(["search", "foo", "--from", "2026-13-01"])
+        q = req(["search", "--sid", "s1", "--from-idx", "10", "--to-idx", "20", "--kind", " user , assistant "])
+        self.assertEqual((q["after"], q["before"], q["kind"]), (10, 20, "user,assistant"))
+        with self.assertRaises(ValueError):
+            req(["search", "--sid", "s1", "--from-idx", "10", "--after", "10"])
+        with self.assertRaises(ValueError):
+            req(["search", "foo", "--kind", "system"])
+        with self.assertRaises(ValueError):
+            req(["brief", "s1", "--kind", "tool_result"])
+        with self.assertRaises(ValueError):
+            req(["search", "foo", "--kind", "user", "--scope", "turns"])
+        q = req(["audit", "--here", "--days", "3"])
+        self.assertIn("from", q)
+
+    def test_api_exclude_sid_normalization(self):
+        cx = [s for s in agent.get("/api/sessions", src="codex") if s["id"].startswith("codex-")]
+        self.assertTrue(cx)
+        full_sid = cx[0]["id"]
+        bare = full_sid[len("codex-"):]
+        doc = agent.query("/api/sessions", exclude_sid=bare, limit=0)
+        self.assertIn(full_sid, doc["meta"]["excluded_sids"])
+        self.assertTrue(all(r["id"] != full_sid for r in doc["data"]))
+        # 未传 exclude_sid 时 meta 不新增 excluded_sids 键，保持原响应结构
+        plain = agent.query("/api/sessions", limit=2)
+        self.assertNotIn("excluded_sids", plain["meta"])
+        # carry 支持 exclude_sid 回显与按会话 mtime 的 from/to 圈选
+        cdoc = agent.query("/api/tools", view="carry", exclude_sid=bare)
+        self.assertEqual(cdoc["meta"]["excluded_sids"], [full_sid])
+        from datetime import datetime
+        mtime_day = datetime.fromtimestamp(agent.T.STORE.by_id(full_sid)["mtime"]).strftime("%Y-%m-%d")
+        only_today = agent.query("/api/tools", view="carry", sid=full_sid, **{"from": mtime_day, "to": mtime_day})
+        self.assertGreater(only_today["meta"]["sessions"], 0)
+        self.assertEqual(only_today["meta"]["date_basis"], "session_mtime")
+        empty_range = agent.query("/api/tools", view="carry", sid=full_sid,
+                                  **{"from": "2000-01-01", "to": "2000-01-02"})
+        self.assertEqual(empty_range["meta"]["sessions"], 0)
+        self.assertEqual(empty_range["data"], [])
 
     def test_no_preview_index_only_and_slow_hint(self):
         import time as _time
@@ -720,7 +821,10 @@ class PublicAPI(unittest.TestCase):
         def fake_cand_conn(port, url, headers, timeout):
             if url.startswith("/api/sessions"):
                 return _FakeResp(sessions_probe, 0)
-            return _FakeResp(json.dumps({"ok": True, "data": {"mode": "candidates", "candidates": []}, "meta": {}}).encode(), 0.35)
+            from urllib.parse import parse_qs, urlsplit
+            excl = parse_qs(urlsplit(url).query).get("exclude_sid", [])
+            meta = ({"excluded_sids": [x for item in excl for x in item.split(",") if x]} if excl else {})
+            return _FakeResp(json.dumps({"ok": True, "data": {"mode": "candidates", "candidates": []}, "meta": meta}).encode(), 0.35)
 
         cand_err = io.StringIO()
         with patch.object(cli, "_SLOW_HINT_SECONDS", 0.08), \

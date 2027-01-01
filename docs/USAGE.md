@@ -49,6 +49,7 @@
 | 纯上下文摘录（不做证据判定） | `tt brief SID --last 5 --budget 4000` |
 | 等待另一个 Agent（v2.3.1） | `tt wait SID --reply --json` |
 | 跨平台找结论 | `tt search "连接池" --group --kind user,assistant --exclude-sid SID` |
+| 检索时排除当前会话 | `tt search "关键词" --exclude-self` |
 | 核对命中前后文 | `tt around SID 59 --before 5 --after 15` |
 | 只读新增消息 | `tt timeline SID --after-idx 59 --limit 10` |
 | 展开大块 | `tt block SID 59 --around-pos 12000 --limit 800` |
@@ -66,6 +67,11 @@
 
 - `tt --help` 列出全部命令。`--json` 输出结构化结果。`--fresh` 检查源记录更新，`wait` 和 `relay` 不需要此参数。常规查询失败退出码为 1，参数错误为 2。
 - `--here` 与 `--ws` 互斥。`--days` 包含今天，会话列表按最近修改日，检索和操作按消息发生日。`actions`、`commands`、`waste` 默认扫描最近 12 个匹配会话，`--max-sessions 0` 扩到全部匹配项。
+- 日期区间可加 `--from YYYY-MM-DD` / `--to YYYY-MM-DD`（含端点，允许只给一端，与 `--days` 互斥；`compare` 仍须成对）。`search` 的 `--from/--to` 与 `--days` 一样按消息发生日过滤；`carry` 的日期按会话修改日圈选整段会话并在 `meta.date_basis` 标明 `session_mtime`。
+- **排除会话**：跨会话命令（`sessions`、`search`、`actions`、`commands`、`waste`、`carry`、`compare` 以及 `handoff --here`、`audit --here/--ws`）支持 `--exclude-sid SID1,SID2`。每项可写完整 SID 或裸 UUID（自动匹配 `codex-`、`antigravity-`、`dsh-`（如 `dsh-session-<uuid>`）前缀对应的会话，下划线紧邻形式如 `session_<hex>` 不误配），响应 `meta.excluded_sids` 回显实际排除的公开会话 ID（只在传了 `exclude_sid` 时返回；若为空列表说明未匹配到公开会话）。CLI 会检查旧服务是否真的执行了 `exclude_sid`。
+- **排除当前会话**：跨会话命令加 `--exclude-self`，由 CLI 读取 `CODEBUDDY_SESSION_ID`（兼容 `CLAUDE_SESSION_ID`）或 `CODEX_THREAD_ID` 识别当前会话并合并进 `exclude_sid` 发给服务端（不在常驻服务进程里读环境变量）；识别不到时报错退出（退出码 1），不会静默放行。识别不到的环境（如其他未注入会话 ID 的平台）请用 `--exclude-sid` 显式指定。除 `handoff --here` 默认排除自己外，其余命令默认不排除，以免找回本会话压缩前原话时漏搜。
+- **批量排除基准会话**：设环境变量 `TT_EXCLUDE_SID=id1,id2` 可与 `--exclude-sid` 合并，作用于所有跨会话查询（不污染 `handoff SID` 等单会话命令）。脚本里 `export TT_EXCLUDE_SID=...` 一次即可让内部全部 `tt` 查询避开指定基准会话。
+- **参数一致性**：`search` 的关键词可写位置参数或 `--q`（二选一，内容不同则报错），`actions`/`commands` 的关键词同样支持位置参数或 `--q`。块类型 `--kind` 在 `brief` 只支持 `user,assistant`，在 `search`/`around`/`timeline` 支持 `user,injected,tool_result,tool_call,assistant`（`--kind` 仅配 `--scope blocks` 或 `all`）。`search` 的块号区间用 `--from-idx`/`--to-idx`（等价于 `--after`/`--before`，含端点绝对块号），注意不要与 `around` 的 `--before`/`--after`（中心块前后条数）混淆。
 - `waste`、`actions`、`commands`、`carry`、`compare` 较慢时在终端显示已处理会话数。加 `--progress` 可在管道里看进度，加 `--no-progress` 关闭。进度写入 stderr，`--json` 的 stdout 只含完整结果。Ctrl+C 取消查询并返回 130，已开始的解析可能稍后才结束，共享索引仍会继续构建。
 
 <a id="从工具调用查到结果"></a>
@@ -99,7 +105,7 @@ tt block SID 63
 
 中文和 JSON 候选默认给出最近请求的块号和节选。短追问最多带出两条此前的要求，标题可能仍是旧话题。多分片会话标明“主分片”，打开交接单后再核对最新轮次。每条候选的标题与请求合计最多 160 字，共用本页的 `--context-chars` 预算。`--evidence-only` 关闭标题和原话，复制命令也保留这个选项。
 
-`--here` 可加 `--src workbuddy`、`--exclude-sid SID1,SID2`、`--limit 3` 或 `--offset 3`。有效的 `CODEX_THREAD_ID` 会让 `handoff --here` 排除当前 Codex 会话。直接指定 SID 时不会自动排除。两种方式均支持 `--json` 和 `--budget 900`（证据三栏的预算）。
+`--here` 可加 `--src workbuddy`、`--exclude-sid SID1,SID2`、`--exclude-self`、`--limit 3` 或 `--offset 3`。`handoff --here` 默认按 `CODEBUDDY_SESSION_ID`（兼容 `CLAUDE_SESSION_ID`）和 `CODEX_THREAD_ID` 排除当前 WorkBuddy 或 Codex 会话，加 `--include-self` 可保留；其余显式 `--exclude-sid` 与 `TT_EXCLUDE_SID` 照常合并。直接指定 SID 时不自动排除。两种方式均支持 `--json` 和 `--budget 900`（证据三栏的预算）。
 
 指定 `SID` 或 `--here` 唯一匹配时，CLI 和网页默认附上最近最多 3 条用户要求和最近请求之后的助手回复。**`tt handoff SID --json` 也带对话节选**。默认预算为 `--context-chars 1600`。仅需核验记录时加 `--evidence-only` 或 `--context-chars 0`。`--lang en` 的文本输出只列英文标签和块号，JSON 不随显示语言改变。直接 GET 交接接口默认不含对话节选。
 

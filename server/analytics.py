@@ -1685,7 +1685,8 @@ def _route(path, q):
         res = json_bytes(env(rows_out, total=total, offset=off, limit=lim,
                              has_more=has_more, sort=order, ws_mode=mode,
                              compact=bool(compact and fields is None),
-                             fields=fields, ts_unit="unix_s"))
+                             fields=fields, ts_unit="unix_s",
+                             **retrieval.exclusion_meta(q, sessions)))
         if len(res[2]) <= 4 * 1024 * 1024:
             nbytes = len(res[2])
             with _API_CACHE_LOCK:

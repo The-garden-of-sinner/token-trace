@@ -1388,8 +1388,8 @@ def audit_select(host, q):
         matches = retrieval.selected(host, {"ws_mode": [ws_mode], "ws": [ws],
                                             "exclude_sid": [retrieval.param(q, "exclude_sid")]}, base)
     else:
-        excluded = {x.strip() for x in retrieval.param(q, "exclude_sid").split(",") if x.strip()}
-        matches = sorted([s for s in base if s["id"] not in excluded],
+        excluded = retrieval.exclude_sid_matcher(retrieval.param(q, "exclude_sid"))
+        matches = sorted([s for s in base if not excluded(s["id"])],
                          key=lambda s: (s.get("mtime") or 0, s["id"]), reverse=True)
     if src:
         matches = [s for s in matches if s["src"] == src]
@@ -1441,7 +1441,8 @@ def audit_select(host, q):
         max_sessions=max_sessions, truncated=truncated,
         next_offset=pos if truncated else None,
         context_chars=ctx_budget, ts_unit="unix_s",
-        **({"status": sorted(want_status)} if want_status else {}))
+        **({"status": sorted(want_status)} if want_status else {}),
+        **retrieval.exclusion_meta(q, base))
 
 
 def _index_candidate(s, budget):
@@ -1476,13 +1477,15 @@ def select(host, q):
     src = retrieval.param(q, "src")
     scope = {"ws_mode": ["here"], "ws": [retrieval.param(q, "ws")],
              "exclude_sid": [retrieval.param(q, "exclude_sid")]}
-    matches = retrieval.selected(host, scope, host.STORE.sessions(light_ok=True))
+    base = host.STORE.sessions(light_ok=True)
+    matches = retrieval.selected(host, scope, base)
     if src:
         matches = [s for s in matches if s["src"] == src]
     total = len(matches)
     if total == 1 and not offset:
         doc = report(host, host.STORE.get(matches[0]["id"]), q)
         doc["meta"]["matched_sessions"] = total
+        doc["meta"].update(retrieval.exclusion_meta(q, base))
         return doc
     page = matches[offset:offset+limit]
     per_row = min(160, budget // max(1, len(page)))
@@ -1493,4 +1496,5 @@ def select(host, q):
                     matched_sessions=total, offset=offset, limit=limit, ts_unit="unix_s",
                     context_chars=budget, preview_chars_per_session=per_row,
                     next_offset=end if end < total else None,
-                    **({"preview": 0} if fast else {}))
+                    **({"preview": 0} if fast else {}),
+                    **retrieval.exclusion_meta(q, base))
