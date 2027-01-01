@@ -202,6 +202,34 @@ class Waste(unittest.TestCase):
             finally:
                 store._use_privacy(rules, stamp)
 
+    def test_observations_cache_is_isolated_from_priority_and_privacy(self):
+        store = agent.T.STORE
+        store.sessions(refresh=True)
+        with store.lock:
+            store._metrics.clear()
+            store._metrics_bytes = 0
+        with patch.object(actions, "_session_waste", wraps=actions._session_waste) as run:
+            first = self.query(view="observations")
+            second = self.query(view="observations", reason="repeated_read")
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(first["meta"]["total"], 5)
+            self.assertEqual(second["meta"]["total"], 2)
+        self.assertIn(("probe-a", "waste_obs"), store._metrics)
+        self.assertNotIn(("probe-a", "waste"), store._metrics)
+        prio = self.query(view="priority")
+        self.assertEqual(prio["meta"]["total"], 3)
+        payload = zlib.decompress(store._metrics[("probe-a", "waste")][1])
+        for private in (b"example.py", b"target", b"X"*100):
+            self.assertNotIn(private, payload)
+        with store.lock:
+            rules, stamp = store.privacy, store._privacy_stamp
+            try:
+                store._use_privacy(PrivacyRules(sessions={"probe-a": True}), None)
+                self.assertEqual(store._metrics_bytes, 0)
+                self.assertFalse(store._metrics)
+            finally:
+                store._use_privacy(rules, stamp)
+
     def test_changed_session_replaces_cached_summary(self):
         path = agent.HOME / "projects" / "diagnosis" / "growth.jsonl"
         write_sample(path)

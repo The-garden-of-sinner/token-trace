@@ -1194,13 +1194,13 @@ class Store(object):
                 if hidden_loc:
                     _IC.save_local_many(hidden_loc, explicit=True)
                 if has_hidden_ext:
-                    ext_sig = G._EXT_DEEP_CACHE.get("sig")
+                    non_cx_sig = G._EXT_DEEP_CACHE.get("non_cx_sig")
                     ext_out = G._EXT_DEEP_CACHE.get("out")
                     ext_nr = bool(G._EXT_DEEP_CACHE.get("no_rows"))
-                    if ext_sig is not None and ext_out is not None:
+                    if non_cx_sig and ext_out is not None:
                         non_cx = [s for s in ext_out if s.get("src") != "codex"]
                         if non_cx:
-                            _IC.save_ext_bundle(ext_sig, ext_nr, non_cx, explicit=True)
+                            _IC.save_ext_bundle(non_cx_sig, ext_nr, non_cx, explicit=True)
 
     @staticmethod
     def _metrics_stamp(s, options):
@@ -3629,19 +3629,21 @@ def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto="", check
                 except OSError:
                     sz = 0
             if fp.endswith((".zst", ".zstd")):
-                sz *= 3
+                sz *= 6
             return sz or (s.get("calls") or 0) * 4096
         est_map = {id(s): _est_sz(s) for s in uncached_targets}
         total_est = sum(est_map.values())
         all_codex = all((s.get("path") or "").startswith("codex://") for s in uncached_targets)
+        has_codex = any((s.get("path") or "").startswith("codex://") for s in uncached_targets)
         fast_mp = sys.platform.startswith("linux") and not os.environ.get("TRACE_FORCE_SPAWN")
-        min_par = (16 if (all_codex and fast_mp) else (384 if all_codex else 64)) * 1024 * 1024
-        if ((all_codex and fast_mp) or len(uncached_targets) >= 8) and G._can_spawn_pool() and total_est >= min_par:
+        min_par = (16 if (has_codex and fast_mp)
+                   else (384 if all_codex else (24 if fast_mp else 64))) * 1024 * 1024
+        if ((has_codex and fast_mp) or len(uncached_targets) >= 8) and G._can_spawn_pool() and total_est >= min_par:
             try:
                 import multiprocessing
                 from concurrent.futures import ProcessPoolExecutor
                 workers = min(8, len(uncached_targets), G._cpu_workers())
-                avail = mem.available_mb()
+                avail = mem.live_available_mb()
                 if avail is not None and avail < 1500:
                     workers = min(workers, 2)
                 if workers >= 2 and not multiprocessing.current_process().daemon:
@@ -6874,12 +6876,13 @@ def _sync_disk_cache_now():
             _IC.save_local_many(missing_loc, alive_paths=alive, explicit=True)
         else:
             _IC.save_local_many([], alive_paths=alive, explicit=True)
-        ext_sig = G._EXT_DEEP_CACHE.get("sig")
+        non_cx_sig = G._EXT_DEEP_CACHE.get("non_cx_sig")
         ext_out = G._EXT_DEEP_CACHE.get("out")
         ext_nr = bool(G._EXT_DEEP_CACHE.get("no_rows"))
-        if ext_sig is not None and ext_out is not None:
-            if _IC.load_ext_bundle(ext_sig, ext_nr) is None:
-                _IC.save_ext_bundle(ext_sig, ext_nr, ext_out, explicit=True)
+        if non_cx_sig and ext_out is not None:
+            non_cx = [s for s in ext_out if s.get("src") != "codex"]
+            if non_cx and _IC.load_ext_bundle(non_cx_sig, ext_nr) is None:
+                _IC.save_ext_bundle(non_cx_sig, ext_nr, non_cx, explicit=True)
     if opts.get("save_lines"):
         for s in sessions:
             p = s.get("path") or ""

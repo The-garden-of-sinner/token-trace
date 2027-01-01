@@ -1269,32 +1269,43 @@ def build_lines(path, line_nos, full=True, tokens=False):
 # 让调用方退回整份解码 —— 宁可慢，不能算错块号。
 _TY_RX = re.compile(br'"type"\s*:\s*"([a-zA-Z_-]+)"')
 _ROLE_RX = re.compile(br'"role"\s*:\s*"([a-zA-Z_-]+)"')
+_JSON_OUT_RX = re.compile(br'["{}]')
 _WS_B = (32, 9, 13, 10)
 
 
 def _json_top_depth_one(buf, limit):
     """确认 buf[:limit] 结束时位于顶层 JSON 对象内（深度 1 且不在字符串内）。"""
-    if b"\\" not in buf[:limit] and buf.count(b"{", 0, limit) == 1 and buf.count(b"}", 0, limit) == 0:
+    if (b"\\" not in buf[:limit] and buf.count(b"{", 0, limit) == 1
+            and buf.count(b"}", 0, limit) == 0
+            and (buf.count(b'"', 0, limit) & 1) == 0):
         return True
     depth = 0
-    in_str = False
-    esc = False
-    for b in buf[:limit]:
-        if in_str:
-            if esc:
-                esc = False
-            elif b == 92:
-                esc = True
-            elif b == 34:
-                in_str = False
+    pos = 0
+    out_s = _JSON_OUT_RX.search
+    find = buf.find
+    while pos < limit:
+        m = out_s(buf, pos, limit)
+        if not m:
+            return depth == 1
+        c = m.group(0)[0]
+        pos = m.end()
+        if c == 123:
+            depth += 1
+        elif c == 125:
+            depth -= 1
         else:
-            if b == 34:
-                in_str = True
-            elif b == 123:
-                depth += 1
-            elif b == 125:
-                depth -= 1
-    return (not in_str) and depth == 1
+            # 字符串内用 C 层 find 跳至下一个引号，再按连续反斜杠奇偶判定是否转义。
+            while True:
+                q = find(b'"', pos, limit)
+                if q < 0:
+                    return False
+                bs = q - 1
+                while bs >= pos and buf[bs] == 92:
+                    bs -= 1
+                pos = q + 1
+                if ((q - 1 - bs) & 1) == 0:
+                    break
+    return depth == 1
 
 
 def _args_blocks(raw, partial=False):
@@ -1864,7 +1875,7 @@ _SCAN_LAST = {"sig": None, "out": None}
 # 进程池子进程不会写主进程的 bridge._CACHE，如果不在这里按 bridge._sig() 缓存，
 # 60s TTL 刷新或单文件追加时会走 _external_summaries() 退回串行扫描且把所有外部源的
 # digest / rows 全部丢掉。
-_EXT_DEEP_CACHE = {"sig": None, "no_rows": None, "out": None}
+_EXT_DEEP_CACHE = {"sig": None, "non_cx_sig": None, "no_rows": None, "out": None}
 # 外部源逐文件 / 逐源 / 逐会话增量缓存：
 # 当本机有活跃 Codex / Antigravity / DSH 会话持续追加写入时，60 s TTL 到期后
 # 不再整包作废重扫全部 1,000+ 历史文件与 400+ 会话摘要，而是只重扫变更的那一两个文件。
@@ -2625,8 +2636,11 @@ def _scan_sources(changed, force, light=False, local_ws=None):
         from sources import bridge
         ext_by_src = bridge.source_sigs()
         ext_sig = bridge._sig(ext_by_src)
+        non_cx_by_src = ({k: v for k, v in ext_by_src.items() if k != "codex"}
+                         if ext_by_src else {})
+        non_cx_sig = bridge._sig(non_cx_by_src) if non_cx_by_src else ()
     except Exception:
-        bridge, ext_by_src, ext_sig = None, None, None
+        bridge, ext_by_src, ext_sig, non_cx_sig = None, None, None, ()
     no_rows = bool(os.environ.get("TRACE_NO_ROWS"))
     keep_g = bool(os.environ.get("_TT_CACHE_GRAMS"))
 
@@ -2641,19 +2655,32 @@ def _scan_sources(changed, force, light=False, local_ws=None):
 
     ext_cached = None
     ext_light_reuse = None
+    non_cx_cached = None
+    non_cx_from_disk = False
     if not force and ext_sig is not None:
         if (_EXT_DEEP_CACHE["sig"] == ext_sig
                 and _EXT_DEEP_CACHE["no_rows"] == no_rows
                 and _EXT_DEEP_CACHE["out"] is not None):
             ext_cached = _EXT_DEEP_CACHE["out"]
-        elif _IC.enabled() and not (ext_by_src and ext_by_src.get("codex")):
-            disk_ext = _IC.load_ext_bundle(ext_sig, no_rows)
+        elif _IC.enabled() and non_cx_sig:
+            disk_ext = _IC.load_ext_bundle(non_cx_sig, no_rows)
             if disk_ext is not None:
-                ext_cached = disk_ext
-                if bridge is not None:
-                    bridge._CACHE["sig"] = ext_sig
-                    bridge._CACHE["out"] = disk_ext
-                _EXT_DEEP_CACHE.update(sig=ext_sig, no_rows=no_rows, out=disk_ext)
+                if not (ext_by_src and ext_by_src.get("codex")):
+                    ext_cached = disk_ext
+                    non_cx_from_disk = True
+                    if bridge is not None:
+                        bridge._CACHE["sig"] = ext_sig
+                        bridge._CACHE["out"] = disk_ext
+                    _EXT_DEEP_CACHE.update(sig=ext_sig, non_cx_sig=non_cx_sig,
+                                           no_rows=no_rows, out=disk_ext)
+                else:
+                    filtered_non_cx = [
+                        s for s in disk_ext
+                        if isinstance(s, dict) and s.get("src") != "codex"
+                    ]
+                    if filtered_non_cx:
+                        non_cx_cached = filtered_non_cx
+                        non_cx_from_disk = True
         if (ext_cached is None and bridge is not None
                 and bridge._CACHE.get("sig") == ext_sig
                 and bridge._CACHE.get("out") is not None):
@@ -2669,7 +2696,7 @@ def _scan_sources(changed, force, light=False, local_ws=None):
         ext_cached = _EMPTY_EXT
         ext_light_reuse = None
         if not light:
-            _EXT_DEEP_CACHE.update(sig=ext_sig, no_rows=no_rows, out=ext_cached)
+            _EXT_DEEP_CACHE.update(sig=ext_sig, non_cx_sig=(), no_rows=no_rows, out=ext_cached)
 
     need_ext = ext_cached is None
     if not changed and not need_ext:
@@ -2695,13 +2722,14 @@ def _scan_sources(changed, force, light=False, local_ws=None):
             bridge._CACHE["sig"] = ext_sig
             bridge._CACHE["out"] = ext_list
         if not light and ext_sig is not None:
-            _EXT_DEEP_CACHE.update(sig=ext_sig, no_rows=no_rows, out=ext_list)
-            if _IC.enabled():
-                # Codex 已由按文件/按会话表增量落盘；ext_bundle 仅存非 Codex 会话，
-                # 避免每次单个 Codex 文件变化都重写整包 BLOB 并撞上 128 MB 单包上限。
+            _EXT_DEEP_CACHE.update(sig=ext_sig, non_cx_sig=non_cx_sig,
+                                   no_rows=no_rows, out=ext_list)
+            if _IC.enabled() and not non_cx_from_disk and non_cx_sig:
+                # Codex 已由按文件/按会话表增量落盘；ext_bundle 仅存非 Codex 会话并以
+                # 独立签名 non_cx_sig 键控，避免 Codex 变化导致整包重写或跳过读取。
                 non_cx = [s for s in ext_list if s.get("src") != "codex"]
                 if non_cx:
-                    _IC.save_ext_bundle(ext_sig, no_rows, non_cx, explicit=force)
+                    _IC.save_ext_bundle(non_cx_sig, no_rows, non_cx, explicit=force)
 
     def _persist_deep(scanned_paths, ext_list):
         if light or not _IC.enabled():
@@ -2843,27 +2871,28 @@ def _scan_sources(changed, force, light=False, local_ws=None):
             if hit is None or hit[0] != fsig:
                 codex_changed.append(cf)
                 codex_sizes[cf] = fsig[1]
-        live_ag = set(sig_maps["antigravity"])
-        for old_p in list(_EXT_AGY_FILES):
-            if old_p not in live_ag:
-                _EXT_AGY_FILES.pop(old_p, None)
-        for af, asig in agy_sigs:
-            hit = _EXT_AGY_FILES.get(af)
-            if hit is None or hit[0] != asig:
-                agy_changed.append(af)
-        live_ds = set(sig_maps["dsh"])
-        for old_p in list(_EXT_DSH_FILES):
-            if old_p not in live_ds:
-                _EXT_DSH_FILES.pop(old_p, None)
-        for df, dsig in dsh_sigs:
-            hit = _EXT_DSH_FILES.get(df)
-            if hit is None or hit[0] != dsig:
-                dsh_changed.append(df)
-                dsh_sizes[df] = dsig[1]
-        if not zcode_sigs:
-            _EXT_SRC_CACHE.pop("zcode", None)
-        elif _EXT_SRC_CACHE.get("zcode", (None,))[0] != zcode_sigs:
-            dirty_whole_srcs.append("zcode")
+        if non_cx_cached is None:
+            live_ag = set(sig_maps["antigravity"])
+            for old_p in list(_EXT_AGY_FILES):
+                if old_p not in live_ag:
+                    _EXT_AGY_FILES.pop(old_p, None)
+            for af, asig in agy_sigs:
+                hit = _EXT_AGY_FILES.get(af)
+                if hit is None or hit[0] != asig:
+                    agy_changed.append(af)
+            live_ds = set(sig_maps["dsh"])
+            for old_p in list(_EXT_DSH_FILES):
+                if old_p not in live_ds:
+                    _EXT_DSH_FILES.pop(old_p, None)
+            for df, dsig in dsh_sigs:
+                hit = _EXT_DSH_FILES.get(df)
+                if hit is None or hit[0] != dsig:
+                    dsh_changed.append(df)
+                    dsh_sizes[df] = dsig[1]
+            if not zcode_sigs:
+                _EXT_SRC_CACHE.pop("zcode", None)
+            elif _EXT_SRC_CACHE.get("zcode", (None,))[0] != zcode_sigs:
+                dirty_whole_srcs.append("zcode")
 
     def _apply_cached_digest(s):
         """若该外部会话 digest 命中逐会话缓存，直接挂上并返回 True。"""
@@ -3246,7 +3275,9 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                             fut_single_map = {pool.submit(_scan_existing, p): p for p in wb_big}
                             fut_batch_set = {pool.submit(_scan_chunk, wb_small[i:i + 8])
                                              for i in range(0, len(wb_small), 8)}
-                        if bridge is not None:
+                        if non_cx_cached is not None:
+                            external.extend(dict(s) for s in non_cx_cached)
+                        elif bridge is not None:
                             new_ag = []
                             for f in f_agy_batch:
                                 for it in f.result():
@@ -3272,23 +3303,24 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                                     part,
                                     lambda s: (sig_maps["dsh"].get(s.get("file"), (0, 0))[1]
                                                or s.get("calls") or 0))
-                        for src_name, f in f_exts:
-                            raw_part = f.result()
-                            if raw_part is None:
-                                ext_had_error = True
-                                part = _cached_whole_src(src_name)
-                            else:
-                                _EXT_SRC_CACHE[src_name] = (zcode_sigs, raw_part)
-                                part = [dict(s) for s in raw_part]
-                            external.extend(part)
-                            if not light and part:
-                                _submit_digests(part, lambda s: (s.get("calls") or 0))
-                        f_exts.clear()
-                        if "zcode" not in dirty_whole_srcs:
-                            part = _cached_whole_src("zcode")
-                            external.extend(part)
-                            if not light and part:
-                                _submit_digests(part, lambda s: (s.get("calls") or 0))
+                        if non_cx_cached is None:
+                            for src_name, f in f_exts:
+                                raw_part = f.result()
+                                if raw_part is None:
+                                    ext_had_error = True
+                                    part = _cached_whole_src(src_name)
+                                else:
+                                    _EXT_SRC_CACHE[src_name] = (zcode_sigs, raw_part)
+                                    part = [dict(s) for s in raw_part]
+                                external.extend(part)
+                                if not light and part:
+                                    _submit_digests(part, lambda s: (s.get("calls") or 0))
+                            f_exts.clear()
+                            if "zcode" not in dirty_whole_srcs:
+                                part = _cached_whole_src("zcode")
+                                external.extend(part)
+                                if not light and part:
+                                    _submit_digests(part, lambda s: (s.get("calls") or 0))
                     if light:
                         local = []
                         for f in futs_single:
@@ -3381,6 +3413,9 @@ def _scan_sources(changed, force, light=False, local_ws=None):
             _load_disk_codex_digests(cx_part)
         cx_packs.clear()
         out_ext.extend(cx_part)
+        if non_cx_cached is not None:
+            out_ext.extend(dict(s) for s in non_cx_cached)
+            return out_ext, had_err
         new_ag = []
         for p in agy_changed:
             it = _scan_ext_file(("antigravity", p))

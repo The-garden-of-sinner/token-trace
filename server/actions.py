@@ -548,8 +548,10 @@ def waste(host, q, *, snapshot=None):
         item["usage_carry_tokens"] += carry
 
     options = bounds, threshold, priority
-    # 网页重选原因时沿用同一版本的统计。无版本的独立快照始终就地计算。
-    cache = "waste" if priority and (snapshot is None or snapshot["s"].get("_rev")) else ""
+    # 优先级结果不含命令/路径，单独存在 "waste" 槽；明细视图隔离存在 "waste_obs" 槽，
+    # 同受版本指纹、权限隔离、隐私清空与 4 MiB 压缩预算约束。无版本快照始终就地计算。
+    cache = (("waste" if priority else "waste_obs")
+             if (snapshot is None or snapshot["s"].get("_rev")) else "")
 
     def matches(resolve):
         for s in scans.tracked(targets):

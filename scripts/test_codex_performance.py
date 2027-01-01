@@ -378,6 +378,74 @@ class Streaming(unittest.TestCase):
             self.assertEqual(len(cands), 1)
             self.assertEqual((cands[0][0], cands[0][1]["k"]), (1, "injected"))
 
+    def test_json_top_depth_one_matches_reference(self):
+        import gen_trace as G
+
+        def ref(buf, limit):
+            depth, in_str, esc = 0, False, False
+            for b in buf[:limit]:
+                if in_str:
+                    if esc:
+                        esc = False
+                    elif b == 92:
+                        esc = True
+                    elif b == 34:
+                        in_str = False
+                else:
+                    if b == 34:
+                        in_str = True
+                    elif b == 123:
+                        depth += 1
+                    elif b == 125:
+                        depth -= 1
+            return (not in_str) and depth == 1
+
+        cases = [
+            b'{"a":1,"b":',
+            b'{"a":"x\\"}","b":',
+            b'{"a":"x\\\\","b":',
+            b'{"a":"x\\',
+            b'{"a":{"nested":1},"b":',
+            b'{"a":"{unclosed","b":',
+            b'{"a":"}","b":',
+            b'{"a":"abc\\"def\\"ghi","b":',
+            b'{"a":"\\\\\\"\\\\\\"","b":',
+            b'{"a":"trailing\\"',
+            b'"a"{"b":',
+            b'{"a":"\x00',
+            b'{}',
+            b'{',
+        ]
+        for buf in cases:
+            for limit in (len(buf), max(0, len(buf) - 1)):
+                self.assertEqual(G._json_top_depth_one(buf, limit), ref(buf, limit), (buf, limit))
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and not os.environ.get("TRACE_FORCE_SPAWN"),
+                         "Linux fork/forkserver threshold")
+    def test_find_blocks_parallel_with_mixed_codex_target(self):
+        from concurrent.futures import ProcessPoolExecutor
+        from unittest.mock import MagicMock
+        import trace_server as T
+
+        big_cx = {"id": "codex-big", "ws": "w", "src": "codex", "path": "codex://big",
+                  "file": "", "source_bytes": 18 * 1024 * 1024, "calls": 1}
+        wb = {"id": "wb-small", "ws": "w", "src": "workbuddy", "path": "/tmp/nonexistent.jsonl",
+              "file": "", "source_bytes": 1024, "calls": 1}
+        pool = MagicMock()
+        fut = MagicMock()
+        fut.result.return_value = []
+        pool.__enter__.return_value = pool
+        pool.__exit__.return_value = False
+        pool.submit.return_value = fut
+        with patch.dict(os.environ, {"TRACE_NO_FIND_PARALLEL": "", "TRACE_NO_PREFILTER": "1"}, clear=False), \
+                patch.object(T.STORE, "sessions", return_value=[big_cx, wb]), \
+                patch.object(T.STORE, "_cache", {}), \
+                patch.object(T.G, "_can_spawn_pool", return_value=True), \
+                patch.object(ProcessPoolExecutor, "__new__", return_value=pool) as ctor:
+            T.FIND_CACHE.clear()
+            T.find_blocks("needle_mixed_par", refresh=True)
+            self.assertTrue(ctor.called)
+
 
 if __name__ == "__main__":
     unittest.main()
