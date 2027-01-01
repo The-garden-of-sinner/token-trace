@@ -568,6 +568,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
     reason_out = []
     # 加密思考字节级统计：[enc_count, enc_bytes, summary_count, reasoning_output_tokens]
     enc_stats = [0, 0, 0, 0]
+    is_reasoning = [False]
     events, messages = [], {}
     reset_pending = False
     bad = 0
@@ -594,6 +595,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
             return False
         if pt not in _RESPONSE_BLOCK_TYPES:
             if pt == b"reasoning" and want_reason_out:
+                is_reasoning[0] = True
                 return False
             return not ((keep_ctx or turn_index) and pt == b"compaction")
         if keep_ctx or (turn_index and pt == b"message"):
@@ -620,18 +622,27 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
 
     def _filter_reasoning_raw(raw_b, hb):
         """对 reasoning 行做字节级加密统计与空摘要快跳；返回 None 表示无需 JSON 解码。"""
-        if not want_reason_out:
-            return raw_b
-        top_t, pt, _ = _record_types(hb)
-        if top_t != b"response_item" or pt != b"reasoning":
-            return raw_b
-        empty_sum = _is_empty_reasoning_summary(hb)
-        search_from = 0
-        if not empty_sum:
-            bounds = _reasoning_summary_bounds(raw_b)
-            if bounds is not None:
-                search_from = bounds[1]
-        enc_span = _json_str_value_span(raw_b, b'"encrypted_content"', start=search_from)
+        sp = hb.find(b'"summary":[]')
+        if sp > 0 and hb[sp - 1] in (44, 123):
+            empty_sum = True
+            search_from = sp + 12
+        else:
+            empty_sum = _is_empty_reasoning_summary(hb)
+            search_from = 0
+            if not empty_sum:
+                bounds = _reasoning_summary_bounds(raw_b)
+                if bounds is not None:
+                    search_from = bounds[1]
+        ep = raw_b.find(b'"encrypted_content":"', search_from)
+        if ep > 0 and raw_b[ep - 1] in (44, 123):
+            vs = ep + 21
+            ve = raw_b.find(b'"', vs)
+            if ve >= vs and raw_b.find(b"\\", vs, ve) < 0:
+                enc_span = (vs, ve)
+            else:
+                enc_span = _json_str_value_span(raw_b, b'"encrypted_content"', start=search_from)
+        else:
+            enc_span = _json_str_value_span(raw_b, b'"encrypted_content"', start=search_from)
         if enc_span is not None and enc_span[1] > enc_span[0]:
             enc_stats[0] += 1
             enc_stats[1] += enc_span[1] - enc_span[0]
@@ -675,7 +686,8 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
                                     pos = end + 1
                                     continue
                             raw_b = mm[pos:end]
-                            if want_reason_out and b"reasoning" in hb:
+                            if is_reasoning[0]:
+                                is_reasoning[0] = False
                                 raw_b = _filter_reasoning_raw(raw_b, hb)
                                 if raw_b is None:
                                     pos = end + 1
@@ -709,8 +721,9 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
                         (lambda: b'"token_count"' in raw) if is_long else None,
                         (lambda: raw[:4096]) if is_long else None):
                     continue
-            if want_reason_out and b"reasoning" in raw[:512]:
-                raw = _filter_reasoning_raw(raw, raw[:512])
+            if is_reasoning[0]:
+                is_reasoning[0] = False
+                raw = _filter_reasoning_raw(raw, hb)
                 if raw is None:
                     continue
             raw = strip_image_payloads(raw)
