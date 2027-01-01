@@ -288,8 +288,9 @@ def _row(sid, idx, b, text):
 
 
 def coverage(s):
+    # 缺 src 的旧会话沿用 views.py 原默认 workbuddy，避免误判为 unknown。
     return {"workbuddy": "visible_range", "dsh": "visible_range",
-            "codex": "markers", "antigravity": "inferred"}.get(s.get("src"), "unknown")
+            "codex": "markers", "antigravity": "inferred"}.get(s.get("src", "workbuddy"), "unknown")
 
 
 def timeline(host, d, q):

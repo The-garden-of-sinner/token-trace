@@ -332,6 +332,45 @@ class DshEvidence(unittest.TestCase):
                           by_cid["c2"].get("tool_status"), by_cid["c2"].get("tool_error_code")),
                          ("failed", "tool_status", "error", "CODE_RUN_FAILED"))
         self.assertEqual(history.coverage({"src": "dsh"}), "visible_range")
+        # 缺 src 的旧会话沿用默认 workbuddy，避免 v_compact 误显示「仅展示标记」。
+        self.assertEqual(history.coverage({}), "visible_range")
+
+    def test_tool_ok_boundaries(self):
+        """isError 缺失/None、isError=false 但 error 共存、shell 退出码优先。"""
+        from core import events
+        from server import history
+
+        def rc_call(cid, name="run_code"):
+            return event("tool/call", turn=1, step=1, callId=cid, name=name,
+                         arguments='{"code":"inspect(1)"}')
+
+        def rc_result(cid, is_error="__absent__", err=None, text="ok"):
+            msg = dict(role="tool", toolCallId=cid, source=dict(kind="tool", callId=cid),
+                       content=[dict(type="text", text=text)])
+            if is_error != "__absent__":
+                msg["isError"] = is_error
+            extra = dict(error=err) if err else {}
+            return event("tool/result", turn=1, step=1, message=msg, **extra)
+
+        rows = [start(), user(),
+                rc_call("c1"), rc_result("c1"),                                  # isError 缺失
+                rc_call("c2"), rc_result("c2", None),                            # isError=None
+                rc_call("c3"), rc_result("c3", False, dict(code="E")),           # isError=false 但 error 共存
+                bash_call("c4"), bash_result("c4", "done\n[exit code: 3]"),      # shell 非 0
+                rc_call("c5", "bash"), rc_result("c5", False, text="clean")]     # shell isError=false 无标记
+        r = parse_rows(rows)
+        idx_of = {b.get("cid"): i for i, b in enumerate(r["ctx"]) if b["k"] == "tool_call"}
+        events.link_tools(r["ctx"])
+        res = {a["idx"]: a for a in history.actions({"id": "dsh-sample", "src": "dsh"}, r["ctx"])}
+        by_cid = {cid: res[i] for cid, i in idx_of.items()}
+        for cid in ("c1", "c2"):
+            self.assertEqual((by_cid[cid]["status"], by_cid[cid]["status_basis"]),
+                             ("unknown", "none"), cid)
+        # isError=false 但 error 共存时错误优先，不能误标成 tool_ok。
+        self.assertEqual((by_cid["c3"]["status"], by_cid["c3"]["status_basis"],
+                          by_cid["c3"].get("tool_status")), ("failed", "tool_status", "error"))
+        self.assertEqual((by_cid["c4"]["status"], by_cid["c4"]["exit_code"]), ("failed", 3))
+        self.assertEqual((by_cid["c5"]["status"], by_cid["c5"]["status_basis"]), ("ok", "exit_code"))
 
     def test_source_kinds_compaction_and_per_turn(self):
         from core import events
