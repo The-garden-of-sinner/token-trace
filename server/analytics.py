@@ -2044,6 +2044,10 @@ def _route(path, q):
                 return json_bytes({"ok": False, "error": "block out of range: %d" % idx}, 404)
         items = [_block_payload(idx, d["ctx"][idx]) for idx in idxs]
         return json_bytes(env(items, total=len(items), sid=sid, ts_unit="unix_ms"))
+    mm = re.match(r"^/blocks/(\d+)/images$", rest)
+    if mm:
+        from . import images
+        return images.block_images(_T, sid, d, int(mm.group(1)), q)
     mm = re.match(r"^/blocks/(\d+)/find$", rest)
     if mm:
         idx = int(mm.group(1))

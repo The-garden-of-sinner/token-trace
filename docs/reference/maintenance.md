@@ -14,7 +14,7 @@
 | 文件 | 作用 |
 | --- | --- |
 | `trace_server.py` | 完整模式入口：配置、数据层（`Store`）、搜索与排行计算、可视化原语及 `main()`；晚绑定并重导出 `server/` 符号，隐私开关写入独立设置文件 |
-| `server/` | `__main__.py`（桌面服务入口）、`theme.py`（样式与 CSS 压缩）、`views.py`（HTML 视图）、`retrieval.py`（消息检索）、`history.py`（摘录与时间线）、`handoff.py`（候选与交接）、`codex_runs.py`（异步执行证据）、`actions.py`（操作、携带量和子代理核算）、`comparison.py`（两期用量对照）、`scans.py`（并行分析与进度）、`analytics.py`（JSON API 与统计导出）、`routing.py`（路由与 HTTP 响应） |
+| `server/` | `__main__.py`（桌面服务入口）、`theme.py`（样式与 CSS 压缩）、`views.py`（HTML 视图）、`retrieval.py`（消息检索）、`history.py`（摘录与时间线）、`handoff.py`（候选与交接）、`codex_runs.py`（异步执行证据）、`actions.py`（操作、携带量和子代理核算）、`comparison.py`（两期用量对照）、`scans.py`（并行分析与进度）、`images.py`（Codex 块内图片按需读取）、`analytics.py`（JSON API 与统计导出）、`routing.py`（路由与 HTTP 响应） |
 | `core/` | `cli.py`、`demo.py`（内存回放虚构会话）、`share.py`（仅数字的 SVG 分享图）、`windows_app.py`（单文件部署与版本切换）、`events.py`、`text.py`、`privacy.py`、`desktop.py`（Linux 启停探活与源码指纹）、`memory.py`、`bloom.py`、`index_cache.py` |
 | `sources/` | 五大只读数据源适配器（`codex` / `zcode` / `dsh` / `antigravity` / `_zstd`）与统一桥接层 `bridge.py` |
 | `gen_trace.py` | 解析原语 + 静态模式生成器；`build(path, full=True)` 供服务复用 |
@@ -54,7 +54,7 @@ README 使用的中英文 SVG 放在 `docs/figure/`。
 
 ## 路由声明与自检
 
-`server/routing.py` 定义并由 `trace_server.py` 重导出的 `ROUTE_SPEC` 是 **55 条**（21 HTML + 34 JSON）路由 / 端点的单一事实源。
+`server/routing.py` 定义并由 `trace_server.py` 重导出的 `ROUTE_SPEC` 是 **56 条**（21 HTML + 35 JSON）路由 / 端点的单一事实源。
 每条声明带 `pattern`（HTML 正则）、`view`（处理函数）、`route`（文档路径）、
 `doc`（说明）与 `sample`（自检样例）；`HTML_ROUTES` 分发表和 `/api` 文档页的两张表
 都从它生成。新增 JSON 端点需要同步 `server/analytics.py` 的分发和路由声明，新增模块还需纳入 Windows 打包清单。
@@ -93,7 +93,7 @@ TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 `selftest.py` 起临时服务（默认 8899）后依次核对以下项目。声明无重复且与分发逐条一致、
 全部 view 可调用、21 个 HTML 路由的状态码 / 单页 ≤ 200 KB / 严格零脚本
 （`<script>`、内联事件、`javascript:`、外链资源与 `<link>` 全为 0）/ 页脚体积与
-实际响应一致、32 个 API 的 `{ok:true}` 信封、`/api` 文档覆盖全部声明、
+实际响应一致、35 个 JSON 端点的 `{ok:true}` 信封、`/api` 文档覆盖全部声明、
 **压缩感知专项**（方向一致、旧块仍可打开、区间外返回 `None`、
 真实 `pin` 不受影响、未压缩会话 `vf` 全 0）、7 个分页路由 `p=999` 不出现空表、
 首页放大索引 33 / 132 / 400 会话均 ≤ 200 KB、空库首页样式完整、
@@ -101,7 +101,7 @@ TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 只读查询不写盘与 `write_files=false`。结束自动 `POST /shutdown` 退出，
 有失败返回 1。分页统一走 `clamp_p()`，与 `pager()` 同步夹取页码。
 
-v2.3.1 在 Linux 隔离演示库上通过 **670 项自检**。21 条 HTML 路由全部返回 200，页面不含脚本，单页均 ≤ 200 KB。`core/demo_page.py` 供 `/demo` 和 `tt demo --html` 共用，测试逐字节比较同一语言的网页和离线输出。
+v2.3.2 在 Linux 隔离演示库上通过 **678 项自检**，本轮新增块内嵌图片接口后为 **680 项**。21 条 HTML 路由全部返回 200，页面不含脚本，单页均 ≤ 200 KB。`core/demo_page.py` 供 `/demo` 和 `tt demo --html` 共用，测试逐字节比较同一语言的网页和离线输出。
 Windows 上实跑 **595 项**（跳过 18 项 POSIX/Linux 专属用例：`start.sh` 启停探活、
 Linux 桌面启动器与 `--listen-fd` 接管），本机剩 3 项平台环境相关失败
 （`start.sh status` 的 `python3` 解析、Linux `malloc_trim`）。

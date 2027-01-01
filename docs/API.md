@@ -18,7 +18,7 @@ curl --noproxy '*' "$BASE/api/sessions?sort=latest&fields=id,src,mtime&limit=3"
 
 - 端口取 `TRACE_PORT`。探活应返回 200 且响应头含 `Server: TokenTrace/`。设置了 `TRACE_TOKEN` 时，每个请求都要加 `Authorization: Bearer <令牌>`。不要在 URL 里放令牌。
 - 将返回的 `data[].id` 原样填入下表的 `<sid>`，保留平台前缀。例子中的 `<idx>` 是从 0 起的块号，`<seq>` 是从 1 起的调用号。
-- 本文对应 **v2.3.2**，共 34 个 JSON 端点。v2.3.1 发布时为 31 个，v2.3.0 有 30 个（缺少 `turn-status`）。在本机打开 `/api`，或读 `/api/schema` 的 `data.endpoints[].route` 确认版本支持，比较路径前去掉查询串。
+- 本文对应 **v2.3.2**（含本轮开发更新），共 35 个 JSON 端点。v2.3.2 发布时为 34 个，v2.3.1 发布时为 31 个，v2.3.0 有 30 个（缺少 `turn-status`）。在本机打开 `/api`，或读 `/api/schema` 的 `data.endpoints[].route` 确认版本支持，比较路径前去掉查询串。
 
 <a id="3-统一约定"></a><a id="时间戳量纲易错点"></a>
 
@@ -48,6 +48,7 @@ curl --noproxy '*' "$BASE/api/sessions?sort=latest&fields=id,src,mtime&limit=3"
 | `GET /api/s/<sid>/blocks/<idx>` | 块原文，按字符分页、`full=1` 取全文或 `decode=1` 解参数 |
 | `GET /api/s/<sid>/blocks/<idx>/find` | 块内命中位置和分片 |
 | `GET /api/s/<sid>/blocks/<idx>/users` | 哪些调用携带过该块 |
+| `GET /api/s/<sid>/blocks/<idx>/images` | 按需读取 Codex 主分片块内嵌图片元信息；`raw=1&i=0` 返回第 `i` 张位图二进制 |
 | `GET /api/s/<sid>/outputs/<seq>` | 输出原文，`seg` 指定段 |
 
 <a id="按证据交接"></a><a id="轮次状态"></a><a id="跨分片核查与续等"></a>

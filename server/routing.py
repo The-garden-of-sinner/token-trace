@@ -147,6 +147,7 @@ def _build_routes():
           "按块精确检索：命中块、命中数、命中分片（支持按会话 mtime 筛时间范围）",
           "/api/find?q=token&limit=3"),
         A("/api/s/<sid>/blocks/<idx>/find?q=&offset=&limit=", "单块内全部命中位置与所在分片", "/api/s/{sid}/blocks/0/find?q=token&limit=3"),
+        A("/api/s/<sid>/blocks/<idx>/images?raw=1&i=0", "按需读取 Codex 主分片块内嵌图片元信息；raw=1 时返回第 i 张位图二进制（PNG/JPEG/GIF/WebP）", "/api/s/{sid}/blocks/0/images"),
         A("/api/actions?sid=&ws=&ws_mode=&src=&q=&file=&tool=&operation=&status=&from=&to=&max_sessions=&offset=&limit=&fresh=",
           "工具请求和实际结果，默认最近 12 个匹配会话，按操作时间筛选", "/api/actions?sid={sid}&limit=3"),
         A("/api/waste?sid=&ws=&ws_mode=&src=&from=&to=&view=&reason=&min_tokens=&max_sessions=&offset=&limit=&fresh=",

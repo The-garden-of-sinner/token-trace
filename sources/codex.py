@@ -17,6 +17,8 @@
 - 逐次 usage 写在响应之后。详情和深索引以本次首条回复/工具调用之前的块作为输入，
   对齐本批工具与输出。压缩事件只作标记，不伪造替换后的上下文。
 """
+import base64
+import binascii
 import collections
 import glob
 import hashlib
@@ -33,14 +35,20 @@ except ImportError:                   # 直接运行本文件自测
     from _zstd import iter_lines_raw as _zlines
 
 try:
-    from core.text import add_day_usage, cjk_count as _cjk_count, est_tokens as _est, _ms, day_key as _day_key, strip_image_payloads
+    from core.text import (add_day_usage, cjk_count as _cjk_count, est_tokens as _est, _ms,
+                           day_key as _day_key, strip_image_payloads,
+                           _decode_img_dims, _img_meta_bytes)
 except ImportError:
     try:
-        from ..core.text import add_day_usage, cjk_count as _cjk_count, est_tokens as _est, _ms, day_key as _day_key, strip_image_payloads
+        from ..core.text import (add_day_usage, cjk_count as _cjk_count, est_tokens as _est, _ms,
+                                 day_key as _day_key, strip_image_payloads,
+                                 _decode_img_dims, _img_meta_bytes)
     except ImportError:
         import sys
         sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        from core.text import add_day_usage, cjk_count as _cjk_count, est_tokens as _est, _ms, day_key as _day_key, strip_image_payloads
+        from core.text import (add_day_usage, cjk_count as _cjk_count, est_tokens as _est, _ms,
+                               day_key as _day_key, strip_image_payloads,
+                               _decode_img_dims, _img_meta_bytes)
 
 _CODEX_SYS_TAGS = (
     "environment_context",
@@ -1941,15 +1949,19 @@ def _response_type(head):
     return pt if pt is None or pt in _RESPONSE_BLOCK_TYPES else b""
 
 
-def _iter_block_lines(file_path, reverse):
-    """先判定行首，mmap 上不复制确定不产块的长行。压缩文件只支持正向流。"""
+def _iter_block_lines(file_path, reverse, *, offsets=False):
+    """先判定行首，mmap 上不复制确定不产块的长行。压缩文件只支持正向流。
+
+    offsets=True 时每项为 (字节偏移, 行字节, pt_fast)，压缩文件偏移为 None；
+    默认保持 (行字节, pt_fast) 不变。
+    """
     if file_path.endswith((".zst", ".zstd")):
         if reverse:
             raise ValueError("compressed rollout cannot seek backwards")
         for raw in _zlines(file_path):
             pt = _response_type(raw[:512])
             if pt != b"" and raw and not raw.isspace():
-                yield raw, pt
+                yield (None, raw, pt) if offsets else (raw, pt)
         return
     import mmap
     with open(file_path, "rb") as fh:
@@ -1976,7 +1988,8 @@ def _iter_block_lines(file_path, reverse):
                 head = mm[start:head_end]
                 pt = _response_type(head)
                 if pt != b"":
-                    yield head if end - start <= 512 else mm[start:end], pt
+                    raw = head if end - start <= 512 else mm[start:end]
+                    yield (start, raw, pt) if offsets else (raw, pt)
 
 
 _FOLD_CHUNK = 256 * 1024
@@ -2312,6 +2325,336 @@ def find_blocks_fast(file_path, term, needles, fold, max_hits, max_parts,
         return rows
     except (OSError, ValueError, RuntimeError):
         return None
+
+
+# ------------------------------------------------ 按需读取块内嵌图片（只查主分片原文件）
+# 图片 base64 在解析前已被 strip_image_payloads 剥离，不进入 ctx / Bloom / 索引；
+# 只有显式查询某个块的图片时，才按块号定位主分片的那一行原始 JSON 并解码图片。
+# 该过程不修改 parse() 产物与索引 schema，也不缓存图片字节。
+IMAGE_MAX_BYTES = 20 * 1024 * 1024
+BLOCK_IMAGES_MAX = 50
+
+
+class BlockImageError(Exception):
+    """块图片请求不可满足：reason 为 range / mismatch / url / oversized / unsupported。"""
+
+    def __init__(self, reason, message=""):
+        super().__init__(message or reason)
+        self.reason = reason
+
+
+def _sniff_image_mime(raw):
+    """按魔数识别可安全内联的位图格式，避免把未知主动内容当图片返回。"""
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png", "png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg", "jpeg"
+    if raw[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif", "gif"
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp", "webp"
+    return None
+
+
+def _decode_block_line(raw):
+    """解码未经剥离的原始 JSONL 行；保留内嵌 base64，失败返回 None。"""
+    if not raw:
+        return None
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raw = raw[3:]
+    try:
+        d = json.loads(raw.decode("utf-8"))
+    except UnicodeDecodeError:
+        try:
+            d = json.loads(raw.decode("utf-8", "replace"))
+        except (ValueError, RecursionError):
+            return None
+    except (ValueError, RecursionError):
+        return None
+    return d if isinstance(d, dict) else None
+
+
+def _raw_block_info(d):
+    """未剥离原始行对应的 (块分类, 标签, 时间戳)；非块行返回 None，口径与 parse() 一致。"""
+    if not isinstance(d, dict) or d.get("type") != "response_item":
+        return None
+    pl = d.get("payload")
+    if not isinstance(pl, dict):
+        return None
+    pt = pl.get("type")
+    if pt == "message":
+        role = pl.get("role") or "assistant"
+        k = {"user": "user", "assistant": "assistant"}.get(role, "injected")
+        if k == "user" and _is_injected_user(_text(pl)):
+            k = "injected"
+        label = {"user": "用户输入", "assistant": "助手回复", "injected": "系统提示"}[k]
+    elif pt in _BLOCK_KIND and _BLOCK_KIND[pt]:
+        k = _BLOCK_KIND[pt]
+        label = {"tool_call": "工具参数 · %s" % (pl.get("name") or ""),
+                 "tool_result": "工具返回 · %s" % (pl.get("name") or ""),
+                 "injected": "系统提示"}[k]
+    else:
+        return None
+    return k, label, _ms(d.get("timestamp"))
+
+
+def _verify_block_line(d, expect_ts, expect_label, expect_kind):
+    info = _raw_block_info(d)
+    if info is None:
+        return None
+    k, label, ts = info
+    if expect_kind is not None and k != expect_kind:
+        return None
+    if expect_label is not None and label != expect_label:
+        return None
+    if expect_ts is not None and ts != expect_ts:
+        return None
+    return info
+
+
+def _read_line_at(path, offset):
+    if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+        return None
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(offset)
+            raw = fh.readline()
+    except OSError:
+        return None
+    return raw.rstrip(b"\r\n") if raw else None
+
+
+def _locate_block_line_exact(path, idx, expect_ts, expect_label, expect_kind):
+    count = 0
+    for off, raw, _pt in _iter_block_lines(path, False, offsets=True):
+        d = _decode_block_line(raw)
+        if d is None:
+            continue
+        info = _raw_block_info(d)
+        if info is None:
+            continue
+        if count == idx:
+            hit = _verify_block_line(d, expect_ts, expect_label, expect_kind)
+            if hit is None:
+                raise BlockImageError("mismatch", "block index does not match source file; refresh the session")
+            return off, hit, d
+        count += 1
+    raise BlockImageError("range", "block index out of range")
+
+
+def _locate_block_line(path, idx, expect_ts, expect_label, expect_kind, offset_hint=None):
+    """定位主分片第 idx 块的原始行，返回 (offset, (kind, label, ts), payload)。"""
+    if not isinstance(idx, int) or isinstance(idx, bool) or idx < 0:
+        raise BlockImageError("range", "block index out of range")
+    if offset_hint is not None and not path.endswith((".zst", ".zstd")):
+        raw = _read_line_at(path, offset_hint)
+        if raw:
+            d = _decode_block_line(raw)
+            hit = _verify_block_line(d, expect_ts, expect_label, expect_kind)
+            if hit is not None:
+                return offset_hint, hit, d.get("payload") or {}
+    count = 0
+    for off, raw, pt in _iter_block_lines(path, False, offsets=True):
+        d = None
+        if pt is None:
+            d = _decode_block_line(raw)
+            if _raw_block_info(d) is None:
+                continue
+        if count == idx:
+            if d is None:
+                d = _decode_block_line(raw)
+            hit = _verify_block_line(d, expect_ts, expect_label, expect_kind)
+            if hit is None:
+                break
+            return off, hit, d.get("payload") or {}
+        count += 1
+    return _locate_block_line_exact(path, idx, expect_ts, expect_label, expect_kind)
+
+
+def _split_image_url(u, item_type, detail):
+    if u.startswith("data:image/"):
+        comma = u.find(",")
+        if comma > 0:
+            header = u[5:comma]
+            parts = header.split(";")
+            mime = parts[0].strip().lower()
+            if any(p.strip().lower() == "base64" for p in parts[1:]):
+                return "base64", u[comma + 1:], mime, item_type, detail
+    return "url", u, None, item_type, detail
+
+
+def _image_entry_payload(it):
+    """把单个图片项归一为 (kind, value, media_type, item_type, detail)。"""
+    tp = it.get("type")
+    item_type = tp if isinstance(tp, str) else None
+    detail = it.get("detail") if isinstance(it.get("detail"), str) else None
+    if tp == "image":
+        src = it.get("source")
+        if isinstance(src, dict):
+            st = src.get("type")
+            if st == "base64" and isinstance(src.get("data"), str):
+                mt = src.get("media_type") if isinstance(src.get("media_type"), str) else None
+                return "base64", src["data"], mt, item_type, detail
+            if st == "url" and isinstance(src.get("url"), str):
+                return "url", src["url"], None, item_type, detail
+    u = it.get("image_url")
+    if isinstance(u, dict):
+        u = u.get("url")
+    if not isinstance(u, str):
+        u = it.get("url")
+    if not isinstance(u, str):
+        return None
+    return _split_image_url(u, item_type, detail)
+
+
+def _iter_payload_image_payloads(pl):
+    """按出现顺序产出消息 content / 工具 output 中的图片载荷。"""
+    pt = pl.get("type")
+    if pt in ("message", "agent_message"):
+        src = pl.get("content")
+    elif pt in ("function_call_output", "custom_tool_call_output"):
+        src = pl.get("output")
+    else:
+        return
+
+    def walk(val, depth):
+        if depth > 8:
+            return
+        if isinstance(val, list):
+            for it in val:
+                yield from walk(it, depth + 1)
+            return
+        if not isinstance(val, dict):
+            return
+        tp = val.get("type")
+        src_obj = val.get("source")
+        is_img = (tp in _IMAGE_TYPES or "image_url" in val
+                  or (isinstance(src_obj, dict) and src_obj.get("type") in ("base64", "url")
+                      and str(src_obj.get("media_type") or val.get("media_type") or "").startswith("image/")))
+        if is_img:
+            payload = _image_entry_payload(val)
+            if payload is not None:
+                yield payload
+            return
+        for key in ("content", "output", "result", "items", "parts"):
+            child = val.get(key)
+            if isinstance(child, (list, dict)):
+                yield from walk(child, depth + 1)
+
+    yield from walk(src, 0)
+
+
+def _decode_base64_image(b64_str, media_type, item_type, detail, max_bytes):
+    clean = "".join(b64_str.split())
+    if not clean:
+        return None
+    ref = {"kind": "base64"}
+    if item_type:
+        ref["type"] = item_type
+    if detail:
+        ref["detail"] = detail
+    mime = (media_type or "").strip().lower()
+    est = len(clean) * 3 // 4
+    if est > max_bytes:
+        ref.update(bytes=est, oversized=True, downloadable=False)
+        if mime:
+            ref["mime"] = mime
+        return ref, None
+    try:
+        raw = base64.b64decode(clean, validate=False)
+    except (ValueError, binascii.Error):
+        return None
+    if not raw:
+        return None
+    sn = _sniff_image_mime(raw)
+    fmt = sn[1] if sn else (mime.split("/", 1)[1].split("+", 1)[0]
+                            if mime.startswith("image/") else "image")
+    b64_bytes = clean.encode("ascii", "ignore")
+    dims = _decode_img_dims(fmt, b64_bytes)
+    meta = _img_meta_bytes(fmt.encode("ascii", "ignore"), b64_bytes).decode("ascii")
+    ref.update(bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest(),
+               mime=(sn[0] if sn else (mime or "application/octet-stream")),
+               format=fmt, meta=meta, downloadable=bool(sn))
+    if dims is not None:
+        ref["width"], ref["height"] = dims
+    if not sn:
+        ref["note"] = "unsupported image data"
+    return ref, raw
+
+
+def _collect_payload_images(pl, max_images, max_bytes):
+    refs = []
+    truncated = False
+    for payload in _iter_payload_image_payloads(pl):
+        if len(refs) >= max_images:
+            truncated = True
+            break
+        kind, value, media_type, item_type, detail = payload
+        if kind == "base64":
+            got = _decode_base64_image(value, media_type, item_type, detail, max_bytes)
+        else:
+            ref = {"kind": "url", "url": value, "downloadable": False}
+            if item_type:
+                ref["type"] = item_type
+            if detail:
+                ref["detail"] = detail
+            got = (ref, None)
+        if got is not None:
+            refs.append(got[0])
+    return refs, truncated
+
+
+def read_block_images(path, idx, *, expect_ts=None, expect_label=None, expect_kind=None,
+                      offset_hint=None, max_images=BLOCK_IMAGES_MAX, max_bytes=IMAGE_MAX_BYTES):
+    """按块号读取 Codex 主分片原始行并返回内嵌图片元信息（不含 base64）。
+
+    只读源文件，不经过 strip_image_payloads，不写缓存与索引。
+    """
+    off, hit, pl = _locate_block_line(path, idx, expect_ts, expect_label, expect_kind, offset_hint)
+    k, label, ts = hit
+    refs, truncated = _collect_payload_images(pl, max_images, max_bytes)
+    images = []
+    for i, ref in enumerate(refs):
+        row = {"i": i}
+        row.update(ref)
+        images.append(row)
+    return {"offset": off, "kind": k, "label": label, "ts": ts,
+            "images": images, "count": len(images), "truncated": truncated}
+
+
+def read_block_image_data(path, idx, n, *, expect_ts=None, expect_label=None, expect_kind=None,
+                          offset_hint=None, max_images=BLOCK_IMAGES_MAX, max_bytes=IMAGE_MAX_BYTES):
+    """按块号与块内序号读取单张内嵌位图的原始字节。
+
+    返回 (raw_bytes, mime, sha256, format)；不可取时抛 BlockImageError。
+    """
+    if not isinstance(n, int) or isinstance(n, bool) or n < 0:
+        raise BlockImageError("range", "image index out of range")
+    _off, _hit, pl = _locate_block_line(path, idx, expect_ts, expect_label, expect_kind, offset_hint)
+    seen = 0
+    for payload in _iter_payload_image_payloads(pl):
+        kind, value, media_type, item_type, detail = payload
+        if kind == "base64":
+            got = _decode_base64_image(value, media_type, item_type, detail, max_bytes)
+            if got is None:
+                continue
+            ref, raw = got
+            if seen == n:
+                if ref.get("oversized"):
+                    raise BlockImageError("oversized", "image exceeds size limit")
+                if raw is None or not ref.get("downloadable"):
+                    raise BlockImageError("unsupported", "embedded image is not a supported PNG/JPEG/GIF/WebP bitmap")
+                return raw, ref["mime"], ref["sha256"], ref["format"]
+            seen += 1
+            if seen >= max_images:
+                break
+        else:
+            if seen == n:
+                raise BlockImageError("url", "image is an external URL reference, not embedded base64")
+            seen += 1
+            if seen >= max_images:
+                break
+    raise BlockImageError("range", "image index out of range")
 
 
 if __name__ == "__main__":

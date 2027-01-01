@@ -436,6 +436,130 @@ def fetch(path, params, port, token, *, timeout=120, start=True, no_start=False,
         _stop_hint()
 
 
+def _fetch_image(path, port, token, *, no_start=False, timeout=120):
+    """读取单张图片的原始二进制，只接受 image/* 响应。"""
+    url, headers = desktop._auth_req(path, token)
+    for attempt in range(2):
+        try:
+            response = _loopback_response(port, url, headers, timeout)
+        except ConnectionRefusedError:
+            if attempt > 0:
+                raise
+            ready(port, token, no_start=no_start)
+            continue
+        try:
+            server = response.headers.get("server", "")
+            if not server.lower().startswith("tokentrace/"):
+                raise RuntimeError("端口上的服务未通过 TokenTrace 校验")
+            status = response.status
+            ctype = response.headers.get("content-type", "")
+            body = response.read()
+            if status == 200 and ctype.startswith("image/"):
+                return body
+            if status == 200:
+                raise RuntimeError("服务返回了非图片响应")
+            try:
+                msg = json.loads(body).get("error", "下载失败")
+            except (ValueError, TypeError):
+                msg = "下载失败"
+            raise RuntimeError("HTTP %d %s" % (status, msg))
+        finally:
+            response.close()
+
+
+def _run_images(args):
+    """按需查询 Codex 块内嵌图片：默认只打印元信息，--save 时落盘并打印路径。"""
+    import hashlib as _hashlib
+
+    sid_arg = args.sid
+    if not re.fullmatch(r"[0-9A-Za-z_-]+", sid_arg or ""):
+        raise ValueError("会话 ID 格式不正确")
+    idxs, seen = [], set()
+    for token in args.idx:
+        for part in str(token).split(","):
+            part = part.strip()
+            if not (part.isascii() and part.isdigit()):
+                raise ValueError("块号必须为非负整数：%s" % part)
+            val = int(part)
+            if val not in seen:
+                seen.add(val)
+                idxs.append(val)
+    if not 1 <= len(idxs) <= 20:
+        raise ValueError("每次最多批量查询 20 个块")
+    image_index = args.image_index
+    if image_index is not None and not 0 <= image_index <= 9999:
+        raise ValueError("--image 必须为 0..9999 的整数")
+    save_dir = args.save
+    if save_dir is not None and not str(save_dir).strip():
+        raise ValueError("--save 需要目录路径")
+    port = int(os.environ.get("TRACE_PORT") or 8765)
+    if not 1 <= port <= 65535:
+        raise ValueError("TRACE_PORT 必须在 1..65535 内")
+    token = os.environ.get("TRACE_TOKEN", "")
+    no_start = getattr(args, "no_start", False)
+    params = {"fresh": 1} if args.fresh else {}
+    docs = []
+    for idx in idxs:
+        docs.append(fetch("/api/s/%s/blocks/%d/images" % (sid_arg, idx), params,
+                          port, token, no_start=no_start, notify_slow=False))
+    if args.json:
+        if len(docs) == 1:
+            print(json.dumps(docs[0], ensure_ascii=False, separators=(",", ":")))
+        else:
+            print(json.dumps({
+                "ok": True,
+                "data": [d["data"] for d in docs],
+                "meta": {"total": sum(d["data"].get("count", 0) for d in docs),
+                         "blocks": len(docs), "ts_unit": "unix_ms"},
+            }, ensure_ascii=False, separators=(",", ":")))
+        return 0
+    if save_dir is not None:
+        os.makedirs(save_dir, exist_ok=True)
+    for idx, doc in zip(idxs, docs):
+        data = doc["data"]
+        images = data.get("images") or []
+        label = data.get("label") or data.get("kind") or "块"
+        selected = images if image_index is None else [im for im in images if im.get("i") == image_index]
+        if image_index is not None and not selected:
+            raise RuntimeError("块 #%d 没有第 %d 张图片（共 %d 张）" % (idx, image_index, len(images)))
+        if image_index is not None and save_dir is not None and not selected[0].get("downloadable"):
+            raise RuntimeError("块 #%d 第 %d 张图片不是可取的内嵌位图" % (idx, image_index))
+        if not images:
+            print("#%d %s · 无内嵌图片" % (idx, label))
+            continue
+        tail = "（只列前 %d 张）" % len(images) if data.get("truncated") else ""
+        print("#%d %s · %d 张图片%s" % (idx, label, data.get("count", len(images)), tail))
+        for im in selected:
+            i = im.get("i", 0)
+            if im.get("kind") == "url":
+                print("  [%d] 链接 %s（仅引用，不代下）" % (i, im.get("url") or ""))
+                continue
+            desc = im.get("meta") or "%s %dB" % (im.get("format") or "image", im.get("bytes", 0))
+            sha = im.get("sha256")
+            sha_txt = ("  sha256:%s" % sha[:12]) if sha else ""
+            if save_dir is not None and im.get("downloadable"):
+                url = im.get("url")
+                if not url:
+                    raise RuntimeError("图片地址缺失")
+                raw = _fetch_image(url, port, token, no_start=no_start)
+                if sha and _hashlib.sha256(raw).hexdigest() != sha:
+                    raise RuntimeError("图片校验失败：sha256 与元信息不一致")
+                fmt = im.get("format") or "bin"
+                ext = "jpg" if fmt == "jpeg" else fmt
+                dest = os.path.abspath(os.path.join(str(save_dir),
+                                                    "%s-b%d-i%d.%s" % (sid_arg, idx, i, ext)))
+                with open(dest, "wb") as fh:
+                    fh.write(raw)
+                print("  [%d] %s%s  → %s" % (i, desc, sha_txt, dest))
+            elif im.get("oversized"):
+                print("  [%d] %s  超过大小上限，不可读取" % (i, desc))
+            elif not im.get("downloadable"):
+                print("  [%d] %s  无法识别为 PNG/JPEG/GIF/WebP，不可读取" % (i, desc))
+            else:
+                print("  [%d] %s%s" % (i, desc, sha_txt))
+    return 0
+
+
 def _wait_reader(port, token, *, start=True):
     import threading
     from concurrent.futures import Future, TimeoutError as Deadline
@@ -623,7 +747,7 @@ def parser():
             ("audit", "核验助手完成声明与执行证据"),
             ("compare", "对照相邻等长日期区间的输入、缓存未命中与失败后重试"),
             ("around", "查看命中块前后文"), ("timeline", "读取最近或新增消息"),
-            ("block", "读取原文片段"), ("actions", "查询工具和文件操作"),
+            ("block", "读取原文片段"), ("images", "按需读取 Codex 块内嵌图片"), ("actions", "查询工具和文件操作"),
             ("commands", "查询 Shell 命令"), ("carry", "按来源统计工具结果累计携带量"),
             ("waste", "定位重复操作和大返回"), ("tree", "主会话和子代理合计")):
         p = subs.add_parser(name, help=help_text)
@@ -665,6 +789,13 @@ def parser():
                            help="每条断言原文摘录字数上限，默认 160，0 关闭")
         elif name in ("brief", "around", "timeline", "tree", "block"):
             p.add_argument("sid")
+        elif name == "images":
+            p.add_argument("sid")
+            p.add_argument("idx", nargs="+", help="块号，支持多个（如 378 411 或 378,411）")
+            p.add_argument("--image", dest="image_index", type=int,
+                           help="只查看或保存块内指定序号的图片（从 0 起）")
+            p.add_argument("--save", metavar="DIR",
+                           help="把可取的内嵌图片保存到该目录并打印文件路径")
         else:
             if name != "sessions":
                 p.add_argument("--sid")
@@ -673,7 +804,7 @@ def parser():
             g.add_argument("--here", action="store_true", help="当前目录最近的上级工作区")
             g.add_argument("--ws", help="指定工作区路径")
             p.add_argument("--exclude-sid", help="排除会话，多个用逗号隔开")
-        if name not in ("brief", "handoff", "audit", "compare", "around", "tree"):
+        if name not in ("brief", "handoff", "audit", "compare", "around", "tree", "images"):
             p.add_argument("--limit", type=int, default=2000 if name == "block" else 10)
         if name in ("sessions", "actions", "commands", "waste", "search", "compare"):
             p.add_argument("--days", type=int, help="含今天的最近 N 天")
@@ -814,6 +945,29 @@ def build_request(args):
         if "sid" in params:
             return "/api/s/%s/audit" % params.pop("sid"), params
         return "/api/audit", params
+    if cmd == "images":
+        raw_idxs = params.pop("idx")
+        idxs, seen = [], set()
+        for token in raw_idxs:
+            for part in str(token).split(","):
+                part = part.strip()
+                if not (part.isascii() and part.isdigit()):
+                    raise ValueError("块号必须为非负整数：%s" % part)
+                val = int(part)
+                if val not in seen:
+                    seen.add(val)
+                    idxs.append(val)
+        if len(idxs) != 1:
+            raise ValueError("API 路径一次只对应一个块号；CLI 会自动逐个查询多个块")
+        params.pop("save", None)
+        suffix = "blocks/%d/images" % idxs[0]
+        n = params.pop("image_index", None)
+        if n is not None:
+            if n < 0 or n > 9999:
+                raise ValueError("--image 必须为 0..9999 的整数")
+            params["raw"] = 1
+            params["i"] = n
+        return "/api/s/%s/%s" % (params.pop("sid"), suffix), params
     if cmd in ("brief", "handoff", "timeline", "around", "tree", "block"):
         suffix = "timeline" if cmd == "around" else cmd
         if cmd == "block":
@@ -1229,6 +1383,8 @@ def main(argv=None):
                 root.error("--svg cannot be combined with --block or --json")
             from core import demo
             return demo.run(args)
+        if args.cmd == "images":
+            return _run_images(args)
         path, params = build_request(args)
         port = int(os.environ.get("TRACE_PORT") or 8765)
         if not 1 <= port <= 65535:

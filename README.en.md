@@ -56,6 +56,8 @@ tt block SID 73                          # Original CI log
 
 For a background job, the first result may contain only a process ID. Follow the [polling records](docs/api-detail/sessions.md#工具执行) to the final output and exit code when available.
 
+Images embedded in Codex records can be inspected or saved on demand by block number: `tt images SID 73 --save /tmp/tt-images` (see [embedded images](docs/api-detail/sessions.md#块内嵌图片)).
+
 <a id="example-prompts"></a>
 
 ## Prompts by task

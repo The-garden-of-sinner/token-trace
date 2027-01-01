@@ -1,6 +1,6 @@
 # 会话、工具与交接
 
-[API 总表](../API.md) · [检索](#检索与刷新) · [交接](#按证据交接) · [工具](#工具执行) · [开销](#开销核查优先级) · [诊断](#会话诊断) · [轮次等待](turns.md)
+[API 总表](../API.md) · [检索](#检索与刷新) · [块内嵌图片](#块内嵌图片) · [交接](#按证据交接) · [工具](#工具执行) · [开销](#开销核查优先级) · [诊断](#会话诊断) · [轮次等待](turns.md)
 
 ## 扫描进度
 
@@ -49,6 +49,16 @@
 | `/api/s/<sid>/calls?after_seq=33&fresh=1` | 只返回序号大于 33 的调用。`/turns/<n>` 还给出可确定的 `first_idx/last_idx`、`first_seq/last_seq`、`first_ts/last_ts`。 |
 
 `brief` 的 `meta.last` 是每个角色的条数上限，`user_count`、`reply_count` 为可选消息总数，`truncated_rows` 计入对话、操作及背景中被截短的条目。摘录按规则选取，`url` 指向来源块，`result_idx` 指向工具结果。`truncated` 表示只展示部分内容。`result_has_failure` 表示结果文本里有失败信息，与命令退出状态分开判断。工具执行和助手说法分开核对，最终状态由调用方根据后续记录判断。部分来源只保留了助手块，无法准确关联的回答可以通过时间线查看。
+
+## 块内嵌图片
+
+Codex 记录中的内嵌图片在解析前已被剥离为 `_tt_img` 元信息（工具返回保留 `input_image` 结构，用户消息显示 `[图片 ...]`），不进入 `ctx`、Bloom 与倒排索引，全文搜索也搜不到图片 base64。需要原图时按块号从主分片源文件按需读取，只支持 Codex 会话的主分片（与 `tt block` 的 `ctx` 块号一致），其他来源和非主分片不提供。
+
+`GET /api/s/<sid>/blocks/<idx>/images` 返回该块的 `idx`、`kind`、`label`、`ts`、`count`、`truncated` 与 `images[]`。每张图给出 `i`（块内序号，从 0 起）、`kind`（`base64` 或 `url`）、`type`、`detail`、`format`、`mime`、`width`、`height`、`bytes`、`sha256`、`meta`（与 `[图片 ...]` / `_tt_img` 相同的「格式 宽x高 大小」）和 `downloadable`。可取的内嵌位图带 `url`，在同一路径加 `raw=1&i=<序号>` 返回原始二进制，`Content-Type` 按文件头识别为 `image/png`、`image/jpeg`、`image/gif` 或 `image/webp`，附 `X-Image-Sha256` 与 `Content-Disposition`。外链图（`https://...` 等）只返回 `url` 且 `downloadable=false`，服务端不代为请求。单块最多列出 50 张（`truncated=true` 表示还有更多），单张解码上限 20 MB。
+
+- 不解析也不缓存图片字节：按块号定位主分片原始行并核对时间戳与块类型，命中后在该文件签名未变时复用进程内的字节偏移。`meta.part=main` 标明只覆盖主分片。非 Codex 会话返回空列表并在 `meta.note` 说明不支持。
+- 块号与源文件核对不上返回 **409**，用 `fresh=1` 刷新会话后重试；块号或图片序号越界返回 **404**；`raw=1` 缺 `i`、序号非整数、对外链图或不可下载项请求 `raw=1` 返回 **400**；超过大小上限返回 **413**；文件头不属于上述位图格式返回 **422**。隐私与公开视图沿用会话可见性，隐藏的会话返回 **404**。
+- 命令行用 `tt images SID <idx> [--save DIR]` 查看元信息或保存原图，见[使用手册](../USAGE.md#块内嵌图片)。
 
 ## 按证据交接
 

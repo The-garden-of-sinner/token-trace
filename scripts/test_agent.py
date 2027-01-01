@@ -1259,6 +1259,195 @@ class CodexRunTests(unittest.TestCase):
         self.assertIsNotNone(bb.grams_u32())
         self.assertNotEqual(bb.finish(), b"\xff" * 16384)
 
+    def test_codex_block_images_api(self):
+        import io
+        import struct
+        from contextlib import redirect_stdout
+        from core import cli
+        from core.privacy import PrivacyRules
+        from sources import codex as cx
+
+        png1 = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+        png_url = "data:image/png;base64," + base64.b64encode(png1).decode("ascii")
+        gif_b = b"GIF89a" + struct.pack("<HH", 320, 240) + b"\x00" * 16
+        gif_url = "data:image/gif;base64," + base64.b64encode(gif_b).decode("ascii")
+        jpeg_b = b"\xff\xd8\xff\xc0" + struct.pack(">HBHH", 11, 8, 120, 160) + b"\x01\x01\x11\x00\xff\xd9"
+        bad_url = "data:image/png;base64," + base64.b64encode(b"plain-text-not-image").decode("ascii")
+        ext_url = "https://example.com/pic.png"
+
+        def t_item(s):
+            return {"type": "input_text", "text": s}
+
+        def i_item(u, detail="original"):
+            return {"type": "input_image", "image_url": u, "detail": detail}
+
+        payloads = [
+            {"type": "message", "role": "user", "content": [t_item("看看这张图"), i_item(png_url)]},
+            {"type": "message", "role": "user", "content": [i_item(ext_url)]},
+            {"type": "custom_tool_call", "call_id": "ci0", "name": "exec", "input": "run()"},
+            {"type": "custom_tool_call_output", "call_id": "ci0",
+             "output": [t_item("captured"), i_item(png_url), i_item(gif_url, "high")]},
+            {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "done"}]},
+            {"type": "function_call_output", "call_id": "f1", "name": "view_image",
+             "output": [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                     "data": base64.b64encode(jpeg_b).decode("ascii")}}]},
+            {"type": "custom_tool_call_output", "call_id": "ci1", "output": [t_item("bad"), i_item(bad_url)]},
+        ]
+        rows = [
+            {"timestamp": "2026-12-31T12:00:00Z", "type": "session_meta",
+             "payload": {"session_id": "img-api-test", "id": "img-api-test", "cwd": "/work/imgapi"}},
+            {"timestamp": "2026-12-31T12:00:00.5Z", "type": "turn_context", "payload": {"model": "gpt-img-api"}},
+        ]
+        for i, pl in enumerate(payloads):
+            rows.append({"timestamp": "2026-12-31T12:00:0%dZ" % (i + 1), "type": "response_item", "payload": pl})
+        folder = HOME/"codex/sessions/2026/12/31"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder/"rollout-img-api-test.jsonl"
+        path.write_text("".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")) + "\n" for r in rows),
+                        encoding="utf-8")
+
+        parsed = cx.parse(str(path), keep_ctx=True, tokens=False)
+        self.assertEqual([b["k"] for b in parsed["ctx"]],
+                         ["user", "user", "tool_call", "tool_result", "assistant", "tool_result", "tool_result"])
+        sid_s = "codex-img-api-test"
+        query("/api/s/" + sid_s, fresh=1)
+
+        def route(path_, **params):
+            res = T.api_route(path_, parse_qs(urlencode(params)))
+            return res if len(res) == 4 else res + ((),)
+
+        # 0: 用户消息里的 base64 PNG，元信息与 /blocks 占位一致
+        doc = query("/api/s/%s/blocks/0/images" % sid_s)
+        data = doc["data"]
+        self.assertEqual((data["idx"], data["kind"], data["label"], data["count"], data["truncated"]),
+                         (0, "user", "用户输入", 1, False))
+        self.assertEqual((doc["meta"]["sid"], doc["meta"]["part"], doc["meta"]["ts_unit"]),
+                         (sid_s, "main", "unix_ms"))
+        im0 = data["images"][0]
+        self.assertEqual(im0, {
+            "i": 0, "kind": "base64", "type": "input_image", "detail": "original",
+            "bytes": len(png1), "sha256": __import__("hashlib").sha256(png1).hexdigest(),
+            "mime": "image/png", "format": "png", "meta": "png 1x1 1KB",
+            "downloadable": True, "width": 1, "height": 1,
+            "url": "/api/s/%s/blocks/0/images?raw=1&i=0" % sid_s,
+        })
+        self.assertIn("[图片 %s]" % im0["meta"], get("/api/s/%s/blocks/0" % sid_s)["text"])
+        code, ctype, body, headers = route("/api/s/%s/blocks/0/images" % sid_s, raw=1, i=0)
+        self.assertEqual((code, ctype, body), (200, "image/png", png1))
+        hdrs = dict(headers)
+        self.assertEqual(hdrs["X-Image-Sha256"], im0["sha256"])
+        self.assertIn('filename="codex-img-api-test-b0-i0.png"', hdrs["Content-Disposition"])
+
+        # 1: 外链 URL 图只给链接，不代下
+        urlimg = query("/api/s/%s/blocks/1/images" % sid_s)["data"]["images"][0]
+        self.assertEqual((urlimg["kind"], urlimg["url"], urlimg["downloadable"], urlimg["type"]),
+                         ("url", ext_url, False, "input_image"))
+        code, ctype, body, *_ = route("/api/s/%s/blocks/1/images" % sid_s, raw=1, i=0)
+        self.assertEqual(code, 400)
+        self.assertIn("external URL", json.loads(body)["error"])
+
+        # 2: 工具调用块无图；3: 工具返回 2 张图（PNG + GIF）
+        self.assertEqual(query("/api/s/%s/blocks/2/images" % sid_s)["data"]["count"], 0)
+        d3 = query("/api/s/%s/blocks/3/images" % sid_s)["data"]
+        self.assertEqual([(im["i"], im["format"], im["width"], im["height"], im["detail"], im["meta"])
+                          for im in d3["images"]],
+                         [(0, "png", 1, 1, "original", "png 1x1 1KB"),
+                          (1, "gif", 320, 240, "high", "gif 320x240 1KB")])
+        self.assertEqual(d3["label"], get("/api/s/%s/blocks/3" % sid_s)["label"])
+        code, ctype, body, headers = route("/api/s/%s/blocks/3/images" % sid_s, raw=1, i=1)
+        self.assertEqual((code, ctype, body), (200, "image/gif", gif_b))
+        self.assertEqual(dict(headers)["X-Image-Sha256"], d3["images"][1]["sha256"])
+
+        # 4: 纯文本助手块无图；5: Anthropic source base64 图片
+        self.assertEqual(query("/api/s/%s/blocks/4/images" % sid_s)["data"]["count"], 0)
+        d5 = query("/api/s/%s/blocks/5/images" % sid_s)["data"]
+        self.assertEqual((d5["count"], d5["images"][0]["format"], d5["images"][0]["mime"],
+                          d5["images"][0]["width"], d5["images"][0]["height"]),
+                         (1, "jpeg", "image/jpeg", 160, 120))
+        code, ctype, body, _ = route("/api/s/%s/blocks/5/images" % sid_s, raw=1, i=0)
+        self.assertEqual((code, ctype, body), (200, "image/jpeg", jpeg_b))
+
+        # 6: 不可识别的“图片数据”不提供下载
+        d6 = query("/api/s/%s/blocks/6/images" % sid_s)["data"]["images"][0]
+        self.assertEqual((d6["kind"], d6["downloadable"], d6["note"]), ("base64", False, "unsupported image data"))
+        code, ctype, body = T.api_route("/api/s/%s/blocks/6/images" % sid_s, {"raw": ["1"], "i": ["0"]})
+        self.assertEqual(code, 422)
+        self.assertIn("supported", json.loads(body)["error"])
+
+        # 参数越界、非 Codex 会话与公开视图隐藏会话
+        for path_, q, status in (
+                ("/api/s/%s/blocks/9/images" % sid_s, {}, 404),
+                ("/api/s/%s/blocks/0/images" % sid_s, {"raw": ["1"], "i": ["5"]}, 404),
+                ("/api/s/%s/blocks/0/images" % sid_s, {"raw": ["1"], "i": ["abc"]}, 400),
+                ("/api/s/%s/blocks/0/images" % sid_s, {"raw": ["1"]}, 400),
+                ("/api/s/%s/blocks/0/images" % sid_s, {"raw": ["1"], "i": ["0"]}, 200)):
+            code, ctype, body = T.api_route(path_, q)[:3]
+            self.assertEqual(code, status, (path_, body[:120]))
+        other = query("/api/s/%s/blocks/0/images" % sid("workbuddy"))
+        self.assertEqual((other["data"]["count"], other["data"]["images"]), (0, []))
+        self.assertIn("codex", other["meta"]["note"])
+        code, _, body = T.api_route("/api/s/%s/blocks/0/images" % sid("workbuddy"),
+                                    {"raw": ["1"], "i": ["0"]})
+        self.assertEqual(code, 400)
+        token = T.PUBLIC_VIEW.set({"rules": PrivacyRules(sessions={sid_s: True}), "display": {}})
+        try:
+            code, _, body = T.api_route("/api/s/%s/blocks/0/images" % sid_s, {})
+            self.assertEqual(code, 404)
+        finally:
+            T.PUBLIC_VIEW.reset(token)
+
+        # CLI：--json、--save 落盘并核对字节，终端绝不打印 base64
+        def fake_fetch(path_, params, port, tok, **kw):
+            from urllib.parse import urlencode
+            code, _, body = T.api_route(path_, parse_qs(urlencode(params)))
+            self.assertEqual(code, 200, body[:200])
+            return json.loads(body)
+
+        def fake_image(path_, port, tok, **kw):
+            from urllib.parse import urlsplit
+            u = urlsplit(path_)
+            q = {k: v[0] for k, v in parse_qs(u.query).items()}
+            code, ctype, body, *_ = route(u.path, **q)
+            self.assertEqual((code, ctype.split("/")[0]), (200, "image"), body[:200])
+            return body
+
+        with patch.object(cli, "fetch", fake_fetch):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                self.assertEqual(cli.main(["images", sid_s, "0,3", "--json"]), 0)
+            merged = json.loads(buf.getvalue())
+            self.assertEqual([d["idx"] for d in merged["data"]], [0, 3])
+            self.assertEqual(merged["meta"]["total"], 3)
+        with tempfile.TemporaryDirectory(prefix="tt-img-save-") as td, \
+                patch.object(cli, "fetch", fake_fetch), \
+                patch.object(cli, "_fetch_image", fake_image):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                self.assertEqual(cli.main(["images", sid_s, "0", "--save", td]), 0)
+            out = buf.getvalue()
+            saved = Path(td)/"codex-img-api-test-b0-i0.png"
+            self.assertEqual(saved.read_bytes(), png1)
+            self.assertIn(str(saved), out)
+            self.assertIn("png 1x1 1KB", out)
+            self.assertNotIn(base64.b64encode(png1).decode("ascii"), out)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                self.assertEqual(cli.main(["images", sid_s, "3", "--image", "1", "--save", td]), 0)
+            self.assertEqual((Path(td)/"codex-img-api-test-b3-i1.gif").read_bytes(), gif_b)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                self.assertEqual(cli.main(["images", sid_s, "1"]), 0)
+            self.assertIn("链接 " + ext_url, buf.getvalue())
+
+        # 源文件被改写后旧索引块号不再对齐：返回 409，--fresh 刷新后恢复
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace('"2026-12-31T12:00:01Z"', '"2026-12-31T12:00:01.500Z"'), encoding="utf-8")
+        code, _, body = T.api_route("/api/s/%s/blocks/0/images" % sid_s, {})
+        self.assertEqual(code, 409)
+        self.assertIn("refresh", json.loads(body)["error"])
+        self.assertEqual(query("/api/s/%s/blocks/0/images" % sid_s, fresh=1)["data"]["count"], 1)
+
     def test_codex_image_payloads_zst(self):
         import ctypes
         urls, frag = self._img_fixtures()

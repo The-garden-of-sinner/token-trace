@@ -52,6 +52,7 @@
 | 核对命中前后文 | `tt around SID 59 --before 5 --after 15` |
 | 只读新增消息 | `tt timeline SID --after-idx 59 --limit 10` |
 | 展开大块 | `tt block SID 59 --around-pos 12000 --limit 800` |
+| 读取 Codex 块内嵌图片 | `tt images SID 73 --save /tmp/tt-images` |
 | 查文件操作 | `tt actions --file internal/cache/lru.go --operation write --here` |
 | 按命令或输出查文件名 | `tt commands --q lru.go --here` |
 | 查失败命令 | `tt commands --failed --days 7` |
@@ -118,6 +119,20 @@ tt commands --sid SID --q "go test"
 ```
 
 指定 `--sid` 且未分组时，`tt search` 默认最多返回 10 条，显式指定 `--per` 可以再限制每个会话的条数。跨会话或分组检索默认每个会话最多 2 条。搜索结果中可能包含压缩摘要。核对消息类型和时间，确认最近的补充或更正是否仍指同一个任务。
+
+<a id="块内嵌图片"></a>
+
+### 块内嵌图片
+
+Codex 记录中的内嵌图片在解析和检索时只保留格式、尺寸与体积占位，不进入上下文和索引。需要查看原图时，先用 `tt block` 或 `tt search` 找到带 `[图片 ...]` 或 `_tt_img` 的块号，再按块号按需读取：
+
+```bash
+tt images SID 73
+tt images SID 73 --save /tmp/tt-images
+tt images SID 73 --image 1 --save /tmp/tt-images
+```
+
+默认只列图片元信息（格式、宽高、体积、sha256 前 12 位），不打印 base64。加 `--save DIR` 会把可取的内嵌位图（PNG/JPEG/GIF/WebP）保存为 `SID-b块号-i序号.扩展名` 并输出绝对路径，可直接交给能看图的工具或模型；下载后核对元信息中的 sha256。`--image N` 只处理块内指定序号（从 0 起），`--json` 输出合并后的结构化结果。外链图只显示链接，不代为下载。仅支持 Codex 会话的主分片，其他来源和非主分片不提供；源文件改写后旧块号核对不一致会报错，可加 `--fresh` 刷新会话索引后重试。
 
 <a id="对照工具开销"></a>
 

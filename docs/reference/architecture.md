@@ -12,7 +12,7 @@
 | --- | --- |
 | `gen_trace.py`、`sources/` | 只读解析[本机记录](data.md#默认读取位置)，生成上下文块 `ctx[]` 与模型调用 `calls[]` |
 | `trace_server.py` | 服务入口、会话索引、全文缓存、上下文计算与统计 |
-| `server/` | `routing` 分发请求，`views` 和 `theme` 生成页面与样式，`analytics` 提供统计查询。通过 `bind()` 绑定宿主模块 |
+| `server/` | `routing` 分发请求，`views` 和 `theme` 生成页面与样式，`analytics` 提供统计查询，`images` 按需读取 Codex 块内嵌图片。通过 `bind()` 绑定宿主模块 |
 | `core/` | 命令行、桌面启动、权限检查、缓存管理、等待与 MCP 接入 |
 
 WorkBuddy 直接读取 JSONL 与 `workbuddy.db`。其余来源由 `sources/bridge.py` 适配，使用 `codex-`、`zcode-`、`dsh-` 或 `antigravity-` 前缀标识会话。`build()` 根据 `<src>://<sid>` 分发到相应解析器。完整模式与静态生成器共用解析和统计函数。
@@ -26,7 +26,7 @@ WorkBuddy 直接读取 JSONL 与 `workbuddy.db`。其余来源由 `sources/bridg
 1. **轻索引**　没有可复用的磁盘索引时，首页先请求 `scan_all(light=True)`。WorkBuddy 用 `scan_light()` 累加会话、模型和逐日用量。Codex 按文件读取用量，再按会话 ID 合并分片，选出提供原文和块号的文件。
 2. **全量索引**　后台线程执行 `scan_all(force=False)`，复用轻索引中的外部源结果，补齐摘要 `digest`、块行 `rows_b`、调用行 `rows_c` 和携带次数 `uses`。统计、排行和工具页通过 `_deep_ev` 等待就绪。`--warm` 或 `TRACE_NO_LIGHT_INDEX=1` 可跳过轻索引阶段。
 3. **增量刷新**　`Store.sessions()` 使用 60 秒有效期。首页已有索引时可先显示已有数据，再后台更新。工具栏「刷新」（`/?fresh=1`）走 `Store.fresh(light_ok=True)` 做增量核对，仅重扫变动文件并保留未变缓存；设置菜单「重新扫描本地会话」（`/?refresh=1`）强制清空外部源解析缓存与全文缓存后全量重建。WorkBuddy 按 `(mtime_ns, size)` 识别文件变化。Codex、Antigravity、DSH 按文件更新，ZCode 按来源更新。全库签名不变时复用原索引对象及下游排行缓存。
-4. **全文解析**　`Store.get(sid)` 按需调用 `build(path, full=True)`。`_derive()` 生成字符前缀和 `pref`、各调用的块数 `ctxns`、可见起点 `vfs`、轮次映射 `by_turn` 与冷启动记录。
+4. **全文解析**　`Store.get(sid)` 按需调用 `build(path, full=True)`。活跃的纯 `.jsonl` 会话使用尾部增量解析检查点：仅在 `(dev, ino)`、前缀哈希和文件签名核对通过时 `seek` 解析新增字节，并按大小保留检查点；跨分片复用按字节间隔记录的前缀检查点。`_derive()` 生成字符前缀和 `pref`、各调用的块数 `ctxns`、可见起点 `vfs`、轮次映射 `by_turn` 与冷启动记录。
 
 默认预热只保留统计摘要。已有索引摘要可供 `global_stats()` 直接使用，缺失时再读取预热缓存或按需计算。外部源可在独立进程中解析，结果写入缓存前再次核对索引和隐私规则。
 
@@ -36,7 +36,7 @@ WorkBuddy 直接读取 JSONL 与 `workbuddy.db`。其余来源由 `sources/bridg
 
 ### 上下文计算
 
-跨会话的 `actions`、`commands`、`waste` 和 `compare` 先限定公开范围。可直接使用的会话详情和统计在主进程读取。其余会话达到 4 个且估计数据量达到 24 MiB（Windows 为 48 MiB）时，`server/scans.py` 根据可用内存、最大文件和 CPU 数决定是否并行。每次最多使用 4 个临时子进程，最多排入两批任务，按原会话顺序汇总，分页不会改变命中总数。并行会提高短时内存峰值，可在启动服务时设 `TRACE_NO_PARALLEL=1`。
+跨会话的 `actions`、`commands`、`waste` 和 `compare` 先限定公开范围。可直接使用的会话详情和统计在主进程读取。其余会话达到 4 个且估计数据量达到 24 MiB（Windows 为 48 MiB）时，`server/scans.py` 按来源估算 worker 内存并按 LPT（大任务优先）派发，决定是否并行。每次最多使用 4 个临时子进程，最多排入两批任务，按原会话顺序汇总，分页不会改变命中总数。并行会提高短时内存峰值，可在启动服务时设 `TRACE_NO_PARALLEL=1`。
 
 每次调用的可见范围为 `[vf, ctxN)`。压缩可能改变起点 `vf`，已归档的块仍可检索。缓存边界按来源提供的命中量和可见字符比例估算。[统计口径](../guide/features.md#压缩与可见范围)
 
@@ -54,15 +54,15 @@ WorkBuddy 直接读取 JSONL 与 `workbuddy.db`。其余来源由 `sources/bridg
 
 `/find`、`/api/find` 和按块搜索可以使用行级检索。`_line_scan()` 通过 `mmap` 和字节匹配定位候选行，再由 `gen_trace.line_prefix()` 提供行前累计块数。`build(rows=...)` 只解析候选行，块号与完整解析一致。前缀按文件签名更新，独立于全文 LRU。无法确定块号时回退到完整解析。
 
-Codex 在选定的分片内检索。`tt search` 默认按最新顺序返回。普通 `.jsonl` 的文件签名与索引一致时，可以从块表取得总块数，倒读文件，收满本会话配额即停。只有轻索引或读取 `.jsonl.zst` 时则从头读，按日期和消息类型筛选后保留最后几条匹配。系统 libzstd 可用时压缩文件按行解压（`iter_lines_raw()` 供 JSONL 解析器免拼行尾换行）。`find_blocks_fast` 与 `search_blocks_early` 在普通 `.jsonl` 上先做 512 KB 块级字节预筛（含 `\u00`/`\u` 守卫与多段 `message` 复核），`candidate_blocks` 的工具名探测窗口扩至 4 KB 以适配 `encrypted_content` 前置的长记录；`reasoning` 中明确为空的 `summary:[]` 在 `json.loads` 前字节级快跳，非空 `summary` 也在解码前剔除 `encrypted_content` 密文（仅计条数与原始字节数），可见摘要在非 lean 解析时提取为调用 `out` 输出段（不进 `ctx`/索引）；`reasoning_summaries_may_match` 只用 C 层正则定位 `reasoning` 行并扫描 `summary` 数组切片（不扫密文），避免密文触发误报与全量重解。Codex 的 Bloom 与倒排 grams 记为 `scope="blocks"`，确保 `scope=all`/`outputs` 不会被块级索引否决；`trace_server._block_rows_ext` 对 Codex 复用 `codex._file_may_match` 保留 `_tt_img` 占位放行语义。，`parse(lean=True)` 对标准 `input_text` 列表输出免拼 `json.dumps` 直接计算长度、估算 token 并补喂 Bloom。工具返回与 `message` 中的内嵌图片载荷（`image_url` 的 `data:image/...;base64,`、文本日志内嵌的长图片 base64 及 Anthropic `source.data`）在 `json.loads` 前由 `core.text.strip_image_payloads()` 做字节级剥离：图片键值对替换为只含格式、宽高与大小的 `_tt_img` 短元信息，`tool_result` 仍按 `json.dumps` 输出干净的 `input_text`/`input_image` 数组以保持脚本回执段边界，用户 `message` 的图片项由 `_text()` 输出 `[图片 ...]` 短占位。图片编码因此不进入 `ctx.t`、列式块表 `n`、Bloom 或倒排 grams，也不参与搜索匹配（`bloom_from_raw_bytes` 同样先剥离再提 gram）。含 `_tt_img` 的行在预筛与候选阶段保守放行，由剥离后文本上的精确核对保证零假阴性与零假阳性。文件变化、块号或工具配对无法核对时回退完整解析。`find` 要统计全部命中次数和位置，不能按页大小提前停止。
+Codex 在选定的分片内检索。`tt search` 默认按最新顺序返回。普通 `.jsonl` 的文件签名与索引一致时，可以从块表取得总块数，倒读文件，收满本会话配额即停。只有轻索引或读取 `.jsonl.zst` 时则从头读，按日期和消息类型筛选后保留最后几条匹配。系统 libzstd 可用时压缩文件按行解压（`iter_lines_raw()` 供 JSONL 解析器免拼行尾换行）。`find_blocks_fast` 与 `search_blocks_early` 在普通 `.jsonl` 上先做 512 KB 块级字节预筛（含 `\u00`/`\u` 守卫与多段 `message` 复核），`candidate_blocks` 的工具名探测窗口扩至 4 KB 以适配 `encrypted_content` 前置的长记录；`reasoning` 中明确为空的 `summary:[]` 在 `json.loads` 前字节级快跳，非空 `summary` 也在解码前剔除 `encrypted_content` 密文（仅计条数与原始字节数），可见摘要在非 lean 解析时提取为调用 `out` 输出段（不进 `ctx`/索引）；`reasoning_summaries_may_match` 只用 C 层正则定位 `reasoning` 行并扫描 `summary` 数组切片（不扫密文），避免密文触发误报与全量重解。Codex 的 Bloom 与倒排 grams 记为 `scope="blocks"`，确保 `scope=all`/`outputs` 不会被块级索引否决；`trace_server._block_rows_ext` 对 Codex 复用 `codex._file_may_match` 保留 `_tt_img` 占位放行语义。`parse(lean=True)` 对标准 `input_text` 列表输出免拼 `json.dumps` 直接计算长度、估算 token 并补喂 Bloom。工具返回与 `message` 中的内嵌图片载荷（`image_url` 的 `data:image/...;base64,`、文本日志内嵌的长图片 base64 及 Anthropic `source.data`）在 `json.loads` 前由 `core.text.strip_image_payloads()` 做字节级剥离：图片键值对替换为只含格式、宽高与大小的 `_tt_img` 短元信息，`tool_result` 仍按 `json.dumps` 输出干净的 `input_text`/`input_image` 数组以保持脚本回执段边界，用户 `message` 的图片项由 `_text()` 输出 `[图片 ...]` 短占位。图片编码因此不进入 `ctx.t`、列式块表 `n`、Bloom 或倒排 grams，也不参与搜索匹配（`bloom_from_raw_bytes` 同样先剥离再提 gram）。含 `_tt_img` 的行在预筛与候选阶段保守放行，由剥离后文本上的精确核对保证零假阴性与零假阳性。文件变化、块号或工具配对无法核对时回退完整解析。`find` 要统计全部命中次数和位置，不能按页大小提前停止。需要原图时按块号定位主分片的原始行并按需提取，不改动索引与缓存，见[块内嵌图片](../api-detail/sessions.md#块内嵌图片)。
 
 并行扫描与检索在 Linux 上优先通过 `gen_trace._mp_ctx()` 选用低开销进程上下文（单线程 `fork`，多线程预加载 `forkserver`，Windows / macOS 或设置 `TRACE_FORCE_SPAWN=1` 时回退 `spawn`）。无磁盘缓存的全量 Codex 扫描会先并行读取各分片首行 `session_meta.session_id`（`peek_sid()`）选出最大加权候选（`.zst` 计 3× 权重），直走单遍 `_scan_codex_deep_file()` 消除两波重复解析；若实际胜出分片不同，则自动回退到 `_ext_digest_worker()` 补算。
 
-会话级 Bloom 过滤器使用 16 KiB 位图排除不可能命中的文件。常规预筛上限为 50,000 个不同片段、400,000 次片段生成。构建倒排索引时上限分别为 120,000 和 2,000,000。大文件在分批切词时，如果仅去重后的 ASCII 词就已超过生成上限，立即停止构造位图。该会话仍参与后续检索，避免遗漏结果。
+会话级 Bloom 过滤器按唯一 gram 数在 1 KiB / 4 KiB / 16 KiB 三档中自适应选档（保持零假阴性，饱和仍以 16 KiB 全 1 位图兜底），用于排除不可能命中的文件。常规预筛上限为 50,000 个不同片段、400,000 次片段生成。构建倒排索引时上限分别为 120,000 和 2,000,000。大文件在分批切词时，如果仅去重后的 ASCII 词就已超过生成上限，立即停止构造位图。该会话仍参与后续检索，避免遗漏结果。
 
-**可选磁盘索引**　`core/index_cache.py` 通过 `--cache-db` 或 `TRACE_INDEX_CACHE` 启用独立 SQLite 缓存，默认关闭。格式版本 7 使用受限标签 JSON 和二进制行前缀，限制解压体积。[缓存与隐私](../guide/config.md)
+**可选磁盘索引**　`core/index_cache.py` 通过 `--cache-db` 或 `TRACE_INDEX_CACHE` 启用独立 SQLite 缓存，默认关闭。现行格式 `SCHEMA_VER=14` 使用受限标签 JSON 和二进制行前缀（`TTB1`），限制解压体积；倒排 posting 按稀疏 `u32` 列表或小端位图自适应编码。[缓存与隐私](../guide/config.md)
 
-自动更新模式下，Codex 轻索引先在内存中记录新解析的文件，全量阶段再按最新文件签名写入 `ext_codex_files`。会话摘要、明细行和 Bloom 位图单独存入 `ext_codex_digests`。重启时可复用未变分片，仅重新解析有变化的文件。隐私会话不写入这两张表。
+自动更新模式下，Codex 轻索引先在内存中记录新解析的文件，全量阶段再按最新文件签名写入 `ext_codex_files`。会话摘要、明细行、Bloom 位图和按 `scope=blocks` 落盘的倒排 grams 单独存入 `ext_codex_digests` / `sid_grams` / `gram_postings`。重启时可复用未变分片，仅重新解析有变化的文件。隐私会话不写入这些表。
 
 ### 交接与等待
 

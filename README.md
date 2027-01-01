@@ -54,6 +54,8 @@ tt block SID 73                          # CI 日志原文
 
 后台任务的首次返回可能只有进程编号。若记录完整，可沿[轮询记录](docs/api-detail/sessions.md#工具执行)核对最终输出和退出码。
 
+Codex 记录里的内嵌图片可按块号按需读元信息或保存原图：`tt images SID 73 --save /tmp/tt-images`，详见[块内嵌图片](docs/USAGE.md#块内嵌图片)。
+
 <a id="示例提示词"></a>
 
 ## 典型场景与提示词

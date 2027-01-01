@@ -52,7 +52,7 @@ Windows 源码启动器使用 `-Port`、`-NoBrowser`、`-Token`（别名 `-Shutd
 | `--warm` | — | 在预算内预解析最近会话，减少首访时的解析 |
 | `--cache-db [路径]` | `TRACE_INDEX_CACHE` | 默认关闭。省略路径或环境变量设为 1 使用系统缓存目录，也可指定目录或文件 |
 
-`/perf` 管理独立 SQLite 索引。缓存包括摘要、行前缀、Bloom 和 n-gram 倒排表。现行格式为 `SCHEMA_VER=7`。可写旧库升级时重建，严格只读模式遇到旧库则回退到内存。
+`/perf` 管理独立 SQLite 索引。缓存包括摘要、行前缀、自适应 Bloom 和 n-gram 倒排表（posting 按稀疏列表或位图编码）。现行格式为 `SCHEMA_VER=14`。可写旧库升级时重建，严格只读模式遇到旧库则回退到内存。
 
 磁盘缓存使用自动模式（`auto`）时，Codex 的文件解析结果和会话摘要分表保存。首次建库请等后台索引完成，再次启动即可复用未变的文件。隐私会话不写入这两张表，其他来源的隐私摘要仅保留脱敏汇总。详见[索引与检索实现](../reference/architecture.md#原文检索)。
 
@@ -77,6 +77,7 @@ Windows 源码启动器使用 `-Port`、`-NoBrowser`、`-Token`（别名 `-Shutd
 | `TRACE_NO_FIND_PARALLEL` | 禁用 `/api/find` 多文件并行检索 |
 | `TRACE_FORCE_SPAWN` | Linux 上禁用 `fork` / `forkserver`，强制回退 `spawn` 进程上下文 |
 | `TRACE_NO_WARM_BG` | 禁用启动后的后台预热 |
+| `TRACE_SKIP_SUBAGENTS` | 跳过 Codex 子代理（`thread_spawn`）的 deep 摘要、Bloom 与跨会话检索，仅保留轻索引账单；默认关闭，也可在 `/perf` 切换 |
 | `TRACE_WARM_FULL` | 将完整派生对象放进 LRU，增加常驻内存 |
 
 ## 分页与显示上限
