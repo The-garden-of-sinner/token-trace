@@ -254,6 +254,7 @@ _FAST_ROLE_RX = re.compile(rb'"role"\s*:\s*"([a-zA-Z0-9_-]+)"')
 _FAST_NAME_RX = re.compile(rb'"name"\s*:\s*"([^"\\]+)"')
 _FAST_CID_RX = re.compile(rb'"call_id"\s*:\s*"([^"\\]+)"')
 _FAST_SID_RX = re.compile(rb'"(?:session_id|id)":"([^"\\]+)"')
+_FAST_TS_RX = re.compile(rb'"timestamp"\s*:\s*(?:"([^"\\]*)"|(\d+(?:\.\d+)?))')
 _JSON_ENC_STR = json.encoder.c_encode_basestring
 _RESPONSE_BLOCK_TYPES = frozenset((
     b"message", b"agent_message", b"function_call", b"custom_tool_call",
@@ -640,6 +641,31 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
     reset_pending = False
     bad = 0
 
+    def _handle_compacted_head(hb):
+        nonlocal reset_pending
+        p_pl = hb.find(b'"payload"')
+        if p_pl <= 0:
+            return False
+        m_ts = _FAST_TS_RX.search(hb, 0, p_pl)
+        if not m_ts or hb.count(b"{", 0, m_ts.start()) != 1:
+            return False
+        raw_ts = m_ts.group(1)
+        if raw_ts is not None:
+            try:
+                ts_val = _ms(raw_ts.decode("ascii"))
+            except (UnicodeDecodeError, ValueError):
+                return False
+        else:
+            num_b = m_ts.group(2)
+            ts_val = _ms(float(num_b) if b"." in num_b else int(num_b))
+        markers.append({"at": nblocks, "ts": ts_val,
+                        "kind": "compacted", "marker_only": True})
+        pending.clear()
+        response.clear()
+        reason_out.clear()
+        reset_pending = True
+        return True
+
     def _try_skip_head(hb, has_token_count=None, get_head=None):
         nonlocal nblocks
         top_t, pt, after = _record_types(hb)
@@ -647,6 +673,8 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
             return False
         if top_t not in _USED_TOP_TYPES:
             return True
+        if top_t == b"compacted":
+            return _handle_compacted_head(hb)
         if top_t == b"event_msg":
             if want_turns and (pt is None or pt in _TURN_BYTES):
                 return False

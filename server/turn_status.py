@@ -338,7 +338,8 @@ def query(store, sid, q):
             own = rev[3] if len(rev) >= 4 and rev[3] else ((cur_s.get("file"), rev[2]),)
             need_fresh = any(sigs_map.get(p) != expected for p, expected in own)
     if need_fresh:
-        store.fresh(sid, light_ok=True)
+        store.fresh(sid, light_ok=True,
+                    check_catalog=(sigs_map is not None and store._wait_catalog != sigs_map.keys()))
         if sigs_map is not None:
             store._wait_catalog = frozenset(sigs_map)
     s = store.by_id(sid)

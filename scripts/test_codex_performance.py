@@ -446,6 +446,59 @@ class Streaming(unittest.TestCase):
             T.find_blocks("needle_mixed_par", refresh=True)
             self.assertTrue(ctor.called)
 
+    def test_store_fresh_codex_fast_path(self):
+        import trace_server as T
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p1 = Path(tmp) / "part1.jsonl"
+            p2 = Path(tmp) / "part2.jsonl"
+            p1.write_text("a", encoding="utf-8")
+            p2.write_text("bb", encoding="utf-8")
+            st1, st2 = p1.stat(), p2.stat()
+            sig1 = (st1.st_mtime_ns, st1.st_size)
+            sig2 = (st2.st_mtime_ns, st2.st_size)
+            entry = {"id": "codex-fp", "src": "codex", "file": str(p1),
+                     "_rev": ("codex", str(p1), sig1, ((str(p1), sig1), (str(p2), sig2)), 1, 1, 10, 1)}
+            with patch.object(T.STORE, "peek_by_id", return_value=entry), \
+                    patch.object(T.STORE, "sessions") as rescan:
+                T.STORE.fresh("codex-fp", light_ok=True)
+                self.assertFalse(rescan.called)
+                p2.write_text("bbb", encoding="utf-8")
+                T.STORE.fresh("codex-fp", light_ok=True)
+                self.assertEqual(rescan.call_count, 1)
+                p2.unlink()
+                T.STORE.fresh("codex-fp", light_ok=True)
+                self.assertEqual(rescan.call_count, 2)
+
+    def test_codex_compacted_fast_skip_preserves_marker_and_clears_pending(self):
+        big_hist = [{"role": "user", "content": "x" * 2000} for _ in range(40)]
+        rows = [
+            record("response_item", type="message", role="user",
+                   content=[{"type": "input_text", "text": "before"}]),
+            {"timestamp": "2026-03-01T00:00:05.000Z", "type": "compacted",
+             "payload": {"replacement_history": big_hist}},
+            {"timestamp": 1772323210000, "type": "compacted",
+             "payload": {"replacement_history": big_hist}},
+            record("response_item", type="message", role="assistant",
+                   content=[{"type": "output_text", "text": "after"}]),
+            record("token_usage_record", usage={"input_tokens": 50, "output_tokens": 5}),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "compacted.jsonl"
+            path.write_bytes(rollout(rows))
+            with patch.object(codex, "strip_image_payloads", wraps=codex.strip_image_payloads) as strip:
+                full = codex.parse(str(path), keep_ctx=True)
+                # compacted 大行必须跳过 strip_image_payloads 与 json.loads
+                self.assertEqual(strip.call_count, 4)
+            comps = full["meta"]["_compactions"]
+            self.assertEqual(len(comps), 2)
+            self.assertEqual([c["at"] for c in comps], [1, 1])
+            self.assertEqual([c["kind"] for c in comps], ["compacted", "compacted"])
+            self.assertTrue(all(c["marker_only"] for c in comps))
+            self.assertTrue(all(c["ts"] for c in comps))
+            self.assertTrue(full["calls"][0].get("reset_before"))
+            self.assertEqual(len(full["ctx"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

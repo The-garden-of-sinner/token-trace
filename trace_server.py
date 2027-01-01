@@ -1428,10 +1428,10 @@ class Store(object):
             digested = sum(1 for s in sessions if s.get("digest") or s["id"] in self._digests)
             return sessions, bool(self._deep), cached, digested, self.cap, dict(self.plan)
 
-    def fresh(self, sid=None, *, light_ok=False):
+    def fresh(self, sid=None, *, light_ok=False, check_catalog=False):
         """绕过 TTL 核对变动，不清空未变会话。多分片/共享库需枚举增量签名。"""
         s = self.peek_by_id(sid) if sid else None
-        if s and s.get("_rev"):
+        if s and s.get("_rev") and not check_catalog:
             src = s.get("src")
             try:
                 if src in ("workbuddy", "dsh"):
@@ -1443,6 +1443,17 @@ class Store(object):
                     from sources.antigravity import session_signature
                     if session_signature(s["file"]) == s["_rev"][2]:
                         return
+                elif src == "codex":
+                    rev = s["_rev"]
+                    if len(rev) >= 3 and rev[0] == "codex":
+                        own = rev[3] if len(rev) >= 4 and rev[3] else ((s.get("file"), rev[2]),)
+                        if own and all(p and expected for p, expected in own):
+                            for p, expected in own:
+                                st = os.stat(p)
+                                if (st.st_mtime_ns, st.st_size) != expected:
+                                    break
+                            else:
+                                return
             except OSError:
                 pass
         self.sessions(recheck=True, light_ok=light_ok)
