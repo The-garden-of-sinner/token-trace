@@ -2717,7 +2717,10 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                 grams = s.pop("_grams", None)
                 if grams is not None and not s.get("_priv_stub") and not _IC.is_private(s):
                     if s.get("_rev"):
-                        ng_entries.append((s["id"], s["_rev"], "all", grams))
+                        # 与 bloom_scope 同口径：Codex lean bloom 不含 reasoning 可见摘要，
+                        # 标 blocks 让 scope=all/outputs 的倒排筛选不把它当已同步而剪掉。
+                        ng_scope = "blocks" if s.get("src") == "codex" else "all"
+                        ng_entries.append((s["id"], s["_rev"], ng_scope, grams))
                 if s.get("src") == "codex" and s.get("digest"):
                     sid = s.get("id") or ""
                     if sid in dirty_cx_dig_sids:

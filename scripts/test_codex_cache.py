@@ -81,6 +81,19 @@ class CodexCache(unittest.TestCase):
         with closing(sqlite3.connect(self.home / "index.sqlite")) as con:
             return {Path(p).name for p, in con.execute("SELECT path FROM ext_codex_files")}
 
+    def sid_scopes(self):
+        with closing(sqlite3.connect(self.home / "index.sqlite")) as con:
+            return dict(con.execute("SELECT sid, scope FROM sid_map"))
+
+    def test_codex_ngram_scope_persists_as_blocks_across_restart(self):
+        first = self.scan()
+        scopes = self.sid_scopes()
+        self.assertTrue(scopes)
+        self.assertEqual(set(scopes.values()), {"blocks"})
+        self.assertTrue(all(sid.startswith("codex-") for sid in scopes))
+        self.assertEqual(self.scan(), dict(warm=True, parsed=[], digested=[], totals=first["totals"]))
+        self.assertEqual(set(self.sid_scopes().values()), {"blocks"})
+
     def test_restart_reuses_all_parts_and_only_updates_changed_file(self):
         first = self.scan()
         self.assertFalse(first["warm"])
