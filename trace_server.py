@@ -1007,7 +1007,8 @@ def warm_pick(sessions, cap, auto, include_ext=True):
     解析的会话立刻被后来的挤掉，等于白烧 CPU 和磁盘，还顺手驱逐用户马上要
     打开的会话。
     """
-    pool = list(sessions) if include_ext else [s for s in sessions if not is_ext_summary(s)]
+    pool = [s for s in sessions if s.get("agent") != "codex-guardian"] if include_ext else [
+        s for s in sessions if not is_ext_summary(s)]
     if auto:
         room = min(max(0, cap - 8), len(pool))
         if room < len(pool):
@@ -2152,6 +2153,16 @@ def global_stats(ss=None, tag="", base=None):
     for s in ss:
         # 索引扫描时已经算好摘要（本地会话），外部源还没有 → 退回预热缓存或现算。
         dig = s.get("digest") or STORE.digest(s["id"])
+        if dig is None and s.get("agent") == "codex-guardian":
+            # Guardian 默认跳过 deep 摘要解析：账单口径沿用 light 摘要，避免 /stats 同步重解上百个审查文件。
+            out["calls"] += s.get("calls") or 0
+            out["turns"] += s.get("turns") or 0
+            out["pin"] += s.get("pin") or 0
+            out["hit"] += s.get("hit") or 0
+            out["pout"] += s.get("pout") or 0
+            out["credit"] += s.get("credit") or 0
+            out["unpriced"] += s.get("calls") or 0
+            continue
         if dig is None:
             dig = STORE.digest_of(s["id"])
         for k in ("calls", "turns", "blocks", "chars", "pin", "hit", "pout", "credit"):
@@ -3017,11 +3028,13 @@ def _filter_sessions_mtime(targets, dfrom, dto, sorted_desc=False):
     return out
 
 
-def _search_cache_key(q, scope, sid, src, limit, cap, dfrom="", dto=""):
-    """保持默认参数 5 元组键（向后兼容），定制配额或时间范围时扩展为 8 元组。"""
-    if not sid and cap == SEARCH_PER_SESSION and not dfrom and not dto:
+def _search_cache_key(q, scope, sid, src, limit, cap, dfrom="", dto="", include_guardian=False):
+    """保持默认参数 5 元组键（向后兼容），定制配额、时间范围或含 Guardian 时扩展键。"""
+    if not sid and cap == SEARCH_PER_SESSION and not dfrom and not dto and not include_guardian:
         return (q, scope, "", src or "", limit)
-    return (q, scope, sid or "", src or "", limit, cap, dfrom or "", dto or "")
+    if not include_guardian:
+        return (q, scope, sid or "", src or "", limit, cap, dfrom or "", dto or "")
+    return (q, scope, sid or "", src or "", limit, cap, dfrom or "", dto or "", True)
 
 
 def _parse_search_opts(q, sid=None):
@@ -3039,7 +3052,7 @@ def _parse_search_opts(q, sid=None):
 
 
 def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None,
-           per_session=None, dfrom="", dto=""):
+           per_session=None, dfrom="", dto="", include_guardian=False):
     """跨会话全文搜索。用 re 直接在原文上扫，不复制一份小写副本。
 
     结果按 (关键词, 范围, 会话, 平台, 上限[, 单会话上限, 起止日期]) 缓存：
@@ -3069,7 +3082,7 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None,
             cap = max(0, min(API_MAX_LIMIT, int(per_session)))
         except (TypeError, ValueError):
             cap = SEARCH_PER_SESSION
-    key = _search_cache_key(q, scope, sid, src, limit, cap, dfrom, dto)
+    key = _search_cache_key(q, scope, sid, src, limit, cap, dfrom, dto, include_guardian)
     now = time.time()
     base = STORE.sessions(light_ok=True)
     _idx_fp = [None]
@@ -3094,6 +3107,8 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None,
     truncated = False
     targets = [STORE.by_id(sid)] if sid else (
         [s for s in base if (s.get("src") or "workbuddy") == src] if src else base)
+    if not sid and not include_guardian:
+        targets = [s for s in targets if s.get("agent") != "codex-guardian"]
     if not sid:
         # 索引按 (ws, -mtime) 排序是给首页按工作区分组用的；检索必须按「最近活跃」
         # 全局降序，同时借 mtime 降序对时间范围做剪枝与触底早停。
@@ -3364,12 +3379,16 @@ FIND_CACHE = OrderedDict()   # (term, sid, src) -> 缓存条目，见 find_block
 SEARCH_CACHE = OrderedDict()  # (q, scope, sid, src, limit) -> (index, ts, (hits, warn))
 
 
-def _find_targets(base, sid, src):
+def _find_targets(base, sid, src, include_guardian=False):
     if sid:
         return [STORE.by_id(sid)]
     if src:
-        return [s for s in base if (s.get("src") or "workbuddy") == src]
-    return base
+        out = [s for s in base if (s.get("src") or "workbuddy") == src]
+    else:
+        out = base
+    if not include_guardian:
+        out = [s for s in out if s.get("agent") != "codex-guardian"]
+    return out
 
 
 def _index_fingerprint(index):
@@ -3508,7 +3527,8 @@ def _reuse_find(entry, base, term, targets):
     return res
 
 
-def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto="", checked=False):
+def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto="", checked=False,
+                include_guardian=False):
     """按块聚合的精确检索：一个块一行，记下全部命中位置与分片分布。
 
     支持按会话 mtime 时间范围 [dfrom, dto] 过滤；若全范围结果已在缓存中且未过期，
@@ -3523,8 +3543,10 @@ def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto="", check
     dto = "" if sid else _norm_date(dto)
     if dfrom and dto and dfrom > dto:
         return [], "起始日期不能晚于结束日期", 0, 0
-    full_key = (term, sid or "", src or "")
-    key = full_key if (not dfrom and not dto) else (term, sid or "", src or "", dfrom, dto)
+    full_key = (term, sid or "", src or "") if not include_guardian else (term, sid or "", src or "", True)
+    key = full_key if (not dfrom and not dto) else (
+        (term, sid or "", src or "", dfrom, dto) if not include_guardian
+        else (term, sid or "", src or "", dfrom, dto, True))
     now = time.time()
     if refresh and not checked:
         STORE.fresh(sid, light_ok=True)
@@ -3534,7 +3556,7 @@ def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto="", check
         if _idx_fp[0] is None:
             _idx_fp[0] = _index_fingerprint(base)
         return _idx_fp[0]
-    targets = _find_targets(base, sid, src)
+    targets = _find_targets(base, sid, src, include_guardian=include_guardian)
     if not sid and (dfrom or dto):
         targets = _filter_sessions_mtime(targets, dfrom, dto, sorted_desc=False)
     if not refresh:

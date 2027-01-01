@@ -2290,6 +2290,12 @@ def _peek_codex_sid(path):
     return path, _cx_mod.peek_sid(path)
 
 
+def _peek_codex_deep_key(path):
+    """子进程任务：读取 Codex rollout 的 deep 归属键（Guardian 返回 None，跳过单遍 deep）。"""
+    from sources import codex as _cx_mod
+    return path, _cx_mod.peek_deep_key(path)
+
+
 _MP_CTX_LOCK = threading.Lock()
 _FORKSERVER_PRELOADED = False
 _FORKSERVER_MODULES = ("gen_trace", "sources.codex", "sources._zstd", "core.bloom")
@@ -2883,7 +2889,7 @@ def _scan_sources(changed, force, light=False, local_ws=None):
         wanted = {}
         by_sid = {}
         for s in part:
-            if s.get("src") != "codex" or s.get("digest"):
+            if s.get("src") != "codex" or s.get("digest") or s.get("agent") == "codex-guardian":
                 continue
             sid = s.get("id") or ""
             dkey = _ext_digest_key(s, sig_maps, no_rows, keep_g)
@@ -2914,7 +2920,7 @@ def _scan_sources(changed, force, light=False, local_ws=None):
             return
         for s in part:
             pack = cx_packs.pop(s.get("file"), None)
-            if pack is None or s.get("digest"):
+            if pack is None or s.get("digest") or s.get("agent") == "codex-guardian":
                 continue
             d, rows, blm, grams = pack
             dkey = _ext_digest_key(s, sig_maps, no_rows, keep_g)
@@ -3096,7 +3102,8 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                     cx_packs = {}
 
                     def _submit_digests(part, weight_fn):
-                        todo = [s for s in part if not _apply_cached_digest(s)]
+                        todo = [s for s in part
+                                if s.get("agent") != "codex-guardian" and not _apply_cached_digest(s)]
                         for s in sorted(todo, key=lambda x: -weight_fn(x)):
                             dkey = _ext_digest_key(s, sig_maps, no_rows, keep_g)
                             dig_futs[pool.submit(_ext_digest_worker, s)] = (s.get("id") or "", dkey)
@@ -3139,7 +3146,7 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                             if not light and (not _IC.enabled() or force) and len(codex_changed) >= 2:
                                 try:
                                     by_sid = {}
-                                    for p, psid in pool.map(_peek_codex_sid, codex_changed):
+                                    for p, psid in pool.map(_peek_codex_deep_key, codex_changed):
                                         if not psid:
                                             continue
                                         w = _cx_weight(p)
@@ -3348,7 +3355,8 @@ def _scan_sources(changed, force, light=False, local_ws=None):
         new_cx = []
         cx_packs = {}
         known_cx_winners = (
-            {d.get("file") for _, ds in _EXT_CODEX_MERGED.values() for d in ds if d.get("file")}
+            {d.get("file") for _, ds in _EXT_CODEX_MERGED.values() for d in ds
+             if d.get("file") and d.get("agent") != "codex-guardian"}
             if (not light and len(codex_changed) == 1) else set()
         )
         for p in codex_changed:

@@ -1453,6 +1453,39 @@ class CodexRunTests(unittest.TestCase):
         self.assertIn("子代理 · 审查", idx_html)
         self.assertIn("子代理 · Codex", idx_html)
 
+        # 方案 B 收口：peek_deep_key 跳过 Guardian、为 thread_spawn 分配独立单遍键；
+        # Guardian 默认不进 warm_pick 与跨会话 search/find，但显式 sid / include_guardian=1 可搜，且 /stats 沿用 light 账单计数
+        self.assertTrue(C.peek_deep_key(str(g_path)) is None)
+        self.assertEqual(C.peek_deep_key(str(c_path)), "sub:" + child_id)
+        main_p = next(p for p in folder.glob("rollout-*.jsonl") if p not in (g_path, c_path))
+        self.assertEqual(C.peek_deep_key(str(main_p)), "main:" + root_sid)
+        warm_ids = {x["id"] for x in T.warm_pick(listed, 50, False, include_ext=True)}
+        self.assertNotIn(g_sid, warm_ids)
+        self.assertIn(c_sid, warm_ids)
+        self.assertEqual(get("/api/search", q="guardian verdict 2", scope="all", src="codex"), [])
+        self.assertTrue(get("/api/search", q="guardian verdict 2", scope="all", src="codex", include_guardian=1))
+        self.assertTrue(get("/api/search", q="guardian verdict 2", sid=g_sid, scope="all"))
+        self.assertTrue(get("/api/search", q="child task 1", scope="all", src="codex"))
+        self.assertEqual(T.find_blocks("guardian verdict 2", src="codex")[0], [])
+        self.assertTrue(T.find_blocks("guardian verdict 2", src="codex", include_guardian=True)[0])
+        self.assertTrue(T.find_blocks("guardian verdict 2", sid=g_sid)[0])
+        # global_stats 不得对无 digest 的 Guardian 触发同步 STORE.digest_of，且仍保留其 light 账单口径
+        gs_base = [dict(x) for x in listed if x["id"] in (s, g_sid, c_sid)]
+        for x in gs_base:
+            if x["id"] == g_sid:
+                x.pop("digest", None)
+        with T.STORE.lock:
+            T.STORE._digests.pop(g_sid, None)
+        called_dig = []
+        orig_dig_of = T.STORE.digest_of
+        def _spy_dig_of(sid_arg):
+            called_dig.append(sid_arg)
+            return orig_dig_of(sid_arg)
+        with patch.object(T.STORE, "digest_of", side_effect=_spy_dig_of):
+            gs = T.global_stats(gs_base, tag="codex-guard-test", base=gs_base)
+        self.assertNotIn(g_sid, called_dig)
+        self.assertEqual(gs["pin"], 2200 + 25010 + 21003)
+
         # turn-status 仍把同 session_id 的全部文件计入 parts 核验，但原生轮次只取主线程
         res_ts = query("/api/s/%s/turn-status" % s, reply=1, fresh=1)
         ts = res_ts["data"]

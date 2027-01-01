@@ -127,6 +127,8 @@ def carry(host, q):
     sessions = selected(host, q, host.STORE.sessions())
     totals = {}
     for s in scans.tracked(sessions):
+        if s.get("agent") == "codex-guardian" and not s.get("digest"):
+            continue
         dig = s.get("digest") or host.STORE.digest_of(s["id"])
         slots = dig.get("tool_carry")
         if slots is None:

@@ -664,7 +664,8 @@ class Handler(BaseHTTPRequestHandler):
                         elif p_path == "/stats" and n_ss >= 80:
                             src = _T.qstr(qp, "src")
                             gh = _T._GS_CACHE.get(src)
-                            if (gh is None or gh[0] is not idx) and any(not s.get("digest") for s in idx):
+                            if (gh is None or gh[0] is not idx) and any(
+                                    not s.get("digest") and s.get("agent") != "codex-guardian" for s in idx):
                                 return (t_name, ("viz", "hm"),
                                         "正在汇总全库统计数据<br>完成后自动呈现")
                         elif p_path == "/tools" and n_ss >= 100:

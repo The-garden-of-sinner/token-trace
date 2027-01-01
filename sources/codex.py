@@ -365,6 +365,59 @@ def peek_sid(path):
     return None
 
 
+_FAST_TID_RX = re.compile(rb'"id":"([^"\\]+)"')
+_FAST_TSRC_RX = re.compile(rb'"thread_source":"([^"\\]+)"')
+_FAST_PTID_RX = re.compile(rb'"parent_thread_id":"([^"\\]+)"')
+
+
+def peek_deep_key(path):
+    """快速判定 rollout 的 deep 单遍归属键：主线程 'main:<sid>'、子代理 'sub:<tid>'、Guardian 返回 None。"""
+    try:
+        if path.endswith(".zst"):
+            line = next(_zlines(path), b"")
+        else:
+            with open(path, "rb") as fh:
+                line = fh.readline(2048)
+        if not line or b'"session_meta"' not in line[:160]:
+            return None
+        bi = line.find(b'"base_instructions"')
+        if bi > 0:
+            head = line[:bi]
+            m_tsrc = _FAST_TSRC_RX.search(head)
+            tsrc = m_tsrc[1] if m_tsrc else b""
+            if (tsrc == b"guardian_review" or b'"other":"guardian"' in head
+                    or b'"other": "guardian"' in head):
+                return None
+            m_sid = _FAST_SID_RX.search(head)
+            m_tid = _FAST_TID_RX.search(head)
+            sid = m_sid[1].decode("utf-8", "replace") if m_sid else ""
+            tid = m_tid[1].decode("utf-8", "replace") if m_tid else ""
+            if (tsrc == b"subagent" or b'"thread_spawn"' in head
+                    or _FAST_PTID_RX.search(head)):
+                return ("sub:" + (tid or sid)) if (tid or sid) else None
+            if sid:
+                return "main:" + sid
+        if path.endswith(".zst"):
+            d = _JDEC(line.lstrip(b"\xef\xbb\xbf").decode("utf-8", "replace"))
+        else:
+            with open(path, "rb") as fh:
+                full = fh.readline()
+            d = _JDEC(full.lstrip(b"\xef\xbb\xbf").decode("utf-8", "replace"))
+        if isinstance(d, dict) and d.get("type") == "session_meta":
+            pl = d.get("payload") or {}
+            sk = _sub_thread_kind(pl)
+            if sk == "guardian":
+                return None
+            sid = pl.get("session_id") or pl.get("id") or ""
+            tid = pl.get("id") if isinstance(pl.get("id"), str) else ""
+            if sk:
+                return ("sub:" + (tid or sid)) if (tid or sid) else None
+            return ("main:" + sid) if isinstance(sid, str) and sid else None
+    except Exception:
+        return None
+    return None
+
+
 def _turn_event(pl, timestamp, at):
     """事件定位在两个块之间，不产生新块或把事件正文复制进元数据。"""
     basis = pl["type"]

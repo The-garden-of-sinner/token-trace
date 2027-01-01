@@ -1772,11 +1772,13 @@ def _route(path, q):
                 return json_bytes({"ok": False, "error": "unknown session: " + sid}, 404)
         limit, per, dfrom, dto = _T._parse_search_opts(q, sid=sid)
         src = "" if sid else (_T.qstr(q, "src") or "")
+        include_guardian = False if sid else (_T.qstr(q, "include_guardian") in ("1", "true", "yes"))
         st = {}
         hits, warn = _T.search(_T.qstr(q, "q"), sid=sid,
                             scope=_T.qstr(q, "scope", "all"),
                             limit=limit, src=src or None, stats=st,
-                            per_session=per, dfrom=dfrom, dto=dto)
+                            per_session=per, dfrom=dfrom, dto=dto,
+                            include_guardian=include_guardian)
         meta = {"total": len(hits), "note": warn, "limit": limit,
                 "per_session": per, "scanned": st.get("scanned", 0)}
         if dfrom:
@@ -1797,9 +1799,11 @@ def _route(path, q):
         src = "" if sid else (_T.qstr(q, "src") or "")
         dfrom = "" if sid else _T._norm_date(_T.qstr(q, "from", ""))
         dto = "" if sid else _T._norm_date(_T.qstr(q, "to", ""))
+        include_guardian = False if sid else (_T.qstr(q, "include_guardian") in ("1", "true", "yes"))
         rows, warn, nsessions, ms = _T.find_blocks(
             _T.qstr(q, "q"), sid=sid, refresh=_T.qstr(q, "refresh") == "1",
-            src=src or None, dfrom=dfrom, dto=dto, checked=True)
+            src=src or None, dfrom=dfrom, dto=dto, checked=True,
+            include_guardian=include_guardian)
         off = _T.qint(q, "offset")
         lim = min(_T.API_MAX_LIMIT, _T.qint(q, "limit", _T.FIND_MAX_BLOCKS, 1))
         resp = paged(rows[off:off + lim], len(rows), off, lim, "/api/find", q)
