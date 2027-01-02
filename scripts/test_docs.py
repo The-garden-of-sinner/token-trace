@@ -25,11 +25,31 @@ class DocumentationTests(unittest.TestCase):
             with self.subTest(path=path):
                 text = (ROOT / path).read_text(encoding="utf-8")
                 for flag in ("--evidence-only", "--context-chars 0", "--max-sessions 0",
-                             "--reason", "meta.filtered", "meta.top_sessions", "meta.top_tools"):
+                             "--reason", "meta.filtered", "meta.top_sessions", "meta.top_tools",
+                             "tt audit", "--exclude-self", "TT_EXCLUDE_SID"):
                     self.assertIn(flag, text)
                 self.assertRegex(text, r"(?m)^.*compare.*默认.*两期全部匹配会话")
                 self.assertRegex(text, r"(?m)^.*waste.*最近 12 个匹配会话")
                 self.assertNotIn("`--json` 默认不返回", text)
+                self.assertNotIn("`--scope` 限 `blocks` 或 `all`", text)
+
+    def test_api_md_matches_route_spec(self):
+        import sys
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        import trace_server  # noqa: F401 - binds ROUTE_SPEC
+        from server import routing
+
+        def norm(route):
+            return route.split("?", 1)[0].replace("GET ", "").strip()
+
+        spec_routes = {norm(r["route"]) for r in routing.ROUTE_SPEC if r["kind"] == "api"}
+        api_text = (ROOT / "docs/API.md").read_text(encoding="utf-8")
+        md_routes = {norm(r) for r in re.findall(r"`GET (/api[^`]+)`", api_text)}
+        self.assertEqual(md_routes, spec_routes)
+        sessions_text = (ROOT / "docs/api-detail/sessions.md").read_text(encoding="utf-8")
+        for needle in ("zcode-", "decode=1", "/api/s/<sid>/audit", "/api/audit", "date_basis"):
+            self.assertIn(needle, sessions_text)
 
     def setUp(self):
         manifest = (ROOT / "scripts/docs.list").read_text(encoding="utf-8")

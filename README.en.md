@@ -15,7 +15,7 @@ Requires Python 3.8+. Some compressed logs need [zstd](docs/reference/data.md#�
 - **Windows**　Download and double-click [TokenTrace.bat](https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/TokenTrace.bat).
 - **Linux**　Install the [deb package](https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/token-trace_all.deb) and run `token-trace`.
 
-It opens the [local dashboard](http://127.0.0.1:8765/) for you; in any project terminal `tt` is ready and `tt --help` lists every command. Headless start, running from source and upgrades: [INSTALL.md](docs/INSTALL.md).
+It opens the [local dashboard](http://127.0.0.1:8765/) for you; in any project terminal `tt` is ready and `tt --help` lists the main commands (with compatibility aliases in the footer). Headless start, running from source and upgrades: [INSTALL.md](docs/INSTALL.md).
 
 Before handing work to an agent, install the [Skill](docs/guide/integrations.md#安装-skill); you can also copy [SKILL.md](skills/token-trace/SKILL.md) from this repository, or download it from [http://127.0.0.1:8765/skill](http://127.0.0.1:8765/skill) once the server is running, into the agent's skills directory.
 
@@ -27,7 +27,7 @@ From your project directory:
 tt handoff --here --lang en
 ```
 
-A single match shows the latest request, reply and suggested next step. **Completed work, failed attempts and open checks** link to original blocks you can inspect with `tt around`. With several matches, choose by source, time, request topic and last action, then copy the matching `tt handoff SID --lang en` command.
+A single match shows the latest request, reply and suggested next step. **Completed work, failed attempts and open checks** link to original blocks you can inspect with `tt timeline --around` (alias `tt around`). With several matches, choose by source, time, request topic and last action, then copy the matching `tt handoff SID --lang en` command.
 
 English text mode shows labels and block numbers. The web view, Chinese text and JSON include conversation excerpts by default. Each candidate can show up to 160 characters of title and recent requests. Short follow-ups include earlier requests when available. Use `--evidence-only` to omit them, or `tt brief SID --last 10` to read more of the exchange.
 
@@ -48,10 +48,10 @@ In this fictional session, `#62 → #63` confirms that the local tests passed. T
 Click a block number in the web handoff to read the original record. In a terminal, query by file, command or block (numbers match the diagram above):
 
 ```bash
-tt actions --sid SID --file lru.go       # File operations and diffs
-tt commands --sid SID --q "go test"      # Test commands and results
-tt around SID 62 --before 0 --after 1    # Request and the next block
-tt block SID 73                          # Original CI log
+tt actions --sid SID --file lru.go               # File operations and diffs
+tt commands --sid SID --q "go test"              # Test commands and results
+tt timeline SID --around 62 --before 0 --after 1 # Request and the next block (alias: tt around)
+tt block SID 73                                  # Original CI log
 ```
 
 For a background job, the first result may contain only a process ID. Follow the [polling records](docs/api-detail/sessions.md#工具执行) to the final output and exit code when available.

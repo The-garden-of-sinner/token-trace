@@ -14,14 +14,14 @@
 | 文件 | 作用 |
 | --- | --- |
 | `trace_server.py` | 完整模式入口：配置、数据层（`Store`）、搜索与排行计算、可视化原语及 `main()`；晚绑定并重导出 `server/` 符号，隐私开关写入独立设置文件 |
-| `server/` | `__main__.py`（桌面服务入口）、`theme.py`（样式与 CSS 压缩）、`views.py`（HTML 视图）、`retrieval.py`（消息检索）、`history.py`（摘录与时间线）、`handoff.py`（候选与交接）、`codex_runs.py`（异步执行证据）、`actions.py`（操作、携带量和子代理核算）、`comparison.py`（两期用量对照）、`scans.py`（并行分析与进度）、`images.py`（Codex 块内图片按需读取）、`analytics.py`（JSON API 与统计导出）、`routing.py`（路由与 HTTP 响应） |
-| `core/` | `cli.py`、`demo.py`（内存回放虚构会话）、`share.py`（仅数字的 SVG 分享图）、`windows_app.py`（单文件部署与版本切换）、`events.py`、`text.py`、`privacy.py`、`desktop.py`（Linux 启停探活与源码指纹）、`memory.py`、`bloom.py`、`index_cache.py` |
+| `server/` | `__main__.py`（桌面服务入口）、`theme.py`（样式与 CSS 压缩）、`views.py`（HTML 视图）、`retrieval.py`（消息检索）、`history.py`（摘录与时间线）、`handoff.py`（候选、交接与断言审计）、`turn_status.py`（单次轮次状态快照）、`codex_parts.py`（Codex 多分片线程核验）、`codex_runs.py`（Codex 异步执行证据）、`workbuddy_runs.py`（WorkBuddy 包装与后台轮询）、`actions.py`（操作、携带量和子代理核算）、`comparison.py`（两期用量对照）、`scans.py`（并行分析与进度）、`images.py`（Codex 块内图片按需读取）、`analytics.py`（JSON API 与统计导出）、`routing.py`（路由与 HTTP 响应） |
+| `core/` | `cli.py`、`demo.py`（内存回放虚构会话）、`demo_page.py`（交接练习 HTML 渲染）、`handoff_text.py` / `handoff_en.py`（中英文交接文本）、`cost_text.py`（开销与对照文案）、`share.py`（仅数字的 SVG 分享图）、`waiting.py`（轮次等待与游标）、`relay.py`（跨 Agent 接力验收）、`mcp.py`（单会话只读 MCP stdio）、`windows_app.py`（单文件部署与版本切换）、`events.py`、`text.py`、`privacy.py`、`desktop.py`（Linux 启停探活与源码指纹）、`memory.py`、`bloom.py`、`index_cache.py` |
 | `sources/` | 五大只读数据源适配器（`codex` / `zcode` / `dsh` / `antigravity` / `_zstd`）与统一桥接层 `bridge.py` |
 | `gen_trace.py` | 解析原语 + 静态模式生成器；`build(path, full=True)` 供服务复用 |
 | `pricing.py` | 公开刊例价估算表，用于跨平台成本排序与横向对比 |
 | `start.sh` / `install-desktop.sh` / `token-trace.desktop` | Linux 一键启动（纯 Python 探活与关停，不依赖 `curl`，支持 `TRACE_PYTHON`）、启动器安装与模板 |
 | `windows/` | 源码启动器 `start.cmd` / `start.ps1`、查询入口 `bin/tt.cmd`、快捷方式和 PATH 注册脚本 `install-shortcut.ps1`、可选签名入口 `sign-release.ps1` |
-| `scripts/` | 发行构建（`build_win_bat.py`、`build_deb.sh`、`build_deb.py`、`release.sh`、`VERSION`）、回归自检（`selftest.py`）、独立压缩校验（`verify_compact.py`）、演示数据生成（`make_demo.py`，虚构排查会话）、图标生成（`make_icon.py`）、校验清单（`make_checksums.py`） |
+| `scripts/` | 发行构建（`build_win_bat.py`、`build_deb.sh`、`build_deb.py`、`build_wheel.py`、`release.sh`、`VERSION`）、回归自检（`selftest.py`、`test_*.py`）、独立压缩校验（`verify_compact.py`）、演示与文档图生成（`make_demo.py`、`render_readme.py`、`make_icon.py`）、校验清单（`make_checksums.py`） |
 | `assets/` | `TokenTrace.ico`（内嵌进单 bat、供快捷方式用）与 `token-trace.png`（Linux hicolor 图标） |
 | `skills/` | `skills/token-trace/SKILL.md` 是独立分发的通用查询与协作指引。平台差异和完整接口表留在手册。 |
 | `docs/` | [文档目录](../README.md)、安装、使用、[API 总表](../API.md)与发行记录 |
@@ -60,18 +60,24 @@ README 使用的中英文 SVG 放在 `docs/figure/`。
 都从它生成。新增 JSON 端点需要同步 `server/analytics.py` 的分发和路由声明，新增模块还需纳入 Windows 打包清单。
 
 ```bash
+python3 -B scripts/test_docs.py                   # 文档清单、相对链接、锚点与核心口径同步校验
 python3 -B scripts/test_windows.py                # Windows 部署、迁移和运行实例复用
-python3 -B scripts/test_agent.py                  # 五源操作、文件筛选、命令状态、刷新、隐私和 CLI 回归
-python3 -B scripts/test_handoff.py                # server/handoff.py 的证据、候选、分页与隐私回归
+python3 -B scripts/test_agent.py                  # 五源操作、文件筛选、命令状态、刷新、隐私、图片和 CLI 回归
+python3 -B scripts/test_agy_results.py            # Antigravity 工具结果配对、压缩边界推断与 JSON 参数还原
+python3 -B scripts/test_bloom_adaptive.py         # 自适应 1/4/16 KiB Bloom 选档与零假阴性回归
+python3 -B scripts/test_handoff.py                # server/handoff.py 的证据、审计、候选、分页、排除与隐私回归
 python3 -B scripts/test_workbuddy_runs.py         # WorkBuddy 用户包装、编辑回执、后台轮询和 Git 收尾
 python3 -B scripts/test_waste.py                  # 去重、重复行、注入证据和网页隐私
 python3 -B scripts/test_compare.py                # 事件日、相邻等长区间、失败后重试和基期缺失
+python3 -B scripts/test_scans_lpt.py              # 并行扫描的来源内存估算与 LPT 调度
+python3 -B scripts/test_tail_resume.py            # 活跃 JSONL 尾部增量解析检查点与回退校验
 python3 -B scripts/test_wheel.py                  # 离线构建白名单、内容校验、安装后的命令与服务
 python3 -B scripts/test_mcp.py                    # stdio 握手、消息边界、绑定会话与隐私切换
 python3 -B scripts/test_codex_turns.py            # Codex 事件、消息阶段与索引兼容
+python3 -B scripts/test_codex_opt.py              # Codex 密文快跳、可见摘要输出段与块级预筛回归
 python3 -B scripts/test_codex_cache.py            # Codex 两阶段建库、跨进程复用、增量刷新与隐私
 python3 -B scripts/test_codex_performance.py      # 无磁盘缓存的检索、交接、交错等待与 zstd 回归
-python3 -B scripts/test_dsh_turns.py              # DSH 终态、工具审批与继承记录
+python3 -B scripts/test_dsh_turns.py              # DSH 终态、非 shell 错误识别、visible_range 与工具审批
 python3 -B scripts/test_turn_status.py            # 轮次关联、游标、权限和未变快照复用
 python3 -B scripts/test_wait_sources.py           # 三种弱信号来源的候选与阻断条件
 python3 -B scripts/test_waiting.py                # 假时钟、断线、截止时间与退出码
@@ -79,7 +85,7 @@ python3 -B scripts/test_wait_e2e.py               # 临时 HTTP 服务、独立 
 python3 -B scripts/test_wait_multipart.py         # Codex 跨文件、父子线程隔离、尾部未配对、重放、权限、CLI 和 MCP 续等
 python3 -B scripts/test_relay.py                  # 只读接力验收、错误编号、并发插入和撤权，不投递消息
 python3 -B scripts/test_date_ranges.py            # 双向选日、跨日会话、时间边界和工作区统计口径
-python3 -B scripts/benchmark_handoff.py            # 三种 CLI 的固定任务对照，--json 展开逐例结果
+python3 -B scripts/benchmark_handoff.py           # 三种 CLI 的固定任务对照，--json 展开逐例结果
 python3 -B scripts/selftest.py                    # 全站检查
 TRACE_TEST_PORT=8901 python3 -B scripts/selftest.py
 ```

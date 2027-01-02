@@ -41,7 +41,7 @@
 tt handoff --here
 tt actions --sid SID --file lru.go --json
 tt commands --sid SID --q "go test" --json
-tt around SID 62 --before 1 --after 2
+tt timeline SID --around 62 --before 1 --after 2   # 兼容别名：tt around SID 62
 tt block SID 73
 ```
 

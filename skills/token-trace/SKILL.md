@@ -23,6 +23,7 @@ description: 用本机 Token Trace（简称 tt）查找历史会话、找回压�
 | 前后文 | `tt timeline SID --around 62` 看相邻块（兼容别名 `tt around SID 62`），`tt block SID 63` 读原文（支持批量如 `tt block SID 62,63`，`--decode` 把 `tool_call` 的 JSON 参数解为可读字段）。数字换成实际块号。压缩前后优先查 `meta.pre_compaction_user_idx` 和 `meta.post_compaction_user_idx` |
 | 块内图片 | Codex 文本里的图片只留 `[图片 ...]` / `_tt_img` 占位，不进入索引。需要原图时 `tt images SID 63` 看元信息，`tt images SID 63 --save DIR` 把可取位图落盘并打印路径；仅主分片，外链图不代下 |
 | 工具执行 | `tt actions --sid SID --json` 把 `idx` 与 `result_idx` 配对。按 `link_basis` 检查关联方式，按 `status_basis` 区分退出码和输出推断 |
+| 完成声明核验 | `tt audit SID` 或 `tt audit --here --days 7` 抽取最近一轮完成声明，对照执行证据标注 `verified` / `unverified` / `contradicted` / `stale`；可用 `--status` 筛状态、`--evidence-only` 关闭摘录 |
 | 后台任务和重试 | `tt commands --sid SID --json` 沿 `execution.steps` 查到最后一次轮询。只有启动记录不能算完成。交接单里的 `retry_refs` 指向后续通过的同一命令 |
 | 开销 | 用 `tt waste --here --priority --json` 找开销集中的会话和工具。`tt waste --here --priority --reason repeated_read` 区分同段和跨压缩重读。筛选合计看 `meta.filtered`，按会话和工具看 `meta.top_sessions`、`meta.top_tools`。估算不能直接折算为节省金额 |
 | 前后对照 | `tt compare --here --days 7` 默认查两期全部匹配会话。核对每期会话数、任务量、模型和缺失记录，差值为 `null` 时不能推算变化 |

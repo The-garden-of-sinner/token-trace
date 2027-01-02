@@ -15,7 +15,7 @@
 - **Windows**　下载并双击 [TokenTrace.bat](https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/TokenTrace.bat)。
 - **Linux**　安装 [deb 包](https://github.com/The-garden-of-sinner/token-trace/releases/latest/download/token-trace_all.deb)，运行 `token-trace`。
 
-启动后会自动打开[会话首页](http://127.0.0.1:8765/)，在项目目录新开终端即可使用 `tt`：`tt --help` 列出全部命令。无头启动、源码运行与升级见 [INSTALL.md](docs/INSTALL.md)。
+启动后会自动打开[会话首页](http://127.0.0.1:8765/)，在项目目录新开终端即可使用 `tt`：`tt --help` 列出主命令（末尾附兼容与辅助命令提示）。无头启动、源码运行与升级见 [INSTALL.md](docs/INSTALL.md)。
 
 让 Agent 接手前，先装 [Skill](docs/guide/integrations.md#安装-skill)；也可以直接取仓库里的 [SKILL.md](skills/token-trace/SKILL.md)，或在服务启动后从 [http://127.0.0.1:8765/skill](http://127.0.0.1:8765/skill) 下载放进助手的技能目录。
 
@@ -27,7 +27,7 @@
 tt handoff --here
 ```
 
-只有一个匹配时，交接单会列出最近请求、助手回复和建议核查的下一步。**已完成、曾失败、待验证**的证据都带块号，点击或用 `tt around` 回查。多个会话匹配时，先看每条的最近请求。遇到“继续”“再测一次”这样的短追问，还能看到此前的要求。选好后，复制对应的 `tt handoff SID` 命令。
+只有一个匹配时，交接单会列出最近请求、助手回复和建议核查的下一步。**已完成、曾失败、待验证**的证据都带块号，点击或用 `tt timeline --around`（兼容别名 `tt around`）回查。多个会话匹配时，先看每条的最近请求。遇到“继续”“再测一次”这样的短追问，还能看到此前的要求。选好后，复制对应的 `tt handoff SID` 命令。
 
 网页、中文 CLI 和 JSON 默认带对话节选，候选列表每条最多 160 字。只需要证据时加 `--evidence-only`。想多看几轮原话和操作记录，用 `tt brief SID --last 10`。
 
@@ -46,10 +46,10 @@ tt handoff --here
 网页里点击交接单的块号即可查看原文。终端里按文件、命令或块号查询（以下编号对应上图）：
 
 ```bash
-tt actions --sid SID --file lru.go       # 文件操作与对应的差异
-tt commands --sid SID --q "go test"      # 测试命令与返回
-tt around SID 62 --before 0 --after 1    # 请求及紧邻的结果
-tt block SID 73                          # CI 日志原文
+tt actions --sid SID --file lru.go               # 文件操作与对应的差异
+tt commands --sid SID --q "go test"              # 测试命令与返回
+tt timeline SID --around 62 --before 0 --after 1 # 请求及紧邻的结果（兼容别名 tt around）
+tt block SID 73                                  # CI 日志原文
 ```
 
 后台任务的首次返回可能只有进程编号。若记录完整，可沿[轮询记录](docs/api-detail/sessions.md#工具执行)核对最终输出和退出码。

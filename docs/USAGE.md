@@ -46,6 +46,7 @@
 | 从当前项目接续（v2.3.0） | `tt handoff --here` |
 | 接手简报（状态＋对话节选＋证据） | `tt handoff SID` |
 | 纯证据核验（不含对话原文） | `tt handoff SID --evidence-only` |
+| 核验助手完成声明与执行证据 | `tt audit --here` 或 `tt audit SID` |
 | 纯上下文摘录（不做证据判定） | `tt brief SID --last 5 --budget 4000` |
 | 等待另一个 Agent（v2.3.1） | `tt wait SID --reply --json` |
 | 跨平台找结论 | `tt search "连接池" --group --kind user,assistant --exclude-sid SID` |
@@ -84,7 +85,7 @@
 ```bash
 tt actions --sid SID --file lru.go --json
 tt commands --sid SID --q "go test" --json
-tt around SID 62 --before 0 --after 1
+tt timeline SID --around 62 --before 0 --after 1   # 兼容别名：tt around SID 62
 tt block SID 63
 ```
 
@@ -114,11 +115,13 @@ tt block SID 63
 
 只想多看几轮原话和操作时，用 `tt brief SID --last 10 --budget 8000`。默认各取最近 5 条用户和助手消息，显示不全时首行提示条数与截短情况。要连续阅读请用 `tt timeline SID`。
 
+要专门核验助手最近一轮的完成声明是否已有执行证据支撑，用 `tt audit SID`（单会话）或 `tt audit --here --days 7`（按工作区与修改日批量审计，支持 `--ws`、`--src`、`--exclude-sid`、`--exclude-self`、`--status verified,unverified,contradicted,stale`、`--limit`、`--offset`、`--max-sessions`、`--evidence-only` 与 `--context-chars`）。
+
 <a id="压缩后找回用户要求和验证命令"></a>
 
 ### 压缩前后的原文定位
 
-`tt handoff SID` 列出最近一次压缩前后的用户请求。网页可直接打开块号链接，终端可用 `tt around SID 块号 --before 1 --after 2` 查看上下文。缺少块号时按关键词检索。
+`tt handoff SID` 列出最近一次压缩前后的用户请求。网页可直接打开块号链接，终端可用 `tt timeline SID --around 块号 --before 1 --after 2`（兼容别名 `tt around`）查看上下文。缺少块号时按关键词检索。
 
 ```bash
 tt search "singleflight" --sid SID --kind user
@@ -127,7 +130,7 @@ tt commands --sid SID --q "go test"
 
 指定 `--sid` 且未分组时，`tt search` 默认最多返回 10 条，显式指定 `--per` 可以再限制每个会话的条数。跨会话或分组检索默认每个会话最多 2 条。搜索结果中可能包含压缩摘要。核对消息类型和时间，确认最近的补充或更正是否仍指同一个任务。
 
-带关键词的结果支持翻页：显式传 `--offset N`（含 `--offset 0`）时 `tt search` 走块级精确检索接口 `/api/find` 分页，按块给出 `idx`、`label`、`snippet` 与块内命中次数 `count`，分页信息看 `meta.total`、`meta.offset`、`meta.limit` 与 `meta.next`；文本输出在有下一页时提示「下一页可加 --offset N」。关键词 `--offset` 模式不支持 `--group`（需去掉分组翻页），`--scope` 限 `blocks` 或 `all`；不传 `--offset` 时保持原 `/api/search` 片段列表行为不变。无关键词的 `--sid` 列表模式原本就支持 `--offset`，行为不变。
+带关键词的结果支持翻页：显式传 `--offset N`（含 `--offset 0`）时 `tt search` 走块级精确检索接口 `/api/find` 分页，按块给出 `idx`、`label`、`snippet` 与块内命中次数 `count`，分页信息看 `meta.total`、`meta.offset`、`meta.limit` 与 `meta.next`；文本输出在有下一页时提示「下一页可加 --offset N」。关键词 `--offset` 模式不支持 `--group`（需去掉分组翻页），`--scope` 仅支持 `blocks`；不传 `--offset` 时保持原 `/api/search` 片段列表行为不变。无关键词的 `--sid` 列表模式原本就支持 `--offset`，行为不变。
 
 <a id="块内嵌图片"></a>
 

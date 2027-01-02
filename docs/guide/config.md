@@ -16,6 +16,8 @@
 | — | `TRACE_NO_BROWSER=1` | 启动服务时不打开浏览器 |
 | — | `TRACE_PYTHON` | 为 Linux 启动器或 Windows 单文件版指定 Python 3.8+ 解释器 |
 | — | `TRACE_MONITOR_URL` | 同机监视器地址，默认 `http://127.0.0.1:8791/`。置空关闭探测 |
+| — | `TRACE_MIRROR` | 自定义更新下载镜像前缀（如 `https://ghfast.top`），校验规则不变 |
+| — | `TT_EXCLUDE_SID` | 命令行环境变量：逗号分隔的默认排除会话列表，自动合并到所有跨会话 `tt` 查询（不影响单会话命令） |
 
 Windows 源码启动器使用 `-Port`、`-NoBrowser`、`-Token`（别名 `-ShutdownToken`）和 `-WorkBuddyHome`。各平台的数据根目录可[单独指定](../reference/data.md#默认读取位置)。
 

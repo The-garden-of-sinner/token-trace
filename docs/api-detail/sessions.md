@@ -30,11 +30,11 @@
 
 ## 检索与刷新
 
-**工作区**　`sessions`、`search`、`find`、`actions`、`waste`、`compare` 和 `tools?view=carry` 支持 `ws`、`ws_mode` 与 `exclude_sid`（多个用逗号），`handoff` 与 `audit` 在按工作区选候选时支持 `exclude_sid`。默认 `exact` 精确匹配，`tree` 含子目录，`contains` 忽略大小写匹配子串，`here` 选择 `ws` 最近的上级工作区。Windows 盘符和 UNC 统一斜杠、忽略大小写，POSIX 精确匹配区分大小写。同一 Windows 目录的多种写法可以合并显示，隐私规则仍按来源原路径生效。`exclude_sid` 每项支持完整 SID 或裸 UUID（匹配 `codex-`、`antigravity-`、`dsh-` 前缀且 UUID 前以 `-` 分隔的形式，如 `codex-<uuid>`、`dsh-session-<uuid>`）；显式传入非空 `exclude_sid` 时，相关端点在顶层 `meta.excluded_sids` 回显实际被排除的公开会话 ID 列表（无匹配则为 `[]`）。
+**工作区**　`sessions`、`search`、`find`、`actions`、`waste`、`compare` 和 `tools?view=carry` 支持 `ws`、`ws_mode` 与 `exclude_sid`（多个用逗号），`handoff` 与 `audit` 在按工作区选候选时支持 `exclude_sid`。默认 `exact` 精确匹配，`tree` 含子目录，`contains` 忽略大小写匹配子串，`here` 选择 `ws` 最近的上级工作区。Windows 盘符和 UNC 统一斜杠、忽略大小写，POSIX 精确匹配区分大小写。同一 Windows 目录的多种写法可以合并显示，隐私规则仍按来源原路径生效。`exclude_sid` 每项支持完整 SID 或裸 UUID（大小写不敏感匹配 WorkBuddy 裸 UUID 以及 `codex-`、`antigravity-`、`dsh-`、`zcode-` 前缀且 UUID 前以 `-` 分隔的形式，如 `codex-<uuid>`、`dsh-session-<uuid>`，不误配下划线紧邻的 `session_<hex>`）；显式传入非空 `exclude_sid` 时，相关端点在顶层 `meta.excluded_sids` 回显实际被排除的公开会话 ID 列表（无匹配则为 `[]`）。
 
-**片段检索**　`/api/search?q=singleflight&kind=user,assistant&sort=latest&group=session&per=2` 按会话分组。`limit` 限制组数，`per` 限制每组命中数，分组时须为正。会话按 `mtime` 倒序，`latest` 优先取后期记录。`meta.capped_sessions` 统计达到上限的会话。指定 `sid` 且未分组时默认 `per=0`，仍受 `limit` 限制。要逐块查全用 `/api/find`。
+**片段检索**　`/api/search?q=singleflight&kind=user,assistant&sort=latest&group=session&per=2` 按会话分组。`limit` 限制组数，`per` 限制每组命中数，分组时须为正。会话按 `mtime` 倒序，`latest` 优先取后期记录。`meta.capped_sessions` 统计达到上限的会话。指定 `sid` 且未分组时默认 `per=0`，仍受 `limit` 限制；指定 `sid` 且省略 `q` 时进入块摘要列表模式（`meta.mode=list`），支持 `kind`、`after`/`before`（含端点绝对块号）与 `offset`/`limit` 分页，不支持 `group=session`。带关键词逐块查全与翻页用 `/api/find`（支持 `after`/`before` 配合 `sid`）。
 
-- 两个检索接口支持 `sort=latest`、`kind=user,assistant,tool_call,tool_result,injected` 的任意子集、`snippet_chars` 和 `time_by=event`。日期用 `from` / `to`，默认按会话最近修改日筛，`event` 按消息本地日期筛，缺时间的消息不参与日期区间。`kind` 只筛块。`scope=turns` 查原提问，`idx` 是轮号，`block_idx` 才是块号。`scope=all` 中同一块兼作输出时去重。
+- 两个检索接口支持 `sort=latest`、`kind=user,assistant,tool_call,tool_result,injected` 的任意子集、`snippet_chars`、`time_by=event` 与 `include_guardian=1`（跨会话默认跳过 `codex-guardian` 自动审查会话，显式指定 `sid` 或 `include_guardian=1` 时纳入）。日期用 `from` / `to`，默认按会话最近修改日筛，`event` 按消息本地日期筛，缺时间的消息不参与日期区间。`kind` 只筛块。`scope=turns` 查原提问，`idx` 是轮号，`block_idx` 才是块号。`scope=all` 中同一块兼作输出时去重。
 - `fresh=1` 用于上述列表、单会话端点和工具查询，跳过索引 TTL 核对来源变动。单文件未变时可复用详情；Codex 按 `_rev` 记录的已知成员分片 `os.stat` 快返（新增兄弟分片需等 TTL、`refresh=1` 或 `tt wait` 目录核对），共享库按增量签名检查。`/api/find?refresh=1` 还跳过结果缓存。宽表、排行和分组统计的 `refresh=1` 保留强制重扫行为。
 - `/api/find` 拒绝非法日期。`/api/search?strict=1` 和 `/calls/<seq>/context?strict=1` 分别严格校验日期和 `state`，保留旧调用方默认行为。越界轮号和显式指定的越界输出段返回 404。没有输出段且未传 `seg` 时仍返回空列表。
 
@@ -42,13 +42,14 @@
 
 | 请求 | 结果 |
 | --- | --- |
-| `/api/s/<sid>/brief?last=5&budget_chars=4000` | `dialogue` 取最近用户消息与助手回复，`actions` 摘录修改、测试和近期操作，`background` 提供早期请求和最近的压缩摘要。三组初始配额为 50%、35%、15%，未用预算会重新分配。预算按各项 `text` 的字符数计，元数据单列。 |
+| `/api/s/<sid>/brief?last=5&budget_chars=4000` | `dialogue` 取最近用户消息与助手回复，`actions` 摘录修改、测试和近期操作，`background` 提供早期请求和最近的压缩摘要。三组初始配额为 50%、35%、15%，未用预算会重新分配。支持 `actions=0`、`background=0`、`kind=user,assistant`、`per_turn=1`（每轮仅留末条助手回复）。预算按各项 `text` 的字符数计，元数据单列。 |
 | `/api/s/<sid>/timeline?around=59&before=5&after=8` | 按原始块号顺序读附近的消息。可按 `kind` 过滤。默认正文预算 6000 字。 |
 | `/api/s/<sid>/timeline?after_idx=59&limit=20&fresh=1` | 取 #59 之后的新增块。继续用 `meta.next_after_idx`，看 `meta.has_more`。`around` 和 `after_idx` 互斥，两者都省略时取末尾。 |
-| `/api/s/<sid>/blocks/<idx>?around_pos=12000&limit=600` | 围绕字符位置取一段原文，不能同时用 `offset` 或 `full=1`。 |
+| `/api/s/<sid>/blocks?idxs=0,1&limit=2000&decode=1` | 批量读取 1..50 个逗号分隔块号的原文（去重保序），不支持 `around_pos`。`decode=1` 将 `tool_call` 的 JSON 参数解为 `decoded`（大块未传 `full=1` 时返回 `decoded_skipped`）。 |
+| `/api/s/<sid>/blocks/<idx>?around_pos=12000&limit=600` | 围绕字符位置取一段原文，不能同时用 `offset` 或 `full=1`。同样支持 `decode=1` 解析 `tool_call` 参数。 |
 | `/api/s/<sid>/calls?after_seq=33&fresh=1` | 只返回序号大于 33 的调用。`/turns/<n>` 还给出可确定的 `first_idx/last_idx`、`first_seq/last_seq`、`first_ts/last_ts`。 |
 
-`brief` 的 `meta.last` 是每个角色的条数上限，`user_count`、`reply_count` 为可选消息总数，`truncated_rows` 计入对话、操作及背景中被截短的条目。摘录按规则选取，`url` 指向来源块，`result_idx` 指向工具结果。`truncated` 表示只展示部分内容。`result_has_failure` 表示结果文本里有失败信息，与命令退出状态分开判断。工具执行和助手说法分开核对，最终状态由调用方根据后续记录判断。部分来源只保留了助手块，无法准确关联的回答可以通过时间线查看。
+`brief` 的 `meta.last` 是每个角色的条数上限，`user_count`、`reply_count` 为可选消息总数，`truncated_rows` 计入对话、操作及背景中被截短的条目，`actions_included`、`background_included`、`per_turn`（及指定 `kind` 时的 `kinds`）回显分段开关。摘录按规则选取，`url` 指向来源块，`result_idx` 指向工具结果。`truncated` 表示只展示部分内容。`result_has_failure` 表示结果文本里有失败信息，与命令退出状态分开判断。工具执行和助手说法分开核对，最终状态由调用方根据后续记录判断。部分来源只保留了助手块，无法准确关联的回答可以通过时间线查看。
 
 ## 块内嵌图片
 
@@ -101,6 +102,11 @@ CI 日志之后若有可识别的 `git log --oneline` 调用和提交列表，`p
 - `context_chars` 单独控制 `context` 对话节选的预算，默认 0（关闭），范围 0 至 100000；实际节选字符数记在 `meta.used_context_chars`，与 `meta.used_chars` 互不占用。CLI 的 `--lang en` 只改变显示，英文文本永不输出对话原话，只保留标签与块号。
 - `meta.parts`、`skipped_lines`、`tool_results`、`last_compaction` 和 `coverage` 描述可见范围。`pre_compaction_user_idx`、`post_compaction_user_idx` 定位最近压缩前最后一条及压缩后第一条可识别的用户请求。跳过已知注入、包装和摘要，缺失为 `null`。Codex 压缩标记不占块，可能与下条请求同号。相邻请求未必属于同一任务。
 
+### 断言核验（audit）
+
+- `GET /api/s/<sid>/audit?context_chars=160&fresh=1` 抽取单会话最近一轮最终答复（无终态时取末尾助手消息）中的完成声明，对照可见执行证据将每条声明标注为 `verified`、`unverified`、`contradicted` 或 `stale`。`data` 包含 `mode=audit`、`sid`、`src`、`status`、`evidence_scope`（`single` 或 Codex 多分片 `main_part_only`）、`claims[]` 与 `summary`；`context_chars` 控制单条声明摘录上限（默认 160，范围 0..2000，0 表示不附摘录文本）。
+- `GET /api/audit?ws=<目录>&ws_mode=here&from=&to=&src=&exclude_sid=&status=&limit=5&offset=0&max_sessions=10&context_chars=160&fresh=1` 按工作区和/或会话修改日（`from`/`to`）批量审计。必须提供 `ws` 或 `from`/`to` 之一，混入 `sid` 返回 400。`status` 可逗号分隔筛选目标核验状态；`limit` 范围 1..20（默认 5），`max_sessions` 限制单次深查会话数（1..30，默认 10）。返回 `data.mode=audit_list|empty`、`sessions[]`、`summary`，以及 `meta.matched_sessions`、`audited_sessions`、`truncated`、`next_offset` 和显式排除时的 `excluded_sids`。
+
 ## 工具执行
 
 - `/api/actions?sid=<sid>&operation=shell&status=failed` 支持 `tool`、`file`、`q`（工具名、参数及结果文本）、`operation=read|write|shell|other`、`status=ok|failed|unknown` 和 `snippet_chars`。`link_basis=id|order` 表示调用标识或唯一顺序候选。
@@ -134,7 +140,7 @@ CI 日志之后若有可识别的 `git log --oneline` 调用和提交列表，`p
 
 - `/api/waste?min_tokens=2000` 提供大返回、相同读取、相同命令、连续失败和重复注入的位置。重复判定按会话比较请求及完整结果指纹，排除中间观察到文件写入的重读；对 Codex `exec`、`wait`、`exec_command`、`write_stdin` 的指纹比较会先剥离易变的 `Wall time` / `chunk_id` 包装头（不影响展示与原文）。支持 `reason` 参数筛选（`all`、`large_result`、`repeated_read`、`repeated_shell`、`repeated_failure`、`repeated_injection`）。`after_compaction=true` 单列。命中项可能重叠，不能相加当作节省费用。
 - `actions` 与 `waste` 都按 `from/to` 筛选事件日期，默认对最近 12 个匹配会话解析正文。`meta.scope.partial` 表示范围受限。`max_sessions=0` 可显式查询全部匹配会话。结果支持 `offset/limit` 分页。
-- `/api/tools?view=carry` 按平台和工具统计结果块的 `est`、`max_est`、`uses`、`usage_uses`、`carry_tokens`、`usage_carry_tokens`。后两项分别是每块估算 token 乘全部携带次数、有输入 usage 的携带次数（`pin > 0`）后求和。`sid/idx` 定位最大的单块。缺少工具结果的平台可能没有对应行，参考 `meta.missing_results_by_src`。
+- `/api/tools?view=carry` 按平台和工具统计结果块的 `est`、`max_est`、`uses`、`usage_uses`、`carry_tokens`、`usage_carry_tokens`。后两项分别是每块估算 token 乘全部携带次数、有输入 usage 的携带次数（`pin > 0`）后求和。`sid/idx` 定位最大的单块。支持 `ws`、`ws_mode`、`src`、`exclude_sid` 与 `from`/`to`（按会话修改日圈选整段会话，传入日期时在 `meta.date_basis` 标明 `session_mtime`）。缺少工具结果的平台可能没有对应行，参考 `meta.missing_results_by_src`。
 
 `GET /api/waste?view=priority&sid=<sid>` 在分页前按会话与结果块合并同一位置的多种原因。默认的 `view=observations` 仍可逐项查看。两种视图均将跨压缩边界的重复项单列在后，组内按估算累计携带量降序。优先级视图不返回原命令或文件路径的 `target` 字段。
 
