@@ -1394,16 +1394,8 @@ def audit_select(host, q):
     if src:
         matches = [s for s in matches if s["src"] == src]
     if dfrom or dto:
-        from datetime import datetime
-        kept = []
-        for s in matches:
-            mt = s.get("mtime")
-            if not mt:
-                continue
-            day = datetime.fromtimestamp(mt).strftime("%Y-%m-%d")
-            if (not dfrom or day >= dfrom) and (not dto or day <= dto):
-                kept.append(s)
-        matches = kept
+        matches = host._filter_sessions_mtime(
+            [s for s in matches if s.get("mtime")], dfrom, dto, sorted_desc=True)
     total = len(matches)
     results = []
     totals = {k: 0 for k in _CLAIM_STATUSES}

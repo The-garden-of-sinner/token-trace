@@ -90,16 +90,16 @@ def _build_routes():
           "会话摘要：src / 会话 mtime 日期区间 / ws / 主模型筛选；limit=0 返回全部（保持兼容），"
           "可按 fields 投影或 compact=1 去 days/day_models；data 仍为 list，分页信息在 meta",
           "/api/sessions"),
-        A("/api/stats?src=&ws=&from=&to=",
-          "跨会话全量聚合（src / ws / from / to 会话级筛选；meta.units 给字段量纲，"
+        A("/api/stats?src=&ws=&from=&to=&exclude_sid=",
+          "跨会话全量聚合（src / ws / from / to / exclude_sid 会话级筛选；meta.units 给字段量纲，"
           "meta.scope 注明 from/to 按会话 mtime 筛整段会话）",
           "/api/stats"),
-        A("/api/analytics/calls?from=&to=&model=&ws=&tool=&src=&sid=&fields=&sort=&order=&format=&refresh=&offset=&limit=",
-          "跨会话扁平调用宽表：sid 精筛、is_sub/root 列、sort/order 排序（null 排最后）、"
+        A("/api/analytics/calls?from=&to=&model=&ws=&tool=&src=&sid=&exclude_sid=&fields=&sort=&order=&format=&refresh=&offset=&limit=",
+          "跨会话扁平调用宽表：sid 精筛、exclude_sid 排除、is_sub/root 列、sort/order 排序（null 排最后）、"
           "format=csv|jsonl 流式导出（上限 %d 行）、refresh=1 强制重扫并在 meta 给出数据新鲜度（详见 docs/API.md）"
           % _T.ANALYTICS_EXPORT_MAX,
           "/api/analytics/calls?limit=3"),
-        A("/api/analytics/aggregate?by=&from=&to=&model=&ws=&tool=&src=&sid=&is_sub=&billed_only=&include_children=&offset=&limit=&refresh=",
+        A("/api/analytics/aggregate?by=&from=&to=&model=&ws=&tool=&src=&sid=&exclude_sid=&is_sub=&billed_only=&include_children=&offset=&limit=&refresh=",
           "服务端分组聚合：by 任选 day/week/hour/model/ws/tool/src/is_sub 组合；from/to 按调用 ts 过滤；"
           "limit 只截断 rows，meta.totals 为全量合计并带 total_groups/truncated/fallback_sessions",
           "/api/analytics/aggregate?by=day,model&limit=5"),
@@ -140,10 +140,10 @@ def _build_routes():
         A("/api/s/<sid>/blocks/<idx>/users?offset=&limit=", "哪些调用带上了这个块", "/api/s/{sid}/blocks/0/users?limit=3"),
         A("/api/s/<sid>/outputs/<seq>?seg=&offset=&limit=", "输出全文（分段 + 分片）", "/api/s/{sid}/outputs/1?limit=100"),
         A("/api/s/<sid>/turns/<n>", "某一轮的全部调用", "/api/s/{sid}/turns/1"),
-        A("/api/search?q=&sid=&scope=&limit=&per=&offset=&after=&before=&from=&to=&src=&ws=&ws_mode=&kind=&exclude_sid=&sort=&time_by=&group=&snippet_chars=&fresh=",
+        A("/api/search?q=&sid=&scope=&limit=&per=&offset=&after=&before=&from=&to=&src=&ws=&ws_mode=&kind=&exclude_sid=&include_guardian=&sort=&time_by=&group=&snippet_chars=&fresh=",
           "全文搜索，返回片段与跳转链接；提供 sid 且省略 q 时可按 kind / after / before / offset 列出块摘要",
           "/api/search?q=token&limit=3"),
-        A("/api/find?q=&sid=&from=&to=&src=&offset=&limit=&ws=&ws_mode=&kind=&exclude_sid=&sort=&time_by=&snippet_chars=&refresh=",
+        A("/api/find?q=&sid=&after=&before=&from=&to=&src=&offset=&limit=&ws=&ws_mode=&kind=&exclude_sid=&include_guardian=&sort=&time_by=&snippet_chars=&refresh=",
           "按块精确检索：命中块、命中数、命中分片（支持按会话 mtime 筛时间范围）",
           "/api/find?q=token&limit=3"),
         A("/api/s/<sid>/blocks/<idx>/find?q=&offset=&limit=", "单块内全部命中位置与所在分片", "/api/s/{sid}/blocks/0/find?q=token&limit=3"),

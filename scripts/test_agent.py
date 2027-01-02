@@ -173,7 +173,7 @@ class AgentTests(unittest.TestCase):
                             continue
                         tokens = shlex.split(line, comments=True)[1:]
                         args = parser.parse_args([session if t == "SID" else t for t in tokens])
-                        if args.cmd not in ("handoff", "actions", "commands", "around", "block"):
+                        if args.cmd not in ("handoff", "actions", "commands", "around", "timeline", "block"):
                             continue
                         with patch.object(os, "getcwd", return_value=workspace):
                             path, params = cli.build_request(args)
@@ -182,7 +182,8 @@ class AgentTests(unittest.TestCase):
                 self.assertTrue(any(r["idx"] == 57 and r["result_idx"] == 58 for r in results["actions"]))
                 checks = {(r["idx"], r["result_idx"], r["status"]) for r in results["commands"]}
                 self.assertTrue({(54, 55, "failed"), (62, 63, "ok")} <= checks)
-                self.assertEqual([r["idx"] for r in results["around"]], [62, 63])
+                ctx_rows = results["timeline"] if "timeline" in results else results["around"]
+                self.assertEqual([r["idx"] for r in ctx_rows], [62, 63])
                 self.assertIn("FAIL: TestBatchGetConcurrent", results["block"]["text"])
 
     def test_demo_page_is_self_contained(self):
@@ -1435,6 +1436,15 @@ class CodexRunTests(unittest.TestCase):
             with redirect_stdout(buf):
                 self.assertEqual(cli.main(["images", sid_s, "3", "--image", "1", "--save", td]), 0)
             self.assertEqual((Path(td)/"codex-img-api-test-b3-i1.gif").read_bytes(), gif_b)
+            # --json 与 --image / --save 组合时也按序号筛选并真实落盘
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                self.assertEqual(cli.main(["images", sid_s, "3", "--image", "1", "--save", td, "--json"]), 0)
+            j_img = json.loads(buf.getvalue())
+            self.assertEqual(j_img["data"]["count"], 1)
+            self.assertEqual(j_img["data"]["images"][0]["i"], 1)
+            self.assertEqual(Path(j_img["data"]["images"][0]["saved_path"]),
+                             Path(td)/"codex-img-api-test-b3-i1.gif")
             buf = io.StringIO()
             with redirect_stdout(buf):
                 self.assertEqual(cli.main(["images", sid_s, "1"]), 0)

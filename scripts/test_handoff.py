@@ -746,6 +746,37 @@ class PublicAPI(unittest.TestCase):
                                   **{"from": "2000-01-01", "to": "2000-01-02"})
         self.assertEqual(empty_range["meta"]["sessions"], 0)
         self.assertEqual(empty_range["data"], [])
+        # /api/sessions 分页返回 meta.next，且 sort=default + exclude_sid 不改默认排序
+        paged_s = agent.query("/api/sessions", limit=1, offset=0)
+        if paged_s["meta"]["has_more"]:
+            self.assertIn("offset=1", paged_s["meta"].get("next", ""))
+        all_default = [r["id"] for r in agent.get("/api/sessions", limit=0)]
+        excl_default = [r["id"] for r in agent.get("/api/sessions", exclude_sid=bare, limit=0)]
+        self.assertEqual(excl_default, [i for i in all_default if i != full_sid])
+        # /api/stats、/api/analytics/calls、/api/analytics/aggregate 支持 exclude_sid 并按需回显
+        st_all = agent.query("/api/stats")
+        self.assertNotIn("excluded_sids", st_all["meta"])
+        st_ex = agent.query("/api/stats", exclude_sid=bare)
+        self.assertEqual(st_ex["meta"]["excluded_sids"], [full_sid])
+        self.assertEqual(st_ex["data"]["sessions"], st_all["data"]["sessions"] - 1)
+        ac_all = agent.query("/api/analytics/calls", limit=500)
+        self.assertNotIn("excluded_sids", ac_all["meta"])
+        ac_ex = agent.query("/api/analytics/calls", exclude_sid=bare, limit=500)
+        self.assertEqual(ac_ex["meta"]["excluded_sids"], [full_sid])
+        self.assertTrue(all(r["sid"] != full_sid for r in ac_ex["data"]))
+        ag_all = agent.query("/api/analytics/aggregate", by="src")
+        self.assertNotIn("excluded_sids", ag_all["meta"])
+        ag_ex = agent.query("/api/analytics/aggregate", by="src", exclude_sid=bare)
+        self.assertEqual(ag_ex["meta"]["excluded_sids"], [full_sid])
+        self.assertLess(ag_ex["meta"]["totals"]["calls"], ag_all["meta"]["totals"]["calls"])
+        # /api/search 带 offset 且无其它筛选时统一返回 400（与带 sort=latest 一致）
+        agent.query("/api/search", q="singleflight", offset=1, expected=400)
+        # /api/search 无关键词列块模式返回 meta.next
+        wb_sid = agent.sid("workbuddy")
+        listed = agent.query("/api/search", sid=wb_sid, limit=1, offset=0)
+        self.assertEqual(listed["meta"]["mode"], "list")
+        if listed["meta"]["has_more"]:
+            self.assertIn("offset=1", listed["meta"].get("next", ""))
 
     def test_cli_batch2_views_aliases_and_paging(self):
         from urllib.parse import parse_qs, urlencode
@@ -828,6 +859,26 @@ class PublicAPI(unittest.TestCase):
         rc_per, _, err_per = run_main(["search", term, "--limit", "1", "--offset", "0", "--per", "5"])
         self.assertEqual(rc_per, 0)
         self.assertIn("--per", err_per)
+        # 无关键词列块模式分页提示具体下一页 offset，不再误提示 --offset 0
+        rc_list, list_out, _ = run_main(["search", "--sid", s, "--limit", "1"])
+        self.assertEqual(rc_list, 0)
+        self.assertIn("下一页可加 --offset 1", list_out)
+        self.assertNotIn("--offset 0", list_out)
+        # wait 与 mcp 均接受子命令位置与根位置的 --no-start 并透传给底层连接
+        for argv in (["wait", s, "--no-start"], ["--no-start", "wait", s]):
+            parsed = parser.parse_args(argv)
+            self.assertTrue(getattr(parsed, "no_start", False))
+        for argv in (["mcp", "--sid", s, "--no-start"], ["--no-start", "mcp", "--sid", s]):
+            parsed = parser.parse_args(argv)
+            self.assertTrue(getattr(parsed, "no_start", False))
+        seen_start = []
+        def fake_wait_reader(port, token, *, start=True):
+            seen_start.append(start)
+            raise OSError("not running")
+        with patch.object(cli, "_wait_reader", side_effect=fake_wait_reader), \
+                redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(["wait", s, "--no-start"]), 7)
+        self.assertEqual(seen_start, [False])
         # /api/find 缓存：翻页复用已扫描块列表，不重扫 retrieval.search
         from server import retrieval
         with patch.object(retrieval, "search", wraps=retrieval.search) as spy:

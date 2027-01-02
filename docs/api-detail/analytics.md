@@ -21,6 +21,7 @@ GET /api/analytics/calls?sort=pin&limit=5&fields=sid,seq,model,tool,pin,hit,pout
 | `ws`、`tool` | 工作区路径、工具名，均按子串匹配，忽略大小写 |
 | `src` | 平台名精确匹配，取 `workbuddy`、`zcode`、`codex`、`dsh` 或 `antigravity` |
 | `sid` | 会话 ID 精确匹配。宽表查不到时返回空数组，命中隐私规则时返回 404 |
+| `exclude_sid` | 逗号分隔的排除会话列表（完整 SID 或裸 UUID）；显式传入时在 `meta.excluded_sids` 回显实际排除的公开会话 ID |
 | `refresh` | `1` 强制重扫索引，聚合跳过读缓存。翻页时省略 |
 
 **宽表参数**
@@ -125,7 +126,7 @@ GET /api/rank?what=block&sort=product&k=tool_result&limit=5
 
 ## 会话统计
 
-`GET /api/stats` 按 `src` 和完整工作区路径 `ws` 精确匹配。`from`、`to` 只收本地日期 `YYYY-MM-DD`，范围非法返回 400。
+`GET /api/stats` 按 `src` 和完整工作区路径 `ws` 精确匹配，也支持 `exclude_sid` 排除指定会话（显式传入时回显 `meta.excluded_sids`）。`from`、`to` 只收本地日期 `YYYY-MM-DD`，范围非法返回 400。
 接口按**会话修改日**筛选整段会话。跨两天的会话若在第二天结束，查询第二天会计入两天的调用。仅统计当天调用时使用[分组聚合](#分组聚合)。
 
 `meta.scope.session_filters` 回显条件，`time_field` 指向会话 `mtime`，`call_time_filtered=false`。

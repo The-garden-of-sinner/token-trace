@@ -467,15 +467,16 @@ def _fetch_image(path, port, token, *, no_start=False, timeout=120):
             response.close()
 
 
-def _run_images(args):
-    """按需查询 Codex 块内嵌图片：默认只打印元信息，--save 时落盘并打印路径。"""
-    import hashlib as _hashlib
+def _env_port():
+    port = int(os.environ.get("TRACE_PORT") or 8765)
+    if not 1 <= port <= 65535:
+        raise ValueError("TRACE_PORT 必须在 1..65535 内")
+    return port
 
-    sid_arg = args.sid
-    if not re.fullmatch(r"[0-9A-Za-z_-]+", sid_arg or ""):
-        raise ValueError("会话 ID 格式不正确")
+
+def _parse_block_idxs(raw_idxs, max_count, *, label="读取"):
     idxs, seen = [], set()
-    for token in args.idx:
+    for token in raw_idxs:
         for part in str(token).split(","):
             part = part.strip()
             if not (part.isascii() and part.isdigit()):
@@ -484,17 +485,26 @@ def _run_images(args):
             if val not in seen:
                 seen.add(val)
                 idxs.append(val)
-    if not 1 <= len(idxs) <= 20:
-        raise ValueError("每次最多批量查询 20 个块")
+    if not 1 <= len(idxs) <= max_count:
+        raise ValueError("每次最多批量%s %d 个块" % (label, max_count))
+    return idxs
+
+
+def _run_images(args):
+    """按需查询 Codex 块内嵌图片：默认只打印元信息，--save 时落盘并打印路径。"""
+    import hashlib as _hashlib
+
+    sid_arg = args.sid
+    if not re.fullmatch(r"[0-9A-Za-z_-]+", sid_arg or ""):
+        raise ValueError("会话 ID 格式不正确")
+    idxs = _parse_block_idxs(args.idx, 20, label="查询")
     image_index = args.image_index
     if image_index is not None and not 0 <= image_index <= 9999:
         raise ValueError("--image 必须为 0..9999 的整数")
     save_dir = args.save
     if save_dir is not None and not str(save_dir).strip():
         raise ValueError("--save 需要目录路径")
-    port = int(os.environ.get("TRACE_PORT") or 8765)
-    if not 1 <= port <= 65535:
-        raise ValueError("TRACE_PORT 必须在 1..65535 内")
+    port = _env_port()
     token = os.environ.get("TRACE_TOKEN", "")
     no_start = getattr(args, "no_start", False)
     params = {"fresh": 1} if args.fresh else {}
@@ -502,28 +512,57 @@ def _run_images(args):
     for idx in idxs:
         docs.append(fetch("/api/s/%s/blocks/%d/images" % (sid_arg, idx), params,
                           port, token, no_start=no_start, notify_slow=False))
-    if args.json:
-        if len(docs) == 1:
-            print(json.dumps(docs[0], ensure_ascii=False, separators=(",", ":")))
-        else:
-            print(json.dumps({
-                "ok": True,
-                "data": [d["data"] for d in docs],
-                "meta": {"total": sum(d["data"].get("count", 0) for d in docs),
-                         "blocks": len(docs), "ts_unit": "unix_ms"},
-            }, ensure_ascii=False, separators=(",", ":")))
-        return 0
     if save_dir is not None:
         os.makedirs(save_dir, exist_ok=True)
+    prepared = []
     for idx, doc in zip(idxs, docs):
         data = doc["data"]
         images = data.get("images") or []
-        label = data.get("label") or data.get("kind") or "块"
         selected = images if image_index is None else [im for im in images if im.get("i") == image_index]
         if image_index is not None and not selected:
             raise RuntimeError("块 #%d 没有第 %d 张图片（共 %d 张）" % (idx, image_index, len(images)))
         if image_index is not None and save_dir is not None and not selected[0].get("downloadable"):
             raise RuntimeError("块 #%d 第 %d 张图片不是可取的内嵌位图" % (idx, image_index))
+        saved_paths = {}
+        if save_dir is not None:
+            for im in selected:
+                if not im.get("downloadable"):
+                    continue
+                i = im.get("i", 0)
+                url = im.get("url")
+                if not url:
+                    raise RuntimeError("图片地址缺失")
+                raw = _fetch_image(url, port, token, no_start=no_start)
+                sha = im.get("sha256")
+                if sha and _hashlib.sha256(raw).hexdigest() != sha:
+                    raise RuntimeError("图片校验失败：sha256 与元信息不一致")
+                fmt = im.get("format") or "bin"
+                ext = "jpg" if fmt == "jpeg" else fmt
+                dest = os.path.abspath(os.path.join(str(save_dir),
+                                                    "%s-b%d-i%d.%s" % (sid_arg, idx, i, ext)))
+                with open(dest, "wb") as fh:
+                    fh.write(raw)
+                saved_paths[i] = dest
+                im["saved_path"] = dest
+        if image_index is not None:
+            data = dict(data, images=selected, count=len(selected))
+            doc = dict(doc, data=data)
+        prepared.append((idx, doc, selected, saved_paths))
+    if args.json:
+        if len(prepared) == 1:
+            print(json.dumps(prepared[0][1], ensure_ascii=False, separators=(",", ":")))
+        else:
+            print(json.dumps({
+                "ok": True,
+                "data": [p[1]["data"] for p in prepared],
+                "meta": {"total": sum(p[1]["data"].get("count", 0) for p in prepared),
+                         "blocks": len(prepared), "ts_unit": "unix_ms"},
+            }, ensure_ascii=False, separators=(",", ":")))
+        return 0
+    for idx, doc, selected, saved_paths in prepared:
+        data = doc["data"]
+        images = data.get("images") or []
+        label = data.get("label") or data.get("kind") or "块"
         if not images:
             print("#%d %s · 无内嵌图片" % (idx, label))
             continue
@@ -537,20 +576,8 @@ def _run_images(args):
             desc = im.get("meta") or "%s %dB" % (im.get("format") or "image", im.get("bytes", 0))
             sha = im.get("sha256")
             sha_txt = ("  sha256:%s" % sha[:12]) if sha else ""
-            if save_dir is not None and im.get("downloadable"):
-                url = im.get("url")
-                if not url:
-                    raise RuntimeError("图片地址缺失")
-                raw = _fetch_image(url, port, token, no_start=no_start)
-                if sha and _hashlib.sha256(raw).hexdigest() != sha:
-                    raise RuntimeError("图片校验失败：sha256 与元信息不一致")
-                fmt = im.get("format") or "bin"
-                ext = "jpg" if fmt == "jpeg" else fmt
-                dest = os.path.abspath(os.path.join(str(save_dir),
-                                                    "%s-b%d-i%d.%s" % (sid_arg, idx, i, ext)))
-                with open(dest, "wb") as fh:
-                    fh.write(raw)
-                print("  [%d] %s%s  → %s" % (i, desc, sha_txt, dest))
+            if i in saved_paths:
+                print("  [%d] %s%s  → %s" % (i, desc, sha_txt, saved_paths[i]))
             elif im.get("oversized"):
                 print("  [%d] %s  超过大小上限，不可读取" % (i, desc))
             elif not im.get("downloadable"):
@@ -598,11 +625,11 @@ def _wait(args):
     from core import waiting
 
     try:
-        port = int(os.environ.get("TRACE_PORT") or 8765)
-        if not 1 <= port <= 65535:
-            raise ValueError("TRACE_PORT 必须在 1..65535 内")
+        port = _env_port()
         token = os.environ.get("TRACE_TOKEN", "")
-        doc = waiting.wait(args.sid, _wait_reader(port, token), timeout=args.timeout, allow_idle=args.allow_idle,
+        no_start = getattr(args, "no_start", False)
+        doc = waiting.wait(args.sid, _wait_reader(port, token, start=not no_start),
+                           timeout=args.timeout, allow_idle=args.allow_idle,
                            reply=args.reply, next_turn=args.next_turn, cursor=args.cursor)
     except KeyboardInterrupt:
         print("已停止本地等待，未向目标会话发送中断。", file=sys.stderr)
@@ -630,9 +657,7 @@ def _relay(args):
 
     from core import relay
     try:
-        port = int(os.getenv("TRACE_PORT") or 8765)
-        if not 1 <= port <= 65535:
-            raise ValueError("invalid port")
+        port = _env_port()
         fetch = _wait_reader(port, os.getenv("TRACE_TOKEN", ""), start=False)
         code, result = relay.check(args.sid, args.nonce, fetch, cursor=getattr(args, "cursor", None),
                                    from_ready=getattr(args, "from_ready", None), timeout=args.timeout)
@@ -761,6 +786,8 @@ def parser():
     wait.add_argument("--timeout", type=_seconds, default=1800, metavar="SEC", help="总等待上限，默认 1800 秒")
     wait.add_argument("--allow-idle", type=_seconds, metavar="SEC", help="允许连续静默后返回疑似结束，退出码 5")
     wait.add_argument("--json", action="store_true", help="只输出一次 JSON 结果")
+    wait.add_argument("--no-start", action="store_true", default=argparse.SUPPRESS,
+                      help="目标端口未运行服务时不自动启动")
     relay = subs.add_parser("relay")
     modes = relay.add_subparsers(dest="mode", required=True)
     new = modes.add_parser("new", help="离线生成一次性接力编号")
@@ -782,6 +809,8 @@ def parser():
     scope.add_argument("--sid", help="绑定一个公开会话的完整 ID")
     scope.add_argument("--demo", action="store_true", help="只提供虚构交接，不查询本机历史")
     mcp.add_argument("--with-wait", action="store_true", help="为指定会话开放只读短等待，不返回答复正文")
+    mcp.add_argument("--no-start", action="store_true", default=argparse.SUPPRESS,
+                     help="目标端口未运行服务时不自动启动")
     demo = subs.add_parser("demo")
     demo.add_argument("--lang", choices=("zh", "en"), default="zh", help="演示说明和分享图语言")
     demo.add_argument("--block", type=int, help="查看演示块原文")
@@ -1132,17 +1161,7 @@ def build_request(args):
             return "/api/s/%s/audit" % params.pop("sid"), params
         return "/api/audit", params
     if cmd == "images":
-        raw_idxs = params.pop("idx")
-        idxs, seen = [], set()
-        for token in raw_idxs:
-            for part in str(token).split(","):
-                part = part.strip()
-                if not (part.isascii() and part.isdigit()):
-                    raise ValueError("块号必须为非负整数：%s" % part)
-                val = int(part)
-                if val not in seen:
-                    seen.add(val)
-                    idxs.append(val)
+        idxs = _parse_block_idxs(params.pop("idx"), 20, label="查询")
         if len(idxs) != 1:
             raise ValueError("API 路径一次只对应一个块号；CLI 会自动逐个查询多个块")
         params.pop("save", None)
@@ -1157,19 +1176,7 @@ def build_request(args):
     if cmd in ("brief", "handoff", "timeline", "around", "tree", "block"):
         suffix = "timeline" if cmd == "around" else cmd
         if cmd == "block":
-            raw_idxs = params.pop("idx")
-            idxs, seen = [], set()
-            for token in raw_idxs:
-                for part in str(token).split(","):
-                    part = part.strip()
-                    if not (part.isascii() and part.isdigit()):
-                        raise ValueError("块号必须为非负整数：%s" % part)
-                    val = int(part)
-                    if val not in seen:
-                        seen.add(val)
-                        idxs.append(val)
-            if not 1 <= len(idxs) <= 50:
-                raise ValueError("每次最多批量读取 50 个块")
+            idxs = _parse_block_idxs(params.pop("idx"), 50, label="读取")
             if params.pop("decode", False):
                 params["decode"] = 1
             if len(idxs) == 1:
@@ -1292,10 +1299,14 @@ def render(doc, cmd, lang="zh"):
         print("合计 " + json.dumps(meta["totals"], ensure_ascii=False))
     if not data:
         print("没有匹配记录")
-    if cmd == "search" and meta.get("next") and "offset" in meta and meta.get("limit"):
-        hits_note = "，%d 处匹配" % meta["total_hits"] if meta.get("total_hits") else ""
-        print("下一页可加 --offset %d（共 %d 块命中%s）。" % (
-            meta["offset"] + meta["limit"], meta.get("total", 0), hits_note))
+    if cmd == "search" and (meta.get("next") or meta.get("has_more")) and "offset" in meta and meta.get("limit"):
+        if meta.get("mode") == "list":
+            print("下一页可加 --offset %d（共 %d 块）。" % (
+                meta["offset"] + meta["limit"], meta.get("total", 0)))
+        else:
+            hits_note = "，%d 处匹配" % meta["total_hits"] if meta.get("total_hits") else ""
+            print("下一页可加 --offset %d（共 %d 块命中%s）。" % (
+                meta["offset"] + meta["limit"], meta.get("total", 0), hits_note))
     elif cmd == "search" and meta.get("capped_sessions") and meta.get("per_session"):
         print("搜索触及上限，可调大每会话条数 --per 和总条数 --limit（块级翻页可加 --offset 0）。")
     elif cmd == "search" and meta.get("truncated"):
@@ -1569,12 +1580,11 @@ def main(argv=None):
                 return serve(None, None)
             if not re.fullmatch(r"[0-9A-Za-z_-]+", args.sid):
                 raise ValueError("会话 ID 格式不正确")
-            port = int(os.environ.get("TRACE_PORT") or 8765)
-            if not 1 <= port <= 65535:
-                raise ValueError("TRACE_PORT 必须在 1..65535 内")
+            port = _env_port()
             token = os.environ.get("TRACE_TOKEN", "")
-            return serve(args.sid, lambda path, params: fetch(path, params, port, token),
-                         wait_reader=_wait_reader(port, token) if args.with_wait else None)
+            no_start = getattr(args, "no_start", False)
+            return serve(args.sid, lambda path, params: fetch(path, params, port, token, no_start=no_start),
+                         wait_reader=_wait_reader(port, token, start=not no_start) if args.with_wait else None)
         if args.cmd == "demo":
             if args.html is not None and (not args.html or args.handoff or args.relay or args.json
                                           or args.svg is not None or args.block is not None):
@@ -1590,9 +1600,7 @@ def main(argv=None):
         if args.cmd == "images":
             return _run_images(args)
         path, params = build_request(args)
-        port = int(os.environ.get("TRACE_PORT") or 8765)
-        if not 1 <= port <= 65535:
-            raise ValueError("TRACE_PORT 必须在 1..65535 内")
+        port = _env_port()
         doc = fetch(path, params, port, os.environ.get("TRACE_TOKEN", ""),
                     no_start=getattr(args, "no_start", False),
                     scan=args.cmd in ("actions", "commands", "waste", "carry", "compare"),

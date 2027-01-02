@@ -152,6 +152,8 @@ def _analytics_calls_env(q, max_limit=ANALYTICS_MAX_LIMIT, default_limit=200,
     tf = _T.qstr(q, "tool").strip().lower()
     src_f = _T.qstr(q, "src").strip()
     sid_f = _T.qstr(q, "sid").strip()          # 精确匹配单个会话 id
+    excl_raw = retrieval.param(q, "exclude_sid")
+    excl_match = retrieval.exclude_sid_matcher(excl_raw)
     refresh = _T.qstr(q, "refresh") == "1"
 
     sessions = _T.STORE.sessions(refresh=refresh)
@@ -181,6 +183,8 @@ def _analytics_calls_env(q, max_limit=ANALYTICS_MAX_LIMIT, default_limit=200,
             if src_f and (s.get("src") or "workbuddy") != src_f:
                 continue
             if sid_f and s["id"] != sid_f:
+                continue
+            if excl_match is not retrieval._no_match and excl_match(s["id"]):
                 continue
             if not _session_may_hit(s, lo, hi):
                 continue
@@ -479,7 +483,8 @@ def _analytics_calls_env(q, max_limit=ANALYTICS_MAX_LIMIT, default_limit=200,
                      "indexed_at": round(_T.STORE._index_at, 3),
                      "source_mtime_max": round(latest, 3),
                      "data_as_of": _T.fmt_ts(latest * 1000, "%Y-%m-%d %H:%M:%S", ""),
-                     "refreshed": refresh},
+                     "refreshed": refresh,
+                     **retrieval.exclusion_meta(_T, q, sessions, matcher=excl_match)},
         }
         return resp, 200
 
@@ -594,8 +599,7 @@ def _analytics_calls_env(q, max_limit=ANALYTICS_MAX_LIMIT, default_limit=200,
                         rows.append(_build_from_dict(s, c))
                     total += 1
 
-    q_next = dict((k, v) for k, v in q.items() if k != "refresh")
-    resp = paged(rows, total, off, lim, "/api/analytics/calls", q_next)
+    resp = paged(rows, total, off, lim, "/api/analytics/calls", q)
     latest = max((x.get("mtime") or 0) for x in sessions) if sessions else 0
     resp["meta"].update({"ts_unit": "unix_ms", "date_tz": "server local time",
                          "fields": cols,
@@ -607,7 +611,8 @@ def _analytics_calls_env(q, max_limit=ANALYTICS_MAX_LIMIT, default_limit=200,
                          "source_mtime_max": round(latest, 3),
                          "data_as_of": _T.fmt_ts(latest * 1000, "%Y-%m-%d %H:%M:%S", ""),
                          "row_count": len(rows),
-                         "refreshed": refresh})
+                         "refreshed": refresh,
+                         **retrieval.exclusion_meta(_T, q, sessions, matcher=excl_match)})
     return resp, 200
 
 
@@ -804,11 +809,13 @@ def analytics_aggregate(q):
     tf = _T.qstr(q, "tool").strip().lower()
     src_f = _T.qstr(q, "src").strip()
     sid_f = _T.qstr(q, "sid").strip()
+    excl_raw = retrieval.param(q, "exclude_sid")
+    excl_match = retrieval.exclude_sid_matcher(excl_raw)
     lim = min(AGG_MAX_LIMIT, _T.qint(q, "limit", AGG_DEFAULT_LIMIT, 1))
     off = _T.qint(q, "offset", 0, 0)
 
     # 缓存键不含 (off, lim)：翻页直接复用同一份分组表并切片，避免重算全库。
-    ckey = (tuple(by_dims), lo, hi, mf, wf, tf, src_f, sid_f,
+    ckey = (tuple(by_dims), lo, hi, mf, wf, tf, src_f, sid_f, excl_raw,
             is_sub_f, billed_only, include_children)
     sessions = _T.STORE.sessions(refresh=refresh)
     scope = _T.PUBLIC_VIEW.get()
@@ -883,6 +890,8 @@ def analytics_aggregate(q):
             continue
         s_id = s["id"]
         if selected_ids is not None and s_id not in selected_ids:
+            continue
+        if excl_match is not retrieval._no_match and excl_match(s_id):
             continue
         s_sub = bool(s.get("is_sub"))
         if is_sub_f is not None and s_sub != is_sub_f:
@@ -1089,6 +1098,7 @@ def analytics_aggregate(q):
         "indexed_at": round(_T.STORE._index_at, 3),
         "source_mtime_max": round(latest, 3),
         "data_as_of": _T.fmt_ts(latest * 1000, "%Y-%m-%d %H:%M:%S", ""),
+        **retrieval.exclusion_meta(_T, q, sessions, matcher=excl_match),
     }
     cached = (ksorted, groups, meta_base)
     with _API_CACHE_LOCK:
@@ -1199,7 +1209,7 @@ def schema_doc():
                 "columns": _schema_columns(_ANALYTICS_COLUMN_SCHEMA),
                 "sortable": list(ANALYTICS_FIELDS),
                 "filterable": ["from", "to", "model", "ws", "tool", "sid",
-                               "src", "refresh", "fields", "sort", "order",
+                               "src", "exclude_sid", "refresh", "fields", "sort", "order",
                                "format", "offset", "limit"],
             },
             "analytics_aggregate": {
@@ -1213,8 +1223,8 @@ def schema_doc():
                     for k in AGG_UNITS
                 },
                 "filterable": ["by", "from", "to", "model", "ws", "tool",
-                               "src", "sid", "is_sub", "billed_only", "include_children",
-                               "offset", "limit", "refresh"],
+                               "src", "sid", "exclude_sid", "is_sub", "billed_only",
+                               "include_children", "offset", "limit", "refresh"],
             },
             "rank": {
                 "block": {"row": _schema_columns(_RANK_BLOCK_SCHEMA)},
@@ -1569,7 +1579,7 @@ def _filtered_search(path, q):
             if entry and entry[0]() is base and time.monotonic() - entry[1] < _T.FIND_CACHE_TTL:
                 _FILTERED_CACHE.move_to_end(key)
                 return entry[2]
-    response = json_bytes(retrieval.search(_T, q, base, find=path == "/api/find"))
+    response = json_bytes(retrieval.search(_T, q, base, find=False))
     if len(response[2]) <= 512 * 1024 and isinstance(base, _T.G.SessionIndex):
         with _API_CACHE_LOCK:
             _FILTERED_CACHE[key] = weakref.ref(base), time.monotonic(), response
@@ -1687,16 +1697,18 @@ def _route(path, q):
         if (hit is not None and hit[0] is sessions and hit[1] == len(sessions)
                 and hit[2] == ckey):
             return hit[3]
-        if order == "latest" or mode != "exact" or excluded:
+        excl_match = retrieval.exclude_sid_matcher(excluded)
+        if order == "latest" or mode != "exact":
             shown = retrieval.selected(_T, q, sessions)
             ws_f = ""
         else:
-            shown = sessions
-        if src:
-            shown = [s for s in shown if (s.get("src") or "workbuddy") == src]
+            shown = ([s for s in sessions if not excl_match(s["id"])]
+                     if excl_match is not retrieval._no_match else sessions)
+            if src:
+                shown = [s for s in shown if (s.get("src") or "workbuddy") == src]
         if dfrom or dto:
             # 与 /search、/find 一致：from/to 按会话 mtime 的本地日期闭区间。
-            shown = _T._filter_sessions_mtime(shown, dfrom, dto)
+            shown = _T._filter_sessions_mtime(shown, dfrom, dto, sorted_desc=(order == "latest"))
         if ws_f:
             shown = [s for s in shown if _T.G.events.workspace_matches(s, ws_f)]
         if model_q:
@@ -1708,11 +1720,16 @@ def _route(path, q):
         # 剔除索引内挂的内部缓存字段（digest / rows_b / rows_c / uses），避免把几十 MB
         # 块/调用明细吐进 /api/sessions 响应里（保持几百 KB / 毫秒级契约）。
         rows_out = [_public_session_view(s, fields, compact) for s in page_items]
+        extra_meta = retrieval.exclusion_meta(_T, q, sessions, matcher=excl_match)
+        if has_more:
+            rest = {k: v[0] for k, v in q.items()
+                    if k not in ("offset", "limit", "refresh", "fresh", "token") and v}
+            rest.update({"offset": off + lim, "limit": lim})
+            extra_meta["next"] = "/api/sessions?" + urlencode(rest)
         res = json_bytes(env(rows_out, total=total, offset=off, limit=lim,
                              has_more=has_more, sort=order, ws_mode=mode,
                              compact=bool(compact and fields is None),
-                             fields=fields, ts_unit="unix_s",
-                             **retrieval.exclusion_meta(_T, q, sessions)))
+                             fields=fields, ts_unit="unix_s", **extra_meta))
         if len(res[2]) <= 4 * 1024 * 1024:
             nbytes = len(res[2])
             with _API_CACHE_LOCK:
@@ -1728,30 +1745,38 @@ def _route(path, q):
     if path == "/api/stats":
         src = _T.qstr(q, "src").strip()
         ws_f = _T.qstr(q, "ws").strip()
+        excluded = retrieval.param(q, "exclude_sid")
+        excl_match = retrieval.exclude_sid_matcher(excluded)
         dfrom, dto, err = _parse_date_filter(q)
         if err:
             return json_bytes({"ok": False, "error": err}, 400)
         ss_all = _T.STORE.sessions()
         ss, tag = stats_scope(ss_all, src, ws_f, dfrom, dto)
+        if excl_match is not retrieval._no_match:
+            ss = [s for s in ss if not excl_match(s["id"])]
+            tag = (src, ws_f, dfrom, dto, excluded)
         st = _T.global_stats(ss, tag=tag, base=ss_all)
-        key = id(st)
+        key = (id(st), excluded)
         with _API_CACHE_LOCK:
             hit = _API_STATS_CACHE.get(key)
             if hit is not None and hit[0] is st:
                 _API_STATS_CACHE.move_to_end(key)
                 return hit[1]
+        session_filters = {"src": src, "ws": ws_f, "from": dfrom, "to": dto}
+        if excluded:
+            session_filters["exclude_sid"] = excluded
         res = json_bytes(env(
             st,
             units=STATS_UNITS,
             scope={
-                "session_filters": {"src": src, "ws": ws_f,
-                                    "from": dfrom, "to": dto},
+                "session_filters": session_filters,
                 "time_field": "session mtime (server local date, inclusive)",
                 "call_time_filtered": False,
                 "note": ("from/to filter sessions by mtime; every call in a "
                          "matched session is aggregated, not only calls "
                          "whose ts falls in the range"),
-            }))
+            },
+            **retrieval.exclusion_meta(_T, q, ss_all, matcher=excl_match)))
         with _API_CACHE_LOCK:
             hit = _API_STATS_CACHE.get(key)
             if hit is not None and hit[0] is st:
@@ -1788,7 +1813,9 @@ def _route(path, q):
         elif _T.qstr(q, "strict") == "1":
             retrieval.dates(_T, q)
         if any(_T.qstr(q, key) for key in retrieval.FILTERS) or (
-                path == "/api/search" and not _T.qstr(q, "q") and _T.qstr(q, "sid")):
+                path == "/api/search" and (
+                    (not _T.qstr(q, "q") and _T.qstr(q, "sid"))
+                    or _T.qstr(q, "offset") not in ("", "0"))):
             if path == "/api/find" and (_T.qstr(q, "fresh") == "1" or _T.qstr(q, "refresh") == "1"):
                 _T.STORE.fresh(_T.qstr(q, "sid") or None, light_ok=True)
             try:
@@ -2178,10 +2205,10 @@ def _rank_norm_date(raw, field):
     raw = (raw or "").strip()
     if not raw:
         return ""
-    try:
-        return datetime.datetime.strptime(raw, "%Y-%m-%d").strftime("%Y-%m-%d")
-    except ValueError:
+    norm = _T._norm_date(raw)
+    if not norm:
         raise ValueError("invalid %s (expected YYYY-MM-DD): %s" % (field, raw))
+    return norm
 
 
 def analytics_rank(q):
@@ -2280,8 +2307,7 @@ def analytics_rank(q):
             })
         totals = {"calls": total, "tokens": agg["a"], "pin": agg["b"],
                   "pout": agg["c"], "max_metric": mx}
-    q_next = dict((k, v) for k, v in q.items() if k != "refresh")
-    resp = paged(out, total, off, lim, "/api/rank", q_next)
+    resp = paged(out, total, off, lim, "/api/rank", q)
     latest = max((x.get("mtime") or 0) for x in sessions) if sessions else 0
     resp["meta"].update({
         "what": what, "sort": sort, "order": order,

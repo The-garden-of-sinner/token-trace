@@ -89,7 +89,7 @@ def selected(host, q, base):
     if sid and not any(s["id"] == sid for s in base):
         raise KeyError(sid)
     sessions = [s for s in base if (not sid or s["id"] == sid)
-                and (not src or src == s["src"])]
+                and (not src or src == (s.get("src") or "workbuddy"))]
     if mode == "here":
         if not ws:
             raise BadQuery("ws_mode=here requires ws")
@@ -250,12 +250,14 @@ def _list_blocks(host, q, base, *, started, mode, reverse, scope, kinds, limit, 
              "href": "/s/%s/b/%d" % (sid, i), "sid": sid, "ws": s["ws"], "src": s["src"]}
             for i in page]
     has_more = off + len(rows) < total
-    return host.env(rows, total=total, offset=off, limit=limit, has_more=has_more, truncated=has_more,
-                    mode="list", per_session=0, group=False, capped_sessions=0,
-                    scanned=1, sessions=1, time_by=mode,
-                    order="session_mtime_desc, " + ("latest_first" if reverse else "source_order"),
-                    scan_ms=int((time.monotonic() - started) * 1000), ts_unit="unix_ms",
-                    **exclusion_meta(host, q, base))
+    doc = host.paged(rows, total, off, limit, "/api/search", q)
+    doc["meta"].update(has_more=has_more, truncated=has_more,
+                       mode="list", per_session=0, group=False, capped_sessions=0,
+                       scanned=1, sessions=1, time_by=mode,
+                       order="session_mtime_desc, " + ("latest_first" if reverse else "source_order"),
+                       scan_ms=int((time.monotonic() - started) * 1000), ts_unit="unix_ms",
+                       **exclusion_meta(host, q, base))
+    return doc
 
 
 def search(host, q, base, find=False, *, rows_only=False):
