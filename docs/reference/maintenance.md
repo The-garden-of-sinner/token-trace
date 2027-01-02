@@ -16,7 +16,7 @@
 | `trace_server.py` | 完整模式入口：配置、数据层（`Store`）、搜索与排行计算、可视化原语及 `main()`；晚绑定并重导出 `server/` 符号，隐私开关写入独立设置文件 |
 | `server/` | `__main__.py`（桌面服务入口）、`theme.py`（样式与 CSS 压缩）、`views.py`（HTML 视图）、`retrieval.py`（消息检索）、`history.py`（摘录与时间线）、`handoff.py`（候选、交接与断言审计）、`turn_status.py`（单次轮次状态快照）、`codex_parts.py`（Codex 多分片线程核验）、`codex_runs.py`（Codex 异步执行证据）、`workbuddy_runs.py`（WorkBuddy 包装与后台轮询）、`actions.py`（操作、携带量和子代理核算）、`comparison.py`（两期用量对照）、`scans.py`（并行分析与进度）、`images.py`（Codex 块内图片按需读取）、`analytics.py`（JSON API 与统计导出）、`routing.py`（路由与 HTTP 响应） |
 | `core/` | `cli.py`、`demo.py`（内存回放虚构会话）、`demo_page.py`（交接练习 HTML 渲染）、`handoff_text.py` / `handoff_en.py`（中英文交接文本）、`cost_text.py`（开销与对照文案）、`share.py`（仅数字的 SVG 分享图）、`waiting.py`（轮次等待与游标）、`relay.py`（跨 Agent 接力验收）、`mcp.py`（单会话只读 MCP stdio）、`windows_app.py`（单文件部署与版本切换）、`events.py`、`text.py`、`privacy.py`、`desktop.py`（Linux 启停探活与源码指纹）、`memory.py`、`bloom.py`、`index_cache.py` |
-| `sources/` | 五大只读数据源适配器（`codex` / `zcode` / `dsh` / `antigravity` / `_zstd`）与统一桥接层 `bridge.py` |
+| `sources/` | 六大只读数据源适配器（`codex` / `zcode` / `dsh` / `antigravity` / `opencode` / `_zstd`）与统一桥接层 `bridge.py` |
 | `gen_trace.py` | 解析原语 + 静态模式生成器；`build(path, full=True)` 供服务复用 |
 | `pricing.py` | 公开刊例价估算表，用于跨平台成本排序与横向对比 |
 | `start.sh` / `install-desktop.sh` / `token-trace.desktop` | Linux 一键启动（纯 Python 探活与关停，不依赖 `curl`，支持 `TRACE_PYTHON`）、启动器安装与模板 |
@@ -78,6 +78,7 @@ python3 -B scripts/test_codex_opt.py              # Codex 密文快跳、可见�
 python3 -B scripts/test_codex_cache.py            # Codex 两阶段建库、跨进程复用、增量刷新与隐私
 python3 -B scripts/test_codex_performance.py      # 无磁盘缓存的检索、交接、交错等待与 zstd 回归
 python3 -B scripts/test_dsh_turns.py              # DSH 终态、非 shell 错误识别、visible_range 与工具审批
+python3 -B scripts/test_opencode.py               # OpenCode V2/V1 只读解析、压缩 visible_range、原生 idle 终态、凭据隔离与增量刷新
 python3 -B scripts/test_turn_status.py            # 轮次关联、游标、权限和未变快照复用
 python3 -B scripts/test_wait_sources.py           # 三种弱信号来源的候选与阻断条件
 python3 -B scripts/test_waiting.py                # 假时钟、断线、截止时间与退出码
@@ -113,5 +114,5 @@ Linux 桌面启动器与 `--listen-fd` 接管），本机剩 3 项平台环境�
 （`start.sh status` 的 `python3` 解析、Linux `malloc_trim`）。
 依赖实时会话库的断言（`/stats` 会话数、逐块/逐调用行数、`from/to` 聚合、`cx=1`）
 在会话文件持续写入时会偶发漂移；把 `WORKBUDDY_HOME`、`CODEX_HOME`、`ZCODE_HOME`、
-`DSH_HOME`、`AG_HOME` 指向空目录可触发脚本内的隔离演示语料（冻结数据）复跑排除漂移。
+`DSH_HOME`、`AG_HOME`、`OPENCODE_HOME` 指向空目录可触发脚本内的隔离演示语料（冻结数据）复跑排除漂移。
 「真实累计输入 token」检查在主进程中独立累加 `rawUsage` 原值，再与 `build()` 结果比对。使用同一份样本可避免并发写入导致的误报，并验证上下文压缩修正未改变原始用量。

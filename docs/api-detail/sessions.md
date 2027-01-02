@@ -12,7 +12,7 @@
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
-| `src` | 全部 | 平台精确匹配（`workbuddy` / `zcode` / `codex` / `dsh` / `antigravity`） |
+| `src` | 全部 | 平台精确匹配（`workbuddy` / `zcode` / `codex` / `dsh` / `antigravity` / `opencode`） |
 | `from` / `to` | 不限 | `YYYY-MM-DD` 本地日期闭区间，按会话 `mtime` 筛选 |
 | `ws` | 不限 | 默认精确匹配，可用 `ws_mode` 调整 |
 | `model` | 不限 | 按**会话主模型**的归一键匹配（`canon_model`，忽略大小写与 `-`/`_`） |
@@ -30,7 +30,7 @@
 
 ## 检索与刷新
 
-**工作区**　`sessions`、`search`、`find`、`actions`、`waste`、`compare` 和 `tools?view=carry` 支持 `ws`、`ws_mode` 与 `exclude_sid`（多个用逗号），`handoff` 与 `audit` 在按工作区选候选时支持 `exclude_sid`。默认 `exact` 精确匹配，`tree` 含子目录，`contains` 忽略大小写匹配子串，`here` 选择 `ws` 最近的上级工作区。Windows 盘符和 UNC 统一斜杠、忽略大小写，POSIX 精确匹配区分大小写。同一 Windows 目录的多种写法可以合并显示，隐私规则仍按来源原路径生效。`exclude_sid` 每项支持完整 SID 或裸 UUID（大小写不敏感匹配 WorkBuddy 裸 UUID 以及 `codex-`、`antigravity-`、`dsh-`、`zcode-` 前缀且 UUID 前以 `-` 分隔的形式，如 `codex-<uuid>`、`dsh-session-<uuid>`，不误配下划线紧邻的 `session_<hex>`）；显式传入非空 `exclude_sid` 时，相关端点在顶层 `meta.excluded_sids` 回显实际被排除的公开会话 ID 列表（无匹配则为 `[]`）。
+**工作区**　`sessions`、`search`、`find`、`actions`、`waste`、`compare` 和 `tools?view=carry` 支持 `ws`、`ws_mode` 与 `exclude_sid`（多个用逗号），`handoff` 与 `audit` 在按工作区选候选时支持 `exclude_sid`。默认 `exact` 精确匹配，`tree` 含子目录，`contains` 忽略大小写匹配子串，`here` 选择 `ws` 最近的上级工作区。Windows 盘符和 UNC 统一斜杠、忽略大小写，POSIX 精确匹配区分大小写。同一 Windows 目录的多种写法可以合并显示，隐私规则仍按来源原路径生效。`exclude_sid` 每项支持完整 SID 或裸 UUID（大小写不敏感匹配 WorkBuddy 裸 UUID 以及 `codex-`、`antigravity-`、`dsh-`、`zcode-`、`opencode-` 前缀且 UUID 前以 `-` 分隔的形式，如 `codex-<uuid>`、`dsh-session-<uuid>`，不误配下划线紧邻的 `session_<hex>`）；显式传入非空 `exclude_sid` 时，相关端点在顶层 `meta.excluded_sids` 回显实际被排除的公开会话 ID 列表（无匹配则为 `[]`）。
 
 **片段检索**　`/api/search?q=singleflight&kind=user,assistant&sort=latest&group=session&per=2` 按会话分组。`limit` 限制组数，`per` 限制每组命中数，分组时须为正。会话按 `mtime` 倒序，`latest` 优先取后期记录。`meta.capped_sessions` 统计达到上限的会话。指定 `sid` 且未分组时默认 `per=0`，仍受 `limit` 限制；指定 `sid` 且省略 `q` 时进入块摘要列表模式（`meta.mode=list`），支持 `kind`、`after`/`before`（含端点绝对块号）与 `offset`/`limit` 分页，不支持 `group=session`。带关键词逐块查全与翻页用 `/api/find`（支持 `after`/`before` 配合 `sid`）。
 
@@ -180,4 +180,4 @@ CI 日志之后若有可识别的 `git log --oneline` 调用和提交列表，`p
 
 `/api/s/<sid>/tree` 给出本会话及其公开后代、直接父会话、深度、关联依据和 `meta.totals`。`basis=time_window` 是推断关系。`/api/analytics/aggregate?sid=<sid>&include_children=1&by=src,model` 在同一范围内分组，每个会话只算一次，其他筛选条件仍生效。未观测到父子关系时只返回自身。
 
-压缩信息的 `coverage` 按来源区分。WorkBuddy 与 DeepSeek Harness（DSH）的 `visible_range` 依据显式替换标记（`compact-checkpoint` 摘要块）与 `vf` 重建可见区间。Codex 的 `markers` 只记录 `compacted` 事件及其后首个有 usage 的调用，`/compact` 用 `marker_only=true`、`after_idx` 标记事件位置。Antigravity 的 `inferred` 根据 `/compact` 用户消息或同模型 `pin` 骤降（降幅 ≥50k 且低于前值 55%）推断压缩边界并回填 `vf`。其余来源返回 `unknown`。无法还原替换区间时，旧块的携带次数可能偏高。单次调用含并行工具名列表时，`/api/s/<sid>/calls` 额外返回 `tools` 数组（`tool` 仍保留折叠标签以兼容聚合）。
+压缩信息的 `coverage` 按来源区分。WorkBuddy、DeepSeek Harness（DSH）与 OpenCode 的 `visible_range` 依据显式替换标记（`compact-checkpoint` / `compaction` 摘要块）与 `vf` 重建可见区间。Codex 的 `markers` 只记录 `compacted` 事件及其后首个有 usage 的调用，`/compact` 用 `marker_only=true`、`after_idx` 标记事件位置。Antigravity 的 `inferred` 根据 `/compact` 用户消息或同模型 `pin` 骤降（降幅 ≥50k 且低于前值 55%）推断压缩边界并回填 `vf`。其余来源返回 `unknown`。无法还原替换区间时，旧块的携带次数可能偏高。单次调用含并行工具名列表时，`/api/s/<sid>/calls` 额外返回 `tools` 数组（`tool` 仍保留折叠标签以兼容聚合）。

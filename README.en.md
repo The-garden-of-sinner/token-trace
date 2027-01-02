@@ -4,7 +4,7 @@
 
 **Token Trace (`tt`) is a local session index for sharing context across AI coding agents.** Search conversations, tool calls and raw output by project, resume earlier work and inspect token usage.
 
-Supports WorkBuddy, Codex, ZCode, DeepSeek Harness and Antigravity. Session files are read-only. The default index lives in memory. No third-party Python packages or JavaScript required.
+Supports WorkBuddy, Codex, ZCode, DeepSeek Harness, Antigravity and OpenCode. Session files are read-only. The default index lives in memory. No third-party Python packages or JavaScript required.
 
 ![Token Trace indexes five local log sources so agents can resume tasks, check original records by block ID and review token usage](docs/figure/overview.en.svg)
 

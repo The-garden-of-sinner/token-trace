@@ -49,7 +49,7 @@
 | `meta.activity`、`idle_eligible` | 同一目标有无变化、能否开始观察静默。`idle` 和 `timeout` 由等待端判断 |
 | `meta.retryable`、`reply_pending` | 快照可能仍在写入、终态对应的公开正文未确认。CLI 会短暂复核缺失正文 |
 
-- Codex 关联 [原生轮次事件](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/protocol.rs#L2348-L2378)与[正式消息阶段](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/models.rs#L994-L1004)。仅有进度、单次调用或可恢复错误不触发完成。同一 SID 的多个文件按原生轮次合并，压缩不单独拆轮。DeepSeek Harness 按[原生 turn/end 原因](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/core/session/src/types.ts#L202-L231)区分完成、错误、中断和未知。旧记录若只含消息则无法还原强终态。
+- Codex 关联 [原生轮次事件](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/protocol.rs#L2348-L2378)与[正式消息阶段](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/models.rs#L994-L1004)。仅有进度、单次调用或可恢复错误不触发完成。同一 SID 的多个文件按原生轮次合并，压缩不单独拆轮。DeepSeek Harness 按[原生 turn/end 原因](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/core/session/src/types.ts#L202-L231)区分完成、错误、中断和未知。旧记录若只含消息则无法还原强终态。OpenCode 按原生 `idle` 消息的 `outcome`（`succeeded` / `failed` / `interrupted`）输出终态（`basis=idle_<outcome>`）。
 - WorkBuddy 5.12.3 起写入 `acp-terminal-state`，`basis=acp_<stopReason>` 是原生终态。更早记录没有该事件：仅当该轮最后一条助手块 `status=completed`、带 `message.usage`，且其后到下一轮开始前没有任何工具块时，才返回 `completed` 与 `basis=inferred_final_reply`；`handoff` 中对应 `context.status.hint=inferred`。这只是弱推断，不能区分正常结束与进程随后退出，其余旧轮次仍按 `unknown` 处理。ZCode、Antigravity 的助手消息最多作为静默候选。已知待决工具、审批、子代理或不完整快照阻止静默判定。完成回复不代表代码检查通过。请按当前授权另查 `handoff` 和原始回执。
 
 ## 跨分片核查与续等

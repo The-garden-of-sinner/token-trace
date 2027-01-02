@@ -4,7 +4,7 @@
 
 **Token Trace（`tt`）是跨会话、跨平台的本地 AI Agent 会话索引与上下文交接工具。** 按项目检索对话、工具调用和原始输出，接续开发任务，分析 Token 开销。
 
-支持 WorkBuddy、Codex、ZCode、DeepSeek Harness 和 Antigravity。只读本机记录，默认使用内存索引。零第三方 Python 依赖，零 JavaScript。
+支持 WorkBuddy、Codex、ZCode、DeepSeek Harness、Antigravity 和 OpenCode。只读本机记录，默认使用内存索引。零第三方 Python 依赖，零 JavaScript。
 
 ![Token Trace 从五种本机记录建立会话索引，供 Agent 交接任务、按块号回查原文和分析用量](docs/figure/overview.svg)
 

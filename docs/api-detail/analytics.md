@@ -19,7 +19,7 @@ GET /api/analytics/calls?sort=pin&limit=5&fields=sid,seq,model,tool,pin,hit,pout
 | `from`、`to` | 按调用 `ts` 筛选，含两端。`YYYY-MM-DD` 用服务端本地日期，`to` 包含整天。也可传 Unix 时间戳，`0 < n < 10^14`，大于 `10^11` 按毫秒，其余按秒 |
 | `model` | 归一后精确匹配。转小写，把连续的空格、下划线和连字符折叠为一个 `-` |
 | `ws`、`tool` | 工作区路径、工具名，均按子串匹配，忽略大小写 |
-| `src` | 平台名精确匹配，取 `workbuddy`、`zcode`、`codex`、`dsh` 或 `antigravity` |
+| `src` | 平台名精确匹配，取 `workbuddy`、`zcode`、`codex`、`dsh`、`antigravity` 或 `opencode` |
 | `sid` | 会话 ID 精确匹配。宽表查不到时返回空数组，命中隐私规则时返回 404 |
 | `exclude_sid` | 逗号分隔的排除会话列表（完整 SID 或裸 UUID）；显式传入时在 `meta.excluded_sids` 回显实际排除的公开会话 ID |
 | `refresh` | `1` 强制重扫索引，聚合跳过读缓存。翻页时省略 |

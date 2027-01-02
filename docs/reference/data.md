@@ -11,6 +11,7 @@
 | ZCode | `~/.zcode/` | `cli/db/db.sqlite` 和 `cli/rollout/`，含逐调用用量和工具记录 | `ZCODE_HOME` |
 | DeepSeek Harness | `~/.dsh/` | `sessions/` 下的压缩事件流，含消息、轮次和用量 | `DSH_HOME` |
 | Antigravity | `~/.gemini/antigravity/` | `conversations/` 和 `brain/` 下的会话数据库及可用的对话记录 | `AG_HOME` |
+| OpenCode | `~/.local/share/opencode/`（Windows `%LOCALAPPDATA%\opencode`） | `opencode.db`（V2 `session_v2`/`session_message`/`session_part`，兼容 V1 `session`/`message`/`part`），仅白名单读取业务表，绝不访问 `account`/`credential`/`env_secret` | `OPENCODE_HOME`、`OPENCODE_DB` |
 
 源文件只读。磁盘索引默认关闭，开启 `--cache-db` 时使用独立的 SQLite 文件。自动更新检查参见[服务参数](../guide/config.md#服务参数)。[API 字段字典](../api-detail/analytics.md#字段元数据)
 
@@ -34,6 +35,12 @@ DSH 在每次写入时追加 zstd 帧。`ZSTD_decompressStream` 循环解码全�
 
 逐调用统计使用 `model_usage`，`turn_usage` 用于交叉校验。样本中两者输入量合计相差 0.006%。`system_prompts()` 可从 `~/.zcode/cli/rollout/model-io-*.jsonl` 补充 SQLite 中缺少的系统提示与工具定义。该样本覆盖 1287 次调用中的 170 次，去重后 4 种提示，平均约 8.5K 字、55 个工具。补充数据不参与逐调用统计。
 
+### OpenCode
+
+优先读取 V2 表结构（`session_v2` / `session_message` / `session_part` / `project`），并在 `session_part` 缺失时回退到 `session_message.data.content` 内联段；若库仅含旧版 V1 表（`session` / `message` / `part`），自动按 V1 口径只读解析。连接始终使用 `mode=ro`（兼容 WAL 并发读写），表名严格白名单，绝不读取同库中的 `account`、`credential`、`env_secret` 等凭据表；增量刷新综合监测主库与 `-wal`/`-shm` 签名及会话级消息行数、最大 `rowid` 与更新时间。
+
+OpenCode 的 `tokens.input` 仅含未命中输入，因此折算为 `pin = input + cache.read + cache.write`、`hit = cache.read`、`pout = output`，思维链单独计入 `reasoning_tokens`（与 DSH 同口径，不重复叠加到 `pout`）。`session_v2` 聚合列可能包含未落盘到 `session_message` 的隐式工具调用（例如标题生成），逐调用统计只汇总 `assistant` 与 `compaction` 消息，不伪造缺失调用。`compaction` 消息写入摘要块并推进可见起点 `vf`（压缩口径 `visible_range`）；`idle` 消息的 `outcome`（`succeeded`/`failed`/`interrupted`）映射为原生轮次终态；`shell` 退出码取自 `metadata.exit`，同时校验 `state.status` 与 `metadata.error`（处理 `execute` 等完成态但标记失败的返回）。
+
 ### WorkBuddy
 
 **模型归一化**　`scan_all()` 按 `providerData.model` 归一模型 ID，缺失时使用 `requestModelName`。例如 `DeepSeek-V4.1-Flash`、`Deepseek-V4.1-Flash` 与 `deepseek-v4.1-flash` 归入同一个模型。界面使用全库最常见的展示名。若整段会话均缺少 `providerData`，再读取 `sessions` 表中的名称。
@@ -48,7 +55,7 @@ DSH 在每次写入时追加 zstd 帧。`ZSTD_decompressStream` 循环解码全�
 
 **子代理归属**　`agent-*` 会话独立统计 token 与积分。`scan_all()` 记录 `is_sub`、`agent`、`root`、`first_ts` 和 `agent_reqs`。父子关联优先匹配子会话的 `rootRequestId` 与派发方的 `conversationRequestId`，缺少关联键时按 5 秒时间窗推断。子会话也可作为父级。首页在同页显示缩进关系，跨页或无法匹配时标注父级状态。
 
-历史样本中，两次 `Agent` 调用分别对应一个 `Explore` 子会话，时间差为 16–33 ms，两个子会话共享 `rootRequestId`。DSH、ZCode 与 Codex 使用可核实的父 ID，Antigravity 暂无可靠归属记录。
+历史样本中，两次 `Agent` 调用分别对应一个 `Explore` 子会话，时间差为 16–33 ms，两个子会话共享 `rootRequestId`。DSH、ZCode、Codex 与 OpenCode（`parent_id`）使用可核实的父 ID，Antigravity 暂无可靠归属记录。
 
 **调用与可见范围**　`rawUsage` 提供 `prompt_tokens`、`prompt_cache_hit_tokens`、`completion_tokens` 与 `credit`。并行工具调用中可能只有首条 `function_call` 包含独立用量。仍在写入的末尾半行会暂时跳过。
 
