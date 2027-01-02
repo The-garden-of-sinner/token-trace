@@ -352,6 +352,8 @@ def _loads_bytes(raw_b):
 _LINE_END_BRACE = (b"}\n", b"}\r\n", b"}")
 _HEAVY_RX = re.compile(rb',\s*"(?:arguments|content|rawContent|output|snapshot)"\s*:')
 _STR_CLOSE_RX = re.compile(rb'"[,}]')
+_AGENT_FAST_RX = re.compile(rb'"agent"\s*:\s*"([^"\\]+)"')
+_TS_FAST_RX = re.compile(rb'"timestamp"\s*:\s*(?:"([^"\\]+)"|(\d+(?:\.\d+)?))')
 _LEAN_SKIP_TYPES = frozenset((b"reasoning", b"file-history-snapshot"))
 
 
@@ -680,30 +682,138 @@ def scan_light(path):
     return _scan_finish(sc, bad)
 
 
-def _rows_lean(path, stats=None):
-    """只需上下文块时跳过或轻量提取 reasoning / file-history-snapshot。
+def _strip_fc_reasoning(raw, type_end):
+    """移除 function_call 中未使用的 providerData.reasoning 正文，保留合法 JSON。
 
-    lean=True 时 build() 不收集 reasoning 正文也不消费 file-history-snapshot，
-    仅 _scan_acc 可能读它们的 timestamp / providerData：
-    - 无 providerData（且非首行）直接整行跳过；
-    - 有 providerData 且 >1 KB 时走 _fast_cut_head 只解前部元数据，跳过大正文。
-    免去 ~14% 字节的 UTF-8 解码与 json.loads，且与完整扫描逐字段 0 差异。
+    build() 与 _scan_acc() 均不读取 providerData.reasoning；跳过它可免去 ~50% 的
+    function_call 字节解码与 json.loads。任何边界异常原样返回 raw 走完整解析。
+    """
+    n = len(raw)
+    lim = type_end + 2048 if n - type_end > 2048 else n
+    p_r = raw.find(b'"reasoning":"', type_end, lim)
+    if p_r < 0:
+        return raw
+    p_pd = raw.find(b'"providerData":{', type_end, p_r)
+    if p_pd < 0 or raw.find(b'"arguments":', type_end, p_r) >= 0:
+        return raw
+    for m in _STR_CLOSE_RX.finditer(raw, p_r + 13, n):
+        q = m.start()
+        if _quote_unescaped(raw, q):
+            if raw[q + 1] == 44 and (q + 2 >= n or raw[q + 2] != 34):
+                return raw
+            if q - (p_r + 13) > 64:
+                return raw[:p_r + 13] + raw[q:]
+            return raw
+    return raw
+
+
+def _fast_reasoning_row(raw, m_start, m_end):
+    """从 reasoning 行快速提取 _scan_acc 所需的 timestamp 与 providerData.agent（零 json.loads）。"""
+    n = len(raw)
+    lim_pd = m_end + 1024 if n - m_end > 1024 else n
+    p_pd = raw.find(b'"providerData":{', m_end, lim_pd)
+    if p_pd < 0:
+        return None
+    lim_ag = p_pd + 800 if n - p_pd > 800 else n
+    # 定位 providerData 之后的正文大字段起点，把所有检查限定在 providerData 小窗口内（零全文扫描）
+    p_end = -1
+    for heavy in (b',"content":', b',"rawContent":'):
+        ph = raw.find(heavy, p_pd, lim_ag)
+        if ph >= 0 and (p_end < 0 or ph < p_end):
+            p_end = ph
+    if p_end < 0:
+        return None
+    if (raw.find(b'"rawUsage"', p_pd, p_end) >= 0
+            or raw.find(b'"isSubAgent"', p_pd, p_end) >= 0
+            or raw.find(b'"rootRequestId"', p_pd, p_end) >= 0):
+        return None
+    am = _AGENT_FAST_RX.search(raw, p_pd, p_end)
+    if am is None:
+        return None
+    ts_val = None
+    tm = _TS_FAST_RX.search(raw, 0, m_start)
+    if tm is not None:
+        if tm.group(1) is not None:
+            ts_val = tm.group(1).decode("ascii", "ignore")
+        else:
+            nb = tm.group(2)
+            ts_val = float(nb) if b"." in nb else int(nb)
+    return {"type": "reasoning", "timestamp": ts_val,
+            "providerData": {"agent": am.group(1).decode("utf-8", "replace")}}
+
+
+def _fast_fcr_lean_row(raw, m_end):
+    """lean=True 时截去 function_call_result 尾部未使用的 providerData.toolResult 与 _meta。
+
+    仅在 lean=True 下调用（非 lean 路径的 events.exit_code/is_tool_error 会读 toolResult）。
+    若截断后非合法 JSON 或缺少正文键，返回 None 自动回退完整解析。
+    """
+    n = len(raw)
+    p_pd = raw.rfind(b',"providerData":{')
+    if p_pd <= m_end or n - p_pd <= 256:
+        return None
+    if (raw.find(b'"rawUsage"', p_pd) >= 0
+            or raw.find(b'"isSubAgent"', p_pd) >= 0
+            or raw.find(b'"rootRequestId"', p_pd) >= 0):
+        return None
+    row = _loads_bytes(raw[:p_pd] + b"}")
+    if not isinstance(row, dict) or row.get("type") != "function_call_result":
+        return None
+    if ("output" not in row and "content" not in row and "text" not in row
+            and (raw.find(b'"output"', p_pd) >= 0 or raw.find(b'"content"', p_pd) >= 0
+                 or raw.find(b'"text"', p_pd) >= 0)):
+        return None
+    lim_ag = p_pd + 600 if n - p_pd > 600 else n
+    am = _AGENT_FAST_RX.search(raw, p_pd, lim_ag)
+    if am is not None:
+        row["providerData"] = {"agent": am.group(1).decode("utf-8", "replace")}
+    elif raw.find(b'"agent"', p_pd) >= 0:
+        return None
+    return row
+
+
+def _rows_lean(path, stats=None, *, lean=True, scan=True):
+    """只需上下文块时跳过或轻量提取 reasoning / file-history-snapshot / 冗余载荷。
+
+    - reasoning / file-history-snapshot：不入 ctx；无 scan 时直接跳过，有 scan 时
+      免 json.loads 提取 agent/timestamp 或走 _fast_cut_head；
+    - function_call：剥离未使用的 providerData.reasoning 正文；
+    - function_call_result（仅 lean=True）：截去尾部未使用的 providerData.toolResult 与 _meta。
+    任何非常规行自动回退完整 _loads_bytes，保证与全量扫描逐字段 0 差异。
     """
     with open(path, "rb") as fh:
         for ln, raw in enumerate(fh, 1):
             if not raw or raw.isspace():
                 continue
-            if ln > 1 and raw.endswith(_LINE_END_BRACE):
+            if raw.endswith(_LINE_END_BRACE):
                 m = _TYPE_RX.search(raw, 0, 400)
                 if m is not None:
                     typ = m.group(1)
-                    if typ in _LEAN_SKIP_TYPES and _json_top_depth_one(raw, m.start()):
-                        if b'"providerData"' not in raw:
+                    if ln > 1 and typ in _LEAN_SKIP_TYPES and _json_top_depth_one(raw, m.start()):
+                        if not scan or b'"providerData"' not in raw:
                             continue
+                        if typ == b"reasoning":
+                            d = _fast_reasoning_row(raw, m.start(), m.end())
+                            if d is not None:
+                                yield ln, d
+                                continue
                         if len(raw) > 1024:
                             d = _fast_cut_head(raw, 0, len(raw), typ, m.end())
                             if d is not None:
                                 yield ln, d
+                                continue
+                    elif len(raw) > 1024:
+                        if typ == b"function_call":
+                            stripped = _strip_fc_reasoning(raw, m.end())
+                            if stripped is not raw:
+                                row = _loads_bytes(stripped)
+                                if isinstance(row, dict):
+                                    yield ln, row
+                                    continue
+                        elif lean and typ == b"function_call_result":
+                            row = _fast_fcr_lean_row(raw, m.end())
+                            if row is not None:
+                                yield ln, row
                                 continue
             row = _loads_bytes(raw)
             if isinstance(row, dict):
@@ -857,8 +967,12 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
                 return v
         return 0
 
-    read_rows = _rows_lean if lean or not keep_outputs else _rows
-    row_iter = rows if rows is not None else read_rows(path, skipped)
+    if rows is not None:
+        row_iter = rows
+    elif lean or not keep_outputs:
+        row_iter = _rows_lean(path, skipped, lean=lean, scan=scan)
+    else:
+        row_iter = _rows(path, skipped)
     for ln, d in row_iter:
         cur_ln = ln
         t = d.get("type")
@@ -1130,7 +1244,7 @@ def tool_carry(ctx, calls, uses, counted=None):
     return by_tool
 
 
-def session_summary(ctx, calls, meta, turns, sid="", ws="", uses=None):
+def session_summary(ctx, calls, meta, turns, sid="", ws="", uses=None, call_costs=None):
     """把一次完整解析压成「全库统计需要的那一小块」（本机约 1 KB/会话）。
 
     与 trace_server 里 `Store._derive` + `_digest` 同口径，但它不依赖任何服务
@@ -1185,11 +1299,14 @@ def session_summary(ctx, calls, meta, turns, sid="", ws="", uses=None):
             "cost": pricing.cost_cny(c["model"], c["pin"], c["hit"], c["pout"],
                                      c.get("ts")) or 0.0})
     ranked = []
+    parts_fn = pricing.cost_parts_cny
     for ci, c in enumerate(calls):
-        parts = pricing.cost_split(c["model"], c["pin"], c["hit"], c["pout"],
-                                   c.get("ts"))
+        parts = parts_fn(c["model"], c["pin"], c["hit"], c["pout"], c.get("ts"))
         cost = None if parts is None else parts[0] + parts[1] + parts[2]
-        dig["cost"] += cost or 0.0
+        cost_v = cost or 0.0
+        if call_costs is not None:
+            call_costs.append(0.0 if parts is None else parts[3])
+        dig["cost"] += cost_v
         dig["unpriced"] += 1 if cost is None else 0
         if parts:
             dig["cost_fresh"] += parts[0]
@@ -1205,8 +1322,8 @@ def session_summary(ctx, calls, meta, turns, sid="", ws="", uses=None):
         tb["hit"] += c["hit"]
         tb["pout"] += c["pout"]
         tb["fresh"] += max(0, c["pin"] - c["hit"])
-        tb["cost"] += cost or 0.0
-        ranked.append((cost or 0.0, -ci, c))
+        tb["cost"] += cost_v
+        ranked.append((cost_v, -ci, c))
     for cost, _neg_ci, c in heapq.nlargest(5, ranked, key=lambda x: (x[0], x[1])):
         dig["top_calls"].append({"sid": sid, "ws": ws, "seq": c["seq"],
                                  "credit": c.get("credit") or 0, "cost": cost,
@@ -1518,19 +1635,46 @@ def prog_of(cmd):
     """
     if not cmd or "://" in cmd[:12]:
         return ""
-    segs = [x.strip() for x in _PROG_SPLIT_RE.split(cmd.strip()) if x.strip()]
-    for n, seg in enumerate(segs):
-        toks = seg.split()
-        while toks and (_PROG_ENV_RE.match(toks[0]) or toks[0] in SHELL_SKIP):
-            toks = toks[1:]
-        if not toks or toks[0] in SHELL_CTRL:
+    s = cmd.strip()
+    if not s:
+        return ""
+    n_s = len(s)
+    pos = 0
+    for m in _PROG_SPLIT_RE.finditer(s):
+        seg = s[pos:m.start()].strip()
+        pos = m.end()
+        if not seg:
             continue
-        p = os.path.basename(toks[0]).lstrip("(\\")
+        toks = seg.split()
+        i = 0
+        nt = len(toks)
+        while i < nt and (toks[i] in SHELL_SKIP or _PROG_ENV_RE.match(toks[i])):
+            i += 1
+        if i >= nt or toks[i] in SHELL_CTRL:
+            continue
+        p = os.path.basename(toks[i]).lstrip("(\\")
         if not p or p[0] in "-'\"$#" or len(p) > 40:
             continue
-        if p in SHELL_DECOR and n < len(segs) - 1:
-            continue
+        if p in SHELL_DECOR:
+            # 只有后面还有非空段时才跳过装饰性 echo/printf/:
+            if pos < n_s and s[pos:].strip():
+                # 检查剩余部分是否真的包含非空有效段
+                rest = s[pos:]
+                if any(x.strip() for x in _PROG_SPLIT_RE.split(rest)):
+                    continue
         return p
+    if pos < n_s:
+        seg = s[pos:].strip()
+        if seg:
+            toks = seg.split()
+            i = 0
+            nt = len(toks)
+            while i < nt and (toks[i] in SHELL_SKIP or _PROG_ENV_RE.match(toks[i])):
+                i += 1
+            if i < nt and toks[i] not in SHELL_CTRL:
+                p = os.path.basename(toks[i]).lstrip("(\\")
+                if p and p[0] not in "-'\"$#" and len(p) <= 40:
+                    return p
     return "(shell 控制流)"
 
 
@@ -2112,7 +2256,7 @@ class CallRows(object):
         self.cost = cost
 
 
-def session_rows(ctx, calls, uses=None):
+def session_rows(ctx, calls, uses=None, call_costs=None):
     """把一次解析压成 /rank /tools /api/analytics 用的列式紧凑行数据。
 
     旧版为每个块/调用建 Python dict（11.5 万行常驻约 90 MB，且跨进程 pickle 重）。
@@ -2142,7 +2286,9 @@ def session_rows(ctx, calls, uses=None):
         bts.append(int(b.get("ts") or 0))
     cseq, cturn = array("I"), array("I")
     cpin, chit, cpout, cts = array("q"), array("q"), array("q"), array("q")
-    ccr, ccost = array("d"), array("d")
+    ccr = array("d")
+    reuse_costs = call_costs is not None and len(call_costs) == len(calls)
+    ccost = array("d", call_costs) if reuse_costs else array("d")
     cmod, ctool = [], []
     cost_fn = pricing.cost_cny
     for c in calls:
@@ -2162,7 +2308,8 @@ def session_rows(ctx, calls, uses=None):
         cmod.append(intern(m) if m else "")
         ctool.append(intern(tl) if tl else "")
         ccr.append(float(c.get("credit") or 0.0))
-        ccost.append(cost_fn(m, pin_v, hit_v, pout_v, ts_v) or 0.0)
+        if not reuse_costs:
+            ccost.append(cost_fn(m, pin_v, hit_v, pout_v, ts_v) or 0.0)
         cturn.append(tn if tn > 0 else 0)
     return (BlockRows(tuple(bk), tuple(bl), tuple(bc), tuple(bp), bn, be, bts),
             CallRows(cseq, cpin, chit, cpout, cts, tuple(cmod), tuple(ctool), ccr, cturn, ccost),
@@ -2186,11 +2333,15 @@ def scan_file(f):
     s["id"] = os.path.basename(f)[:-6]
     uses = _block_uses(calls, len(ctx))
     # ws / 标题由调用方从 db 补齐，这里先留空（见 scan_all）
-    s["digest"] = session_summary(ctx, calls, meta, turns, s["id"], "", uses=uses)
-    if not os.environ.get("TRACE_NO_ROWS"):
+    no_rows = bool(os.environ.get("TRACE_NO_ROWS"))
+    call_costs = None if no_rows else []
+    s["digest"] = session_summary(ctx, calls, meta, turns, s["id"], "",
+                                  uses=uses, call_costs=call_costs)
+    if not no_rows:
         # /rank 的块行 / 调用行。关掉可省约 40 MB 常驻，代价是那三个页面
         # 退回全库现解析（本机 20 s 级）。只在扫描 worker 里算，不必回主进程重算。
-        s["rows_b"], s["rows_c"], s["uses"] = session_rows(ctx, calls, uses=uses)
+        s["rows_b"], s["rows_c"], s["uses"] = session_rows(
+            ctx, calls, uses=uses, call_costs=call_costs)
     return s
 
 
@@ -2331,7 +2482,11 @@ def _peek_codex_deep_key(path):
 
 _MP_CTX_LOCK = threading.Lock()
 _FORKSERVER_PRELOADED = False
-_FORKSERVER_MODULES = ("gen_trace", "sources.codex", "sources._zstd", "core.bloom")
+_FORKSERVER_MODULES = (
+    "gen_trace", "pricing", "core.bloom", "sources.bridge",
+    "sources.codex", "sources.antigravity", "sources.dsh",
+    "sources.zcode", "sources.opencode", "sources._zstd",
+)
 _SHUTDOWN_EV = threading.Event()
 _ACTIVE_POOLS = set()
 _ACTIVE_POOLS_LOCK = threading.Lock()
@@ -2464,10 +2619,13 @@ def _scan_codex_deep_file(job):
                     b["p"] = prog_of(b["c"])
                 b["c"] = b["c"][:120]
         uses = _block_uses(calls_d, len(ctx_d))
-        rows = None if no_rows else session_rows(ctx_d, calls_d, uses=uses)
         sid = "codex-" + r["sid"]
         ws = r["cwd"] or "(未知工作区)"
-        dig = session_summary(ctx_d, calls_d, meta_d, turns_d, sid, ws, uses=uses)
+        call_costs = None if no_rows else []
+        dig = session_summary(ctx_d, calls_d, meta_d, turns_d, sid, ws,
+                              uses=uses, call_costs=call_costs)
+        rows = None if no_rows else session_rows(
+            ctx_d, calls_d, uses=uses, call_costs=call_costs)
         blm = bb.finish()
         grams = bb.grams_u32() if keep_g else None
         r_slim = {
@@ -2497,6 +2655,93 @@ def _agy_batches(sizes):
         yield small[i:i + 4]
 
 
+def _scan_agy_deep_file(job):
+    """子进程：单遍解析单个 Antigravity 会话库，同时产出摘要与 digest/rows/bloom。"""
+    path, no_rows, keep_g = job
+    try:
+        from sources import antigravity, bridge
+        signature = antigravity.session_signature(path)
+        if signature[0] is None:
+            return path, None, None
+        bb = BloomBuilder(keep_grams=keep_g)
+        r = antigravity.parse(path, keep_ctx=True, tokens=True, lean=True, bloom=bb)
+        mt = max(st[0] for st in signature if st is not None) / 1e9
+        summ = antigravity._summary(path, r, mt)
+        cs = r["calls"]
+        meta_d = {"aiTitle": r["title"], "_compactions": r.get("compactions", []),
+                  "_skipped_lines": r["bad"]}
+        blocked = [i for i, b in enumerate(r["ctx"]) if b.pop("_wait_unsafe", False)]
+        if blocked:
+            meta_d["_wait_blocked"] = blocked
+        ctx_d, calls_d, meta_d, turns_d = bridge._turn_objects(r["ctx"], cs, meta_d)
+        events.link_tools(ctx_d)
+        for t in turns_d:
+            if t.get("q"):
+                bb.add(t["q"])
+        for b in ctx_d:
+            if b["t"]:
+                b["t"] = ""
+            if b.get("c"):
+                if (not b.get("p") and b["k"] == "tool_result"
+                        and events.is_shell(b["l"])):
+                    b["p"] = prog_of(b["c"])
+                b["c"] = b["c"][:120]
+        uses = _block_uses(calls_d, len(ctx_d))
+        call_costs = None if no_rows else []
+        dig = session_summary(ctx_d, calls_d, meta_d, turns_d,
+                              summ["id"], summ.get("ws") or "",
+                              uses=uses, call_costs=call_costs)
+        rows = None if no_rows else session_rows(
+            ctx_d, calls_d, uses=uses, call_costs=call_costs)
+        blm = bb.finish()
+        grams = bb.grams_u32() if keep_g else None
+        return path, summ, (dig, rows, blm, grams)
+    except Exception:
+        return path, None, None
+
+
+def _scan_dsh_deep_file(job):
+    """子进程：单遍解析单个 DSH 会话文件，同时产出摘要与 digest/rows/bloom（消除二次 zstd 解压）。"""
+    path, no_rows, keep_g = job
+    try:
+        from sources import bridge, dsh
+        st = os.stat(path)
+        bb = BloomBuilder(keep_grams=keep_g)
+        r = dsh.parse(path, keep_ctx=True, tokens=True, lean=True, bloom=bb)
+        summ = dsh._summary(path, r, st.st_mtime)
+        cs = [dict(c, seq=i + 1, src="dsh") for i, c in enumerate(r["calls"])]
+        meta_d = {"aiTitle": r["title"], "_compactions": r["meta"].get("_compactions", []),
+                  "_skipped_lines": r["bad"]}
+        if "_turn_events" in r["meta"]:
+            meta_d["_turn_events"] = r["meta"]["_turn_events"]
+        ctx_d, calls_d, meta_d, turns_d = bridge._turn_objects(r["ctx"], cs, meta_d)
+        events.link_tools(ctx_d)
+        for b in ctx_d:
+            if b["t"]:
+                bb.add(b["t"])
+                b["t"] = ""
+            if b.get("c"):
+                if (not b.get("p") and b["k"] == "tool_result"
+                        and events.is_shell(b["l"])):
+                    b["p"] = prog_of(b["c"])
+                b["c"] = b["c"][:120]
+        for t in turns_d:
+            if t.get("q"):
+                bb.add(t["q"])
+        uses = _block_uses(calls_d, len(ctx_d))
+        call_costs = None if no_rows else []
+        dig = session_summary(ctx_d, calls_d, meta_d, turns_d,
+                              summ["id"], summ.get("ws") or "",
+                              uses=uses, call_costs=call_costs)
+        rows = None if no_rows else session_rows(
+            ctx_d, calls_d, uses=uses, call_costs=call_costs)
+        blm = bb.finish()
+        grams = bb.grams_u32() if keep_g else None
+        return path, summ, (dig, rows, blm, grams)
+    except Exception:
+        return path, None, None
+
+
 def _ext_digest_worker(s):
     """子进程：给一个外部源会话算 /stats 摘要 + /rank 行 + 16 KiB Bloom，返回 (sid, digest, rows, bloom)。
 
@@ -2508,13 +2753,18 @@ def _ext_digest_worker(s):
     sid = s.get("id") or ""
     try:
         keep_g = bool(os.environ.get("_TT_CACHE_GRAMS"))
+        no_rows = bool(os.environ.get("TRACE_NO_ROWS"))
         bb = BloomBuilder(keep_grams=keep_g)
         ctx, calls, meta, turns = build(
             s.get("path") or "", full=True, lean=True, file_hint=s.get("file"), bloom=bb)
         uses = _block_uses(calls, len(ctx))
-        rows = None if os.environ.get("TRACE_NO_ROWS") else session_rows(ctx, calls, uses=uses)
+        call_costs = None if no_rows else []
+        dig = session_summary(ctx, calls, meta, turns, sid, s.get("ws") or "",
+                              uses=uses, call_costs=call_costs)
+        rows = None if no_rows else session_rows(
+            ctx, calls, uses=uses, call_costs=call_costs)
         return (sid,
-                session_summary(ctx, calls, meta, turns, sid, s.get("ws") or "", uses=uses),
+                dig,
                 rows,
                 bb.finish(),
                 bb.grams_u32() if keep_g else None)
@@ -3087,6 +3337,29 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                     s["_grams"] = grams
         cx_packs.clear()
 
+    def _attach_ext_packs(part, packs):
+        if not packs:
+            return
+        for s in part:
+            pack = packs.pop(s.get("file"), None)
+            if pack is None or s.get("digest"):
+                continue
+            d, rows, blm, grams = pack
+            dkey = _ext_digest_key(s, sig_maps, no_rows, keep_g)
+            if d:
+                sid = s.get("id") or ""
+                if dkey is not None:
+                    _EXT_DIGEST_CACHE[sid] = (dkey, d, rows, blm, grams)
+                s["digest"] = d
+                if rows:
+                    s["rows_b"], s["rows_c"], s["uses"] = rows
+                if blm:
+                    s["bloom"] = blm
+                    s["bloom_scope"] = "all"
+                if grams is not None:
+                    s["_grams"] = grams
+        packs.clear()
+
     def _prune_digest_cache(ext_list):
         live_ids = {s.get("id") for s in ext_list}
         for old_sid in list(_EXT_DIGEST_CACHE):
@@ -3248,9 +3521,13 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                     dig_futs = {}
                     f_exts = []
                     f_agy_batch = []
+                    f_agy_deep = []
                     f_dsh_batch = []
+                    f_dsh_deep = []
                     f_codex_single, f_codex_batch, f_codex_deep = [], [], []
                     cx_packs = {}
+                    ag_packs = {}
+                    ds_packs = {}
 
                     def _submit_digests(part, weight_fn):
                         todo = [s for s in part
@@ -3278,14 +3555,20 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                         ext_jobs = []
                         for n in dirty_whole_srcs:
                             ext_jobs.append((0, "whole", n))
-                        for chunk in _agy_batches(agy_sizes):
-                            ext_jobs.append((sum(agy_sizes.get(p, 0) for _, p in chunk), "agy", chunk))
-                        if dsh_changed:
-                            ds_order = sorted(dsh_changed, key=lambda p: -dsh_sizes.get(p, 0))
-                            step = 4 if len(ds_order) >= 6 else len(ds_order)
-                            for i in range(0, len(ds_order), step):
-                                chunk = [("dsh", p) for p in ds_order[i:i + step]]
-                                ext_jobs.append((sum(dsh_sizes.get(p, 0) for _, p in chunk) * 3, "dsh", chunk))
+                        if not light:
+                            for p in sorted(agy_sizes, key=agy_sizes.get, reverse=True):
+                                ext_jobs.append((agy_sizes.get(p, 0) * 2, "agy_deep", p))
+                            for p in sorted(dsh_changed, key=lambda x: -dsh_sizes.get(x, 0)):
+                                ext_jobs.append((dsh_sizes.get(p, 0) * 6, "dsh_deep", p))
+                        else:
+                            for chunk in _agy_batches(agy_sizes):
+                                ext_jobs.append((sum(agy_sizes.get(p, 0) for _, p in chunk), "agy", chunk))
+                            if dsh_changed:
+                                ds_order = sorted(dsh_changed, key=lambda p: -dsh_sizes.get(p, 0))
+                                step = 4 if len(ds_order) >= 6 else len(ds_order)
+                                for i in range(0, len(ds_order), step):
+                                    chunk = [("dsh", p) for p in ds_order[i:i + step]]
+                                    ext_jobs.append((sum(dsh_sizes.get(p, 0) for _, p in chunk) * 3, "dsh", chunk))
                         # LPT 调度：大文件排最前单独派发，避免尾部慢任务；<512 KB 小文件按 8 个打包减少 IPC 往返。
                         # 多分片会话（实测 134 文件仅 22 会话、112 个非胜出分片）不能对全部分片跑 deep，
                         # 否则浪费数倍 CPU 解码会被丢弃的分片；统一先走轻量 parse_one，再仅对胜出分片算摘要。
@@ -3331,8 +3614,12 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                                 f_codex_batch.append(pool.submit(_scan_ext_chunk, payload))
                             elif kind == "agy":
                                 f_agy_batch.append(pool.submit(_scan_ext_chunk, payload))
+                            elif kind == "agy_deep":
+                                f_agy_deep.append(pool.submit(_scan_agy_deep_file, (payload, no_rows, keep_g)))
                             elif kind == "dsh":
                                 f_dsh_batch.append(pool.submit(_scan_ext_chunk, payload))
+                            elif kind == "dsh_deep":
+                                f_dsh_deep.append(pool.submit(_scan_dsh_deep_file, (payload, no_rows, keep_g)))
                             else:
                                 f_exts.append((payload, pool.submit(_scan_one_source, payload)))
                     order = sorted(paths, key=lambda p: -sigs[p][1])
@@ -3398,6 +3685,14 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                             external.extend(dict(s) for s in non_cx_cached)
                         elif bridge is not None:
                             new_ag = []
+                            for f in f_agy_deep:
+                                p_ag, s_ag, pack_ag = f.result()
+                                if s_ag is None:
+                                    ext_had_error = True
+                                elif pack_ag is not None:
+                                    ag_packs[p_ag] = pack_ag
+                                new_ag.append((p_ag, s_ag))
+                            f_agy_deep.clear()
                             for f in f_agy_batch:
                                 for it in f.result():
                                     if it[1] is None:
@@ -3405,10 +3700,21 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                                     new_ag.append(it)
                             f_agy_batch.clear()
                             part = _assemble_agy(new_ag)
+                            if not light and part:
+                                _attach_ext_packs(part, ag_packs)
+                            ag_packs.clear()
                             external.extend(part)
                             if not light and part:
                                 _submit_digests(part, lambda s: (s.get("calls") or 0))
                             new_ds = []
+                            for f in f_dsh_deep:
+                                p_ds, s_ds, pack_ds = f.result()
+                                if s_ds is None:
+                                    ext_had_error = True
+                                elif pack_ds is not None:
+                                    ds_packs[p_ds] = pack_ds
+                                new_ds.append((p_ds, s_ds))
+                            f_dsh_deep.clear()
                             for f in f_dsh_batch:
                                 for it in f.result():
                                     if it[1] is None:
@@ -3416,6 +3722,9 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                                     new_ds.append(it)
                             f_dsh_batch.clear()
                             part = _assemble_dsh(new_ds)
+                            if not light and part:
+                                _attach_ext_packs(part, ds_packs)
+                            ds_packs.clear()
                             external.extend(part)
                             if not light and part:
                                 _submit_digests(
@@ -3537,19 +3846,43 @@ def _scan_sources(changed, force, light=False, local_ws=None):
             out_ext.extend(dict(s) for s in non_cx_cached)
             return out_ext, had_err
         new_ag = []
+        ag_packs_seq = {}
         for p in agy_changed:
-            it = _scan_ext_file(("antigravity", p))
-            if it[1] is None:
-                had_err = True
-            new_ag.append(it)
-        out_ext.extend(_assemble_agy(new_ag))
+            if not light:
+                p_ag, s_ag, pack_ag = _scan_agy_deep_file((p, no_rows, keep_g))
+                if s_ag is None:
+                    had_err = True
+                elif pack_ag is not None:
+                    ag_packs_seq[p_ag] = pack_ag
+                new_ag.append((p_ag, s_ag))
+            else:
+                it = _scan_ext_file(("antigravity", p))
+                if it[1] is None:
+                    had_err = True
+                new_ag.append(it)
+        ag_part = _assemble_agy(new_ag)
+        if not light and ag_part:
+            _attach_ext_packs(ag_part, ag_packs_seq)
+        out_ext.extend(ag_part)
         new_ds = []
+        ds_packs_seq = {}
         for p in dsh_changed:
-            it = _scan_ext_file(("dsh", p))
-            if it[1] is None:
-                had_err = True
-            new_ds.append(it)
-        out_ext.extend(_assemble_dsh(new_ds))
+            if not light:
+                p_ds, s_ds, pack_ds = _scan_dsh_deep_file((p, no_rows, keep_g))
+                if s_ds is None:
+                    had_err = True
+                elif pack_ds is not None:
+                    ds_packs_seq[p_ds] = pack_ds
+                new_ds.append((p_ds, s_ds))
+            else:
+                it = _scan_ext_file(("dsh", p))
+                if it[1] is None:
+                    had_err = True
+                new_ds.append(it)
+        ds_part = _assemble_dsh(new_ds)
+        if not light and ds_part:
+            _attach_ext_packs(ds_part, ds_packs_seq)
+        out_ext.extend(ds_part)
         for wsrc in _WHOLE_EXT_SOURCES:
             if wsrc in dirty_whole_srcs:
                 raw_part = _scan_one_source(wsrc)

@@ -321,8 +321,8 @@ def _canon_cached(name):
     return k
 
 
-def _resolve(model):
-    """原始模型名 -> (基础档位, 命中的 RATES key)；空模型返回 None。"""
+def _resolve_fast(model):
+    """原始模型名 -> (基础档位, 命中的 RATES key, 是否存在时段/日期价差)；空模型返回 None。"""
     raw_hit = _RAW_RATE_CACHE.get(model, _MISS)
     if raw_hit is not _MISS:
         return raw_hit
@@ -342,12 +342,19 @@ def _resolve(model):
                     r = RATES[kk]
                     key = kk
                     break
-        ent = (r, key)
+        time_dep = bool(key and (key.startswith("deepseek-") or key in _GEMINI_38_INTRO))
+        ent = (r, key, time_dep)
         if len(_RATE_CACHE) < 512:
             _RATE_CACHE[k] = ent
     if len(_RAW_RATE_CACHE) < 512:
         _RAW_RATE_CACHE[model] = ent
     return ent
+
+
+def _resolve(model):
+    """原始模型名 -> (基础档位, 命中的 RATES key)；空模型返回 None。"""
+    ent = _resolve_fast(model)
+    return (ent[0], ent[1]) if ent else None
 
 
 def rates_for(model, ts=None):
@@ -356,11 +363,11 @@ def rates_for(model, ts=None):
     ts 为调用时间（秒或毫秒时间戳，可缺省）：用于 DeepSeek 峰谷倍率与
     Gemini 3.8 Flash 引导价 / 标准价切换；缺省按基础价（空闲 / 标准价）。
     """
-    ent = _resolve(model)
+    ent = _resolve_fast(model)
     if not ent:
         return None
-    r, key = ent
-    if ts is None:
+    r, key, time_dep = ent
+    if not time_dep or ts is None:
         return r
     return _effective_rate(key, r, ts)
 
@@ -390,12 +397,33 @@ def cost_split(model, pin, hit, pout, ts=None):
     只给一个总数会让人误以为「命中率 96%，没什么可优化的」。
     ts 用于 DeepSeek 峰谷与 Gemini 3.8 Flash 生效日期切换，缺省按基础价。
     """
-    ent = _resolve(model)
+    ent = _resolve_fast(model)
     if not ent:
         return None
-    r = _effective_rate(ent[1], ent[0], ts)
-    pin, hit, pout = _norm_tokens(pin, hit, pout)
+    r, key, time_dep = ent
+    if time_dep and ts is not None:
+        r = _effective_rate(key, r, ts)
+    if not (type(pin) is int and type(hit) is int and type(pout) is int
+            and pin >= 0 and pout >= 0 and 0 <= hit <= pin):
+        pin, hit, pout = _norm_tokens(pin, hit, pout)
     return ((pin - hit) * r[0] * 1e-6, hit * r[1] * 1e-6, pout * r[2] * 1e-6)
+
+
+def cost_parts_cny(model, pin, hit, pout, ts=None):
+    """一次解析同时返回 (未命中输入, 缓存命中, 输出, 总成本)，与 cost_split / cost_cny 逐位一致。"""
+    ent = _resolve_fast(model)
+    if not ent:
+        return None
+    r, key, time_dep = ent
+    if time_dep and ts is not None:
+        r = _effective_rate(key, r, ts)
+    if not (type(pin) is int and type(hit) is int and type(pout) is int
+            and pin >= 0 and pout >= 0 and 0 <= hit <= pin):
+        pin, hit, pout = _norm_tokens(pin, hit, pout)
+    a = (pin - hit) * r[0]
+    b = hit * r[1]
+    c = pout * r[2]
+    return (a * 1e-6, b * 1e-6, c * 1e-6, (a + b + c) * 1e-6)
 
 
 def cost_cny(model, pin, hit, pout, ts=None):
@@ -403,20 +431,24 @@ def cost_cny(model, pin, hit, pout, ts=None):
 
     ts 用于 DeepSeek 峰谷与 Gemini 3.8 Flash 生效日期切换，缺省按基础价。
     """
-    ent = _resolve(model)
+    ent = _resolve_fast(model)
     if not ent:
         return None
-    r = _effective_rate(ent[1], ent[0], ts)
-    pin, hit, pout = _norm_tokens(pin, hit, pout)
+    r, key, time_dep = ent
+    if time_dep and ts is not None:
+        r = _effective_rate(key, r, ts)
+    if not (type(pin) is int and type(hit) is int and type(pout) is int
+            and pin >= 0 and pout >= 0 and 0 <= hit <= pin):
+        pin, hit, pout = _norm_tokens(pin, hit, pout)
     return ((pin - hit) * r[0] + hit * r[1] + pout * r[2]) * 1e-6
 
 
 def price_src(model):
     """价格来源：list=官方刊例价 / approx=沿用上一代的近似档 / fallback=未收录。"""
-    ent = _resolve(model)
+    ent = _resolve_fast(model)
     if not ent:
         return "none"
-    r, _key = ent
+    r = ent[0]
     if r is FALLBACK:
         return "fallback"
     return "approx" if "近似" in r[3] else "list"

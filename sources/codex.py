@@ -264,6 +264,7 @@ _FAST_NAME_RX = re.compile(rb'"name"\s*:\s*"([^"\\]+)"')
 _FAST_CID_RX = re.compile(rb'"call_id"\s*:\s*"([^"\\]+)"')
 _FAST_SID_RX = re.compile(rb'"(?:session_id|id)":"([^"\\]+)"')
 _FAST_TS_RX = re.compile(rb'"timestamp"\s*:\s*(?:"([^"\\]*)"|(\d+(?:\.\d+)?))')
+_FAST_MODEL_RX = re.compile(rb'"model"\s*:\s*"([^"\\]+)"')
 _JSON_ENC_STR = json.encoder.c_encode_basestring
 _RESPONSE_BLOCK_TYPES = frozenset((
     b"message", b"agent_message", b"function_call", b"custom_tool_call",
@@ -823,15 +824,13 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
         reset_pending = True
         return True
 
-    def _try_skip_head(hb, has_token_count=None, get_head=None):
-        nonlocal nblocks
+    def _try_skip_head(hb, buf=None, pos=0, end=0, is_long=False):
+        nonlocal nblocks, model
         top_t, pt, after = _record_types(hb)
         if top_t is None:
             return False
         if top_t not in _USED_TOP_TYPES:
             return True
-        if top_t == b"compacted":
-            return _handle_compacted_head(hb)
         if top_t == b"event_msg":
             if want_turns and (pt is None or pt in _TURN_BYTES):
                 return False
@@ -840,10 +839,26 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
             if pt is not None:
                 return pt != b"token_count"
             # 老格式的 payload.type 可能在嵌套对象之后，须核对整行。
-            if has_token_count is None:
+            if not is_long or buf is None:
                 return b'"token_count"' not in hb
-            return not has_token_count()
-        if top_t != b"response_item" or pt is None:
+            return buf.find(b'"token_count"', pos, end) < 0
+        if top_t != b"response_item":
+            if top_t == b"compacted":
+                return _handle_compacted_head(hb)
+            if top_t == b"turn_context":
+                raw_tc = buf[pos:end] if (is_long and buf is not None) else hb
+                cnt_m = raw_tc.count(b'"model"')
+                if cnt_m == 0:
+                    return True
+                if cnt_m == 1:
+                    mm = _FAST_MODEL_RX.search(raw_tc)
+                    if mm is not None:
+                        val = mm.group(1).decode("utf-8", "replace")
+                        if val:
+                            model = val
+                        return True
+            return False
+        if pt is None:
             return False
         if pt not in _RESPONSE_BLOCK_TYPES:
             if pt == b"reasoning" and want_reason_out:
@@ -863,9 +878,10 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
         elif pt in (b"function_call", b"custom_tool_call"):
             src_h = hb
             name = _FAST_NAME_RX.search(src_h, after)
-            if not name and get_head is not None:
+            if not name and is_long and buf is not None:
                 # encrypted_content 常把 name 推到 512 B 之外（实测 p95≈796 B），放宽到 4 KB 再搜一次。
-                src_h = get_head()
+                lim4k = pos + 4096 if end - pos > 4096 else end
+                src_h = buf[pos:lim4k]
                 name = _FAST_NAME_RX.search(src_h, after)
             if (not name or src_h.find(b"{", after, name.start()) >= 0
                     or src_h.find(b'"arguments"', after, name.start()) >= 0
@@ -930,10 +946,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
                 if e > pos and buf[e - 1] == 125:
                     is_long = end - pos > 512
                     hb = buf[pos:pos + 512] if is_long else buf[pos:end]
-                    if _try_skip_head(
-                            hb,
-                            (lambda: buf.find(b'"token_count"', pos, end) >= 0) if is_long else None,
-                            (lambda: buf[pos:min(pos + 4096, end)]) if is_long else None):
+                    if _try_skip_head(hb, buf, pos, end, is_long):
                         pos = end + 1
                         continue
                 raw_b = buf[pos:end]
@@ -996,10 +1009,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None, *, turn_inde
             if raw.endswith((b"}\n", b"}\r\n", b"}")):
                 is_long = len(raw) > 512
                 hb = raw[:512] if is_long else raw
-                if _try_skip_head(
-                        hb,
-                        (lambda: b'"token_count"' in raw) if is_long else None,
-                        (lambda: raw[:4096]) if is_long else None):
+                if _try_skip_head(hb, raw, 0, len(raw), is_long):
                     continue
             if is_reasoning[0]:
                 is_reasoning[0] = False
@@ -1678,14 +1688,18 @@ def _build_codex_summary(sid_id, pool, files_count, mtime, *, is_sub=0, root="",
     turns = set()
     cost_fresh = cost_cache = cost_out = 0.0
     unpriced = 0
+    is_skipped_sub = (agent == "codex-guardian" or (
+            agent == "codex-subagent" and os.environ.get("_TT_SKIP_SUBAGENTS") == "1"))
     _cost_split = None
-    if agent == "codex-guardian" or (
-            agent == "codex-subagent" and os.environ.get("_TT_SKIP_SUBAGENTS") == "1"):
+    _cost_parts = None
+    if is_skipped_sub:
         try:
             import pricing as _pricing
             _cost_split = _pricing.cost_split
+            _cost_parts = _pricing.cost_parts_cny
         except ImportError:
             _cost_split = None
+            _cost_parts = None
     for c in billed:      # days 与 calls/pin 同口径
         m = c["model"]
         if m and c["pin"]:
@@ -1719,6 +1733,46 @@ def _build_codex_summary(sid_id, pool, files_count, mtime, *, is_sub=0, root="",
     }
     if _cost_split is not None:
         summ["_light_cost"] = (cost_fresh, cost_cache, cost_out, unpriced)
+    if is_skipped_sub and not os.environ.get("TRACE_NO_ROWS"):
+        # 跳过 deep 扫描的 guardian / subagent 已有轻量调用列表 cs：顺手生成紧凑 CallRows
+        # 供 /api/analytics/aggregate、/api/analytics/calls、/tools、/rank?what=call 直接复用，
+        # 避免回退 STORE.get 同步重解析上百个审查会话。
+        try:
+            from array import array
+            import sys as _sys
+            from gen_trace import CallRows
+            _intern = _sys.intern
+            cseq, cturn = array("I"), array("I")
+            cpin, chit, cpout, cts = array("q"), array("q"), array("q"), array("q")
+            ccr, ccost = array("d"), array("d")
+            cmod, ctool = [], []
+            for ci, c in enumerate(cs, 1):
+                pin_v = int(c["pin"] or 0)
+                hit_v = int(c["hit"] or 0)
+                pout_v = int(c["pout"] or 0)
+                ts_v = int(c.get("ts") or 0)
+                m_v = c.get("model") or ""
+                tl_v = c.get("tool") or ""
+                tn_raw = c.get("turn") or 0
+                tn_v = tn_raw if type(tn_raw) is int and tn_raw > 0 else 0
+                cseq.append(ci)
+                cpin.append(pin_v)
+                chit.append(hit_v)
+                cpout.append(pout_v)
+                cts.append(ts_v)
+                cmod.append(_intern(m_v) if m_v else "")
+                ctool.append(_intern(tl_v) if tl_v else "")
+                ccr.append(0.0)
+                if _cost_parts is not None:
+                    p_c = _cost_parts(m_v, pin_v, hit_v, pout_v, ts_v)
+                    ccost.append(p_c[3] if p_c is not None else 0.0)
+                else:
+                    ccost.append(0.0)
+                cturn.append(tn_v)
+            summ["rows_c"] = CallRows(
+                cseq, cpin, chit, cpout, cts, tuple(cmod), tuple(ctool), ccr, cturn, ccost)
+        except Exception:
+            pass
     return summ
 
 

@@ -1,4 +1,5 @@
 """只从单个公开快照提取可复核的事实。不执行历史命令；默认脱敏证据不含对话正文，简报仅在显式 context_chars>0 时附加。"""
+import copy
 import os
 import re
 
@@ -1094,6 +1095,13 @@ def report(host, d, q):
     budget = retrieval.number(q, "budget_chars", 900, 100, 100000)
     ctx_budget = retrieval.number(q, "context_chars", 0, 0, 100000)
     ctx, s = d["ctx"], d["s"]
+    rev = s.get("_rev")
+    cacheable = (rev is not None and not (s.get("src") == "codex" and s.get("_parts", 1) > 1))
+    cache_key = (rev, len(ctx), s.get("ws") or "", budget, ctx_budget) if cacheable else None
+    if cache_key is not None:
+        hcache = d.get("_handoff_cache")
+        if hcache is not None and cache_key in hcache:
+            return copy.deepcopy(hcache[cache_key])
     status, messages, joined = _session_status(d, ctx, host, ctx_budget)
     goal = None if status.get("other_part") and status["key"] != "unknown" else _goal(ctx)
     groups = _observations(d, goal, (s.get("ws") or "") if ctx_budget else "")
@@ -1165,12 +1173,18 @@ def report(host, d, q):
         mc = joined["compaction"]
         if mc["part"] != joined["main"] + 1 or at is None or mc.get("ambiguous") or mc.get("incomplete"):
             extra["compaction_ref"] = mc
-    return host.env(data, budget_chars=budget, used_chars=used, omitted=omitted,
-                    context_chars=ctx_budget, used_context_chars=used_ctx,
-                    last_idx=len(ctx)-1, coverage=history.coverage(s),
-                    last_compaction=at, **compaction_requests(ctx, at),
-                    parts=s.get("_parts", 1), skipped_lines=d.get("meta", {}).get("_skipped_lines", 0),
-                    tool_results=any(b["k"] == "tool_result" for b in ctx), **extra)
+    out = host.env(data, budget_chars=budget, used_chars=used, omitted=omitted,
+                   context_chars=ctx_budget, used_context_chars=used_ctx,
+                   last_idx=len(ctx)-1, coverage=history.coverage(s),
+                   last_compaction=at, **compaction_requests(ctx, at),
+                   parts=s.get("_parts", 1), skipped_lines=d.get("meta", {}).get("_skipped_lines", 0),
+                   tool_results=any(b["k"] == "tool_result" for b in ctx), **extra)
+    if cache_key is not None:
+        hcache = d.setdefault("_handoff_cache", {})
+        if len(hcache) >= 4:
+            hcache.clear()
+        hcache[cache_key] = copy.deepcopy(out)
+    return out
 
 
 def _preview_indices(ctx):

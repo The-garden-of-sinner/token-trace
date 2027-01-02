@@ -479,6 +479,20 @@ def _build_v2(con, sid, tables, *, tokens=True, lean=False, bloom=None):
     return ctx, cs, meta, sorted({c["turn"] for c in cs if c["turn"]})
 
 
+_SCAN_V2_CACHE = {}  # (db_file, sid) -> (cache_sig, summary_dict)
+_SCAN_V1_CACHE = {}  # (db_file, sid) -> (cache_sig, summary_dict)
+
+
+def _db_cache_key(con):
+    try:
+        for _seq, name, path in con.execute("PRAGMA database_list"):
+            if name == "main" and path:
+                return os.path.realpath(path)
+    except sqlite3.Error:
+        pass
+    return ""
+
+
 def _scan_v2(con, tables, home=None):
     projects = {}
     if "project" in tables:
@@ -489,36 +503,18 @@ def _scan_v2(con, tables, home=None):
         except sqlite3.Error:
             pass
 
-    by_sid = {}
     msg_ver = {}
     msg_bytes = {}
-    turn_counters = {}
-    for sid, mtype, t_cr, t_up, rid, dlen, raw in con.execute(
-        "SELECT session_id, type, time_created, time_updated, rowid, length(data), data "
-        "FROM session_message ORDER BY session_id, seq, rowid"
+    user_counts = {}
+    for sid, cnt, max_rid, max_up, blen, ucnt in con.execute(
+        "SELECT session_id, count(*), coalesce(max(rowid), 0), "
+        "coalesce(max(time_updated), 0), coalesce(sum(length(data)), 0), "
+        "sum(case when type = 'user' then 1 else 0 end) "
+        "FROM session_message GROUP BY session_id"
     ):
-        prev = msg_ver.get(sid)
-        tu = t_up or 0
-        if prev is None:
-            msg_ver[sid] = [1, rid or 0, tu]
-        else:
-            prev[0] += 1
-            if (rid or 0) > prev[1]:
-                prev[1] = rid or 0
-            if tu > prev[2]:
-                prev[2] = tu
-        msg_bytes[sid] = msg_bytes.get(sid, 0) + (dlen or 0)
-        if mtype == "user":
-            turn_counters[sid] = turn_counters.get(sid, 0) + 1
-            continue
-        if mtype not in ("assistant", "compaction"):
-            continue
-        d = _loads(raw)
-        pin, hit, pout, reas = _tokens(d)
-        tinfo = d.get("time") if isinstance(d.get("time"), dict) else {}
-        ts = _ms(tinfo.get("created")) or _ms(t_cr)
-        model = _model_id(d.get("model"), "")
-        by_sid.setdefault(sid, []).append((ts, model, pin, pout, hit, reas, turn_counters.get(sid, 0) or 1))
+        msg_ver[sid] = (cnt, max_rid or 0, max_up or 0)
+        msg_bytes[sid] = blen or 0
+        user_counts[sid] = ucnt or 0
 
     part_ver = {}
     part_bytes = {}
@@ -539,14 +535,82 @@ def _scan_v2(con, tables, home=None):
     except OSError:
         fallback_mtime = 0
 
-    out = []
-    for s in con.execute(
-        "SELECT id, project_id, parent_id, directory, title, agent, model, "
-        "time_created, time_updated FROM session_v2 ORDER BY time_created"
-    ):
+    db_key = _db_cache_key(con)
+    sess_rows = [
+        s for s in con.execute(
+            "SELECT id, project_id, parent_id, directory, title, agent, model, "
+            "time_created, time_updated FROM session_v2 ORDER BY time_created"
+        )
+        if s["id"]
+    ]
+    out = [None] * len(sess_rows)
+    dirty_slots = []
+    dirty_sids = []
+    live_sids = set()
+    for idx_s, s in enumerate(sess_rows):
         sid = s["id"]
-        if not sid:
-            continue
+        live_sids.add(sid)
+        ws = s["directory"] or projects.get(s["project_id"]) or ""
+        mv = msg_ver.get(sid) or (0, 0, 0)
+        pv = part_ver.get(sid) or (0, 0, 0)
+        sb = msg_bytes.get(sid, 0) + part_bytes.get(sid, 0)
+        csig = (s["parent_id"], ws, s["title"], s["agent"], s["model"],
+                s["time_created"], s["time_updated"], mv, pv, sb,
+                0 if (mv[0] or s["time_updated"] or s["time_created"]) else fallback_mtime)
+        if db_key:
+            hit = _SCAN_V2_CACHE.get((db_key, sid))
+            if hit is not None and hit[0] == csig:
+                out[idx_s] = dict(hit[1])
+                continue
+        dirty_slots.append((idx_s, s, ws, mv, pv, sb, csig))
+        dirty_sids.append(sid)
+
+    if db_key:
+        for k in [k for k in _SCAN_V2_CACHE if k[0] == db_key and k[1] not in live_sids]:
+            _SCAN_V2_CACHE.pop(k, None)
+
+    by_sid = {}
+    turn_counters = {}
+    if dirty_sids:
+        # 仅在 SQL 侧取出 assistant/compaction 的 data 正文，user 行只保留类型用于推进 turn 计数，
+        # 避免把全表 user/tool 大字段拉进 Python；增量刷新时进一步缩到变更会话。
+        def _consume_msg_rows(rows_iter):
+            for sid, mtype, t_cr, raw in rows_iter:
+                if mtype == "user":
+                    turn_counters[sid] = turn_counters.get(sid, 0) + 1
+                    continue
+                d = _loads(raw)
+                pin, hit, pout, reas = _tokens(d)
+                tinfo = d.get("time") if isinstance(d.get("time"), dict) else {}
+                ts = _ms(tinfo.get("created")) or _ms(t_cr)
+                model = _model_id(d.get("model"), "")
+                by_sid.setdefault(sid, []).append(
+                    (ts, model, pin, pout, hit, reas, turn_counters.get(sid, 0) or 1)
+                )
+
+        if len(dirty_sids) == len(sess_rows):
+            _consume_msg_rows(con.execute(
+                "SELECT session_id, type, time_created, "
+                "CASE WHEN type IN ('assistant', 'compaction') THEN data ELSE NULL END "
+                "FROM session_message "
+                "WHERE type IN ('user', 'assistant', 'compaction') "
+                "ORDER BY session_id, seq, rowid"
+            ))
+        else:
+            for off in range(0, len(dirty_sids), 400):
+                chunk = dirty_sids[off:off + 400]
+                ph = ",".join("?" * len(chunk))
+                _consume_msg_rows(con.execute(
+                    "SELECT session_id, type, time_created, "
+                    "CASE WHEN type IN ('assistant', 'compaction') THEN data ELSE NULL END "
+                    "FROM session_message "
+                    "WHERE session_id IN (%s) AND type IN ('user', 'assistant', 'compaction') "
+                    "ORDER BY session_id, seq, rowid" % ph,
+                    chunk,
+                ))
+
+    for idx_s, s, ws, mv, pv, sb, csig in dirty_slots:
+        sid = s["id"]
         default_model = _model_id(s["model"], "?")
         cs = by_sid.get(sid) or ()
         pin = hit = pout = reas = billed_cnt = max_ts = 0
@@ -570,13 +634,10 @@ def _scan_v2(con, tables, home=None):
         s_cr = _ms(s["time_created"])
         s_up = _ms(s["time_updated"])
         best_ms = max(max_ts, s_up, s_cr)
-        ws = s["directory"] or projects.get(s["project_id"]) or ""
-        mv = msg_ver.get(sid) or [0, 0, 0]
-        pv = part_ver.get(sid) or (0, 0, 0)
         rec = {
             "path": "opencode://" + sid, "id": "opencode-" + sid,
             "ai": s["title"] or "",
-            "turns": len(turns) or turn_counters.get(sid, 0),
+            "turns": len(turns) or user_counts.get(sid, 0),
             "calls": billed_cnt, "credit": 0,
             "pin": pin, "pout": pout, "hit": hit,
             "miss": pin - hit, "rate": (hit / pin) if pin else 0,
@@ -591,11 +652,15 @@ def _scan_v2(con, tables, home=None):
             "ws": ws, "src": "opencode",
             "raw_calls": len(cs),
             "reasoning_tokens": reas,
-            "source_bytes": msg_bytes.get(sid, 0) + part_bytes.get(sid, 0),
+            "source_bytes": sb,
             "mtime": (best_ms / 1000.0) if best_ms else fallback_mtime,
             "_ver": (mv[0], mv[1], mv[2], pv[0], pv[1], pv[2]),
         }
-        out.append(rec)
+        if db_key:
+            _SCAN_V2_CACHE[(db_key, sid)] = (csig, rec)
+            out[idx_s] = dict(rec)
+        else:
+            out[idx_s] = rec
     return out
 
 
@@ -697,44 +762,80 @@ def _build_v1(con, sid, *, tokens=True, lean=False, bloom=None):
 
 
 def _scan_v1(con, home=None):
-    by_sid = {}
     ver_map = {}
-    turn_counters = {}
-    for sid, t_cr, rid, raw in con.execute(
-        "SELECT session_id, time_created, rowid, data FROM message ORDER BY session_id, time_created, rowid"
+    for sid, cnt, max_rid in con.execute(
+        "SELECT session_id, count(*), coalesce(max(rowid), 0) FROM message GROUP BY session_id"
     ):
-        prev = ver_map.get(sid)
-        if prev is None:
-            ver_map[sid] = [1, rid or 0]
-        else:
-            prev[0] += 1
-            if (rid or 0) > prev[1]:
-                prev[1] = rid or 0
-        d = _loads(raw)
-        role = d.get("role") or ""
-        if role == "user":
-            turn_counters[sid] = turn_counters.get(sid, 0) + 1
-        elif role == "assistant":
-            pin, hit, pout, reas = _tokens(d)
-            ts = _ms((d.get("time") or {}).get("created") if isinstance(d.get("time"), dict) else 0) or _ms(t_cr)
-            model = _model_id(d.get("modelID") or d.get("model"), "?")
-            by_sid.setdefault(sid, []).append((ts, model, pin, pout, hit, reas, turn_counters.get(sid, 0) or 1))
+        ver_map[sid] = (cnt, max_rid or 0)
     try:
         fallback_mtime = os.path.getmtime(db_path(home))
     except OSError:
         fallback_mtime = 0
-    out = []
+    db_key = _db_cache_key(con)
     cols = {r[1] for r in con.execute("PRAGMA table_info(session)")}
     parent_sel = "parent_id" if "parent_id" in cols else "NULL AS parent_id"
     upd_sel = "time_updated" if "time_updated" in cols else "time_created AS time_updated"
     del_where = " WHERE time_deleted IS NULL" if "time_deleted" in cols else ""
-    for s in con.execute(
-        "SELECT id, %s, directory, title, time_created, %s FROM session%s ORDER BY time_created"
-        % (parent_sel, upd_sel, del_where)
-    ):
+    sess_rows = [
+        s for s in con.execute(
+            "SELECT id, %s, directory, title, time_created, %s FROM session%s ORDER BY time_created"
+            % (parent_sel, upd_sel, del_where)
+        )
+        if s["id"]
+    ]
+    out = [None] * len(sess_rows)
+    dirty_slots = []
+    dirty_sids = []
+    live_sids = set()
+    for idx_s, s in enumerate(sess_rows):
         sid = s["id"]
-        if not sid:
-            continue
+        live_sids.add(sid)
+        mv = ver_map.get(sid) or (0, 0)
+        csig = (s["parent_id"], s["directory"], s["title"], s["time_created"], s["time_updated"], mv,
+                0 if (mv[0] or s["time_updated"] or s["time_created"]) else fallback_mtime)
+        if db_key:
+            hit = _SCAN_V1_CACHE.get((db_key, sid))
+            if hit is not None and hit[0] == csig:
+                out[idx_s] = dict(hit[1])
+                continue
+        dirty_slots.append((idx_s, s, mv, csig))
+        dirty_sids.append(sid)
+
+    if db_key:
+        for k in [k for k in _SCAN_V1_CACHE if k[0] == db_key and k[1] not in live_sids]:
+            _SCAN_V1_CACHE.pop(k, None)
+
+    by_sid = {}
+    turn_counters = {}
+    if dirty_sids:
+        def _consume_v1(rows_iter):
+            for sid, t_cr, raw in rows_iter:
+                d = _loads(raw)
+                role = d.get("role") or ""
+                if role == "user":
+                    turn_counters[sid] = turn_counters.get(sid, 0) + 1
+                elif role == "assistant":
+                    pin, hit, pout, reas = _tokens(d)
+                    ts = _ms((d.get("time") or {}).get("created") if isinstance(d.get("time"), dict) else 0) or _ms(t_cr)
+                    model = _model_id(d.get("modelID") or d.get("model"), "?")
+                    by_sid.setdefault(sid, []).append((ts, model, pin, pout, hit, reas, turn_counters.get(sid, 0) or 1))
+
+        if len(dirty_sids) == len(sess_rows):
+            _consume_v1(con.execute(
+                "SELECT session_id, time_created, data FROM message ORDER BY session_id, time_created, rowid"
+            ))
+        else:
+            for off in range(0, len(dirty_sids), 400):
+                chunk = dirty_sids[off:off + 400]
+                ph = ",".join("?" * len(chunk))
+                _consume_v1(con.execute(
+                    "SELECT session_id, time_created, data FROM message "
+                    "WHERE session_id IN (%s) ORDER BY session_id, time_created, rowid" % ph,
+                    chunk,
+                ))
+
+    for idx_s, s, mv, csig in dirty_slots:
+        sid = s["id"]
         cs = by_sid.get(sid) or ()
         pin = hit = pout = reas = billed_cnt = max_ts = 0
         models, days, day_models, daily, turns = {}, {}, {}, {}, set()
@@ -754,8 +855,7 @@ def _scan_v1(con, home=None):
             if turn:
                 turns.add(turn)
         best_ms = max(max_ts, _ms(s["time_updated"]), _ms(s["time_created"]))
-        mv = ver_map.get(sid) or [0, 0]
-        out.append({
+        rec = {
             "path": "opencode://" + sid, "id": "opencode-" + sid,
             "ai": s["title"] or "",
             "turns": len(turns) or turn_counters.get(sid, 0),
@@ -774,7 +874,12 @@ def _scan_v1(con, home=None):
             "raw_calls": len(cs), "reasoning_tokens": reas,
             "mtime": (best_ms / 1000.0) if best_ms else fallback_mtime,
             "_ver": (mv[0], mv[1]),
-        })
+        }
+        if db_key:
+            _SCAN_V1_CACHE[(db_key, sid)] = (csig, rec)
+            out[idx_s] = dict(rec)
+        else:
+            out[idx_s] = rec
     return out
 
 

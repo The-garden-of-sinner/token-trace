@@ -753,6 +753,175 @@ class Streaming(unittest.TestCase):
             self.assertIsNone(dup["exit_code"])
             self.assertGreaterEqual(spy.call_count, 1)
 
+    def test_guardian_skips_store_get_in_rank_and_tools(self):
+        import gen_trace as G
+        import trace_server as T
+
+        g_rows_c = G.session_rows(
+            [],
+            [{"seq": 1, "ts": 1760000000000, "model": "gpt-5", "tool": "最终回答",
+              "pin": 500, "hit": 200, "pout": 40, "credit": 0, "turn": 1, "ctxN": 0, "vf": 0}],
+        )[1]
+        guardian = {
+            "id": "codex-guardian-test", "title": "g", "ws": "/w", "src": "codex",
+            "agent": "codex-guardian", "is_sub": 1, "root": "r1",
+            "rows_c": g_rows_c, "_rev": ("codex", 1),
+        }
+        normal_rb, normal_rc, normal_uses = G.session_rows(
+            [{"k": "user", "l": "你的输入", "n": 12, "e": 4, "ts": 1760000000000, "c": ""}],
+            [{"seq": 1, "ts": 1760000000000, "model": "gpt-5", "tool": "Bash",
+              "pin": 1000, "hit": 500, "pout": 50, "credit": 0, "turn": 1, "ctxN": 1, "vf": 0}],
+        )
+        normal = {
+            "id": "wb-normal-test", "title": "n", "ws": "/w", "src": "workbuddy",
+            "rows_b": normal_rb, "rows_c": normal_rc, "uses": normal_uses, "_rev": (1, 1),
+        }
+        idx = [normal, guardian]
+        with patch.object(T.STORE, "sessions", return_value=idx), \
+                patch.object(T.STORE, "get", side_effect=AssertionError("should not STORE.get guardian")):
+            T._RANK_CACHE.clear()
+            T.TOOL_CACHE.clear()
+            self.assertEqual(len(T.rank_rows("block")), 1)
+            self.assertEqual(len(T.rank_rows("call")), 2)
+            _shown_b, tot_b, _, _ = T._rank_topk_scan(idx, "block", "est", "desc", (), "", "", False, "", 0, 10)
+            self.assertEqual(tot_b, 1)
+            _shown_c, tot_c, _, _ = T._rank_topk_scan(idx, "call", "tot", "desc", (), "", "", False, "", 0, 10)
+            self.assertEqual(tot_c, 2)
+            ts = T.tool_stats(base=idx)
+            self.assertEqual(ts["total_calls"], 2)
+
+    def test_find_and_search_cache_survive_ttl_when_fingerprint_unchanged(self):
+        import gen_trace as G
+        import trace_server as T
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "wb-ttl.jsonl"
+            p.write_text(json.dumps({
+                "type": "message", "role": "user", "timestamp": 1760000000000,
+                "content": [{"type": "text", "text": "unique_ttl_needle_alpha"}],
+            }) + "\n", encoding="utf-8")
+            st = p.stat()
+            s = {"id": "wb-ttl", "ws": "/w", "src": "workbuddy", "path": str(p),
+                 "mtime": st.st_mtime, "_rev": (st.st_mtime_ns, st.st_size)}
+            idx = [s]
+            T.FIND_CACHE.clear()
+            T.SEARCH_CACHE.clear()
+            with patch.object(T.STORE, "sessions", return_value=idx):
+                r1 = T.find_blocks("unique_ttl_needle_alpha")
+                self.assertEqual(len(r1[0]), 1)
+                for ent in T.FIND_CACHE.values():
+                    ent["ts"] -= T.FIND_CACHE_TTL + 30
+                with patch.object(T, "_block_rows_for", side_effect=AssertionError("should reuse FIND_CACHE")), \
+                        patch.object(T, "_block_rows_line", side_effect=AssertionError("should reuse FIND_CACHE")):
+                    r2 = T.find_blocks("unique_ttl_needle_alpha")
+                self.assertEqual(len(r2[0]), 1)
+
+                s1 = T.search("unique_ttl_needle_alpha")
+                self.assertEqual(len(s1[0]), 1)
+                for k, v in list(T.SEARCH_CACHE.items()):
+                    T.SEARCH_CACHE[k] = (v[0], v[1] - T.FIND_CACHE_TTL - 30) + v[2:]
+                with patch.object(T, "_search_session", side_effect=AssertionError("should reuse SEARCH_CACHE")):
+                    s2 = T.search("unique_ttl_needle_alpha")
+                self.assertEqual(len(s2[0]), 1)
+
+    def test_handoff_report_cache_and_isolation(self):
+        import trace_server as T
+        from server import handoff
+
+        d = {
+            "s": {"id": "wb-h1", "src": "workbuddy", "ws": "/w", "_rev": (123, 456)},
+            "ctx": [
+                {"k": "user", "l": "你的输入", "n": 10, "t": "修复缓存问题", "ts": 1760000000000},
+                {"k": "assistant", "l": "助手的回答", "n": 12, "t": "已完成修复并验证", "ts": 1760000005000},
+            ],
+            "calls": [], "turns": [], "meta": {},
+        }
+        with patch.object(handoff, "_observations", wraps=handoff._observations) as spy:
+            r1 = handoff.report(T, d, {"context_chars": ["400"]})
+            r1["data"]["completed"].append({"kind": "mutated"})
+            r2 = handoff.report(T, d, {"context_chars": ["400"]})
+            self.assertEqual(spy.call_count, 1)
+            self.assertNotIn({"kind": "mutated"}, r2["data"]["completed"])
+
+    def test_workbuddy_rows_lean_fast_strip_parity(self):
+        import gen_trace as G
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "wb-strip.jsonl"
+            big_reas = "思考内容 " + ("x" * 2048)
+            big_tr = {"rawResponse": {"stdout": "Z" * 2048, "exitCode": 0}}
+            rows = [
+                {"id": "1", "timestamp": 1760000000000, "type": "session-meta", "meta": {}},
+                {"id": "2", "timestamp": 1760000001000, "type": "reasoning",
+                 "providerData": {"agent": "cli", "model": "m1"},
+                 "content": [], "rawContent": "R" * 2048},
+                {"id": "3", "timestamp": 1760000002000, "type": "function_call",
+                 "providerData": {"agent": "cli", "reasoning": big_reas,
+                                  "rawUsage": {"prompt_tokens": 1000, "prompt_cache_hit_tokens": 600,
+                                               "completion_tokens": 80}},
+                 "callId": "c1", "name": "Bash", "arguments": '{"command":"echo ok"}'},
+                {"id": "4", "timestamp": 1760000003000, "type": "function_call_result",
+                 "name": "Bash", "callId": "c1", "status": "completed",
+                 "output": {"text": "ok\n"},
+                 "providerData": {"agent": "cli", "toolResult": big_tr},
+                 "_meta": {"trace": "t" * 512}},
+            ]
+            p.write_text("\n".join(json.dumps(r, ensure_ascii=False, separators=(",", ":")) for r in rows) + "\n",
+                         encoding="utf-8")
+            ref_rows = list(G._rows(str(p)))
+            c0, ca0, m0, t0 = G.build(str(p), full=True, lean=True, scan=True, rows=ref_rows)
+            c1, ca1, m1, t1 = G.build(str(p), full=True, lean=True, scan=True)
+            self.assertEqual((c0, ca0, m0["_scan"], t0), (c1, ca1, m1["_scan"], t1))
+
+    def test_zcode_and_opencode_incremental_scan_parity(self):
+        import sqlite3
+        from sources import opencode, zcode
+
+        with tempfile.TemporaryDirectory() as tmp:
+            zdb = Path(tmp) / "zcode.db"
+            con = sqlite3.connect(str(zdb))
+            con.row_factory = sqlite3.Row
+            con.executescript("""
+                CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT, time_created INTEGER, time_deleted INTEGER);
+                CREATE TABLE model_usage (session_id TEXT, started_at INTEGER, attempt_index INTEGER, model_id TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_input_tokens INTEGER, turn_id INTEGER);
+                CREATE TABLE part (id TEXT PRIMARY KEY, session_id TEXT, time_updated INTEGER, data TEXT);
+                INSERT INTO session VALUES ('s1', NULL, '/w', 't1', 1760000000000, NULL);
+                INSERT INTO session VALUES ('s2', NULL, '/w', 't2', 1760000001000, NULL);
+                INSERT INTO model_usage VALUES ('s1', 1760000000100, 0, 'gpt-5', 100, 20, 50, 1);
+                INSERT INTO model_usage VALUES ('s2', 1760000001100, 0, 'gpt-5', 200, 30, 100, 1);
+            """)
+            r1 = zcode.scan(con)
+            self.assertEqual([x["pin"] for x in r1], [100, 200])
+            con.execute("INSERT INTO model_usage VALUES ('s1', 1760000002000, 0, 'gpt-5', 50, 5, 10, 2)")
+            con.commit()
+            r2 = zcode.scan(con)
+            self.assertEqual([x["pin"] for x in r2], [150, 200])
+            con.close()
+
+            odb = Path(tmp) / "opencode.db"
+            con2 = sqlite3.connect(str(odb))
+            con2.row_factory = sqlite3.Row
+            con2.executescript("""
+                CREATE TABLE project (id TEXT PRIMARY KEY, worktree TEXT);
+                CREATE TABLE session_v2 (id TEXT PRIMARY KEY, project_id TEXT, parent_id TEXT, directory TEXT, title TEXT, agent TEXT, model TEXT, time_created INTEGER, time_updated INTEGER);
+                CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, seq INTEGER, type TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
+                CREATE TABLE session_part (id TEXT PRIMARY KEY, session_id TEXT, message_id TEXT, seq INTEGER, time_updated INTEGER, data TEXT);
+                INSERT INTO session_v2 VALUES ('o1', NULL, NULL, '/w', 'ot1', 'opencode', 'gpt-5', 1760000000000, 1760000000000);
+                INSERT INTO session_v2 VALUES ('o2', NULL, NULL, '/w', 'ot2', 'opencode', 'gpt-5', 1760000001000, 1760000001000);
+            """)
+            con2.execute("INSERT INTO session_message VALUES ('u1','o1',1,'user',1760000000100,1760000000100,?)",
+                         (json.dumps({"text": "big user " * 200}),))
+            con2.execute("INSERT INTO session_message VALUES ('a1','o1',2,'assistant',1760000000200,1760000000200,?)",
+                         (json.dumps({"model": "gpt-5", "tokens": {"input": 300, "output": 40, "cache": {"read": 100}}}),))
+            con2.commit()
+            o1 = opencode.scan(con2)
+            self.assertEqual([x["pin"] for x in o1], [400, 0])
+            con2.execute("INSERT INTO session_message VALUES ('a2','o2',1,'assistant',1760000002200,1760000002200,?)",
+                         (json.dumps({"model": "gpt-5", "tokens": {"input": 500, "output": 50, "cache": {"read": 0}}}),))
+            con2.commit()
+            o2 = opencode.scan(con2)
+            self.assertEqual([x["pin"] for x in o2], [400, 500])
+            con2.close()
+
 
 if __name__ == "__main__":
     unittest.main()

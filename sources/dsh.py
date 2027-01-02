@@ -582,7 +582,7 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
             continue
 
         if t == "job/settled":
-            if keep_ctx:
+            if keep_ctx and not lean:
                 tc = data.get("toolCall") if isinstance(data.get("toolCall"), dict) else {}
                 info = _settled_info(data)
                 for cid in (tc.get("callId"), tc.get("rootCallId")):
@@ -599,7 +599,10 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
                 msg = data.get("message") if isinstance(data.get("message"), dict) else {}
                 txt = _text(msg.get("content"))
                 if txt:
-                    ctx.append({"k": "injected", "l": "系统提示", "n": len(txt), "t": txt,
+                    if lean and bloom is not None:
+                        bloom.add(txt)
+                    ctx.append({"k": "injected", "l": "系统提示", "n": len(txt),
+                                "t": "" if lean else txt,
                                 "c": "", "ts": ts, "e": _est(txt) if tokens else 0, "src": "dsh",
                                 "turn": _turn_of(data)})
                     nblocks += 1
@@ -619,7 +622,11 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
                 is_inj = txt.lstrip().startswith("<system-reminder")
             if not first_user and txt.strip() and not is_inj and not checkpoint:
                 first_user = txt
+            if (not keep_ctx or lean) and len(head) < 8 and not is_inj and not checkpoint:
+                head.append(txt)
             if keep_ctx:
+                if lean and bloom is not None and txt:
+                    bloom.add(txt)
                 if checkpoint:
                     # 压缩摘要以 user/message + surfaceOp replace 写入 surface，
                     # 摘要本身是之后的可见起点，旧块仍保留用于检索。
@@ -628,20 +635,20 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
                                         "chars": len(txt), "is_summary": True,
                                         "before_seq": len(calls)})
                     ctx.append({"k": "user", "l": "压缩摘要", "origin": "compact",
-                                "n": len(txt), "t": txt, "c": "", "ts": ts,
+                                "n": len(txt), "t": "" if lean else txt, "c": "", "ts": ts,
                                 "e": _est(txt) if tokens else 0, "src": "dsh",
                                 "turn": _turn_of(data)})
                     visible_from = idx
                 elif is_inj:
-                    ctx.append({"k": "injected", "l": "系统提示", "n": len(txt), "t": txt,
-                                "c": "", "ts": ts, "e": _est(txt) if tokens else 0, "src": "dsh",
+                    ctx.append({"k": "injected", "l": "系统提示", "n": len(txt),
+                                "t": "" if lean else txt, "c": "", "ts": ts,
+                                "e": _est(txt) if tokens else 0, "src": "dsh",
                                 "turn": _turn_of(data)})
                 else:
-                    ctx.append({"k": "user", "l": "用户输入", "n": len(txt), "t": txt,
-                                "c": "", "ts": ts, "e": _est(txt) if tokens else 0, "src": "dsh",
+                    ctx.append({"k": "user", "l": "用户输入", "n": len(txt),
+                                "t": "" if lean else txt, "c": "", "ts": ts,
+                                "e": _est(txt) if tokens else 0, "src": "dsh",
                                 "turn": _turn_of(data)})
-            elif len(head) < 8 and not is_inj and not checkpoint:
-                head.append(txt)
             nblocks += 1
             continue
 
@@ -676,11 +683,14 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
                 # 无 usage 的流式分片没有独立调用：并到上一条，别丢输出全文。
                 calls[-1].setdefault("out", []).extend(out)
             if keep_ctx and txt:
+                if lean and bloom is not None:
+                    bloom.add(txt)
                 if not lean and calls:
                     for segment in out:
                         if segment["kind"] == "assistant":
                             segment["idx"] = len(ctx)
-                ctx.append({"k": "assistant", "seq": len(calls) or None, "l": "助手回复", "n": len(txt), "t": txt,
+                ctx.append({"k": "assistant", "seq": len(calls) or None, "l": "助手回复", "n": len(txt),
+                            "t": "" if lean else txt,
                             "c": model[:120], "ts": ts, "e": _est(txt) if tokens else 0, "src": "dsh",
                             "turn": _turn_of(data)})
             if txt:
@@ -734,41 +744,51 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
                       or src.get("callId") or src.get("toolCallId") or "")
             tname = tool_names.get(tid) or last_tool
             if keep_ctx:
-                from core.events import exit_code, is_shell
-                rblk = {"k": "tool_result", "tool": tname, "cid": tid,
-                        "exit_code": exit_code(data),
-                        "l": ("工具返回 · %s" % tname) if tname else "工具返回",
-                        "n": len(txt), "t": txt,
-                        "c": "", "ts": ts,
-                        "e": _est(txt) if tokens else 0, "src": "dsh",
-                        "turn": _turn_of(data)}
-                err = data.get("error")
-                is_err = (result.get("isError") is True or data.get("isError") is True
-                          or bool(err))
-                if is_err:
-                    rblk["tool_status"] = "error"
-                    if isinstance(err, dict) and err.get("code"):
-                        rblk["tool_error_code"] = str(err["code"])
-                elif not is_shell(tname) and result.get("isError") is False:
-                    # DSH 原生 message.isError=false 是工具无错返回的明确标记；
-                    # shell 工具成败仍由下方退出码/settled 决定，不在这里标。
-                    rblk["tool_ok"] = True
-                if is_shell(tname):
-                    code, sig, running = _marker_status(txt)
-                    if not is_err:
-                        if sig:
-                            rblk["exit_signal"] = sig
-                            rblk["tool_status"] = "canceled"
-                        elif running:
-                            rblk["running_result"] = True
-                        elif code is not None:
-                            rblk["exit_code"] = code
-                    if tid:
-                        info = settled_by_cid.get(tid)
-                        if info is not None:
-                            _apply_settled(rblk, info)
-                        result_blocks[tid] = rblk
-                ctx.append(rblk)
+                if lean:
+                    if bloom is not None and txt:
+                        bloom.add(txt)
+                    ctx.append({"k": "tool_result", "tool": tname, "cid": tid,
+                                "l": ("工具返回 · %s" % tname) if tname else "工具返回",
+                                "n": len(txt), "t": "",
+                                "c": "", "ts": ts,
+                                "e": _est(txt) if tokens else 0, "src": "dsh",
+                                "turn": _turn_of(data)})
+                else:
+                    from core.events import exit_code, is_shell
+                    rblk = {"k": "tool_result", "tool": tname, "cid": tid,
+                            "exit_code": exit_code(data),
+                            "l": ("工具返回 · %s" % tname) if tname else "工具返回",
+                            "n": len(txt), "t": txt,
+                            "c": "", "ts": ts,
+                            "e": _est(txt) if tokens else 0, "src": "dsh",
+                            "turn": _turn_of(data)}
+                    err = data.get("error")
+                    is_err = (result.get("isError") is True or data.get("isError") is True
+                              or bool(err))
+                    if is_err:
+                        rblk["tool_status"] = "error"
+                        if isinstance(err, dict) and err.get("code"):
+                            rblk["tool_error_code"] = str(err["code"])
+                    elif not is_shell(tname) and result.get("isError") is False:
+                        # DSH 原生 message.isError=false 是工具无错返回的明确标记；
+                        # shell 工具成败仍由下方退出码/settled 决定，不在这里标。
+                        rblk["tool_ok"] = True
+                    if is_shell(tname):
+                        code, sig, running = _marker_status(txt)
+                        if not is_err:
+                            if sig:
+                                rblk["exit_signal"] = sig
+                                rblk["tool_status"] = "canceled"
+                            elif running:
+                                rblk["running_result"] = True
+                            elif code is not None:
+                                rblk["exit_code"] = code
+                        if tid:
+                            info = settled_by_cid.get(tid)
+                            if info is not None:
+                                _apply_settled(rblk, info)
+                            result_blocks[tid] = rblk
+                    ctx.append(rblk)
             nblocks += 1
             continue
 
@@ -790,8 +810,8 @@ def parse(path, keep_ctx=True, tokens=True, lean=False, bloom=None):
         meta["_compactions"] = compactions
     cwd = meta["cwd"]
     cands = ([first_user] if first_user else []) + (
-        head if not keep_ctx else [b["t"] for b in ctx
-                                   if b["k"] == "user" and b.get("origin") != "compact"])
+        head if (not keep_ctx or lean) else [b["t"] for b in ctx
+                                             if b["k"] == "user" and b.get("origin") != "compact"])
     return {"ctx": ctx, "calls": calls, "meta": meta, "sid": sid, "cwd": cwd,
             "title": title or _title(cands, cwd),
             "bad": bad, "depth": meta["depth"], "parent": meta["parent"]}

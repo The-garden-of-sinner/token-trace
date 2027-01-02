@@ -418,6 +418,56 @@ def _gen_record(blob):
             "step_idx": step_idx}
 
 
+def _meta_ts(meta):
+    """从单条 steps.metadata protobuf 提取 Unix 秒（float）；无时间戳返回 0。"""
+    if not meta:
+        return 0
+    d = meta if type(meta) is bytes else bytes(meta)
+    # 绝大多数 metadata 以 field 1 (tag 0x0a, len < 0x80) 起始：直解 sec/ns 免两次 dict 分配
+    if len(d) >= 4 and d[0] == 0x0a:
+        ln = d[1]
+        end = 2 + ln
+        if ln < 0x80 and end <= len(d):
+            p = 2
+            sec = ns = 0
+            ok = True
+            while p < end:
+                tag = d[p]
+                p += 1
+                if tag == 0x08:
+                    s = 0
+                    while p < end:
+                        b = d[p]; p += 1
+                        sec |= (b & 0x7f) << s
+                        if b < 0x80:
+                            break
+                        s += 7
+                elif tag == 0x10:
+                    s = 0
+                    while p < end:
+                        b = d[p]; p += 1
+                        ns |= (b & 0x7f) << s
+                        if b < 0x80:
+                            break
+                        s += 7
+                else:
+                    ok = False
+                    break
+            if ok and sec:
+                return sec + ns / 1e9
+    e = _proto_pick(d, _F1).get(1)
+    if not e or e[0] != "b":
+        return 0
+    t = _proto_pick(e[1], _F_TS)
+    s1 = t.get(1)
+    sec = s1[1] if s1 and s1[0] == "v" else 0
+    if not sec:
+        return 0
+    s2 = t.get(2)
+    ns = s2[1] if s2 and s2[0] == "v" else 0
+    return sec + ns / 1e9
+
+
 def _ts_map(con, idxs=None):
     """idx -> Unix 秒（float）。"""
     out = {}
@@ -434,18 +484,9 @@ def _ts_map(con, idxs=None):
             rows_it.extend(con.execute(
                 "select idx, metadata from steps where idx in (" + qmarks + ")", chunk))
     for idx, meta in rows_it:
-        if not meta:
-            continue
-        e = _proto_pick(bytes(meta), _F1).get(1)
-        if not e or e[0] != "b":
-            continue
-        t = _proto_pick(e[1], _F_TS)
-        s1 = t.get(1)
-        sec = s1[1] if s1 and s1[0] == "v" else 0
-        if sec:
-            s2 = t.get(2)
-            ns = s2[1] if s2 and s2[0] == "v" else 0
-            out[idx] = sec + ns / 1e9
+        ts_v = _meta_ts(meta)
+        if ts_v:
+            out[idx] = ts_v
     return out
 
 
@@ -535,6 +576,60 @@ def _ts_utc(s):
 _JDEC = json.JSONDecoder().decode
 
 
+def _decode_json_line(raw):
+    try:
+        return _JDEC(raw.decode("utf-8"))
+    except UnicodeDecodeError:
+        try:
+            return _JDEC(raw.decode("utf-8", "replace"))
+        except ValueError:
+            return None
+    except ValueError:
+        return None
+
+
+def _parse_pr_line(line):
+    """解析 transcript 中的 PLANNER_RESPONSE 行，大行优先剥离未使用的 content/thinking 正文。"""
+    d = None
+    if len(line) > 1024:
+        p_c = line.find(b',"content":', 0, 512)
+        p_t = line.find(b',"thinking":', 0, 512)
+        p_cut = p_c if (p_c > 0 and (p_t < 0 or p_c < p_t)) else p_t
+        if p_cut > 0:
+            p_tc = line.rfind(b',"tool_calls":[')
+            if p_tc > p_cut:
+                cand = _decode_json_line(line[:p_cut] + line[p_tc:])
+                if isinstance(cand, dict) and cand.get("type") == "PLANNER_RESPONSE" and "input_tokens" in cand:
+                    d = cand
+            elif p_tc < 0 and line.find(b'"tool_calls"', p_cut) < 0:
+                cand = _decode_json_line(line[:p_cut] + b"}")
+                if isinstance(cand, dict) and cand.get("type") == "PLANNER_RESPONSE" and "input_tokens" in cand:
+                    d = cand
+    if d is None:
+        d = _decode_json_line(line)
+    if not isinstance(d, dict) or d.get("type") != "PLANNER_RESPONSE":
+        return None
+    ts = _ts_utc(d.get("created_at"))
+    if not ts:
+        return None
+    hit = int(d.get("cache_read_tokens") or 0)
+    tcs = d.get("tool_calls")
+    names = [tc.get("name") for tc in tcs
+             if isinstance(tc, dict) and tc.get("name")] if isinstance(tcs, list) else []
+    tool = _tool_label(names)
+    row = {
+        "idx": int(d.get("step_index") or 0),
+        "pin": int(d.get("input_tokens") or 0) + hit,
+        "hit": hit,
+        "pout": int(d.get("output_tokens") or 0),
+        "ts": ts, "model": _base_model(d.get("model") or ""),
+        "tool": tool,
+    }
+    if names:
+        row["tools"] = names
+    return row
+
+
 def _transcript_calls(sid, home=None):
     """读新版 transcript 的调用记录。返回 (calls, 文件签名或 None)。"""
     p = _transcript_path(sid, home)
@@ -542,53 +637,85 @@ def _transcript_calls(sid, home=None):
     if sig is None:
         return [], None
     # 紧凑版 transcript.jsonl 与 transcript_full.jsonl 的 PLANNER_RESPONSE 用量字段完全一致，
-    # 且省去未截断的巨型工具输出；仅当紧凑版存在且不旧于 full 时优先读它，避免漏读最新调用。
+    # 且省去未截断的巨型工具输出；Antigravity 同批落盘时 full 常晚 4~8ms 完成刷新，
+    # 放宽 100ms 同批落盘窗口（实测 109/109 逐条一致），避免 ~64% 会话白读大文件。
     read_p = p
     cp = _transcript_compact_path(sid, home)
     csig = _file_sig(cp)
-    if csig is not None and csig[1] > 0 and csig[1] < sig[1] and csig[0] >= sig[0]:
+    if csig is not None and csig[1] > 0 and csig[1] < sig[1] and csig[0] + 100_000_000 >= sig[0]:
         read_p = cp
     out = []
-    jdec = _JDEC
-    ts_utc = _ts_utc
+    parse_pr = _parse_pr_line
     try:
         with open(read_p, "rb") as f:
             for line in f:
                 if b'"input_tokens"' not in line or b'"PLANNER_RESPONSE"' not in line:
                     continue
-                try:
-                    d = jdec(line.decode("utf-8"))
-                except UnicodeDecodeError:
-                    try:
-                        d = jdec(line.decode("utf-8", "replace"))
-                    except ValueError:
-                        continue
-                except ValueError:
-                    continue
-                if d.get("type") != "PLANNER_RESPONSE":
-                    continue
-                ts = ts_utc(d.get("created_at"))
-                if not ts:
-                    continue
-                hit = int(d.get("cache_read_tokens") or 0)
-                tcs = d.get("tool_calls")
-                names = [tc.get("name") for tc in tcs
-                         if isinstance(tc, dict) and tc.get("name")] if isinstance(tcs, list) else []
-                tool = _tool_label(names)
-                row = {
-                    "idx": int(d.get("step_index") or 0),
-                    "pin": int(d.get("input_tokens") or 0) + hit,
-                    "hit": hit,
-                    "pout": int(d.get("output_tokens") or 0),
-                    "ts": ts, "model": _base_model(d.get("model") or ""),
-                    "tool": tool,
-                }
-                if names:
-                    row["tools"] = names
-                out.append(row)
+                row = parse_pr(line)
+                if row is not None:
+                    out.append(row)
     except (OSError, UnicodeError):
         return [], None
     return out, sig
+
+
+def _acc_generic_line(raw, out, running, statuses, exit_codes):
+    if (b'"DONE"' not in raw and b'"RUNNING"' not in raw
+            and b'"ERROR"' not in raw and b'"INVALID"' not in raw
+            and b'"CANCELED"' not in raw):
+        return
+    d = _decode_json_line(raw)
+    if not isinstance(d, dict) or d.get("type") != "GENERIC" or type(d.get("step_index")) is not int:
+        return
+    si = d["step_index"]
+    status = d.get("status")
+    if status in _TERMINAL_STATUSES and isinstance(d.get("content"), str):
+        out[si] = _GENERIC_TS_RE.sub("", d["content"])
+        running.discard(si)
+        if status == "DONE":
+            statuses.pop(si, None)
+        else:
+            statuses[si] = status.lower()
+        ec = d.get("exit_code")
+        if type(ec) is int:
+            exit_codes[si] = ec
+        else:
+            exit_codes.pop(si, None)
+    elif status == "RUNNING" and si not in out:
+        running.add(si)
+
+
+def _transcript_scan(sid, home=None, *, lean=False):
+    """单遍扫 transcript_full.jsonl，同时产出 calls 与 generic 工具结果（避免开文件读两遍）。"""
+    p = _transcript_path(sid, home)
+    sig = _file_sig(p)
+    if sig is None:
+        return [], None, _generic_entries(sid, home)
+    key = (p, sig)
+    if not lean and key in _GEN_CACHE:
+        tr, _ = _transcript_calls(sid, home)
+        return tr, sig, _GEN_CACHE[key]
+    calls_out = []
+    g_out, running, statuses, exit_codes = {}, set(), {}, {}
+    parse_pr = _parse_pr_line
+    acc_gen = _acc_generic_line
+    try:
+        with open(p, "rb") as f:
+            for raw in f:
+                if b'"PLANNER_RESPONSE"' in raw and b'"input_tokens"' in raw:
+                    row = parse_pr(raw)
+                    if row is not None:
+                        calls_out.append(row)
+                elif b'"GENERIC"' in raw:
+                    acc_gen(raw, g_out, running, statuses, exit_codes)
+    except (OSError, UnicodeError):
+        return [], None, ({}, set(), {}, {})
+    val = (g_out, running, statuses, exit_codes)
+    if not lean:
+        if len(_GEN_CACHE) > 512:
+            _GEN_CACHE.clear()
+        _GEN_CACHE[key] = val
+    return calls_out, sig, val
 
 
 _GEN_CACHE = {}
@@ -620,28 +747,7 @@ def _generic_entries(sid, home=None):
             for raw in f:
                 if b'"GENERIC"' not in raw:
                     continue
-                try:
-                    d = json.loads(raw)
-                except (ValueError, UnicodeDecodeError):
-                    continue
-                if d.get("type") != "GENERIC" or type(d.get("step_index")) is not int:
-                    continue
-                si = d["step_index"]
-                status = d.get("status")
-                if status in _TERMINAL_STATUSES and isinstance(d.get("content"), str):
-                    out[si] = _GENERIC_TS_RE.sub("", d["content"])
-                    running.discard(si)
-                    if status == "DONE":
-                        statuses.pop(si, None)
-                    else:
-                        statuses[si] = status.lower()
-                    ec = d.get("exit_code")
-                    if type(ec) is int:
-                        exit_codes[si] = ec
-                    else:
-                        exit_codes.pop(si, None)
-                elif status == "RUNNING" and si not in out:
-                    running.add(si)
+                _acc_generic_line(raw, out, running, statuses, exit_codes)
     except OSError:
         return {}, set(), {}, {}
     if len(_GEN_CACHE) > 512:
@@ -666,22 +772,44 @@ def _step_error_text(blob):
 
 
 def _step_context(con, ts_map, tokens=True, sid=None, home=None, lean=False, bloom=None,
-                  s15_names=None):
+                  s15_names=None, generic_entries=None):
     ctx, block_idxs, user_idxs, s15_tools = [], [], [], {}
-    results, running_steps, result_statuses, result_exit_codes = (
-        _generic_entries(sid, home) if sid else ({}, set(), {}, {})
-    )
-    try:
-        rows = con.execute(
-            "select idx, step_type, status, error_details, step_payload from steps "
-            "where step_type in (14,15,132) order by idx")
-    except sqlite3.OperationalError:
-        rows = con.execute(
-            "select idx, step_type, null, null, step_payload from steps "
-            "where step_type in (14,15,132) order by idx")
-    for idx, st, db_status, err_details, payload in rows:
+    if generic_entries is not None:
+        results, running_steps, result_statuses, result_exit_codes = generic_entries
+    else:
+        results, running_steps, result_statuses, result_exit_codes = (
+            _generic_entries(sid, home) if sid else ({}, set(), {}, {})
+        )
+    inline_ts = ts_map is None
+    if inline_ts:
+        try:
+            rows = con.execute(
+                "select idx, step_type, status, "
+                "case when step_type=132 and status in (4,6,7) then error_details else null end, "
+                "step_payload, metadata from steps "
+                "where step_type in (14,15,132) order by idx")
+        except sqlite3.OperationalError:
+            try:
+                rows = con.execute(
+                    "select idx, step_type, null, null, step_payload, metadata from steps "
+                    "where step_type in (14,15,132) order by idx")
+            except sqlite3.OperationalError:
+                inline_ts = False
+                ts_map = {}
+    if not inline_ts:
+        try:
+            rows = con.execute(
+                "select idx, step_type, status, "
+                "case when step_type=132 and status in (4,6,7) then error_details else null end, "
+                "step_payload, null from steps "
+                "where step_type in (14,15,132) order by idx")
+        except sqlite3.OperationalError:
+            rows = con.execute(
+                "select idx, step_type, null, null, step_payload, null from steps "
+                "where step_type in (14,15,132) order by idx")
+    for idx, st, db_status, err_details, payload, meta_blob in rows:
         pl = bytes(payload or b"")
-        ts = int(ts_map.get(idx, 0) * 1000)
+        ts = int((_meta_ts(meta_blob) if inline_ts else ts_map.get(idx, 0)) * 1000)
         if st == 14:
             user_idxs.append(idx)
             txt = _step_text(pl, 19, 2)
@@ -859,7 +987,11 @@ def parse(path, keep_ctx=True, home=None, tokens=True, lean=False, bloom=None):
         # 不是 step 索引，拿它去 ts_map 查时间会把整段会话压到升级前的那天。
         # 先走 COUNT(*) + transcript 模型完整性检查，命中时省去全部 gen_metadata
         # blob 的读取与 protobuf 解码。
-        tr, _ = _transcript_calls(sid, home)
+        if keep_ctx:
+            tr, _, gen_entries = _transcript_scan(sid, home, lean=lean)
+        else:
+            tr, _ = _transcript_calls(sid, home)
+            gen_entries = None
         gen = {}
         bad = 0
         if tr and all(r["model"] not in ("", "unknown") for r in tr):
@@ -883,10 +1015,10 @@ def parse(path, keep_ctx=True, home=None, tokens=True, lean=False, bloom=None):
             use_tr = bool(tr) and len(tr) >= len(gen)
         s15_names = {}
         if keep_ctx:
-            ts_map = _ts_map(con)
+            ts_map = None if use_tr else _ts_map(con)
             ctx, block_idxs, user_idxs, s15_tools = _step_context(
                 con, ts_map, tokens=tokens, sid=sid, home=home, lean=lean, bloom=bloom,
-                s15_names=s15_names)
+                s15_names=s15_names, generic_entries=gen_entries)
         else:
             ctx, block_idxs = [], []
             user_idxs = [i for (i,) in con.execute("select idx from steps where step_type=14 order by idx")]

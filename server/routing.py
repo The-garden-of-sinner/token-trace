@@ -606,7 +606,7 @@ class Handler(BaseHTTPRequestHandler):
                                     fk = (term, "", src)
                                     k = fk if (not dfrom and not dto) else (term, "", src, dfrom, dto)
                                     ent = _T.FIND_CACHE.get(k) or (_T.FIND_CACHE.get(fk) if k != fk else None)
-                                    if (ent is not None and now - ent["ts"] < _T.FIND_CACHE_TTL
+                                    if (ent is not None
                                             and (ent.get("base") is base
                                                  or ent.get("fp") == _T._index_fingerprint(base))):
                                         return None
@@ -620,7 +620,7 @@ class Handler(BaseHTTPRequestHandler):
                             if got_lock:
                                 k = _T._search_cache_key(term, scope_v, "", src, limit, per, dfrom, dto)
                                 hit = _T.SEARCH_CACHE.get(k)
-                                if (hit is not None and now - hit[1] < _T.FIND_CACHE_TTL
+                                if (hit is not None
                                         and (hit[0] is base
                                              or (len(hit) > 5 and hit[5] == _T._index_fingerprint(base)))):
                                     return None

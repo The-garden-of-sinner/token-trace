@@ -25,7 +25,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
 TARGETS = (
     "_scan_light_file", "_scan_existing", "_scan_ext_file", "_ext_digest_worker",
-    "_scan_one_source", "_scan_codex_deep_file", "_raw_bloom_worker",
+    "_scan_one_source", "_scan_codex_deep_file", "_scan_agy_deep_file",
+    "_scan_dsh_deep_file", "_raw_bloom_worker",
     "_peek_codex_deep_key", "_peek_codex_sid",
 )
 
@@ -43,6 +44,10 @@ def _classify(name, args):
         return str(args[0]) if args else "?"
     if name in ("_scan_codex_deep_file", "_peek_codex_deep_key", "_peek_codex_sid"):
         return "codex"
+    if name == "_scan_agy_deep_file":
+        return "antigravity"
+    if name == "_scan_dsh_deep_file":
+        return "dsh"
     return "?"
 
 

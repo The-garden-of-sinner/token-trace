@@ -310,16 +310,29 @@ def build(con, sid, tokens=True, lean=False, bloom=None):
     return ctx, cs, meta, sorted({c["turn"] for c in cs if c["turn"]})
 
 
+_SCAN_CACHE = {}  # (db_file, sid) -> (cache_sig, summary_dict)
+
+
+def _db_cache_key(con):
+    try:
+        for _seq, name, path in con.execute("PRAGMA database_list"):
+            if name == "main" and path:
+                return os.path.realpath(path)
+    except sqlite3.Error:
+        pass
+    return ""
+
+
 def scan(con, home=None):
-    """与 gen_trace.scan_file() 同构的会话摘要列表（单次聚合查询，消除 N+1 与无用的 part 子查询）。"""
-    by_sid = {}
-    for sid, started_at, model_id, pin_v, pout_v, hit_v, turn_id in con.execute(
-            "select session_id, started_at, model_id, input_tokens, output_tokens, "
-            "cache_read_input_tokens, turn_id from model_usage "
-            "order by session_id, started_at, attempt_index"):
-        by_sid.setdefault(sid, []).append((
-            _ms(started_at), model_id or "?", pin_v or 0, pout_v or 0, hit_v or 0, turn_id or 0
-        ))
+    """与 gen_trace.scan_file() 同构的会话摘要列表（冷启动单遍扫描 + 热刷新会话级增量缓存）。"""
+    db_key = _db_cache_key(con)
+    has_warm = bool(db_key and any(k[0] == db_key for k in _SCAN_CACHE))
+    usage_ver = {}
+    if has_warm:
+        for sid, cnt, max_rid, max_st in con.execute(
+                "select session_id, count(*), coalesce(max(rowid), 0), "
+                "coalesce(max(started_at), 0) from model_usage group by session_id"):
+            usage_ver[sid] = (cnt, max_rid, max_st)
     part_ver = {}
     try:
         for sid, cnt, max_rid, max_upd in con.execute(
@@ -339,10 +352,84 @@ def scan(con, home=None):
         fallback_mtime = os.path.getmtime(db_path(home))
     except OSError:
         fallback_mtime = 0
-    out = []
-    for s in con.execute("select * from session where time_deleted is null "
-                         "order by time_created"):
+    sess_rows = list(con.execute(
+        "select * from session where time_deleted is null order by time_created"))
+    out = [None] * len(sess_rows)
+    dirty_slots = []
+    dirty_sids = []
+    live_sids = set()
+    for idx_s, s in enumerate(sess_rows):
         sid = s["id"]
+        live_sids.add(sid)
+        pv = part_ver.get(sid, (0, 0)) if part_ver is not None else None
+        if has_warm:
+            uv = usage_ver.get(sid)
+            csig = (s["title"], s["parent_id"], s["directory"], uv, pv,
+                    0 if uv else fallback_mtime)
+            hit = _SCAN_CACHE.get((db_key, sid))
+            if hit is not None and hit[0] == csig:
+                out[idx_s] = dict(hit[1])
+                continue
+        else:
+            csig = None
+        dirty_slots.append((idx_s, s, pv, csig))
+        dirty_sids.append(sid)
+
+    if db_key:
+        for k in [k for k in _SCAN_CACHE if k[0] == db_key and k[1] not in live_sids]:
+            _SCAN_CACHE.pop(k, None)
+
+    by_sid = {}
+    if dirty_sids:
+        def _consume_usage(rows_iter, track_ver=False):
+            for row in rows_iter:
+                if track_ver:
+                    sid, rid, started_at, model_id, pin_v, pout_v, hit_v, turn_id = row
+                    prev = usage_ver.get(sid)
+                    st_raw = started_at or 0
+                    rid_v = rid or 0
+                    if prev is None:
+                        usage_ver[sid] = [1, rid_v, st_raw]
+                    else:
+                        prev[0] += 1
+                        if rid_v > prev[1]:
+                            prev[1] = rid_v
+                        if st_raw > prev[2]:
+                            prev[2] = st_raw
+                else:
+                    sid, started_at, model_id, pin_v, pout_v, hit_v, turn_id = row
+                by_sid.setdefault(sid, []).append((
+                    _ms(started_at), model_id or "?", pin_v or 0, pout_v or 0, hit_v or 0, turn_id or 0
+                ))
+
+        if len(dirty_sids) == len(sess_rows):
+            if has_warm:
+                _consume_usage(con.execute(
+                    "select session_id, started_at, model_id, input_tokens, output_tokens, "
+                    "cache_read_input_tokens, turn_id from model_usage "
+                    "order by session_id, started_at, attempt_index"))
+            else:
+                _consume_usage(con.execute(
+                    "select session_id, rowid, started_at, model_id, input_tokens, output_tokens, "
+                    "cache_read_input_tokens, turn_id from model_usage "
+                    "order by session_id, started_at, attempt_index"), track_ver=True)
+        else:
+            for off in range(0, len(dirty_sids), 400):
+                chunk = dirty_sids[off:off + 400]
+                ph = ",".join("?" * len(chunk))
+                _consume_usage(con.execute(
+                    "select session_id, started_at, model_id, input_tokens, output_tokens, "
+                    "cache_read_input_tokens, turn_id from model_usage "
+                    "where session_id in (%s) order by session_id, started_at, attempt_index" % ph,
+                    chunk))
+
+    for idx_s, s, pv, csig in dirty_slots:
+        sid = s["id"]
+        if csig is None and db_key:
+            uv_raw = usage_ver.get(sid)
+            uv = tuple(uv_raw) if isinstance(uv_raw, list) else uv_raw
+            csig = (s["title"], s["parent_id"], s["directory"], uv, pv,
+                    0 if uv else fallback_mtime)
         cs = by_sid.get(sid) or ()
         pin = hit = pout = billed_cnt = max_ts = 0
         models, days, day_models, daily, turns = {}, {}, {}, {}, set()
@@ -375,8 +462,12 @@ def scan(con, home=None):
             "mtime": (max_ts / 1000.0) if max_ts else fallback_mtime,
         }
         if part_ver is not None:
-            rec["_ver"] = part_ver.get(sid, (0, 0))
-        out.append(rec)
+            rec["_ver"] = pv
+        if db_key:
+            _SCAN_CACHE[(db_key, sid)] = (csig, rec)
+            out[idx_s] = dict(rec)
+        else:
+            out[idx_s] = rec
     return out
 
 

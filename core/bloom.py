@@ -30,6 +30,7 @@ BLOOM_MID_BYTES = 4096
 _BITS_PER_GRAM = 16
 _RUN_RE = re.compile(r"[a-z0-9_]{3,}|[\u4e00-\u9fff]{2,}")
 _HEX_B = frozenset(b"0123456789abcdefABCDEF")
+_BITS = (1, 2, 4, 8, 16, 32, 64, 128)
 
 # 256 字节映射表：A-Z -> a-z，保留 a-z0-9_ 与 UTF-8 多字节（>=0x80），其余 ASCII 变空格。
 # C 层 bytes.translate + split() 运行在 ~400 MB/s，远快于逐块 Unicode 正则。
@@ -64,12 +65,13 @@ def _hashes_from_tokens(seen_b, cap=None, raw_cap=None):
     调用方按全 1 饱和位图处理（may_contain 恒为 True，零假阴性不变）；
     keep_grams=True 超限时同时返回 grams=None，跳过入倒排以回退流式扫描。"""
     g_raw = set()
+    add = g_raw.add
     cjk_tokens = []
+    ascii_tokens = []
     raw_cnt = 0
     if raw_cap is not None:
         # 单趟分离 ASCII / 非 ASCII 并预估原始 3-gram 发射量：超限可在 ~1 ms 内零切片退出，
         # 未超限时主循环免去重复 isascii() 与 raw_cap 判断。
-        ascii_tokens = []
         for tok in seen_b:
             if tok.isascii():
                 n = len(tok)
@@ -80,63 +82,64 @@ def _hashes_from_tokens(seen_b, cap=None, raw_cap=None):
                     ascii_tokens.append(tok)
             else:
                 cjk_tokens.append(tok)
-        for tok in ascii_tokens:
-            span = len(tok) - 2
-            if cap is not None and span > 4096:
-                for base in range(0, span, 4096):
-                    end = base + 4096 if base + 4096 < span else span
-                    for i in range(base, end):
-                        g_raw.add(tok[i:i + 3])
-                    if len(g_raw) > cap:
-                        return None
-            else:
-                for i in range(span):
-                    g_raw.add(tok[i:i + 3])
-                if cap is not None and len(g_raw) > cap:
-                    return None
     else:
         for tok in seen_b:
             if tok.isascii():
-                n = len(tok)
-                if n >= 3:
-                    span = n - 2
-                    if cap is not None and span > 4096:
-                        for base in range(0, span, 4096):
-                            end = base + 4096 if base + 4096 < span else span
-                            for i in range(base, end):
-                                g_raw.add(tok[i:i + 3])
-                            if len(g_raw) > cap:
-                                return None
-                    else:
-                        for i in range(span):
-                            g_raw.add(tok[i:i + 3])
-                        if cap is not None and len(g_raw) > cap:
-                            return None
+                if len(tok) >= 3:
+                    ascii_tokens.append(tok)
             else:
                 cjk_tokens.append(tok)
+
+    cjk_runs = None
     if cjk_tokens:
+        # Unicode _RUN_RE 在 Python 3.8/3.13 均快于带分支量词的 UTF-8 字节正则；
+        # 先校验 CJK raw_cap，避免超大中文会话白跑完 ASCII 切片后再饱和。
         text_u = b" ".join(cjk_tokens).decode("utf-8", "ignore")
-        runs = set(_RUN_RE.findall(text_u))
+        cjk_runs = set(_RUN_RE.findall(text_u))
         if raw_cap is not None:
-            for run in runs:
+            for run in cjk_runs:
                 raw_cnt += (len(run) - 2) if ord(run[0]) < 128 else (len(run) - 1)
                 if raw_cnt > raw_cap:
                     return None
-        for run in runs:
-            if ord(run[0]) < 128:
-                raw = run.encode("ascii")
-                span = len(raw) - 2
-                for i in range(span):
-                    g_raw.add(raw[i:i + 3])
-            else:
-                # _RUN_RE 保证非 ASCII 段全落在 [\u4e00-\u9fff]，UTF-8 恒为 3 字节/字。
-                rb = run.encode("utf-8")
-                for i in range(0, len(rb) - 3, 3):
-                    g_raw.add(rb[i:i + 6])
+
+    for tok in ascii_tokens:
+        span = len(tok) - 2
+        if cap is not None and span > 4096:
+            for base in range(0, span, 4096):
+                end = base + 4096 if base + 4096 < span else span
+                for i in range(base, end):
+                    add(tok[i:i + 3])
+                if len(g_raw) > cap:
+                    return None
+        else:
+            for i in range(span):
+                add(tok[i:i + 3])
             if cap is not None and len(g_raw) > cap:
                 return None
-    crc = zlib.crc32
-    return {crc(g) & 0xFFFFFFFF for g in g_raw}
+
+    if cjk_runs:
+        cjk_ascii = []
+        cjk_han = []
+        for run in cjk_runs:
+            if ord(run[0]) < 128:
+                cjk_ascii.append(run)
+            else:
+                cjk_han.append(run)
+        if cjk_ascii:
+            for rb in "\x00".join(cjk_ascii).encode("ascii").split(b"\x00"):
+                for i in range(len(rb) - 2):
+                    add(rb[i:i + 3])
+                if cap is not None and len(g_raw) > cap:
+                    return None
+        if cjk_han:
+            # 一次批量 UTF-8 编码所有汉字段，免去上万次独立 run.encode("utf-8")；
+            # _RUN_RE 保证段内全为 [\u4e00-\u9fff]，UTF-8 恒为 3 字节/字。
+            for rb in "\x00".join(cjk_han).encode("utf-8").split(b"\x00"):
+                for i in range(0, len(rb) - 3, 3):
+                    add(rb[i:i + 6])
+                if cap is not None and len(g_raw) > cap:
+                    return None
+    return set(map(zlib.crc32, g_raw))
 
 
 def bloom_size_for(n_grams):
@@ -152,12 +155,12 @@ def bloom_size_for(n_grams):
 def _bloom_from_u32(u32_set):
     size = bloom_size_for(len(u32_set))
     buf = bytearray(size)
-    mask = size * 8 - 1
+    b_mask = size - 1
+    bits = _BITS
     for h in u32_set:
-        h1 = h & mask
-        h2 = ((h * 0x9E3779B1) >> 15) & mask
-        buf[h1 >> 3] |= 1 << (h1 & 7)
-        buf[h2 >> 3] |= 1 << (h2 & 7)
+        buf[(h >> 3) & b_mask] |= bits[h & 7]
+        h2 = (h * 0x9E3779B1) >> 15
+        buf[(h2 >> 3) & b_mask] |= bits[h2 & 7]
     return bytes(buf)
 
 

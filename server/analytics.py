@@ -1555,7 +1555,7 @@ def _filtered_search(path, q):
         if _T.qstr(q, "refresh") != "1":
             with _API_CACHE_LOCK:
                 hit = _FILTERED_FIND_CACHE.get(find_key)
-                if hit and hit[0]() is base and time.monotonic() - hit[1] < _T.FIND_CACHE_TTL:
+                if hit and hit[0]() is base:
                     _FILTERED_FIND_CACHE.move_to_end(find_key)
                     entry = (hit[2], hit[3])
         if entry is None:
@@ -1576,7 +1576,7 @@ def _filtered_search(path, q):
     if _T.qstr(q, "refresh") != "1":
         with _API_CACHE_LOCK:
             entry = _FILTERED_CACHE.get(key)
-            if entry and entry[0]() is base and time.monotonic() - entry[1] < _T.FIND_CACHE_TTL:
+            if entry and entry[0]() is base:
                 _FILTERED_CACHE.move_to_end(key)
                 return entry[2]
     response = json_bytes(retrieval.search(_T, q, base, find=False))

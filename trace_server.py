@@ -4376,8 +4376,10 @@ def search(q, sid=None, scope="all", limit=SEARCH_MAX, src=None, stats=None,
 
     with SEARCH_LOCK:
         hit = SEARCH_CACHE.get(key)
-        if hit is not None and now - hit[1] < FIND_CACHE_TTL:
+        if hit is not None:
             if hit[0] is base or (len(hit) > 5 and hit[5] == _get_fp()):
+                if hit[0] is not base:
+                    SEARCH_CACHE[key] = (base, now, hit[2], hit[3], hit[4], hit[5])
                 SEARCH_CACHE.move_to_end(key)
                 if stats is not None:
                     stats["scanned"] = hit[3] if len(hit) > 3 else 0
@@ -4812,13 +4814,38 @@ def _reuse_find(entry, base, term, targets):
         by_sid.pop(k, None)
     smap = {s["id"]: s for s in targets}
     rx = re.compile(re.escape(term), re.I)
+    no_pref = bool(os.environ.get("TRACE_NO_PREFILTER"))
+    no_linescan = bool(os.environ.get("TRACE_NO_LINESCAN") or no_pref)
+    no_extscan = bool(os.environ.get("TRACE_NO_EXTSCAN") or no_pref)
+    spec = None if (no_linescan and no_extscan) else _prefilter_needles(term)
+    needles, fold = spec if spec is not None else (None, False)
+    bchecks = () if no_pref else bloom_mod.query_checks(term)
+    qenc = urlencode({"q": term})
     t0 = time.time()
     for k in changed:
         by_sid.pop(k, None)
         s = smap.get(k)
         if s is None:                   # 不在本次范围（被 sid/src 过滤掉）
             continue
-        rows = _block_rows_for(s, rx, term)
+        if (s["id"] not in STORE._cache and bchecks and s.get("bloom")
+                and not bloom_mod.may_contain(s["bloom"], bchecks)):
+            continue
+        rows = None
+        if s["id"] not in STORE._cache and spec is not None:
+            path_s = s.get("path") or ""
+            fhint_s = s.get("file") or ""
+            if not no_linescan:
+                if path_s.startswith("codex://") and fhint_s:
+                    from sources import codex as _codex
+                    rows = _codex.find_blocks_fast(
+                        fhint_s, term, needles, fold, FIND_MAX_HITS, FIND_MAX_PARTS,
+                        PART_CHARS, qenc, s["id"], s["ws"], _hit_positions)
+                else:
+                    rows = _block_rows_line(s, term, needles, fold, rx)
+            if rows is None and not no_extscan:
+                rows = _block_rows_ext(s, term, needles, fold, rx)
+        if rows is None:
+            rows = _block_rows_for(s, rx, term)
         if rows:
             by_sid[k] = rows
     entry.update(by_sid=by_sid, fp=new, ts=time.time(), base=base)
@@ -4864,7 +4891,7 @@ def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto="", check
         with SEARCH_LOCK:
             cached = FIND_CACHE.get(key)
             full_entry = FIND_CACHE.get(full_key) if key != full_key else None
-        if cached is not None and now - cached["ts"] < FIND_CACHE_TTL:
+        if cached is not None:
             entry = cached.copy()
             reused = _reuse_find(entry, base, term, targets)
             if reused is not None:
@@ -4873,7 +4900,7 @@ def find_blocks(term, sid=None, refresh=False, src=None, dfrom="", dto="", check
                         FIND_CACHE[key] = entry
                         FIND_CACHE.move_to_end(key)
                 return reused
-        if full_entry is not None and now - full_entry["ts"] < FIND_CACHE_TTL:
+        if full_entry is not None:
             if full_entry["fp"] == _get_fp():
                 return _find_result(full_entry, targets, 0)
     if not targets:
@@ -5172,7 +5199,8 @@ def tool_stats(sid=None, src=None, base=None):
     for s in targets:
         rc = s.get("rows_c")
         rb = s.get("rows_b")
-        if rc is not None and rb is not None:
+        skip_deep = (not sid) and G.skip_codex_deep(s)
+        if rc is not None and (rb is not None or skip_deep):
             s_id = s["id"]
             if isinstance(rc, G.CallRows):
                 c_tool, c_pin, c_hit, c_pout = rc.tool, rc.pin, rc.hit, rc.pout
@@ -5224,6 +5252,8 @@ def tool_stats(sid=None, src=None, base=None):
                         t["last_ts"] = ts
                     total_calls += 1
                     total_credit += cr
+            if rb is None:
+                continue
             if isinstance(rb, G.BlockRows):
                 b_p, b_k, b_c, b_n = rb.p, rb.k, rb.c, rb.n
                 for i in range(len(b_p)):
@@ -5247,6 +5277,8 @@ def tool_stats(sid=None, src=None, base=None):
                         g = progs[p] = {"prog": p, "runs": 0, "chars": 0}
                     g["runs"] += 1
                     g["chars"] += b["n"]
+            continue
+        if skip_deep:
             continue
         d = STORE.get(s["id"])
         for c in d["calls"]:
@@ -5298,7 +5330,7 @@ def tool_stats_cached(sid=None, refresh=False, src=None):
     if not refresh:
         with CALC_LOCK:
             ent = TOOL_CACHE.get(key)
-        if ent is not None and now - ent[0] < TOOL_CACHE_TTL:
+        if ent is not None:
             if ent[1] is base:
                 with CALC_LOCK:
                     if TOOL_CACHE.get(key) is ent:
@@ -5351,6 +5383,8 @@ def tool_calls(sid, tool, offset=0, limit=40, src=None, by_cost=False):
                 entries.append((-metric, idx, s_id, s_ws, c_seq[i], c_turn[i],
                                 cr, c_pin[i], c_hit[i], c_ts[i], cost, i + 1))
                 idx += 1
+            continue
+        if rc is None and not sid and G.skip_codex_deep(s):
             continue
         calls = rc if rc is not None else STORE.get(s["id"])["calls"]
         s_id, s_ws = s["id"], s["ws"]
@@ -7405,6 +7439,8 @@ def rank_rows(what):
                         append((s_id, title, i, b, b["e"] or (b["n"] // 3),
                                 uses[i], day(b["ts"]), src))
                 continue
+            if G.skip_codex_deep(s):
+                continue
             d = STORE.get(s_id)
             uses = block_use_counts(d)
             for i, b in enumerate(d["ctx"]):
@@ -7451,6 +7487,8 @@ def rank_rows(what):
                             cm = canon(raw_m)
                             canon_cache[raw_m] = cm
                         append((s_id, title, c, day(c["ts"]), cm, src))
+                continue
+            if G.skip_codex_deep(s):
                 continue
             d = STORE.get(s_id)
             for c in d["calls"]:
@@ -7861,6 +7899,8 @@ def _rank_topk_scan(ss, what, sort, order, kinds, dfrom, dto, exclude_compact, s
                         _offer_block(m_val, sec_val, neg_sr, i, si, i, False)
                     continue
                 b_list = rb
+            elif G.skip_codex_deep(s):
+                continue
             else:
                 d = STORE.get(s["id"])
                 uses = block_use_counts(d)
@@ -7963,6 +8003,8 @@ def _rank_topk_scan(ss, what, sort, order, kinds, dfrom, dto, exclude_compact, s
                         _offer_call(m_val, neg_sr, c_seq[i], si, i, False)
                     continue
                 c_list = rc
+            elif G.skip_codex_deep(s):
+                continue
             else:
                 c_list = STORE.get(s["id"])["calls"]
                 fallback_cache[si] = c_list
