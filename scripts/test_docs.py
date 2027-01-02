@@ -7,7 +7,7 @@ from urllib.parse import unquote, urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[1]
-ENTRIES = {"README.md", "README.en.md", "LICENSE", "skills/token-trace/SKILL.md"}
+ENTRIES = {"AGENTS.md", "README.md", "README.en.md", "LICENSE", "skills/token-trace/SKILL.md"}
 
 
 def anchors(text):
