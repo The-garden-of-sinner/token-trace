@@ -2023,12 +2023,14 @@ def _route(path, q):
                 if _T.qstr(q, "strict") == "1":
                     raise retrieval.BadQuery("invalid state")
                 state = "all"
-            idxs = list(range(o["lo"], o["hi"])) if state == "all" else [
-                j for j in range(o["lo"], o["hi"]) if _T.call_state(d, seq - 1, j) == state]
+            lo_b, hit_end, miss_start, hi_b, has_pin = _T.call_state_bounds(d, seq - 1)
+            idxs = _T.call_state_range(d, seq - 1, state)
             rows = []
             for j in idxs[off:off + lim]:
                 b = d["ctx"][j]
-                rows.append({"idx": j, "state": _T.call_state(d, seq - 1, j),
+                st = ("none" if not has_pin else
+                      ("hit" if j < hit_end else ("part" if j < miss_start else "miss")))
+                rows.append({"idx": j, "state": st,
                              "kind": b["k"], "label": b["l"], "chars": b["n"],
                              "cmd": b["c"], "text_url": "/api/s/%s/blocks/%d" % (sid, j)})
             return json_bytes(paged(rows, len(idxs), off, lim,

@@ -3,7 +3,7 @@ from datetime import date, timedelta
 import sqlite3
 
 from core.events import command
-from core.text import day_key
+from core.text import day_key, local_midnight
 from . import history, retrieval, scans
 
 
@@ -61,18 +61,48 @@ def _selected(host, q):
             if (not src or s["src"] == src) and (not sid or s["id"] == sid)], base
 
 
-def _in_window(host, stamps, bounds, scope, undated):
+def _ms_windows(before, after):
+    """两相邻自然日区间的本地零时毫秒边界 (lo_ms, mid_ms, hi_ms)，越界返回 None。"""
+    try:
+        return (int(local_midnight(before["from"]) * 1000),
+                int(local_midnight(after["from"]) * 1000),
+                int(local_midnight(after["to"], following=True) * 1000))
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _in_window(host, stamps, bounds, scope, undated, ms_bounds=None):
     found = False
-    for ts in stamps:
-        day = host.G.day_key(ts)
-        if not day:
-            scope[undated] += 1
-        elif bounds[0] <= day <= bounds[1]:
-            found = True
+    missing = 0
+    if ms_bounds is not None:
+        lo_ms, hi_ms = ms_bounds
+        for ts in stamps:
+            if type(ts) is int:
+                if 100_000_000_000 < ts < 32_503_680_000_000:
+                    if lo_ms <= ts < hi_ms:
+                        found = True
+                    continue
+                if ts <= 0 or ts >= 32_503_680_000_000:
+                    missing += 1
+                    continue
+            day = host.G.day_key(ts)
+            if not day:
+                missing += 1
+            elif bounds[0] <= day <= bounds[1]:
+                found = True
+    else:
+        for ts in stamps:
+            day = host.G.day_key(ts)
+            if not day:
+                missing += 1
+            elif bounds[0] <= day <= bounds[1]:
+                found = True
+    if missing:
+        scope[undated] += missing
     return found
 
 
-def _candidates(host, q, bounds):
+def _candidates(host, q, bounds, ms_bounds=None):
     # 工具请求和 usage 可以在不同日期。按两类事件的并集取候选，再限制会话数。
     # 缺索引行时保留候选，只对入选的会话解析一次正文。
     # 两期共用一个候选集。默认按最近修改时间截断会系统性排除前期。
@@ -84,11 +114,11 @@ def _candidates(host, q, bounds):
     chosen, base = _selected(host, q)
     for s in chosen:
         rc, rb = s.get("rows_c"), s.get("rows_b")
-        has_calls = rc is None or _in_window(host, rc.ts, bounds, scope, "undated_calls")
+        has_calls = rc is None or _in_window(host, rc.ts, bounds, scope, "undated_calls", ms_bounds)
         need_tools = True
         if rb is not None:
             stamps = (ts for kind, ts in zip(rb.k, rb.ts) if kind == "tool_call")
-            need_tools = _in_window(host, stamps, bounds, scope, "undated_tool_calls")
+            need_tools = _in_window(host, stamps, bounds, scope, "undated_tool_calls", ms_bounds)
         if has_calls or need_tools:
             scope["matched_sessions"] += 1
             if not cap or len(targets) < cap:
@@ -149,7 +179,7 @@ def _command_totals(s, values, windows):
     return counts, meta.get("_skipped_lines", 0)
 
 
-def _session(host, s, need_tools, periods, scope, windows, resolve):
+def _session(host, s, need_tools, periods, scope, windows, resolve, ms_win=None):
     calls, rb = s.get("rows_c"), s.get("rows_b")
     skipped = s.get("skipped") or 0
     fallback = calls is None or rb is None
@@ -186,16 +216,95 @@ def _session(host, s, need_tools, periods, scope, windows, resolve):
                 left = _EVIDENCE_LIMIT - len(p["retry_evidence"])
                 p["retry_evidence"].extend(item["retry_evidence"][:left])
     scope["skipped_lines"] += skipped
-    for c in calls or ():
-        p = _bucket(periods, host.G.day_key(c["ts"]))
-        if p is None:
-            continue
-        p["sessions"].add(s["id"])
-        p["calls"] += 1
-        if c["pin"] > 0:
-            p["usage_calls"] += 1
-            p["pin"] += c["pin"]
-            p["hit"] += c["hit"]
+    if not calls:
+        return
+    sid = s["id"]
+    b_per, a_per = periods
+    b_calls = b_ucalls = b_pin = b_hit = 0
+    a_calls = a_ucalls = a_pin = a_hit = 0
+    if isinstance(calls, host.G.CallRows):
+        c_ts, c_pin, c_hit = calls.ts, calls.pin, calls.hit
+        if ms_win is not None:
+            lo_ms, mid_ms, hi_ms = ms_win
+            for i in range(len(c_ts)):
+                ts = c_ts[i]
+                if 100_000_000_000 < ts < 32_503_680_000_000:
+                    if ts < lo_ms or ts >= hi_ms:
+                        continue
+                    is_before = ts < mid_ms
+                else:
+                    p = _bucket(periods, host.G.day_key(ts))
+                    if p is None:
+                        continue
+                    is_before = p is b_per
+                pin = c_pin[i]
+                if is_before:
+                    b_calls += 1
+                    if pin > 0:
+                        b_ucalls += 1
+                        b_pin += pin
+                        b_hit += c_hit[i]
+                else:
+                    a_calls += 1
+                    if pin > 0:
+                        a_ucalls += 1
+                        a_pin += pin
+                        a_hit += c_hit[i]
+        else:
+            for i in range(len(c_ts)):
+                p = _bucket(periods, host.G.day_key(c_ts[i]))
+                if p is None:
+                    continue
+                pin = c_pin[i]
+                if p is b_per:
+                    b_calls += 1
+                    if pin > 0:
+                        b_ucalls += 1
+                        b_pin += pin
+                        b_hit += c_hit[i]
+                else:
+                    a_calls += 1
+                    if pin > 0:
+                        a_ucalls += 1
+                        a_pin += pin
+                        a_hit += c_hit[i]
+    else:
+        for c in calls:
+            ts = c["ts"]
+            if ms_win is not None and type(ts) is int and 100_000_000_000 < ts < 32_503_680_000_000:
+                if ts < ms_win[0] or ts >= ms_win[2]:
+                    continue
+                is_before = ts < ms_win[1]
+            else:
+                p = _bucket(periods, host.G.day_key(ts))
+                if p is None:
+                    continue
+                is_before = p is b_per
+            pin = c["pin"]
+            if is_before:
+                b_calls += 1
+                if pin > 0:
+                    b_ucalls += 1
+                    b_pin += pin
+                    b_hit += c["hit"]
+            else:
+                a_calls += 1
+                if pin > 0:
+                    a_ucalls += 1
+                    a_pin += pin
+                    a_hit += c["hit"]
+    if b_calls:
+        b_per["sessions"].add(sid)
+        b_per["calls"] += b_calls
+        b_per["usage_calls"] += b_ucalls
+        b_per["pin"] += b_pin
+        b_per["hit"] += b_hit
+    if a_calls:
+        a_per["sessions"].add(sid)
+        a_per["calls"] += a_calls
+        a_per["usage_calls"] += a_ucalls
+        a_per["pin"] += a_pin
+        a_per["hit"] += a_hit
 
 
 def _finish(p):
@@ -228,13 +337,15 @@ def _delta(before, after):
 
 def query(host, q):
     before, after = _periods(q)
-    targets, scope, base = _candidates(host, q, (before["from"], after["to"]))
+    ms_win = _ms_windows(before, after)
+    ms_bounds = (ms_win[0], ms_win[2]) if ms_win is not None else None
+    targets, scope, base = _candidates(host, q, (before["from"], after["to"]), ms_bounds)
     windows = tuple((p["from"], p["to"]) for p in (before, after))
     cold = [s for s, tools in targets
             if tools and s.get("rows_b") is not None and s.get("rows_c") is not None]
     with scans.prefetch(host, cold, _command_totals, windows, cache="compare") as resolve:
         for s, tools in scans.tracked(targets):
-            _session(host, s, tools, (before, after), scope, windows, resolve)
+            _session(host, s, tools, (before, after), scope, windows, resolve, ms_win)
     _finish(before)
     _finish(after)
     return host.env(dict(before=before, after=after, delta=_delta(before, after)),

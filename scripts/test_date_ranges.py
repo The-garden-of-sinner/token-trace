@@ -250,8 +250,102 @@ class DailyUsage(unittest.TestCase):
                     self.assertEqual(T._parse_bound(day, end=True), hi*1000-1)
                     items = [dict(mtime=t) for t in (lo-.001, lo, hi-.001, hi)]
                     self.assertEqual(T._filter_sessions_mtime(items, day, day), items[1:3])
+                    from server import retrieval
+                    matcher = retrieval.event_matcher((day, day))
+                    for ts in (0, None, -1, int(lo * 1000) - 1, int(lo * 1000),
+                               int(hi * 1000) - 1, int(hi * 1000), int(lo), 99_999_999_999_999):
+                        self.assertEqual(matcher(ts), retrieval.event_in_range(ts, (day, day)), (day, ts))
         finally:
             time.tzset()
+
+    def test_call_state_bounds_and_outline_equivalence(self):
+        import random
+        rng = random.Random(2027)
+        for trial in range(200):
+            n_b = rng.randint(0, 50)
+            lens = [0 if rng.random() < 0.25 else rng.randint(1, 50000) for _ in range(n_b)]
+            pref = [0]
+            for ln in lens:
+                pref.append(pref[-1] + ln)
+            vf = rng.randint(0, n_b)
+            ctxN = rng.randint(vf, n_b)
+            pin = 0 if rng.random() < 0.1 else rng.randint(1, 2_000_000)
+            hit = rng.choice([0, pin, pin + 5, rng.randint(0, max(1, pin))]) if pin else 0
+            d = {"ctx": [{"n": ln} for ln in lens], "pref": pref,
+                 "calls": [{"ctxN": ctxN, "vf": vf, "pin": pin, "hit": hit}]}
+            lo, hit_end, miss_start, hi, has_pin = T.call_state_bounds(d, 0)
+            for st in ("all", "hit", "part", "miss"):
+                got = list(T.call_state_range(d, 0, st))
+                exp = (list(range(lo, hi)) if st == "all"
+                       else [j for j in range(lo, hi) if T.call_state(d, 0, j) == st])
+                self.assertEqual(got, exp, (trial, st, vf, ctxN, pin, hit))
+            o = T.call_outline(d, 0)
+            exp_hits = sum(1 for j in range(lo, hi) if T.call_state(d, 0, j) == "hit") if pin else 0
+            self.assertEqual(o["hit_blocks"], exp_hits)
+            self.assertEqual(o["miss_blocks"], (hi - lo) - exp_hits if pin else 0)
+            for j in range(lo, hi):
+                fast_st = ("none" if not has_pin else
+                           ("hit" if j < hit_end else ("part" if j < miss_start else "miss")))
+                self.assertEqual(fast_st, T.call_state(d, 0, j))
+
+    def test_retrieval_uses_ic_candidate_sids_and_tree_callrows(self):
+        from array import array
+        from unittest.mock import patch
+        from server import actions, retrieval
+        import gen_trace as G
+
+        base = [
+            {"id": "s-hit", "src": "workbuddy", "ws": "/w", "title": "hit", "mtime": 200, "path": "/p1"},
+            {"id": "s-skip", "src": "workbuddy", "ws": "/w", "title": "skip", "mtime": 100, "path": "/p2"},
+        ]
+        seen_content = []
+        seen_req_all = []
+
+        def fake_cand(term, fp, require_all_scope=False):
+            seen_req_all.append(require_all_scope)
+            return ({"s-hit"}, {"s-hit", "s-skip"})
+
+        def fake_content(host, s, **kw):
+            seen_content.append(s["id"])
+            ctx = [{"k": "user", "l": "user", "n": 10, "t": "needle here", "ts": 1767000000000}]
+            return ctx, [], {}, []
+
+        with patch.object(T._IC, "enabled", return_value=True), \
+                patch.object(T._IC, "candidate_sids", side_effect=fake_cand), \
+                patch.object(T, "_index_fingerprint", return_value={}), \
+                patch.object(T.STORE, "is_cached", return_value=False), \
+                patch.object(T, "_file_may_contain", return_value=True), \
+                patch.object(T, "_line_search_blocks_early", return_value=("fallback", None)), \
+                patch.object(retrieval, "content", side_effect=fake_content):
+            doc_b = retrieval.search(T, {"q": ["needle"], "scope": ["blocks"]}, base)
+            self.assertEqual([r["sid"] for r in doc_b["data"]], ["s-hit"])
+            self.assertEqual(seen_content, ["s-hit"])
+            self.assertEqual(seen_req_all, [False])
+            seen_content.clear()
+            doc_a = retrieval.search(T, {"q": ["needle"], "scope": ["all"]}, base)
+            self.assertEqual([r["sid"] for r in doc_a["data"]], ["s-hit"])
+            self.assertEqual(seen_content, ["s-hit"])
+            self.assertEqual(seen_req_all, [False, True])
+
+        # actions.tree 在 CallRows 列式表与 dict 列表上计算逐字段一致
+        rc = G.CallRows(
+            array("I", [1, 2]), array("I", [100, 200]), array("I", [60, 150]),
+            array("I", [20, 30]), array("q", [1767000000000, 1767000060000]),
+            ("deepseek-v4", "deepseek-v4"), ("Bash", "Read"),
+            array("d", [0.1, 0.25]), array("I", [1, 1]), array("d", [0.02, 0.05]),
+        )
+        dict_calls = [dict(pin=100, hit=60, pout=20, credit=0.1, cost=0.02),
+                      dict(pin=200, hit=150, pout=30, credit=0.25, cost=0.05)]
+        s_col = {"id": "root-1", "src": "workbuddy", "title": "t", "ws": "/w", "rows_c": rc}
+        s_dct = {"id": "root-1", "src": "workbuddy", "title": "t", "ws": "/w", "rows_c": dict_calls}
+        with patch.object(T.STORE, "sessions", return_value=[s_col]), \
+                patch.object(T, "_subagent_relations_cached", return_value=({}, {})):
+            r_col = actions.tree(T, "root-1")
+        with patch.object(T.STORE, "sessions", return_value=[s_dct]), \
+                patch.object(T, "_subagent_relations_cached", return_value=({}, {})):
+            r_dct = actions.tree(T, "root-1")
+        self.assertEqual(r_col["data"], r_dct["data"])
+        self.assertEqual(r_col["meta"]["totals"], r_dct["meta"]["totals"])
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ import os
 import re
 import time
 from urllib.parse import urlencode
-from core.text import day_key
+from core.text import date_bounds_ms, day_key
 from core.events import in_dir, session_workspace_key, snippet, workspace_key, workspace_matches
 
 
@@ -111,6 +111,31 @@ def dates(host, q):
     return start, end
 
 
+def _always_true(_ts):
+    return True
+
+
+def event_matcher(bounds):
+    """编译日期闭区间判断函数：正常 Unix 毫秒整数走 O(1) 整型比较，其余值回退 day_key。"""
+    start, end = bounds
+    if not start and not end:
+        return _always_true
+    ms = date_bounds_ms(start, end)
+    if ms is None:
+        return lambda ts: event_in_range(ts, bounds)
+    lo_ms, hi_ms = ms
+
+    def in_range(ts):
+        if type(ts) is int and 100_000_000_000 < ts < 32_503_680_000_000:
+            return (lo_ms is None or ts >= lo_ms) and (hi_ms is None or ts < hi_ms)
+        if not ts:
+            return False
+        day = day_key(ts)
+        return bool(day and (not start or day >= start) and (not end or day <= end))
+
+    return in_range
+
+
 def event_in_range(ts, dates):
     start, end = dates
     if not start and not end:
@@ -135,6 +160,8 @@ def _blocks(host, s, ctx, term, reverse, accept, size, cap, find):
 
 def _block_hits(host, s, blocks, term, accept, size, cap, find, keep_last=False):
     rows = deque(maxlen=cap or None) if keep_last else []
+    qenc = urlencode({"q": term})
+    sid = s["id"]
     for i, b in blocks:
         if not accept(b):
             continue
@@ -146,7 +173,7 @@ def _block_hits(host, s, blocks, term, accept, size, cap, find, keep_last=False)
                "chars": b["n"], "pos": pos[0], "parts": parts[:host.FIND_MAX_PARTS],
                "parts_total": len(parts), "count": len(pos), "capped": capped,
                "positions": pos[:5], "snippet": snippet(b["t"], pos[0], len(term), size),
-               "href": "/s/%s/b/%d?%s" % (s["id"], i, urlencode({"part": parts[0], "q": term}))}
+               "href": "/s/%s/b/%d?part=%d&%s" % (sid, i, parts[0], qenc)}
         rows.append(row)
         if not keep_last and cap and len(rows) >= cap:
             break
@@ -178,28 +205,29 @@ def _codex_blocks(host, s, spec, term, reverse, accept, size, cap, find):
         return None
 
 
-def _messages(host, s, ctx, calls, turns, scope, term, bounds, reverse, size, cap):
+def _messages(host, s, ctx, calls, turns, scope, term, in_range, reverse, size, cap):
     # outputs 可能有不在 ctx 里的分段。相同来源的回答在 all 里只出现一次。
     rows = []
     if scope in ("all", "blocks"):
         rows = _blocks(host, s, ctx, term, reverse,
-                       lambda b: event_in_range(b["ts"], bounds), size, cap, False)
+                       lambda b: in_range(b["ts"]), size, cap, False)
     if scope == "turns":
         for r in host.G.turn_hits(ctx, turns, term, s["id"], s["ws"]):
             idx = r["block_idx"]
             if idx is None:
                 continue
             b = ctx[idx]
-            if event_in_range(b["ts"], bounds):
+            if in_range(b["ts"]):
                 r.update(ts=b["ts"], snippet=snippet(b["t"], r["pos"], len(term), size))
                 rows.append(r)
     if scope in ("all", "outputs"):
+        qenc = urlencode({"q": term})
         for c in calls:
             for k, o in enumerate(c["out"]):
                 if scope == "all" and o.get("idx") is not None:
                     continue
                 ts = c["ts"]
-                if not event_in_range(ts, bounds):
+                if not in_range(ts):
                     continue
                 pos, _ = host._hit_positions(o["text"], term, 1)
                 if pos:
@@ -208,8 +236,7 @@ def _messages(host, s, ctx, calls, turns, scope, term, bounds, reverse, size, ca
                                  "label": o["label"], "pos": pos[0], "ts": ts, "part": part,
                                  "chars": len(o["text"]), "block_idx": o.get("idx"),
                                  "snippet": snippet(o["text"], pos[0], len(term), size),
-                                 "href": "/s/%s/o/%d?%s" % (s["id"], c["seq"],
-                                    urlencode({"seg": k, "part": part, "q": term}))})
+                                 "href": "/s/%s/o/%d?seg=%d&part=%d&%s" % (s["id"], c["seq"], k, part, qenc)})
     if reverse:
         rows.sort(key=lambda r: -r["ts"])
     return rows[:cap] if cap else rows
@@ -241,8 +268,9 @@ def _list_blocks(host, q, base, *, started, mode, reverse, scope, kinds, limit, 
     lo = 0 if after_idx is None else after_idx
     hi = (len(ctx) - 1) if before_idx is None else min(len(ctx) - 1, before_idx)
     indices = range(hi, lo - 1, -1) if reverse else range(lo, hi + 1)
+    in_range = event_matcher(event_bounds)
     matched = [i for i in indices
-               if (not kinds or ctx[i]["k"] in kinds) and event_in_range(ctx[i].get("ts"), event_bounds)]
+               if (not kinds or ctx[i]["k"] in kinds) and in_range(ctx[i].get("ts"))]
     total = len(matched)
     page = matched[off:off + limit]
     rows = [{"kind": "block", "idx": i, "ts": ctx[i]["ts"], "label": ctx[i]["l"], "btype": ctx[i]["k"],
@@ -317,10 +345,16 @@ def search(host, q, base, find=False, *, rows_only=False):
     use_idx_range = after_idx is not None or before_idx is not None
     if use_idx_range and scope not in ("all", "blocks"):
         raise BadQuery("after and before require scope=blocks or all")
+    ic_cand = None
+    if not sid_arg and not use_idx_range and use_prefilter and host._IC.enabled():
+        ic_cand = host._IC.candidate_sids(
+            term, host._index_fingerprint(base),
+            require_all_scope=(not find and scope in ("all", "outputs")))
     rows, scanned, clipped, capped_sessions = [], 0, False, 0
+    in_range = event_matcher(bounds)
 
     def accept(b):
-        return (not kinds or b["k"] in kinds) and event_in_range(b.get("ts"), bounds)
+        return (not kinds or b["k"] in kinds) and in_range(b.get("ts"))
 
     for s in targets:
         if not find and len(rows) >= limit:
@@ -331,6 +365,8 @@ def search(host, q, base, find=False, *, rows_only=False):
         sid = s["id"]
         matches = None
         if not use_idx_range and not host.STORE.is_cached(sid):
+            if ic_cand is not None and sid in ic_cand[1] and sid not in ic_cand[0]:
+                continue
             # Codex 的 scope=all 还检索非 ctx 的 reasoning 摘要 out 段，而 s["bloom"] 只喂了块文本，
             # 不能用块 bloom 否决整会话（Codex 块快路径自带 _file_may_match 原始字节预筛，不会变慢）。
             if checks and s.get("bloom") and (
@@ -370,7 +406,7 @@ def search(host, q, base, find=False, *, rows_only=False):
             elif scope == "blocks":
                 matches = _blocks(host, s, ctx, term, reverse, accept, size, cap, find)
             else:
-                matches = _messages(host, s, ctx, calls, turns, scope, term, bounds, reverse, size, cap)
+                matches = _messages(host, s, ctx, calls, turns, scope, term, in_range, reverse, size, cap)
         if not matches:
             continue
         for r in matches:

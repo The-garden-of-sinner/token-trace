@@ -6,8 +6,8 @@ import re
 from collections import Counter
 from core.events import is_windows_path, session_workspace_key, workspace_key
 from . import codex_runs, history, scans
-from .retrieval import (BadQuery, choice, content, dates, event_in_range, exclusion_meta,
-                        number, param, selected)
+from .retrieval import (BadQuery, choice, content, dates, event_in_range, event_matcher,
+                        exclusion_meta, number, param, selected)
 
 
 def _scope(host, q, base=None):
@@ -17,8 +17,9 @@ def _scope(host, q, base=None):
     targets = selected(host, q, base)
     # 时间过滤以块事件为准，不能用最后一次 usage 时间剪掉尾部工具结果。
     if any(bounds):
+        in_range = event_matcher(bounds)
         targets = [s for s in targets if s.get("rows_b") is None or
-                   any(event_in_range(ts, bounds) for ts in s["rows_b"].ts)]
+                   any(in_range(ts) for ts in s["rows_b"].ts)]
     cap = number(q, "max_sessions", 12, 0, 100000)
     subset = targets[:cap] if cap else targets
     return subset, bounds, {"matched_sessions": len(targets), "selected_sessions": len(subset),
@@ -90,13 +91,14 @@ def _session_actions(s, values, options):
     """先数全量命中，只为可能进入当前页的操作提取结果片段。"""
     ctx = values[0]
     bounds, name, term, file, suffix, status, op, size, keep = options
+    in_range = event_matcher(bounds)
     wanted = _target(s, file) if file else ""
     count = missing = 0
 
     def matches():
         nonlocal count, missing
         for a, final in history.action_evidence(s, ctx):
-            if (not event_in_range(a["ts"], bounds) or (name and a["tool"].casefold() != name)
+            if (not in_range(a["ts"]) or (name and a["tool"].casefold() != name)
                     or (op != "all" and a["operation"] != op)
                     or (status != "all" and a["status"] != status)):
                 continue
@@ -204,7 +206,7 @@ def _injection_kind(src, block, text):
     return "unknown"
 
 
-def _injections(s, ctx, bounds, boundaries, record):
+def _injections(s, ctx, in_range, boundaries, record):
     """仅认注入块里的显式目录和后续同名 Skill 请求。没有调用凭据时保留未知。"""
     seen, rows, counts = {}, [], Counter()
     catalog, names = None, set()
@@ -215,7 +217,7 @@ def _injections(s, ctx, bounds, boundaries, record):
             # 和异步请求凭据一样，排除键重复、无法解析或过长的 JSON。
             args = codex_runs._json(b["t"])
             name = args.get("skill") if isinstance(args, dict) else None
-            if isinstance(name, str) and name in names and event_in_range(b["ts"], bounds):
+            if isinstance(name, str) and name in names and in_range(b["ts"]):
                 catalog.update(invocation="matched", invocation_basis="listed_skill_name",
                                invocation_idx=catalog["invocation_idx"] or i,
                                invocation_count=(catalog["invocation_count"] or 0) + 1)
@@ -225,7 +227,7 @@ def _injections(s, ctx, bounds, boundaries, record):
         if text.startswith("<skills_instructions>"):
             catalog = None
         kind = _injection_kind(s["src"], b, text)
-        if not event_in_range(b["ts"], bounds):
+        if not in_range(b["ts"]):
             continue
         key = _fingerprint(b["t"])
         if key in seen:
@@ -361,6 +363,7 @@ def _candidates(s, ctx, calls, meta, bounds, threshold, stats=None, counted=None
     if counted is None:
         counted = _block_uses((c for c in calls if c["pin"]), n)
     boundaries = [cp["at"] for cp in meta.get("_compactions", ())]
+    in_range_fn = event_matcher(bounds)
     seen, edits = {}, {}
     previous = None
 
@@ -388,7 +391,7 @@ def _candidates(s, ctx, calls, meta, bounds, threshold, stats=None, counted=None
         if a["operation"] == "write":
             for p in targets:
                 edits[p] = i
-        in_range = event_in_range(a["ts"], bounds)
+        in_range = in_range_fn(a["ts"])
         if j is None and in_range and stats is not None:
             stats["missing_results"] += 1
         if j is None or not ctx[j]["n"] or not in_range:
@@ -415,7 +418,7 @@ def _candidates(s, ctx, calls, meta, bounds, threshold, stats=None, counted=None
             seen[sig] = j
         previous = (sig, j, a["status_basis"]) if failed else None
 
-    yield from _injections(s, ctx, bounds, set(boundaries), record)
+    yield from _injections(s, ctx, in_range_fn, set(boundaries), record)
 
 
 def _explain(row, threshold):
@@ -503,9 +506,10 @@ def _session_waste(s, values, options):
     stats = Counter(skipped_lines=meta.get("_skipped_lines", 0))
     stats["session_pin"] = sum(c["pin"] for c in calls if (c.get("pin") or 0) > 0)
     counted = _block_uses((c for c in calls if c["pin"]), len(ctx))
+    in_range = event_matcher(bounds)
     for i, b in enumerate(ctx):
         k = b["k"]
-        if k in ("injected", "tool_call") and b["e"] >= threshold and event_in_range(b.get("ts"), bounds):
+        if k in ("injected", "tool_call") and b["e"] >= threshold and in_range(b.get("ts")):
             stats[k] += 1
             stats[k + "_carry"] += b["e"] * counted[i]
 
@@ -661,10 +665,18 @@ def tree(host, sid):
         rc = s.get("rows_c")
         if rc is None:
             rc = host.STORE.get(s["id"])["calls"]
-        metrics = {key: sum(c.get(key) or 0 for c in rc)
-                   for key in ("pin", "hit", "pout", "credit")}
-        metrics.update(calls=len(rc), miss=metrics["pin"]-metrics["hit"],
-                       cost=sum(c["cost"] if c.get("cost") is not None else host.call_cost(c) for c in rc))
+        if isinstance(rc, host.G.CallRows):
+            pin = sum(rc.pin)
+            hit = sum(rc.hit)
+            metrics = {
+                "pin": pin, "hit": hit, "pout": sum(rc.pout), "credit": sum(rc.credit),
+                "calls": len(rc), "miss": pin - hit, "cost": sum(rc.cost),
+            }
+        else:
+            metrics = {key: sum(c.get(key) or 0 for c in rc)
+                       for key in ("pin", "hit", "pout", "credit")}
+            metrics.update(calls=len(rc), miss=metrics["pin"] - metrics["hit"],
+                           cost=sum(c["cost"] if c.get("cost") is not None else host.call_cost(c) for c in rc))
         totals.update(metrics)
         rows.append(dict(metrics, sid=s["id"], src=s["src"], title=s["title"],
                          parent=parent, depth=depth, basis=basis))

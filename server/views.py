@@ -1111,10 +1111,8 @@ def v_call(q, sid, seq):
                     ("on" if state == k else "", _T.esc(sid), seq, k, lab))
     body += '<div class="tabs">' + "".join(filt) + '</div>'
 
-    if state == "all":
-        chosen = list(range(o["lo"], o["hi"]))
-    else:
-        chosen = [j for j in range(o["lo"], o["hi"]) if _T.call_state(d, i, j) == state]
+    _, hit_end, miss_start, _, has_pin = _T.call_state_bounds(d, i)
+    chosen = _T.call_state_range(d, i, state)
     p = _T.clamp_p(q, len(chosen), _T.PAGE_BLOCKS)
     lo = p * _T.PAGE_BLOCKS
     page_idx = chosen[lo:lo + _T.PAGE_BLOCKS]
@@ -1126,7 +1124,8 @@ def v_call(q, sid, seq):
     span_lo, span_hi = _T.cache_hit_span(d, i) if fold else (0, None)
     plain, folded = [], []
     for j in page_idx:
-        st = _T.call_state(d, i, j)
+        st = ("none" if not has_pin else
+              ("hit" if j < hit_end else ("part" if j < miss_start else "miss")))
         row = _T.block_row_html(d, i, sid, seq, j, st)
         if span_hi is not None and span_lo <= j <= span_hi:
             folded.append((j, row))

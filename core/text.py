@@ -117,6 +117,22 @@ def local_midnight(day, *, following=False):
     return time.mktime(value.timetuple())
 
 
+def date_bounds_ms(start, end):
+    """将本地闭区间日期 (start, end) 转为 Unix 毫秒半开边界 (lo_ms, hi_ms)。
+
+    任一端点为空则对应边界为 None；极端年份越界无法转换时返回 None，由调用方回退 day_key。
+    """
+    lo = hi = None
+    try:
+        if start:
+            lo = int(local_midnight(start) * 1000)
+        if end:
+            hi = int(local_midnight(end, following=True) * 1000)
+    except (ValueError, OverflowError, OSError):
+        return None
+    return lo, hi
+
+
 def add_day_usage(days, day_models, extra, day, model, pin, hit, pout, credit=0):
     """公开 days 仍为 [输入, 次数]。其余数值只供本机按日切分会话摘要。"""
     if not day or not pin:

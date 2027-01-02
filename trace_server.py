@@ -15,6 +15,7 @@ import argparse
 import bisect
 import calendar
 import datetime
+import functools
 import getpass
 import gzip
 import hashlib
@@ -3100,21 +3101,67 @@ def call_state(d, seq, i):
     return "part"
 
 
-def call_outline(d, seq):
-    """单次调用的上下文概要（不取正文）。n 是可见块数，lo/hi 是绝对块号区间。"""
+def call_state_bounds(d, seq):
+    """第 seq 次调用的可见区间与缓存状态切分点 (lo, hit_end, miss_start, hi)，O(log B)。
+
+    与逐块调用 call_state(d, seq, i) 逐项等价（含浮点舍入边界与 0 字块）：
+    - pin == 0 时可见块全为 "none"，返回 (lo, lo, lo, n, False)
+    - pin > 0 时：
+      [lo, hit_end)          -> "hit"
+      [hit_end, miss_start)  -> "part"（至多 1 块）
+      [miss_start, hi)       -> "miss"
+    """
     c = d["calls"][seq]
     n = min(c["ctxN"], len(d["ctx"]))
     lo = min(c.get("vf", 0), n)
-    total = d["pref"][n] - d["pref"][lo]
+    if not c["pin"] or n <= lo:
+        return lo, lo, lo, n, False
+    pref = d["pref"]
+    base = pref[lo]
+    cut_chars = (pref[n] - base) * c["hit"] / c["pin"]
+    k = bisect.bisect_right(pref, base + cut_chars, lo + 1, n + 1) - 1
+    while k < n and pref[k + 1] - base <= cut_chars:
+        k += 1
+    while k > lo and pref[k] - base > cut_chars:
+        k -= 1
+    hit_end = k
+    miss_start = hit_end + 1 if (hit_end < n and pref[hit_end] - base < cut_chars) else hit_end
+    return lo, hit_end, miss_start, n, True
+
+
+def call_state_range(d, seq, state):
+    """按状态 O(log B) 返回第 seq 次调用的匹配块号 range，免全量遍历与列表分配。"""
+    lo, hit_end, miss_start, hi, has_pin = call_state_bounds(d, seq)
+    if state == "all":
+        return range(lo, hi)
+    if not has_pin:
+        return range(lo, lo)
+    if state == "hit":
+        return range(lo, hit_end)
+    if state == "part":
+        return range(hit_end, miss_start)
+    if state == "miss":
+        return range(miss_start, hi)
+    return range(lo, lo)
+
+
+def call_outline(d, seq):
+    """单次调用的上下文概要（不取正文），O(log B)。n 是可见块数，lo/hi 是绝对块号区间。"""
+    c = d["calls"][seq]
+    n = min(c["ctxN"], len(d["ctx"]))
+    lo = min(c.get("vf", 0), n)
+    pref = d["pref"]
+    total = pref[n] - pref[lo]
     base = {"n": n - lo, "lo": lo, "hi": n, "compacted": bool(lo)}
     if not c["pin"]:
         return dict(base, chars=total, ratio=None, cut=None,
                     boundary=None, hit_blocks=0, miss_blocks=0)
     ratio = c["hit"] / c["pin"]
     cut_chars = total * ratio
-    b = bisect.bisect_left(d["pref"], d["pref"][lo] + cut_chars, lo, n + 1)
+    b = bisect.bisect_left(pref, pref[lo] + cut_chars, lo, n + 1)
     boundary = max(lo, min(n - 1, b - 1)) if n > lo else None
-    hit_blocks = sum(1 for i in range(lo, n) if call_state(d, seq, i) == "hit")
+    _, hit_end, _, _, _ = call_state_bounds(d, seq)
+    hit_blocks = hit_end - lo
     return dict(base, chars=total, ratio=ratio, cut=cut_chars,
                 boundary=boundary, hit_blocks=hit_blocks,
                 miss_blocks=(n - lo) - hit_blocks)
@@ -4644,6 +4691,7 @@ def _index_fingerprint(index):
         s.get("pin") or 0, s.get("pout") or 0) for s in index}
 
 
+@functools.lru_cache(maxsize=64)
 def _fold_needle(term):
     """term 的大小写折叠 needle；不需要折叠时返回 None。
 

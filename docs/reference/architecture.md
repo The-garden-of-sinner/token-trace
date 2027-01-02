@@ -43,7 +43,7 @@ WorkBuddy 直接读取 JSONL 与 `workbuddy.db`。其余来源由 `sources/bridg
 | 函数 | 结果 | 计算方法 |
 | --- | --- | --- |
 | `call_state(d, seq, i)` | 单块命中、未命中或跨边界状态 | 比较前缀和与边界，O(1) |
-| `call_outline(d, seq)` | 可见块数、字符数、命中比例与边界块 | 二分定位边界，再统计可见块的状态 |
+| `call_outline(d, seq)` | 可见块数、字符数、命中比例与边界块 | 二分定位边界与命中/跨界/未命中切分点，O(log B) |
 | `block_users(d, idx)` | 携带指定块的调用范围 | 分别在 `ctxns` 和 `vfs` 中求右侧插入点 |
 | `block_use_counts(d)` | 每个块的累计携带次数 | 对调用的可见区间做差分，再求前缀和，复杂度为 O(块数 + 调用数) |
 | `global_stats()` | 跨会话用量、工具归因、排行与冷启动 | 聚合各会话摘要 |
