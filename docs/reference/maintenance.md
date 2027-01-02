@@ -21,7 +21,7 @@
 | `pricing.py` | 公开刊例价估算表，用于跨平台成本排序与横向对比 |
 | `start.sh` / `install-desktop.sh` / `token-trace.desktop` | Linux 一键启动（纯 Python 探活与关停，不依赖 `curl`，支持 `TRACE_PYTHON`）、启动器安装与模板 |
 | `windows/` | 源码启动器 `start.cmd` / `start.ps1`、查询入口 `bin/tt.cmd`、快捷方式和 PATH 注册脚本 `install-shortcut.ps1`、可选签名入口 `sign-release.ps1` |
-| `scripts/` | 发行构建（`build_win_bat.py`、`build_deb.sh`、`build_deb.py`、`build_wheel.py`、`release.sh`、`VERSION`）、回归自检（`selftest.py`、`test_*.py`）、独立压缩校验（`verify_compact.py`）、演示与文档图生成（`make_demo.py`、`render_readme.py`、`make_icon.py`）、校验清单（`make_checksums.py`）、加载耗时探针（`probe_load.py`） |
+| `scripts/` | 发行构建（`build_win_bat.py`、`build_deb.sh`、`build_deb.py`、`build_wheel.py`、`release.sh`、`VERSION`）、回归自检（`selftest.py`、`test_*.py`）、独立压缩校验（`verify_compact.py`）、演示与文档图生成（`make_demo.py`、`render_readme.py`、`make_icon.py`）、校验清单（`make_checksums.py`）、加载耗时探针（`probe_load.py`）、分源解析耗时探针（`probe_sources.py`） |
 | `assets/` | `TokenTrace.ico`（内嵌进单 bat、供快捷方式用）与 `token-trace.png`（Linux hicolor 图标） |
 | `skills/` | `skills/token-trace/SKILL.md` 是独立分发的通用查询与协作指引。平台差异和完整接口表留在手册。 |
 | `docs/` | [文档目录](../README.md)、安装、使用、[API 总表](../API.md)与发行记录 |
