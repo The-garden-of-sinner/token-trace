@@ -183,7 +183,7 @@ def _listed_skills(text):
 
 
 def _injection_kind(src, block, text):
-    if src == "zcode" and block.get("l", "").startswith("附件 · "):
+    if src in ("zcode", "opencode") and block.get("l", "").startswith("附件 · "):
         return "attachment"
     if text.startswith("<skills_instructions>") and text.endswith("</skills_instructions>"):
         return "skills_instructions"

@@ -76,6 +76,7 @@ class CodexCache(unittest.TestCase):
         env = dict(os.environ, HOME=str(self.home), WORKBUDDY_HOME=str(self.home),
                    CODEX_HOME=str(self.home / "codex"), ZCODE_HOME=str(self.home / "zc"),
                    AG_HOME=str(self.home / "ag"), DSH_HOME=str(self.home / "dsh"),
+                   OPENCODE_HOME=str(self.home / "opencode"),
                    TRACE_NO_PARALLEL="1", CACHE_MODE=mode, SAVE_INDEX=str(int(save_index)),
                    RUN_SYNC_NOW="1" if run_sync else "",
                    APPEND_DURING_SCAN=str(self.main) if append_during else "")

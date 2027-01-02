@@ -34,7 +34,7 @@ def choice(q, name, options):
 
 
 _UUID_RX = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
-_EXCLUDE_PREFIXES = ("codex-", "antigravity-", "dsh-", "zcode-")
+_EXCLUDE_PREFIXES = ("codex-", "antigravity-", "dsh-", "zcode-", "opencode-")
 
 
 def _no_match(_sid):

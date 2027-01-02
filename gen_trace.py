@@ -746,7 +746,7 @@ def build(path, full=False, tokens=True, rows=None, lean=False, scan=False, file
     可见区间起点块号）与 compact（该调用是否紧随压缩）。所有统计用 [vf, ctxN)。
     """
     if isinstance(path, str) and path.startswith(
-            ("codex://", "zcode://", "dsh://", "antigravity://")):
+            ("codex://", "zcode://", "dsh://", "antigravity://", "opencode://")):
         from sources import bridge
         if path.startswith("codex://"):
             from sources import codex
@@ -2280,7 +2280,8 @@ def skip_codex_deep(s):
     return agent == "codex-guardian" or (SKIP_SUBAGENTS and agent == "codex-subagent")
 
 
-_EXT_SOURCES = ("codex", "zcode", "dsh", "antigravity")
+_EXT_SOURCES = ("codex", "zcode", "dsh", "antigravity", "opencode")
+_WHOLE_EXT_SOURCES = ("zcode", "opencode")
 
 
 def _cpu_workers():
@@ -2592,13 +2593,13 @@ def _ext_rev(s, sig_maps):
         return ("antigravity", f, sig_maps["antigravity"].get(f))
     if src == "dsh":
         return ("dsh", f, sig_maps["dsh"].get(f))
-    if src == "zcode":
+    if src in _WHOLE_EXT_SOURCES:
         ver = s.get("_ver")
         if ver is not None:
-            return ("zcode", s.get("id"), ver,
+            return (src, s.get("id"), ver,
                     s.get("raw_calls"), s.get("calls"), s.get("pin"), s.get("pout"),
                     s.get("mtime"), s.get("ai"))
-        return ("zcode", sig_maps["zcode_sig"],
+        return (src, sig_maps.get(src + "_sig"),
                 s.get("calls"), s.get("pin"), s.get("pout"), s.get("mtime"))
     return None
 
@@ -2903,12 +2904,13 @@ def _scan_sources(changed, force, light=False, local_ws=None):
     codex_sigs = ext_by_src.get("codex", ()) if ext_by_src else ()
     agy_sigs = ext_by_src.get("antigravity", ()) if ext_by_src else ()
     dsh_sigs = tuple(ext_by_src.get("dsh", ())) if ext_by_src else ()
-    zcode_sigs = tuple(ext_by_src.get("zcode", ())) if ext_by_src else ()
+    whole_sigs = {wsrc: (tuple(ext_by_src.get(wsrc, ())) if ext_by_src else ())
+                  for wsrc in _WHOLE_EXT_SOURCES}
     sig_maps = {
         "codex": dict(codex_sigs),
         "antigravity": dict(agy_sigs),
         "dsh": dict(dsh_sigs),
-        "zcode_sig": zcode_sigs,
+        **{wsrc + "_sig": whole_sigs[wsrc] for wsrc in _WHOLE_EXT_SOURCES},
     }
 
     codex_changed = []
@@ -3001,10 +3003,12 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                 if hit is None or hit[0] != dsig:
                     dsh_changed.append(df)
                     dsh_sizes[df] = dsig[1]
-            if not zcode_sigs:
-                _EXT_SRC_CACHE.pop("zcode", None)
-            elif _EXT_SRC_CACHE.get("zcode", (None,))[0] != zcode_sigs:
-                dirty_whole_srcs.append("zcode")
+            for wsrc in _WHOLE_EXT_SOURCES:
+                wsig = whole_sigs[wsrc]
+                if not wsig:
+                    _EXT_SRC_CACHE.pop(wsrc, None)
+                elif _EXT_SRC_CACHE.get(wsrc, (None,))[0] != wsig:
+                    dirty_whole_srcs.append(wsrc)
 
     def _apply_cached_digest(s):
         """若该外部会话 digest 命中逐会话缓存，直接挂上并返回 True。"""
@@ -3425,17 +3429,18 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                                     ext_had_error = True
                                     part = _cached_whole_src(src_name)
                                 else:
-                                    _EXT_SRC_CACHE[src_name] = (zcode_sigs, raw_part)
+                                    _EXT_SRC_CACHE[src_name] = (whole_sigs[src_name], raw_part)
                                     part = [dict(s) for s in raw_part]
                                 external.extend(part)
                                 if not light and part:
                                     _submit_digests(part, lambda s: (s.get("calls") or 0))
                             f_exts.clear()
-                            if "zcode" not in dirty_whole_srcs:
-                                part = _cached_whole_src("zcode")
-                                external.extend(part)
-                                if not light and part:
-                                    _submit_digests(part, lambda s: (s.get("calls") or 0))
+                            for wsrc in _WHOLE_EXT_SOURCES:
+                                if wsrc not in dirty_whole_srcs:
+                                    part = _cached_whole_src(wsrc)
+                                    external.extend(part)
+                                    if not light and part:
+                                        _submit_digests(part, lambda s: (s.get("calls") or 0))
                     if light:
                         local = []
                         for f in futs_single:
@@ -3545,16 +3550,17 @@ def _scan_sources(changed, force, light=False, local_ws=None):
                 had_err = True
             new_ds.append(it)
         out_ext.extend(_assemble_dsh(new_ds))
-        if "zcode" in dirty_whole_srcs:
-            raw_part = _scan_one_source("zcode")
-            if raw_part is None:
-                had_err = True
-                out_ext.extend(_cached_whole_src("zcode"))
+        for wsrc in _WHOLE_EXT_SOURCES:
+            if wsrc in dirty_whole_srcs:
+                raw_part = _scan_one_source(wsrc)
+                if raw_part is None:
+                    had_err = True
+                    out_ext.extend(_cached_whole_src(wsrc))
+                else:
+                    _EXT_SRC_CACHE[wsrc] = (whole_sigs[wsrc], raw_part)
+                    out_ext.extend(dict(s) for s in raw_part)
             else:
-                _EXT_SRC_CACHE["zcode"] = (zcode_sigs, raw_part)
-                out_ext.extend(dict(s) for s in raw_part)
-        else:
-            out_ext.extend(_cached_whole_src("zcode"))
+                out_ext.extend(_cached_whole_src(wsrc))
         return out_ext, had_err
 
     if light:

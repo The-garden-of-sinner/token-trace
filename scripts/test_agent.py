@@ -40,6 +40,7 @@ def setup(home):
     global T
     os.environ.update(HOME=str(home), WORKBUDDY_HOME=str(home), CODEX_HOME=str(home/"codex"),
                       ZCODE_HOME=str(home/"zcode"), DSH_HOME=str(home/"dsh"), AG_HOME=str(home/"ag"),
+                      OPENCODE_HOME=str(home/"opencode"),
                       XDG_CONFIG_HOME=str(home/"config"), TRACE_NO_PARALLEL="1", TRACE_NO_LIGHT_INDEX="1",
                       TRACE_PRIVACY_FILE=str(home/"privacy.json"), TRACE_PERF_FILE=str(home/"perf.json"),
                       TRACE_INDEX_CACHE="", TRACE_MONITOR_URL=" ", TRACE_TOKEN="")

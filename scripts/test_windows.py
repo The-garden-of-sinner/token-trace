@@ -229,7 +229,7 @@ class PackagedServer(unittest.TestCase):
             self.env["SystemRoot"] = str(self.home)
         else:
             self.env["TRACE_TEST_SKIP_REGISTER"] = "1"
-        for name in ("CODEX_HOME", "DSH_HOME", "WORKBUDDY_HOME", "ZCODE_HOME", "AG_HOME"):
+        for name in ("CODEX_HOME", "DSH_HOME", "WORKBUDDY_HOME", "ZCODE_HOME", "AG_HOME", "OPENCODE_HOME"):
             self.env[name] = str(self.home/name)
         self.addCleanup(self.stop)
 

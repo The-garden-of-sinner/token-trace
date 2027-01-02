@@ -116,7 +116,7 @@ def _candidate(d, row):
     i = len(ctx) - 1
     if start.get("idle_disabled") or i < start["at"] or ctx[i]["k"] != "assistant" or not ctx[i]["t"].strip():
         return None
-    if src not in ("codex", "workbuddy", "zcode", "dsh", "antigravity"):
+    if src not in ("codex", "workbuddy", "zcode", "dsh", "antigravity", "opencode"):
         return None
     blocked = d["meta"].get("_wait_blocked", ())
     if i in blocked or d["s"].get("is_sub"):

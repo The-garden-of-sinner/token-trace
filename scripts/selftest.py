@@ -100,7 +100,7 @@ def test_session_privacy():
         password = "临时 &+ " + secrets.token_hex(16)
         new_password = secrets.token_urlsafe(24)
         verifier = privacy.verifier_path(state)
-        for name in ("CODEX_HOME", "ZCODE_HOME", "DSH_HOME", "AG_HOME"):
+        for name in ("CODEX_HOME", "ZCODE_HOME", "DSH_HOME", "AG_HOME", "OPENCODE_HOME"):
             env[name] = str(root / name)
 
         def write_session(workspace, sid, text):
@@ -395,12 +395,13 @@ def test_session_data():
                 json.dumps({"type": "token_usage_record", "timestamp": "2026-03-01T00:00:02.000Z",
                             "payload": {"usage": {"input_tokens": tok_v, "output_tokens": 10}}}),
             ]) + "\n", encoding="utf-8")
-        from sources import antigravity as _ag_inc, dsh as _dsh_inc, zcode as _zc_inc
+        from sources import antigravity as _ag_inc, dsh as _dsh_inc, opencode as _oc_inc, zcode as _zc_inc
         from sources import bridge as _br_inc
         old_cx_home = codex.CODEX_HOME
         old_ag_home = _ag_inc.AG_HOME
         old_dsh_home = _dsh_inc.DSH_HOME
         old_zc_home = _zc_inc.ZCODE_HOME
+        old_oc_home = _oc_inc.OPENCODE_HOME
         saved_inc = (dict(T.G._EXT_DEEP_CACHE), dict(T.G._EXT_CODEX_FILES),
                      dict(T.G._EXT_CODEX_MERGED), dict(T.G._EXT_DIGEST_CACHE),
                      dict(_br_inc._CACHE), dict(T.G._EXT_AGY_FILES),
@@ -414,6 +415,7 @@ def test_session_data():
             _ag_inc.AG_HOME = empty_inc
             _dsh_inc.DSH_HOME = empty_inc
             _zc_inc.ZCODE_HOME = empty_inc
+            _oc_inc.OPENCODE_HOME = empty_inc
             T.G._EXT_DEEP_CACHE.update(sig=None, no_rows=None, out=None)
             T.G._EXT_CODEX_FILES.clear()
             T.G._EXT_CODEX_MERGED.clear()
@@ -458,6 +460,7 @@ def test_session_data():
             _ag_inc.AG_HOME = old_ag_home
             _dsh_inc.DSH_HOME = old_dsh_home
             _zc_inc.ZCODE_HOME = old_zc_home
+            _oc_inc.OPENCODE_HOME = old_oc_home
             T.G._EXT_DEEP_CACHE.clear()
             T.G._EXT_DEEP_CACHE.update(saved_inc[0])
             T.G._EXT_CODEX_FILES.clear()
@@ -719,7 +722,7 @@ def test_desktop_launcher():
         env = dict(os.environ, TRACE_TOKEN=token, TRACE_PORT=str(port), TRACE_NO_BROWSER="1",
                    TRACE_LOG=tmp + "/service.log", TRACE_NO_UPDATE_CHECK="1", TRACE_MONITOR_URL=" ",
                    TRACE_PRIVACY_FILE=tmp + "/privacy.json", PYTHONUNBUFFERED="1")
-        for var in ("WORKBUDDY_HOME", "CODEX_HOME", "ZCODE_HOME", "DSH_HOME", "AG_HOME"):
+        for var in ("WORKBUDDY_HOME", "CODEX_HOME", "ZCODE_HOME", "DSH_HOME", "AG_HOME", "OPENCODE_HOME"):
             env[var] = tmp + "/fixtures"
         cmd = [str(app / "start.sh"), "desktop"]
 
@@ -796,7 +799,7 @@ def main():
         # 外部源模块在首次 scan 时才把 HOME 固化成模块常量，必须在第一次
         # STORE.sessions() 之前把它们指向演示目录下的空子目录。变量名以源码为准：
         # antigravity 读的是 AG_HOME（不是 ANTIGRAVITY_HOME）。
-        for _var in ("CODEX_HOME", "ZCODE_HOME", "DSH_HOME", "AG_HOME"):
+        for _var in ("CODEX_HOME", "ZCODE_HOME", "DSH_HOME", "AG_HOME", "OPENCODE_HOME"):
             _empty = os.path.join(demo_dir, "_empty_" + _var.lower())
             os.makedirs(_empty, exist_ok=True)
             os.environ[_var] = _empty
@@ -2105,13 +2108,16 @@ def main():
               "平台切换：有数据的平台可点，当前平台高亮")
         # 平台注册表与切换栏：全称给宽屏、短名留给窄屏，无数据的新平台置灰
         sw = T.plat_switch(tri, "", "/stats")
-        check(len(T.PLATFORMS) == 5
+        check(len(T.PLATFORMS) == 6
               and T.PLAT_NAME["dsh"] == "DeepSeek Harness"
               and T.PLAT_SHORT["antigravity"] == "AG"
+              and T.PLAT_NAME["opencode"] == "OpenCode"
+              and T.PLAT_SHORT["opencode"] == "OC"
               and '<span class="pfull">DeepSeek Harness</span>' in sw
               and '<span class="pshort">DSH</span>' in sw
-              and "无 Antigravity 会话记录" in sw,
-              "平台注册表：DSH 全称、Antigravity 短名，新平台无数据置灰")
+              and "无 Antigravity 会话记录" in sw
+              and "无 OpenCode 会话记录" in sw,
+              "平台注册表：DSH 全称、Antigravity/OpenCode 短名，新平台无数据置灰")
         big = 10340000000
         fake_big = [{"id": "c", "ws": "D:/x/y", "title": "t", "model": "m",
                      "models": {"m": big}, "mtime": time.time(), "calls": 1,
@@ -2477,8 +2483,9 @@ def main():
                 bad += 1
         check(bad == 0,
               "Codex 预筛不会误跳过真命中的会话（探测 %d 个，误跳过 %d）" % (probed, bad))
-        check(T._ext_files("zcode://x") is None and T._ext_files("antigravity://x") is None,
-              "sqlite 源不做字节预筛（protobuf 正文跨页会被切段，宁可整份解析）")
+        check(T._ext_files("zcode://x") is None and T._ext_files("antigravity://x") is None
+              and T._ext_files("opencode://x") is None,
+              "sqlite 源不做字节预筛（protobuf/JSON 正文跨页会被切段，宁可整份解析）")
 
         print("== 堆裁剪与预热策略 ==")
         from core import memory as memmod
@@ -4285,25 +4292,26 @@ def main():
                 }, ensure_ascii=False) + "\n")
         # spawn 子进程不继承父进程 patch，必须同时把外部源目录环境变量指向空目录
         _ic_env_keys = ("WORKBUDDY_HOME", "_TT_CACHE_GRAMS",
-                        "CODEX_HOME", "ZCODE_HOME", "DSH_HOME", "AG_HOME")
+                        "CODEX_HOME", "ZCODE_HOME", "DSH_HOME", "AG_HOME", "OPENCODE_HOME")
         _ic_saved_env = {k: os.environ.get(k) for k in _ic_env_keys}
         _ic_saved_files = dict(T.G._SCAN_FILES)
         _ic_saved_last = dict(T.G._SCAN_LAST)
         _ic_saved_ext = dict(T.G._EXT_DEEP_CACHE)
         try:
             from sources import bridge as _ic_br
-            from sources import antigravity as _ic_ag, codex as _ic_cx, dsh as _ic_ds, zcode as _ic_zc
+            from sources import antigravity as _ic_ag, codex as _ic_cx, dsh as _ic_ds, opencode as _ic_oc, zcode as _ic_zc
             os.environ["WORKBUDDY_HOME"] = _ic_wb
             # 各源 *_HOME 是导入时固化的模块常量，只改 os.environ 对主进程无效；
             # 必须同时 patch 常量并清空增量缓存，否则 scan_all 会扫回本机 146 个外部会话。
-            _ic_saved_homes = (_ic_cx.CODEX_HOME, _ic_zc.ZCODE_HOME, _ic_ds.DSH_HOME, _ic_ag.AG_HOME)
+            _ic_saved_homes = (_ic_cx.CODEX_HOME, _ic_zc.ZCODE_HOME, _ic_ds.DSH_HOME, _ic_ag.AG_HOME, _ic_oc.OPENCODE_HOME)
             _ic_saved_ext_caches = (dict(T.G._EXT_CODEX_FILES), dict(T.G._EXT_CODEX_MERGED),
                                     dict(T.G._EXT_AGY_FILES), dict(T.G._EXT_DSH_FILES),
                                     dict(T.G._EXT_SRC_CACHE), dict(T.G._EXT_DIGEST_CACHE))
             for _src_env, _src_sub, _src_mod in (("CODEX_HOME", "empty-codex", _ic_cx),
                                                  ("ZCODE_HOME", "empty-zcode", _ic_zc),
                                                  ("DSH_HOME", "empty-dsh", _ic_ds),
-                                                 ("AG_HOME", "empty-ag", _ic_ag)):
+                                                 ("AG_HOME", "empty-ag", _ic_ag),
+                                                 ("OPENCODE_HOME", "empty-opencode", _ic_oc)):
                 _src_dir = os.path.join(_ic_dir, _src_sub)
                 os.makedirs(_src_dir, exist_ok=True)
                 os.environ[_src_env] = _src_dir
@@ -4419,7 +4427,7 @@ def main():
             T.G._SCAN_LAST.update(_ic_saved_last)
             T.G._EXT_DEEP_CACHE.clear()
             T.G._EXT_DEEP_CACHE.update(_ic_saved_ext)
-            _ic_cx.CODEX_HOME, _ic_zc.ZCODE_HOME, _ic_ds.DSH_HOME, _ic_ag.AG_HOME = _ic_saved_homes
+            _ic_cx.CODEX_HOME, _ic_zc.ZCODE_HOME, _ic_ds.DSH_HOME, _ic_ag.AG_HOME, _ic_oc.OPENCODE_HOME = _ic_saved_homes
             for _cache, _saved in zip((T.G._EXT_CODEX_FILES, T.G._EXT_CODEX_MERGED, T.G._EXT_AGY_FILES,
                                        T.G._EXT_DSH_FILES, T.G._EXT_SRC_CACHE, T.G._EXT_DIGEST_CACHE),
                                       _ic_saved_ext_caches):
@@ -4831,7 +4839,7 @@ def main():
                 env=dict(os.environ, TRACE_NO_WARM_BG="1", TRACE_MONITOR_URL=" ",
                          WORKBUDDY_HOME=_lfd_dir, CODEX_HOME=_lfd_dir + "-x",
                          ZCODE_HOME=_lfd_dir + "-x", DSH_HOME=_lfd_dir + "-x",
-                         AG_HOME=_lfd_dir + "-x"))
+                         AG_HOME=_lfd_dir + "-x", OPENCODE_HOME=_lfd_dir + "-x"))
             _lsock.close()
             try:
                 _conn = HTTPConnection("127.0.0.1", _lport, timeout=10)

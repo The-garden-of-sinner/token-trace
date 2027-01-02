@@ -685,6 +685,7 @@ def _seconds(raw):
 _ISO_DAY_RX = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _EXCLUDE_SID_HELP = "排除指定会话，多个用逗号隔开（完整 SID 或裸 UUID；会合并环境变量 TT_EXCLUDE_SID）"
 _KIND_CHOICES = ("user", "injected", "tool_result", "tool_call", "assistant")
+_SRC_CHOICES = ("workbuddy", "codex", "antigravity", "dsh", "zcode", "opencode")
 # 出现在 tt --help 主列表中的命令。around/carry/relay/demo 保留兼容但不在主列表展开。
 _VISIBLE_COMMANDS = ("sessions", "search", "handoff", "brief", "audit", "compare", "timeline",
                      "block", "images", "actions", "commands", "waste", "tree", "wait", "mcp")
@@ -840,7 +841,7 @@ def parser():
             g = p.add_mutually_exclusive_group(required=True)
             g.add_argument("sid", nargs="?", metavar="SID", help="已选定的会话 ID")
             g.add_argument("--here", action="store_true", help="查当前工作区，有多个候选时先列出（默认排除当前会话）")
-            p.add_argument("--src", choices=("workbuddy", "codex", "antigravity", "dsh", "zcode"),
+            p.add_argument("--src", choices=_SRC_CHOICES,
                            help="按平台筛选候选会话")
             p.add_argument("--exclude-sid", help=_EXCLUDE_SID_HELP)
             sg = p.add_mutually_exclusive_group()
@@ -861,7 +862,7 @@ def parser():
             g.add_argument("sid", nargs="?", metavar="SID", help="已选定的会话 ID")
             g.add_argument("--here", action="store_true", help="审计当前工作区的最近会话")
             g.add_argument("--ws", help="审计指定工作区的最近会话")
-            p.add_argument("--src", choices=("workbuddy", "codex", "antigravity", "dsh", "zcode"),
+            p.add_argument("--src", choices=_SRC_CHOICES,
                            help="按平台筛选会话")
             p.add_argument("--exclude-sid", help=_EXCLUDE_SID_HELP)
             p.add_argument("--exclude-self", action="store_true",
@@ -891,7 +892,7 @@ def parser():
         else:
             if name != "sessions":
                 p.add_argument("--sid", help="只查指定会话（完整 SID）")
-            p.add_argument("--src", choices=("workbuddy", "codex", "antigravity", "dsh", "zcode"),
+            p.add_argument("--src", choices=_SRC_CHOICES,
                            help="按平台筛选（单选）")
             g = p.add_mutually_exclusive_group()
             g.add_argument("--here", action="store_true", help="当前目录最近的上级工作区（与 --ws 互斥）")

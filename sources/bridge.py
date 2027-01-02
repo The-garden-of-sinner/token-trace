@@ -1,10 +1,10 @@
-"""外部源桥接：把 Codex / ZCode / DSH / Antigravity 接进 gen_trace 的 scan_all / build。
+"""外部源桥接：把 Codex / ZCode / DSH / Antigravity / OpenCode 接进 gen_trace 的 scan_all / build。
 
 对外只暴露两个函数，形状与 gen_trace 内部契约一致：
     scan_external(force=False) -> [会话摘要 dict]
     build(path)                -> (ctx, calls, meta, turns)
 
-会话 id 带平台前缀（codex- / zcode- / dsh- / antigravity-），伪路径走 <src>://<sid>，
+会话 id 带平台前缀（codex- / zcode- / dsh- / antigravity- / opencode-），伪路径走 <src>://<sid>，
 因此下游（Store / 统计 / 搜索 / 路由）不需要知道数据来自 JSONL 还是 SQLite。
 
 单个源不可用时只跳过该源并打印一行，不影响其他平台与 WorkBuddy 主源。
@@ -13,15 +13,27 @@ import bisect
 import os
 
 try:                      # 作为包导入（gen_trace / trace_server）
-    from . import codex, zcode, dsh, antigravity
+    from . import codex, zcode, dsh, antigravity, opencode
 except ImportError:       # 直接运行本文件自测
     import codex
     import zcode
     import dsh
     import antigravity
+    import opencode
 
 _CACHE = {"sig": None, "out": []}
-_PREFIX = ("codex://", "zcode://", "dsh://", "antigravity://")
+_PREFIX = ("codex://", "zcode://", "dsh://", "antigravity://", "opencode://")
+
+
+def _sqlite_wal_sigs(path):
+    out = []
+    for suf in ("", "-wal"):
+        try:
+            st = os.stat(path + suf)
+        except OSError:
+            continue
+        out.append((path + suf, (st.st_mtime_ns, st.st_size)))
+    return out
 
 
 def source_sigs():
@@ -29,15 +41,9 @@ def source_sigs():
     cx = codex.session_file_sigs()
     ds = dsh.session_file_sigs()
     ag = antigravity.session_file_sigs()
-    zc = []
-    zp = zcode.db_path()
-    for suf in ("", "-wal"):
-        try:
-            st = os.stat(zp + suf)
-        except OSError:
-            continue
-        zc.append((zp + suf, (st.st_mtime_ns, st.st_size)))
-    return {"codex": cx, "dsh": ds, "antigravity": ag, "zcode": zc}
+    zc = _sqlite_wal_sigs(zcode.db_path())
+    oc = _sqlite_wal_sigs(opencode.db_path())
+    return {"codex": cx, "dsh": ds, "antigravity": ag, "zcode": zc, "opencode": oc}
 
 
 def _sig(by_src=None):
@@ -52,6 +58,8 @@ def _sig(by_src=None):
     for f, asig in by_src.get("antigravity", ()):
         parts.append((f, asig))
     for f, fsig in by_src.get("zcode", ()):
+        parts.append((f, fsig[0], fsig[1]))
+    for f, fsig in by_src.get("opencode", ()):
         parts.append((f, fsig[0], fsig[1]))
     return tuple(parts)
 
@@ -111,12 +119,18 @@ def scan_source(name):
             return dsh.scan()
         if name == "antigravity":
             return antigravity.scan()
+        if name == "opencode":
+            con = opencode.connect()
+            try:
+                return opencode.scan(con)
+            finally:
+                con.close()
     except Exception as e:
         print("token-trace: %s 源跳过（%s: %s）" % (name, type(e).__name__, e))
     return []
 
 
-SOURCES = ("codex", "zcode", "dsh", "antigravity")
+SOURCES = ("codex", "zcode", "dsh", "antigravity", "opencode")
 
 
 def scan_external(force=False):
@@ -150,6 +164,12 @@ def build(path, file_hint=None, tokens=True, lean=False, bloom=None):
         ctx, calls, meta, _ = dsh.build(path, file_hint=file_hint, tokens=tokens, lean=lean, bloom=bloom)
     elif path.startswith("antigravity://"):
         ctx, calls, meta, _ = antigravity.build(path, tokens=tokens, lean=lean, bloom=bloom)
+    elif path.startswith("opencode://"):
+        con = opencode.connect()
+        try:
+            ctx, calls, meta, _ = opencode.build(con, path.split("://", 1)[1], tokens=tokens, lean=lean, bloom=bloom)
+        finally:
+            con.close()
     else:
         raise KeyError(path)
     return _turn_objects(ctx, calls, meta)

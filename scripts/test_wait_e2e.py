@@ -41,6 +41,7 @@ class WaitProcess(unittest.TestCase):
                        TRACE_PERF_FILE=str(home/"prefs.json"), TRACE_IDLE_TIMEOUT="60",
                        WORKBUDDY_HOME=str(home/"wb"), CODEX_HOME=str(home/"codex"),
                        DSH_HOME=str(home/"dsh"), ZCODE_HOME=str(home/"zcode"), AG_HOME=str(home/"ag"),
+                       OPENCODE_HOME=str(home/"opencode"),
                        XDG_CONFIG_HOME=str(home/"config"), PYTHONUTF8="1")
         with cls.log.open("wb") as log:
             cls.server = subprocess.Popen([sys.executable, "-B", "-u", str(ROOT/"trace_server.py"),

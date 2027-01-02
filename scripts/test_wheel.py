@@ -69,7 +69,7 @@ class WheelTests(unittest.TestCase):
                    XDG_CONFIG_HOME=str(self.home/"config"), TRACE_TOKEN="", TRACE_INDEX_CACHE="",
                    TRACE_PRIVACY_FILE=str(self.home/"privacy.json"), TRACE_PERF_FILE=str(self.home/"perf.json"),
                    TRACE_MONITOR_URL=" ", TRACE_LOG=str(self.home/"service.log"), TRACE_IDLE_TIMEOUT="30")
-        for k in ("WORKBUDDY_HOME", "DSH_HOME", "CODEX_HOME", "ZCODE_HOME", "AG_HOME"):
+        for k in ("WORKBUDDY_HOME", "DSH_HOME", "CODEX_HOME", "ZCODE_HOME", "AG_HOME", "OPENCODE_HOME"):
             env[k] = str(self.home/k)
 
         def query(*args):

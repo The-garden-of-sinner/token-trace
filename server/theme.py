@@ -19,13 +19,14 @@ color-scheme:light;
 --warn:#C08A2E;--warn-bg:#F8EFE0;--warn-fg:#8A6220;--ok-bg:#E1F0EC;--ok-fg:#1F6155;
 --part-bg:#ECEEF2;--part-fg:#59627A;--mark:#F2DFA0;
 --p0:#1FA39A;--p1:#EF9F27;--p2:#3B82D6;
---p3:#8A63D2;--p4:#D26A9B;
+--p3:#8A63D2;--p4:#D26A9B;--p5:#5A9A58;
 /* 预计算各平台会话行与徽章莫兰迪配色，切平台时 0 次 color-mix 运行时重算 */
 --pw0-bg:#ECF4F1;--pw0-bd:#C0D6CE;--pw0-bar:#68BFB8;--pw0-hbg:#E1F0EC;--pw0-hbd:#87BEB4;--pt0-bg:#DEEFEB;--pt0-bd:#ACD0C7;--pt0-fg:#24766F;
 --pw1-bg:#F9F4E9;--pw1-bd:#E5D5B9;--pw1-bar:#F2BD6C;--pw1-hbg:#F9F0DF;--pw1-hbd:#DFBC84;--pt1-bg:#F9EEDC;--pt1-bd:#E6CFA7;--pt1-fg:#A57328;
 --pw2-bg:#EEF2F5;--pw2-bd:#C5D0D8;--pw2-bar:#7BA9E0;--pw2-hbg:#E4ECF3;--pw2-hbd:#93B0CD;--pt2-bg:#E1EAF3;--pt2-bd:#B4C6D8;--pt2-fg:#356195;
 --pw3-bg:#F3F0F5;--pw3-bd:#D3CAD8;--pw3-bar:#AF95DD;--pw3-hbg:#EDE9F3;--pw3-hbd:#B4A3CC;--pt3-bg:#EBE6F2;--pt3-bd:#CABED7;--pt3-fg:#664E92;
 --pw4-bg:#F7F1F1;--pw4-bd:#E0CCCE;--pw4-bar:#DF9AB9;--pw4-hbg:#F5E9EC;--pw4-hbd:#D3A6B5;--pt4-bg:#F5E7EB;--pt4-bd:#DEC0C8;--pt4-fg:#935270;
+--pw5-bg:#EFF4EE;--pw5-bd:#C5D6C3;--pw5-bar:#82B880;--pw5-hbg:#E6F0E4;--pw5-hbd:#93BF91;--pt5-bg:#E4EFE3;--pt5-bd:#B5CEB3;--pt5-fg:#396D37;
 /* 预计算块类型标签（16% --pX 混 --panel / 72% --pX 混 --fg），零 color-mix 运行时重算 */
 --bk0-bg:#D7EBE7;--bk0-fg:#23827B;--bk1-bg:#F8EBD5;--bk1-fg:#B87F28;--bk2-bg:#DBE6F1;--bk2-fg:#376AA6;--bk3-bg:#E8E1F0;--bk3-fg:#7054A3;--bk4-bg:#F4E2E7;--bk4-fg:#A4597B;
 /* 预计算热力图色阶（26%/46%/68%/92% --accent 混 --panel），零 color-mix 运行时重算 */
@@ -512,6 +513,7 @@ a:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid var
 [data-plat="codex"]{--pc:var(--p2);--pt-bg:var(--pt2-bg);--pt-bd:var(--pt2-bd);--pt-fg:var(--pt2-fg)}
 [data-plat="dsh"]{--pc:var(--p3);--pt-bg:var(--pt3-bg);--pt-bd:var(--pt3-bd);--pt-fg:var(--pt3-fg)}
 [data-plat="antigravity"]{--pc:var(--p4);--pt-bg:var(--pt4-bg);--pt-bd:var(--pt4-bd);--pt-fg:var(--pt4-fg)}
+[data-plat="opencode"]{--pc:var(--p5);--pt-bg:var(--pt5-bg);--pt-bd:var(--pt5-bd);--pt-fg:var(--pt5-fg)}
 /* 块类型标签：与全库画像图例 / 上下文趋势带共用 --p0..--p4，
    tool_result / injected / user / tool_call / assistant 各一色，深浅主题自动跟随。
    使用预计算 sRGB 令牌 --bk0..--bk4，避免每屏 40+ 个芯片触发运行时 color-mix。 */
@@ -700,12 +702,13 @@ color-scheme:dark;
 --warn:#D9A441;--warn-bg:#332A18;--warn-fg:#E3BC72;--ok-bg:#173029;--ok-fg:#7FCFB2;
 --part-bg:#262B35;--part-fg:#AAB6CC;--mark:#6B5417;
 --p0:#4FCFC2;--p1:#E0AE4B;--p2:#6BA9EE;
---p3:#B292F0;--p4:#E88FB8;
+--p3:#B292F0;--p4:#E88FB8;--p5:#7CC479;
 --pw0-bg:#243337;--pw0-bd:#39595C;--pw0-bar:#419E95;--pw0-hbg:#273E40;--pw0-hbd:#448583;--pt0-bg:#263A3D;--pt0-bd:#3B6264;--pt0-fg:#88D8D0;
 --pw1-bg:#31302C;--pw1-bd:#595242;--pw1-bar:#A98640;--pw1-hbg:#3D392E;--pw1-hbd:#8A7549;--pt1-bg:#39362D;--pt1-bd:#635942;--pt1-fg:#E2C387;
 --pw2-bg:#27303B;--pw2-bd:#3F5166;--pw2-bar:#5582B5;--pw2-hbg:#2B3847;--pw2-hbd:#527298;--pt2-bg:#2A3543;--pt2-bd:#435870;--pt2-fg:#99C0EC;
 --pw3-bg:#2D2E3B;--pw3-bd:#4F4C66;--pw3-bar:#8872B7;--pw3-hbg:#363447;--pw3-hbd:#746799;--pt3-bg:#333243;--pt3-bd:#575171;--pt3-fg:#C5B2ED;
 --pw4-bg:#322E36;--pw4-bd:#5B4B5A;--pw4-bar:#AF708E;--pw4-hbg:#3E343E;--pw4-hbd:#8E667E;--pt4-bg:#3A323C;--pt4-bd:#665061;--pt4-fg:#E6B0CA;
+--pw5-bg:#263228;--pw5-bd:#3E5841;--pw5-bar:#5E9B5C;--pw5-hbg:#2B3C2E;--pw5-hbd:#558356;--pt5-bg:#29392C;--pt5-bd:#446447;--pt5-fg:#9ED89B;
 --bk0-bg:#243B3C;--bk0-fg:#79D5CD;--bk1-bg:#3B3629;--bk1-fg:#E1BE77;--bk2-bg:#293543;--bk2-fg:#8DBAEC;--bk3-bg:#343144;--bk3-fg:#C0AAEE;--bk4-bg:#3D313B;--bk4-fg:#E7A7C5;
 --hm1:#324949;--hm2:#426A66;--hm3:#548E86;--hm4:#68B5A8;
 --upd-bg:#2A3731;--upd-bd:#41524A;--sw-knob:#E4E6E8;--sw-bar-on:#1E5550;
@@ -957,6 +960,7 @@ details.grp{animation:none}
 .session-row[data-src="codex"]{--pc:var(--p2);--pw-bg:var(--pw2-bg);--pw-bd:var(--pw2-bd);--pw-bar:var(--pw2-bar);--pw-hbg:var(--pw2-hbg);--pw-hbd:var(--pw2-hbd)}
 .session-row[data-src="dsh"]{--pc:var(--p3);--pw-bg:var(--pw3-bg);--pw-bd:var(--pw3-bd);--pw-bar:var(--pw3-bar);--pw-hbg:var(--pw3-hbg);--pw-hbd:var(--pw3-hbd)}
 .session-row[data-src="antigravity"]{--pc:var(--p4);--pw-bg:var(--pw4-bg);--pw-bd:var(--pw4-bd);--pw-bar:var(--pw4-bar);--pw-hbg:var(--pw4-hbg);--pw-hbd:var(--pw4-hbd)}
+.session-row[data-src="opencode"]{--pc:var(--p5);--pw-bg:var(--pw5-bg);--pw-bd:var(--pw5-bd);--pw-bar:var(--pw5-bar);--pw-hbg:var(--pw5-hbg);--pw-hbd:var(--pw5-hbd)}
 .session-row[data-src]>.row{background:var(--pw-bg,var(--panel2));border-color:var(--pw-bd,var(--line));border-left-color:var(--pw-bar,var(--border))}
 .session-row[data-src]>.row:hover{background:var(--pw-hbg,var(--panel));border-color:var(--pw-hbd,var(--accent));border-left-color:var(--pc);box-shadow:none}
 .session-row[data-src]>.row.subagent{border-left-style:dashed}
@@ -983,7 +987,7 @@ details.grp{animation:none}
 .hero{position:relative;background:var(--track);
  border:1px solid var(--line);border-radius:16px;margin:0 0 20px;padding:10px;box-shadow:var(--shadow-card)}
 .hero:before{content:"";position:absolute;left:12px;right:12px;top:0;height:2px;border-radius:0 0 2px 2px;
- background:linear-gradient(90deg,var(--p0),var(--p1),var(--p2),var(--p3),var(--p4));opacity:.65}
+ background:linear-gradient(90deg,var(--p0),var(--p1),var(--p2),var(--p3),var(--p4),var(--p5));opacity:.65}
 .hero .kpi{display:grid;grid-template-columns:var(--kcols,repeat(6,minmax(0,1fr)));gap:0;margin:0 0 10px;
  background:var(--panel2);border:1px solid var(--line);border-radius:11px;
  box-shadow:inset 0 1px 0 rgba(255,255,255,.75),0 1px 2px rgba(44,42,38,.045);padding:15px 4px 16px}

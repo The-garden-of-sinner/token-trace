@@ -6,8 +6,9 @@
     dsh.py     DeepSeek Harness：session.v4.jsonl.zstd 事件流
     antigravity.py  Antigravity：~/.gemini/antigravity/conversations/*.db 的
                     protobuf 遥测（gen_metadata）+ 步骤正文（steps）
+    opencode.py OpenCode：~/.local/share/opencode/opencode.db（V2 / V1 只读 SQLite）
     _zstd.py   跨平台 zstd 解压（支持追加写的多帧文件），codex / dsh 共用
 gen_trace 只留纯函数与聚合。
 """
 
-__all__ = ["zcode", "codex", "dsh", "antigravity"]
+__all__ = ["zcode", "codex", "dsh", "antigravity", "opencode"]

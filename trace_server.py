@@ -120,6 +120,7 @@ PLATFORMS = (
     ("codex", "Codex", "Codex", "var(--p2)"),
     ("dsh", "DeepSeek Harness", "DSH", "var(--p3)"),
     ("antigravity", "Antigravity", "AG", "var(--p4)"),
+    ("opencode", "OpenCode", "OC", "var(--p5)"),
 )
 PLAT_NAME = dict((k, full) for k, full, _s, _c in PLATFORMS)
 PLAT_SHORT = dict((k, short) for k, _f, short, _c in PLATFORMS)
@@ -201,6 +202,11 @@ PLAT_DEFS_SVG = (
     '<symbol id="tt-p-antigravity" viewBox="0 0 16 16" fill="currentColor">'
     '<path d="M2.6 13.1c2.1-1.3 2.7-10.2 5.4-10.2s3.3 8.9 5.4 10.2'
     'c.6.4-.2 1.2-1.2.5-1.5-1-2.2-4.6-4.2-4.6s-2.7 3.6-4.2 4.6c-1 .7-1.8-.1-1.2-.5z"/>'
+    '</symbol>'
+    # OpenCode：极简双层几何方框标识
+    '<symbol id="tt-p-opencode" viewBox="0 0 16 16" fill="currentColor">'
+    '<path fill-rule="evenodd" clip-rule="evenodd" d="M2.2 2.2h11.6v11.6H2.2V2.2zm2.2 2.2v7.2h7.2V4.4H4.4z"/>'
+    '<rect x="6.2" y="6.2" width="3.6" height="3.6" opacity=".72"/>'
     '</symbol>'
     '</defs></svg>'
 )
@@ -2903,7 +2909,7 @@ class Store(object):
             elif src == "workbuddy":
                 target = s.get("path") or ""
                 if target.endswith(".jsonl") and not target.startswith(
-                        ("codex://", "zcode://", "dsh://", "antigravity://")):
+                        ("codex://", "zcode://", "dsh://", "antigravity://", "opencode://")):
                     res = _wb_tail_build(s["id"], target, old_d, ck)
                     if res is None and ck is not None:
                         res = _wb_tail_build(s["id"], target, None, None)
@@ -8264,7 +8270,7 @@ def _cache_forbid_dirs():
     except Exception:
         pass
     home = os.path.expanduser("~")
-    for rel in (".codex", ".claude", ".gemini/antigravity", ".zcode"):
+    for rel in (".codex", ".claude", ".gemini/antigravity", ".zcode", ".dsh", ".local/share/opencode", ".opencode"):
         p = os.path.join(home, rel)
         if os.path.isdir(p):
             dirs.append(p)
