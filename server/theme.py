@@ -57,6 +57,7 @@ a:hover{color:var(--link-h)}
 header{background:var(--panel);border-bottom:1px solid var(--line);padding:16px 0 13px;margin-bottom:20px}
 header:has(.cfg[open]){position:relative;z-index:25}
 header:has(.datepick[open]){position:relative;z-index:26}
+header:has(.info-i:hover,.info-i:focus-visible){position:relative;z-index:24}
 header:has(.upd-modal:target,.upd-result:target){position:relative;z-index:55}
 header .wrap{display:grid;grid-template-columns:1fr auto;column-gap:24px;align-items:start}
 .hd-top{display:contents}
@@ -439,6 +440,14 @@ form.searchbox button:hover{background:var(--link-h);border-color:var(--link-h);
 /* 口径 / 范围模式开关：圆角收小，更接近方形键帽；时间预设仍保持圆形胶囊 */
 .tquick.mode{border-radius:6px}
 .tquick.mode a{border-radius:4px}
+.info-i{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;
+ border-radius:50%;border:1px solid var(--line);color:var(--faint);font-size:10px;
+ font-weight:600;line-height:1;cursor:help;user-select:none;flex:none;
+ transition:color .2s var(--ease),border-color .2s var(--ease)}
+.info-i:hover,.info-i:focus-visible{color:var(--fg);border-color:var(--accent);outline:none}
+.info-i[data-tip]:hover::after,.info-i[data-tip]:focus-visible::after{max-width:260px}
+header .info-i[data-tip]::after{bottom:auto;top:calc(100% + 6px)}
+.left-toggles .info-i[data-tip]::after{left:0;transform:none}
 .sfilt-reset{margin-left:auto;font-size:11px;color:var(--muted);text-decoration:none;padding:3px 10px;
  border:1px solid var(--line);border-radius:999px;white-space:nowrap}
 .sfilt-reset:hover{color:var(--link-h);border-color:var(--accent)}

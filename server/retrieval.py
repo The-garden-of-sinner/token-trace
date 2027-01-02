@@ -37,27 +37,37 @@ _UUID_RX = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F
 _EXCLUDE_PREFIXES = ("codex-", "antigravity-", "dsh-", "zcode-")
 
 
+def _no_match(_sid):
+    return False
+
+
 def exclude_sid_matcher(raw):
-    """排除匹配器：完整 SID 精确匹配；裸 UUID 也匹配已知平台前缀形式（含 dsh-session-<uuid>）。
+    """排除匹配器：完整 SID 精确匹配；裸 UUID 大小写不敏感匹配 WorkBuddy 或已知平台前缀形式（含 dsh-session-<uuid>）。
 
     裸 UUID 匹配要求 UUID 前为 '-'（如 codex-<uuid>、session-<uuid>），不匹配下划线紧邻的 session_<hex>。
     """
-    tokens = {x.strip() for x in (raw or "").split(",") if x.strip()}
-    uuids = {t.lower() for t in tokens if _UUID_RX.fullmatch(t)}
-    suffixes = tuple("-" + u for u in uuids)
+    if not raw:
+        return _no_match
+    tokens = {x.strip() for x in raw.split(",") if x.strip()}
+    if not tokens:
+        return _no_match
+    uuids = {t.lower() for t in tokens if len(t) == 36 and _UUID_RX.fullmatch(t)}
+    if not uuids:
+        return tokens.__contains__
 
     def match(sid):
         if sid in tokens:
             return True
-        if suffixes and sid.startswith(_EXCLUDE_PREFIXES):
-            body = sid.split("-", 1)[1].lower()
-            if body in uuids or body.endswith(suffixes):
-                return True
+        n = len(sid)
+        if n == 36:
+            return sid.lower() in uuids
+        if n > 37 and sid[-37] == "-" and sid.startswith(_EXCLUDE_PREFIXES):
+            return sid[-36:].lower() in uuids
         return False
     return match
 
 
-def exclusion_meta(host, q, base=None):
+def exclusion_meta(host, q, base=None, *, matcher=None):
     """显式传入 exclude_sid 时在 meta 顶层回显实际被排除的公开会话 ID。
 
     未传 exclude_sid 时直接返回空字典，绝不求值会话列表（保护快照复用与零重扫路径）。
@@ -67,7 +77,7 @@ def exclusion_meta(host, q, base=None):
         return {}
     if base is None:
         base = host.STORE.sessions(light_ok=True)
-    match = exclude_sid_matcher(raw)
+    match = matcher if matcher is not None else exclude_sid_matcher(raw)
     return {"excluded_sids": sorted({s["id"] for s in base if match(s["id"])})}
 
 
@@ -89,8 +99,9 @@ def selected(host, q, base):
         sessions = [s for k, s in keys if k == parent]
     elif ws:
         sessions = [s for s in sessions if workspace_matches(s, ws, mode)]
-    return sorted((s for s in sessions if not excluded(s["id"])),
-                  key=lambda s: -(s.get("mtime") or 0))
+    if excluded is not _no_match:
+        sessions = [s for s in sessions if not excluded(s["id"])]
+    return sorted(sessions, key=lambda s: -(s.get("mtime") or 0))
 
 
 def dates(host, q):
@@ -247,7 +258,7 @@ def _list_blocks(host, q, base, *, started, mode, reverse, scope, kinds, limit, 
                     **exclusion_meta(host, q, base))
 
 
-def search(host, q, base, find=False):
+def search(host, q, base, find=False, *, rows_only=False):
     term = param(q, "q")
     sid_arg = param(q, "sid")
     has_after = "after" in q and param(q, "after") != ""
@@ -264,7 +275,13 @@ def search(host, q, base, find=False):
     reverse = choice(q, "sort", ("default", "latest")) == "latest"
     mode = choice(q, "time_by", ("mtime", "event"))
     group = choice(q, "group", ("none",) if find else ("none", "session")) == "session"
-    scope = "blocks" if find else choice(q, "scope", ("all", "blocks", "turns", "outputs"))
+    if find:
+        req_scope = param(q, "scope")
+        if req_scope and req_scope != "blocks":
+            raise BadQuery("find only supports scope=blocks")
+        scope = "blocks"
+    else:
+        scope = choice(q, "scope", ("all", "blocks", "turns", "outputs"))
     kinds = {k.strip() for k in param(q, "kind").split(",") if k.strip()}
     if kinds and (not kinds.issubset(host.TYPES) or scope not in ("all", "blocks")):
         raise BadQuery("kind expects block types and scope=blocks or all")
@@ -371,9 +388,12 @@ def search(host, q, base, find=False):
                 order="session_mtime_desc, " + ("latest_first" if reverse else "source_order"),
                 scan_ms=int((time.monotonic() - started) * 1000))
     if find:
+        find_meta = dict(meta, total_hits=sum(r["count"] for r in rows),
+                         **exclusion_meta(host, q, base))
+        if rows_only:
+            return rows, find_meta
         result = host.paged(rows[off:off+limit], len(rows), off, limit, "/api/find", q)
-        result["meta"].update(meta, total_hits=sum(r["count"] for r in rows),
-                              **exclusion_meta(host, q, base))
+        result["meta"].update(find_meta)
         return result
     return host.env(rows, total=len(rows), limit=limit, per_session=per, group=group,
                     capped_sessions=capped_sessions, truncated=clipped or len(rows) == limit, **meta,

@@ -680,6 +680,11 @@ def _clean_csv(raw):
     return list(dict.fromkeys(x.strip() for x in (raw or "").split(",") if x.strip()))
 
 
+def _is_multi_cmd(cmd, params):
+    return cmd in ("sessions", "search", "actions", "commands", "waste", "carry", "compare") or (
+        cmd in ("handoff", "audit") and "ws" in params)
+
+
 def _self_session_sids(env=None):
     """在调用方进程按环境变量识别当前会话在 tt 中的 SID（WB 为裸 UUID，Codex 为 codex-<uuid>）。
 
@@ -1098,8 +1103,7 @@ def build_request(args):
             raise ValueError("waste --by-tool 视图按工具汇总全量结果，不支持 --reason、--min-tokens 或 --max-sessions")
     # 排除项统一在 CLI 合并：显式 --exclude-sid、环境变量 TT_EXCLUDE_SID、当前会话。
     # TT_EXCLUDE_SID 只作用于跨会话查询，避免污染 handoff SID 等单会话调用。
-    is_multi = cmd in ("sessions", "search", "actions", "commands", "waste", "carry", "compare") or (
-        cmd in ("handoff", "audit") and "ws" in params)
+    is_multi = _is_multi_cmd(cmd, params)
     manual_excl = _clean_csv(params.get("exclude_sid"))
     auto_excl = []
     if cmd == "handoff" and here and not include_self:
@@ -1107,7 +1111,7 @@ def build_request(args):
     if exclude_self:
         own = _self_session_sids()
         if not own:
-            raise ValueError("--exclude-self 未能识别当前会话（需要有效的 CODEBUDDY_SESSION_ID 或 CODEX_THREAD_ID）")
+            raise ValueError("--exclude-self 未能识别当前会话（需要有效的 CODEBUDDY_SESSION_ID、CLAUDE_SESSION_ID 或 CODEX_THREAD_ID）")
         auto_excl.extend(own)
     merged = list(manual_excl)
     for item in auto_excl:
@@ -1198,8 +1202,8 @@ def build_request(args):
         # 关键词翻页走块级精确检索 /api/find（原生支持 offset 与分页 meta）。
         if params.get("group") == "session":
             raise ValueError("关键词 --offset 翻页不支持 --group，请去掉 --group 后翻页")
-        if params.get("scope", "blocks") not in ("blocks", "all"):
-            raise ValueError("关键词 --offset 翻页仅支持 --scope blocks 或 all")
+        if params.get("scope", "blocks") != "blocks":
+            raise ValueError("关键词 --offset 翻页仅支持 --scope blocks（块级检索）")
         params.pop("per", None)
         return "/api/find", params
     return "/api/" + cmd, params
@@ -1257,6 +1261,9 @@ def render(doc, cmd, lang="zh"):
         print_messages(data)
         print("下一次 --after-idx %d" % meta["next_after_idx"])
         return
+    if cmd == "carry" and meta.get("date_basis") == "session_mtime":
+        print("按会话修改日圈选整段会话（%s ~ %s · 全量 %d 个会话，不受 12 会话上限约束）" %
+              (meta.get("from") or "最早", meta.get("to") or "今天", meta.get("sessions", 0)))
     for r in data:
         if cmd == "sessions":
             print("%s · %s · %s · %s" % (r["id"], r["src"], r["title"], r["ws"]))
@@ -1264,7 +1271,8 @@ def render(doc, cmd, lang="zh"):
             for m in r.get("matches", [r]):
                 idx = m.get("block_idx", m.get("idx"))
                 ref = "#%s" % idx if idx is not None else "seq=%s" % m.get("seq")
-                print("%s %s %s  %s" % (r["sid"], ref, m["label"], m["snippet"]))
+                cnt = " [%d 处]" % m["count"] if m.get("count", 1) > 1 else ""
+                print("%s %s %s%s  %s" % (r["sid"], ref, m["label"], cnt, m["snippet"]))
         elif cmd in ("actions", "commands"):
             print("%s #%d %s [%s/%s]%s %s\n%s" % (
                 r["sid"], r["idx"], r["tool"], r["status"], r["status_basis"], execution_label(r),
@@ -1284,12 +1292,16 @@ def render(doc, cmd, lang="zh"):
         print("合计 " + json.dumps(meta["totals"], ensure_ascii=False))
     if not data:
         print("没有匹配记录")
-    if cmd == "search" and meta.get("capped_sessions") and meta.get("per_session"):
-        print("搜索触及上限，可调大每会话条数 --per 和总条数 --limit。")
+    if cmd == "search" and meta.get("next") and "offset" in meta and meta.get("limit"):
+        hits_note = "，%d 处匹配" % meta["total_hits"] if meta.get("total_hits") else ""
+        print("下一页可加 --offset %d（共 %d 块命中%s）。" % (
+            meta["offset"] + meta["limit"], meta.get("total", 0), hits_note))
+    elif cmd == "search" and meta.get("capped_sessions") and meta.get("per_session"):
+        print("搜索触及上限，可调大每会话条数 --per 和总条数 --limit（块级翻页可加 --offset 0）。")
+    elif cmd == "search" and meta.get("truncated"):
+        print("结果受限，可调整 --limit 或缩小查询范围（块级翻页可加 --offset 0）。")
     elif meta.get("next") or meta.get("has_more") or meta.get("truncated") or meta.get("capped_sessions"):
         print("结果受限，可调整 --limit 或缩小查询范围。")
-    if cmd == "search" and meta.get("next") and "offset" in meta and meta.get("limit"):
-        print("下一页可加 --offset %d（共 %d 块命中）。" % (meta["offset"] + meta["limit"], meta.get("total", 0)))
 
 
 def _print_block(data):
@@ -1602,8 +1614,13 @@ def main(argv=None):
                 or args.cmd == "block" and "idxs" in params and not isinstance(doc["data"], list)
                 or (params.get("exclude_sid") and "excluded_sids" not in doc["meta"])):
             raise RuntimeError("当前服务不支持这些筛选条件，请从新版启动器重新启动服务")
-        if getattr(args, "exclude_sid", None) and doc["meta"].get("excluded_sids") == []:
-            print("提示：--exclude-sid 未匹配到任何公开会话（--json 可见 meta.excluded_sids）", file=sys.stderr)
+        if path == "/api/find" and getattr(args, "per", None) is not None:
+            print("提示：关键词 --offset 翻页按块全局分页，已忽略 --per", file=sys.stderr)
+        has_explicit_excl = bool(
+            getattr(args, "exclude_sid", None)
+            or (_is_multi_cmd(args.cmd, params) and _clean_csv(os.environ.get("TT_EXCLUDE_SID"))))
+        if has_explicit_excl and doc["meta"].get("excluded_sids") == []:
+            print("提示：--exclude-sid / TT_EXCLUDE_SID 未匹配到任何公开会话（--json 可见 meta.excluded_sids）", file=sys.stderr)
         if args.json:
             print(json.dumps(doc, ensure_ascii=False, separators=(",", ":")))
         else:

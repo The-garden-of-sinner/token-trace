@@ -1530,11 +1530,37 @@ def stats_scope(sessions, src, ws, dfrom, dto):
 
 
 _FILTERED_CACHE = OrderedDict()
+_FILTERED_FIND_CACHE = OrderedDict()
 
 
 def _filtered_search(path, q):
     # 仅缓存已序列化的小页，不钉住旧索引。过滤后的公开快照身份也覆盖隐私切换。
     base = _T.STORE.sessions(light_ok=True)
+    if path == "/api/find":
+        off = retrieval.number(q, "offset", 0, 0, 10000000)
+        lim = retrieval.number(q, "limit", _T.FIND_MAX_BLOCKS, 1, _T.API_MAX_LIMIT)
+        find_key = tuple(sorted((k, tuple(v)) for k, v in q.items()
+                                if k not in ("token", "fresh", "refresh", "offset", "limit")))
+        entry = None
+        if _T.qstr(q, "refresh") != "1":
+            with _API_CACHE_LOCK:
+                hit = _FILTERED_FIND_CACHE.get(find_key)
+                if hit and hit[0]() is base and time.monotonic() - hit[1] < _T.FIND_CACHE_TTL:
+                    _FILTERED_FIND_CACHE.move_to_end(find_key)
+                    entry = (hit[2], hit[3])
+        if entry is None:
+            rows, find_meta = retrieval.search(_T, q, base, find=True, rows_only=True)
+            entry = (rows, find_meta)
+            if len(rows) <= 2000 and isinstance(base, _T.G.SessionIndex):
+                with _API_CACHE_LOCK:
+                    _FILTERED_FIND_CACHE[find_key] = weakref.ref(base), time.monotonic(), rows, find_meta
+                    _FILTERED_FIND_CACHE.move_to_end(find_key)
+                    while len(_FILTERED_FIND_CACHE) > 4:
+                        _FILTERED_FIND_CACHE.popitem(last=False)
+        rows, find_meta = entry
+        result = _T.paged(rows[off:off + lim], len(rows), off, lim, "/api/find", q)
+        result["meta"].update(find_meta)
+        return json_bytes(result)
     key = (path, tuple(sorted((k, tuple(v)) for k, v in q.items()
                               if k not in ("token", "fresh", "refresh"))))
     if _T.qstr(q, "refresh") != "1":
@@ -1754,7 +1780,12 @@ def _route(path, q):
         obj, st = analytics_calls(q)
         return json_bytes(obj, st)
     if path in ("/api/search", "/api/find"):
-        if path == "/api/find" or _T.qstr(q, "strict") == "1":
+        if path == "/api/find":
+            req_scope = retrieval.param(q, "scope")
+            if req_scope and req_scope != "blocks":
+                raise retrieval.BadQuery("find only supports scope=blocks")
+            retrieval.dates(_T, q)
+        elif _T.qstr(q, "strict") == "1":
             retrieval.dates(_T, q)
         if any(_T.qstr(q, key) for key in retrieval.FILTERS) or (
                 path == "/api/search" and not _T.qstr(q, "q") and _T.qstr(q, "sid")):

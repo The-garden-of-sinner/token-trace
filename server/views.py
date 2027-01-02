@@ -352,7 +352,7 @@ def v_index(q, can_manage=True):
         q, "/", time_base, dfrom, dto,
         group_name="index-cal", index=True,
         visibility=bool(public_only or rules.sessions or rules.workspaces),
-        index_split=True)
+        index_split=True, date_fallback=date_fallback)
     # 平台切换挂到大标题同一栏（header 里的 .platbar）；只在检测到外部源时出现。
     # 本机没有某个平台的会话时（没装、或还没写过记录），那一项不再可点：
     # 渲染成置灰的 span 并挂 title 说明，避免点进去看到一页空白。
@@ -590,12 +590,7 @@ def v_index(q, can_manage=True):
     # 元数据降级提示放在列表之后：它不影响会话列表本身，不该抢占首屏
     body += meta_warn
     rng_sub = ("%s ~ %s · " % (dfrom or "最早", dto or "今天")) if (dfrom or dto) else ""
-    # 「按修改日统计整段会话」「点击会话进入完整调用轨迹」已裁剪：
-    # 后续改成当前（索引的）时间戳。
-    if dfrom or dto:
-        rng_sub += "按调用日统计用量，轮次与修改时间为整段会话信息 · "
-        if date_fallback:
-            rng_sub += "%d 个会话缺调用日期，按修改日计 · " % date_fallback
+    # 日期与统计口径说明已移至对应切换按钮旁的圆圈 i 悬浮提示；副标题只保留范围与会话数。
     sub_note = ("会话数%d（含子会话%d）" % (total_shown, total_folded)) if total_folded else ("会话数%d" % total_shown)
     return _T.page("会话索引", [("索引", "")], body,
                 sub="%s%s" % (rng_sub, sub_note),
@@ -1393,7 +1388,7 @@ def _date_pick_widget(q, field, label, cur, date_href_fn, cal_href_fn,
 
 
 def _search_time_controls(q, base_path, base_params, dfrom, dto, group_name="search-cal",
-                          index=False, visibility=False, index_split=False):
+                          index=False, visibility=False, index_split=False, date_fallback=0):
     """渲染时间快捷预设（全部/今天/近7天/近30天）+ 自绘起止日历。
 
     index_split=True（首页）把「含隐私统计/仅公开」拆出去单独返回，供左侧列放置；
@@ -1444,18 +1439,29 @@ def _search_time_controls(q, base_path, base_params, dfrom, dto, group_name="sea
     vis_toggle = ""
     if index:
         by_mtime = current.get("time_by") == "mtime"
+        if by_mtime:
+            date_tip = "按最后修改日筛选整段会话；轮次、用量与修改时间均为整段会话信息。"
+        else:
+            date_tip = "只计所选日期内的模型调用用量；轮次与修改时间为整段会话信息。"
+            if date_fallback:
+                date_tip += "\n当前 %d 个会话缺调用日期，按修改日计。" % date_fallback
         label = ('<span class="tquick mode" aria-label="日期口径">'
                  '<a class="%s" href="%s" title="只计所选日期内的模型调用">调用日</a>'
-                 '<a class="%s" href="%s" title="按最后修改日计入整段会话">修改日</a></span>' %
+                 '<a class="%s" href="%s" title="按最后修改日计入整段会话">修改日</a></span>'
+                 '<span class="info-i" tabindex="0" role="note" aria-label="日期口径说明" data-tip="%s">i</span>' %
                  ("" if by_mtime else "on", _href({"time_by": ""}),
-                  "on" if by_mtime else "", _href({"time_by": "mtime"})))
+                  "on" if by_mtime else "", _href({"time_by": "mtime"}),
+                  _T.esc_attr(date_tip).replace("\n", "&#10;")))
     if visibility:
         public = current.get("public") == "1"
+        vis_tip = "含隐私统计：汇总用量包含隐私会话（仍屏蔽正文与 API）。\n仅公开：与公开 API 使用相同的会话范围。"
         vis_toggle = ('<span class="tquick mode" aria-label="统计范围">'
                       '<a class="%s" href="%s" title="包含隐私会话的汇总用量">含隐私统计</a>'
-                      '<a class="%s" href="%s" title="和公开 API 使用相同的会话范围">仅公开</a></span>' %
+                      '<a class="%s" href="%s" title="和公开 API 使用相同的会话范围">仅公开</a></span>'
+                      '<span class="info-i" tabindex="0" role="note" aria-label="统计口径说明" data-tip="%s">i</span>' %
                       ("" if public else "on", _href({"public": ""}),
-                       "on" if public else "", _href({"public": "1"})))
+                       "on" if public else "", _href({"public": "1"}),
+                       _T.esc_attr(vis_tip).replace("\n", "&#10;")))
         if not index_split:
             label += vis_toggle
     time_html = ('<span class="sfilt-g">%s'

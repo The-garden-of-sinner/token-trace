@@ -684,10 +684,10 @@ class PublicAPI(unittest.TestCase):
             with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
                 parser.parse_args(argv)
 
-        # 裸 UUID 规范化匹配：codex-、antigravity-、dsh-session-；完整 SID 与非 UUID 仍精确匹配
+        # 裸 UUID 规范化匹配（大小写不敏感）：WB 裸 UUID 与 codex-/antigravity-/dsh-/zcode-；完整 SID 精确匹配
         uid = "da171d1f-7bb2-4d6a-9a70-29dd5f7452ec"
-        match = exclude_sid_matcher("old, " + uid)
-        for sid in ("old", "codex-" + uid, "antigravity-" + uid, "dsh-session-" + uid):
+        match = exclude_sid_matcher("old, " + uid.upper())
+        for sid in ("old", uid, "codex-" + uid, "antigravity-" + uid, "dsh-session-" + uid, "zcode-" + uid):
             self.assertTrue(match(sid), sid)
         for sid in ("old2", "zcode-session_" + uid, "wb-other", "x" + uid):
             self.assertFalse(match(sid), sid)
@@ -811,16 +811,59 @@ class PublicAPI(unittest.TestCase):
         c_excl = json.loads(run_main(["waste", "--by-tool", "--here", "--exclude-sid", s, "--json"])[1])
         self.assertIn(s, c_excl["meta"]["excluded_sids"])
 
-        # 关键词 --offset 翻页与排除
+        # 关键词 --offset 翻页与排除（第一页须显式传 --offset 0 才走 /api/find 返回 next）
         term = "singleflight"
-        first = json.loads(run_main(["search", term, "--limit", "2", "--json"])[1])
-        if len(first["data"]) == 2 and first["meta"].get("next"):
-            second_doc = json.loads(run_main(["search", term, "--limit", "2", "--offset", "2", "--json"])[1])
-            self.assertEqual(second_doc["meta"]["offset"], 2)
-            ids1 = {r["idx"] for r in first["data"]}
-            ids2 = {r["idx"] for r in second_doc["data"]}
-            self.assertFalse(ids1 & ids2, (ids1, ids2))
-            self.assertIn("--offset", run_main(["search", term, "--limit", "2"])[1])
+        first = json.loads(run_main(["search", term, "--limit", "1", "--offset", "0", "--json"])[1])
+        self.assertTrue(first["meta"].get("next"), first["meta"])
+        second_doc = json.loads(run_main(["search", term, "--limit", "1", "--offset", "1", "--json"])[1])
+        self.assertEqual(second_doc["meta"]["offset"], 1)
+        ids1 = {(r["sid"], r["idx"]) for r in first["data"]}
+        ids2 = {(r["sid"], r["idx"]) for r in second_doc["data"]}
+        self.assertFalse(ids1 & ids2, (ids1, ids2))
+        rc_txt, txt_out, _ = run_main(["search", term, "--limit", "1", "--offset", "0"])
+        self.assertEqual(rc_txt, 0)
+        self.assertIn("--offset 1", txt_out)
+        self.assertNotIn("结果受限", txt_out)
+        # --per 在关键词翻页下会提示已忽略
+        rc_per, _, err_per = run_main(["search", term, "--limit", "1", "--offset", "0", "--per", "5"])
+        self.assertEqual(rc_per, 0)
+        self.assertIn("--per", err_per)
+        # /api/find 缓存：翻页复用已扫描块列表，不重扫 retrieval.search
+        from server import retrieval
+        with patch.object(retrieval, "search", wraps=retrieval.search) as spy:
+            p1 = agent.query("/api/find", q=term, sort="latest", offset="0", limit="1", refresh="1")
+            self.assertEqual(spy.call_count, 1)
+            p2 = agent.query("/api/find", q=term, sort="latest", offset="1", limit="1")
+            self.assertEqual(spy.call_count, 1)
+            self.assertEqual(p1["meta"]["total"], p2["meta"]["total"])
+            self.assertNotEqual(p1["data"][0]["idx"], p2["data"][0]["idx"])
+        # /api/find 显式传 scope=all 返回 400
+        self.assertEqual(agent.T.api_route("/api/find", parse_qs(urlencode(dict(q=term, scope="all"))))[0], 400)
+        # TT_EXCLUDE_SID 未匹配时 stderr 提示
+        out_env, err_env = io.StringIO(), io.StringIO()
+        with patch.object(cli, "fetch", side_effect=local_fetch), \
+                patch.object(cli, "_check_stale_source"), \
+                patch.dict(os.environ, dict(clean_env, TT_EXCLUDE_SID="missing-sid-xyz"), clear=False), \
+                redirect_stdout(out_env), redirect_stderr(err_env):
+            rc_env = cli.main(["search", term, "--limit", "1", "--offset", "0"])
+        self.assertEqual(rc_env, 0)
+        self.assertIn("未匹配到任何公开会话", err_env.getvalue())
+        # waste --by-tool 带日期范围时文本输出显式说明 session_mtime 口径
+        rc_bt, out_bt, _ = run_main(["waste", "--by-tool", "--here", "--days", "30"])
+        self.assertEqual(rc_bt, 0)
+        self.assertIn("按会话修改日圈选整段会话", out_bt)
+        # exclusion_meta 复用已有 base 快照：actions / waste / compare 带 exclude_sid 时只调用一次 STORE.sessions
+        from server import actions, comparison
+        with patch.object(agent.T.STORE, "sessions", wraps=agent.T.STORE.sessions) as sess_spy:
+            actions.query(agent.T, {"exclude_sid": [s]})
+            self.assertEqual(sess_spy.call_count, 1)
+        with patch.object(agent.T.STORE, "sessions", wraps=agent.T.STORE.sessions) as sess_spy:
+            actions.waste(agent.T, {"exclude_sid": [s]})
+            self.assertEqual(sess_spy.call_count, 1)
+        with patch.object(agent.T.STORE, "sessions", wraps=agent.T.STORE.sessions) as sess_spy:
+            comparison.query(agent.T, {"ws": [os.getcwd()], "ws_mode": ["here"],
+                                       "from": ["2026-12-01"], "to": ["2026-12-07"], "exclude_sid": [s]})
+            self.assertEqual(sess_spy.call_count, 1)
         third = json.loads(run_main(["search", term, "--limit", "2", "--offset", "0", "--exclude-sid", s, "--json"])[1])
         self.assertIn(s, third["meta"]["excluded_sids"])
         self.assertTrue(all(r["sid"] != s for r in third["data"]))
@@ -828,6 +871,7 @@ class PublicAPI(unittest.TestCase):
         # 无效组合退出码 1 且 stdout 干净
         for argv in (["search", term, "--offset", "2", "--group"],
                      ["search", term, "--offset", "2", "--scope", "turns"],
+                     ["search", term, "--offset", "2", "--scope", "all"],
                      ["waste", "--by-tool", "--max-sessions", "5"],
                      ["timeline", s, "62", "--after-idx", "5"]):
             rc, out, err = run_main(argv)

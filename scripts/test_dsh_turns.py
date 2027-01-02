@@ -332,8 +332,10 @@ class DshEvidence(unittest.TestCase):
                           by_cid["c2"].get("tool_status"), by_cid["c2"].get("tool_error_code")),
                          ("failed", "tool_status", "error", "CODE_RUN_FAILED"))
         self.assertEqual(history.coverage({"src": "dsh"}), "visible_range")
-        # 缺 src 的旧会话沿用默认 workbuddy，避免 v_compact 误显示「仅展示标记」。
+        # 缺 src 或 src 为空/None 的旧会话沿用默认 workbuddy，避免 v_compact 误显示「仅展示标记」。
         self.assertEqual(history.coverage({}), "visible_range")
+        self.assertEqual(history.coverage({"src": None}), "visible_range")
+        self.assertEqual(history.coverage({"src": ""}), "visible_range")
 
     def test_tool_ok_boundaries(self):
         """isError 缺失/None、isError=false 但 error 共存、shell 退出码优先。"""

@@ -12,7 +12,9 @@ from .retrieval import (BadQuery, choice, content, dates, event_in_range, exclus
 
 def _scope(host, q, base=None):
     bounds = dates(host, q)
-    targets = selected(host, q, host.STORE.sessions() if base is None else base)
+    if base is None:
+        base = host.STORE.sessions()
+    targets = selected(host, q, base)
     # 时间过滤以块事件为准，不能用最后一次 usage 时间剪掉尾部工具结果。
     if any(bounds):
         targets = [s for s in targets if s.get("rows_b") is None or
@@ -22,7 +24,7 @@ def _scope(host, q, base=None):
     return subset, bounds, {"matched_sessions": len(targets), "selected_sessions": len(subset),
                             "max_sessions": cap, "partial": len(subset) < len(targets),
                             "selection": "session mtime desc", "time_by": "event",
-                            "from": bounds[0], "to": bounds[1]}
+                            "from": bounds[0], "to": bounds[1]}, base
 
 
 def _page(host, path, q, rows, **meta):
@@ -47,7 +49,7 @@ def _matches_file(target, wanted, suffix):
 
 
 def query(host, q):
-    targets, bounds, scope = _scope(host, q)
+    targets, bounds, scope, base = _scope(host, q)
     name, term = param(q, "tool").casefold(), param(q, "q").casefold()
     file = workspace_key(param(q, "file").replace("\\", "/"))
     # 只有相对路径允许按完整路径段匹配后缀。绝对路径必须完整命中。
@@ -76,7 +78,7 @@ def query(host, q):
         rows = heapq.nlargest(offset + limit, pages(resolve), key=_action_order)[offset:]
     doc = host.paged(rows, total, offset, limit, "/api/actions", q)
     doc["meta"].update(scope=scope, missing_results=missing, ts_unit="unix_ms",
-                       **exclusion_meta(host, q))
+                       **exclusion_meta(host, q, base))
     return doc
 
 
@@ -538,7 +540,7 @@ def _top(groups, name):
 
 
 def waste(host, q, *, snapshot=None):
-    targets, bounds, scope = _scope(host, q, [snapshot["s"]] if snapshot is not None else None)
+    targets, bounds, scope, base = _scope(host, q, [snapshot["s"]] if snapshot is not None else None)
     view = choice(q, "view", ("observations", "priority"))
     priority = view == "priority"
     reason_filter = choice(q, "reason", ("all", "large_result", "repeated_read",
@@ -624,7 +626,7 @@ def waste(host, q, *, snapshot=None):
                 coverage_by_src={s["src"]: history.coverage(s) for s in targets},
                 missing_results=stats["missing_results"], skipped_lines=stats["skipped_lines"],
                 multipart_sessions=sum(s.get("_parts", 1) > 1 for s in targets),
-                **exclusion_meta(host, q),
+                **exclusion_meta(host, q, base),
                 note="重复和大返回仅供核查，观察项可能重叠。累计携带量按块去重，估算仅计有输入 usage 的调用，不能推算节省费用。"
                      "压缩后重读单列。Codex 只有标记，边界未知时可能高估，缺少返回或 usage 时可能低估。")
     for row in page:

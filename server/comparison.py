@@ -52,13 +52,13 @@ def _selected(host, q):
         raise retrieval.BadQuery("invalid src")
     base = host.STORE.sessions()
     if mode != "here" or not (src or sid):
-        return retrieval.selected(host, q, base)
+        return retrieval.selected(host, q, base), base
     # 先锁定最近工作区，避免该来源匹配不到时悄悄改查上级目录。
     if sid and not any(s["id"] == sid for s in base):
         raise KeyError(sid)
     here = {key: value for key, value in q.items() if key not in ("src", "sid")}
     return [s for s in retrieval.selected(host, here, base)
-            if (not src or s["src"] == src) and (not sid or s["id"] == sid)]
+            if (not src or s["src"] == src) and (not sid or s["id"] == sid)], base
 
 
 def _in_window(host, stamps, bounds, scope, undated):
@@ -81,7 +81,8 @@ def _candidates(host, q, bounds):
                  matched_sessions=0, fallback_sessions=0, skipped_lines=0,
                  unreadable_sessions=0, undated_calls=0, undated_tool_calls=0)
     targets = []
-    for s in _selected(host, q):
+    chosen, base = _selected(host, q)
+    for s in chosen:
         rc, rb = s.get("rows_c"), s.get("rows_b")
         has_calls = rc is None or _in_window(host, rc.ts, bounds, scope, "undated_calls")
         need_tools = True
@@ -93,7 +94,7 @@ def _candidates(host, q, bounds):
             if not cap or len(targets) < cap:
                 targets.append((s, need_tools))
     scope.update(selected_sessions=len(targets), partial=len(targets) < scope["matched_sessions"])
-    return targets, scope
+    return targets, scope, base
 
 
 def _bucket(periods, day):
@@ -227,7 +228,7 @@ def _delta(before, after):
 
 def query(host, q):
     before, after = _periods(q)
-    targets, scope = _candidates(host, q, (before["from"], after["to"]))
+    targets, scope, base = _candidates(host, q, (before["from"], after["to"]))
     windows = tuple((p["from"], p["to"]) for p in (before, after))
     cold = [s for s, tools in targets
             if tools and s.get("rows_b") is not None and s.get("rows_c") is not None]
@@ -238,6 +239,6 @@ def query(host, q):
     _finish(after)
     return host.env(dict(before=before, after=after, delta=_delta(before, after)),
                     scope=scope, retry_evidence_limit=_EVIDENCE_LIMIT,
-                    **retrieval.exclusion_meta(host, q),
+                    **retrieval.exclusion_meta(host, q, base),
                     note="差值为观察期减去前一期，每次调用的均值只计 pin > 0 的调用。"
                          "任务量、模型和记录完整性均可能变化，不能据此认定优化节省了多少。")

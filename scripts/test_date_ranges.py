@@ -173,19 +173,33 @@ class IndexScope(unittest.TestCase):
         page = render(q, self.items)
         urls = [parse_qs(urlsplit(html.unescape(href)).query)
                 for href in re.findall(r'href="(/\?[^"]+)"', page)]
-        for params in ({"refresh": "1"}, {"src": "workbuddy"}, {"order": "asc"}):
+        for params in ({"fresh": "1"}, {"src": "workbuddy"}, {"order": "asc"}):
             self.assertTrue(any(all(link.get(k) == [v] for k, v in dict(q, **params).items())
                                 for link in urls), params)
+        # 副标题不再承载日期口径说明；切换按钮旁以圆圈 i 悬浮提示展示当前口径。
+        self.assertNotIn("按调用日统计用量", page)
+        self.assertNotIn("缺调用日期", page)
+        self.assertIn('class="info-i"', page)
+        self.assertIn("按最后修改日筛选整段会话", page)
+        nodate = dict(session("nodate", "/w", {self.day: 100}), days={}, day_models={}, _day_usage={})
+        call_page = render(dict(self.bounds, ws="/w"), [nodate])
+        sub_html = re.search(r'class="sub[^"]*">(.*?)</div>', call_page, re.S) or re.search(r'class="sub[^"]*">(.*?)</p>', call_page, re.S)
+        self.assertIsNotNone(sub_html)
+        self.assertNotIn("按调用日统计用量", sub_html.group(1))
+        self.assertNotIn("缺调用日期", sub_html.group(1))
+        self.assertIn("只计所选日期内的模型调用用量", call_page)
+        self.assertIn("当前 1 个会话缺调用日期，按修改日计", call_page)
 
     def test_public_scope_follows_navigation_and_clears_independently(self):
         q = dict(self.bounds, public="1", time_by="mtime", ws="/w")
         page = render(q, self.items)
-        # 副标题不再重复口径文案；公开态由「仅公开」开关的高亮承载。
+        # 副标题不再重复口径文案；公开态由「仅公开」开关的高亮承载，详情在圆圈 i 中。
         self.assertRegex(page, r'class="on"[^>]*title="和公开 API 使用相同的会话范围"')
+        self.assertIn('aria-label="统计口径说明"', page)
         self.assertEqual(follow(page, "to", "28"), dict(q, to="2024-02-28"))
         self.assertEqual(follow(page, "to", "下个月"), dict(q, cal="2024-03", calfield="to"))
         links = [urlsplit(html.unescape(href)) for href in re.findall(r'href="(/[^"]+)"', page)]
-        for field in ("sort", "refresh", "src"):
+        for field in ("sort", "fresh", "src"):
             self.assertTrue(any(field in parse_qs(u.query) and parse_qs(u.query).get("public") == ["1"]
                                 for u in links))
         self.assertTrue(any(u.path == "/stats" and parse_qs(u.query).get("public") == ["1"]
