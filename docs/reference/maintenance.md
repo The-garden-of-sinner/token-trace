@@ -43,7 +43,7 @@
 
 ### 更新免安装练习
 
-更新界面截图时，先用 `scripts/make_demo.py` 在临时目录生成五源数据。按脚本说明将五个数据目录都指向样本，同时隔离 HOME、隐私规则与索引缓存。确认索引中只有虚构订单服务后再截图。交接页使用该项目的 WorkBuddy 主会话和 `?view=handoff`。不要截取日常使用的实例。
+更新界面截图时，先用 `scripts/make_demo.py` 在临时目录生成六源数据。按脚本说明将六个数据目录都指向样本，同时隔离 HOME、隐私规则与索引缓存。确认索引中只有虚构订单服务后再截图。交接页使用该项目的 WorkBuddy 主会话和 `?view=handoff`。不要截取日常使用的实例。
 
 README 使用的中英文 SVG 放在 `docs/figure/`。
 
@@ -62,7 +62,7 @@ README 使用的中英文 SVG 放在 `docs/figure/`。
 ```bash
 python3 -B scripts/test_docs.py                   # 文档清单、相对链接、锚点与核心口径同步校验
 python3 -B scripts/test_windows.py                # Windows 部署、迁移和运行实例复用
-python3 -B scripts/test_agent.py                  # 五源操作、文件筛选、命令状态、刷新、隐私、图片和 CLI 回归
+python3 -B scripts/test_agent.py                  # 六源操作、文件筛选、命令状态、刷新、隐私、图片和 CLI 回归
 python3 -B scripts/test_agy_results.py            # Antigravity 工具结果配对、压缩边界推断与 JSON 参数还原
 python3 -B scripts/test_bloom_adaptive.py         # 自适应 1/4/16 KiB Bloom 选档与零假阴性回归
 python3 -B scripts/test_handoff.py                # server/handoff.py 的证据、审计、候选、分页、排除与隐私回归

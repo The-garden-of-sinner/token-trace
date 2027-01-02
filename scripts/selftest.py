@@ -3866,19 +3866,22 @@ def main():
         architecture = (Path(ddir) / "reference" / "architecture.md").read_text(encoding="utf-8")
         check(re.search(r"!\[[^]]*\]\(\.\./figure/architecture\.svg\)", architecture),
               "架构文档展示技术架构图")
+        handoff_doc = (Path(ddir) / "guide" / "handoff-example.md").read_text(encoding="utf-8")
+        check(all(q in handoff_doc for q in ("tt handoff --here", "tt commands --sid")),
+              "独立交接示例保留本机查询与命令回查")
         def readme_examples(body, overview):
             visible = re.sub(r"<details>.*?</details>", "", body, flags=re.S)
             illustrations = re.findall(r"!\[[^]]*\]\(([^)]+)\)", visible)
             demo = body.find("docs/demo/demo-handoff")
-            return (all(query in visible and 0 <= body.find(query) < demo
-                        for query in ("tt handoff --here", "tt commands --sid"))
+            handoff_ref = body.find("docs/guide/handoff-example.md")
+            return (0 <= handoff_ref < demo
                     and overview in illustrations
                     and "docs/figure/architecture.svg" not in body
                     and "docs/reference/architecture.md#架构一览" in visible
                     and any(path.endswith(".png") for path in illustrations))
         check(readme_examples(rd, "docs/figure/overview.svg")
               and readme_examples(en, "docs/figure/overview.en.svg") and "Claude Code" not in rd,
-              "双语 README 展示对应语言的总览图和界面，保留本机查询示例及架构文档入口")
+              "双语 README 展示对应语言的总览图和界面，保留交接示例与架构文档入口")
         version = "v" + T.APP_VERSION
         releases = (Path(ddir) / "RELEASE.md").read_text(encoding="utf-8")
         check(all(version in body for body in (rd, en, api_doc))

@@ -4,11 +4,11 @@
 
     python3 -B scripts/make_demo.py [输出目录]        # 默认 ./.demo-data
     WORKBUDDY_HOME=<输出目录> CODEX_HOME=<输出目录>/codex ZCODE_HOME=<输出目录>/zcode \
-      DSH_HOME=<输出目录>/dsh AG_HOME=<输出目录>/ag \
+      DSH_HOME=<输出目录>/dsh AG_HOME=<输出目录>/ag OPENCODE_HOME=<输出目录>/opencode \
       python3 -B trace_server.py --port 8917
 
 场景是「订单服务 /checkout 接口 P99 延迟排查」，覆盖 WorkBuddy、Codex、
-ZCode、DSH、Antigravity 五个数据源。所有路径、命令、日志、代码、提问、
+ZCode、DSH、Antigravity、OpenCode 六个数据源。所有路径、命令、日志、代码、提问、
 回答、trace_id、token 数都是示例，不读取任何真实会话或 workbuddy.db；
 模型 ID 为平台公开标识。数值按 README 里的峰档单价公式生成，积分 / 命中率 /
 未命中三者自洽，便于截图看起来像一次真实排查而不是占位符。
@@ -1100,6 +1100,97 @@ def write_antigravity(day_off=4):
     return dbf
 
 
+def write_opencode(day_off=3):
+    """一个 OpenCode V2 SQLite 会话：opencode/opencode.db（session_v2 / session_message / session_part）。"""
+    sid = "ses-" + str(uuid.uuid5(uuid.NAMESPACE_URL, "token-trace/demo/opencode-cache-verify"))
+    base = OUT / "opencode"
+    base.mkdir(parents=True, exist_ok=True)
+    dbf = base / "opencode.db"
+    if dbf.exists():
+        dbf.unlink()
+    con = sqlite3.connect(str(dbf))
+    con.executescript("""
+        CREATE TABLE project (id TEXT PRIMARY KEY, worktree TEXT);
+        CREATE TABLE session_v2 (
+            id TEXT PRIMARY KEY, project_id TEXT, workspace_id TEXT,
+            parent_id TEXT, fork_session_id TEXT, fork_boundary TEXT,
+            directory TEXT, title TEXT, agent TEXT, model TEXT,
+            time_created INTEGER, time_updated INTEGER, idle_outcome TEXT,
+            tokens_input INTEGER, tokens_output INTEGER, tokens_reasoning INTEGER,
+            tokens_cache_read INTEGER, tokens_cache_write INTEGER, cost REAL
+        );
+        CREATE TABLE session_message (
+            id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER,
+            time_created INTEGER, time_updated INTEGER, data TEXT
+        );
+        CREATE TABLE session_part (
+            message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT,
+            call_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT,
+            PRIMARY KEY (message_id, ordinal)
+        );
+    """)
+    t = T0 + day_off * 86400_000 + 5_400_000
+    mdl = json.dumps({"id": MODEL, "providerID": "opencode"})
+    con.execute("INSERT INTO project VALUES (?, ?)", ("proj-order", CWD))
+    con.execute(
+        "INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (sid, "proj-order", None, None, None, None,
+         CWD, "复测 singleflight 合并后 /checkout 并发压测", "build", mdl,
+         t, t + 95_000, "succeeded",
+         14_200, 920, 360, 118_000, 0, 0.0),
+    )
+    msgs = [
+        ("oc-m1", sid, "user", 1, t + 1000, t + 1000, json.dumps({
+            "time": {"created": t + 1000},
+            "text": "接手验证一下 /checkout 缓存改动，跑一遍并发测试和压测脚本看看 P99 稳不稳。",
+        })),
+        ("oc-m2", sid, "assistant", 2, t + 3000, t + 12_000, json.dumps({
+            "time": {"created": t + 3000, "completed": t + 12_000},
+            "model": {"id": MODEL}, "finish": "tool-calls", "content": [],
+            "tokens": {"input": 8_600, "output": 480, "reasoning": 200,
+                       "cache": {"read": 48_000, "write": 0}},
+        })),
+        ("oc-m3", sid, "assistant", 3, t + 15_000, t + 28_000, json.dumps({
+            "time": {"created": t + 15_000, "completed": t + 28_000},
+            "model": {"id": MODEL}, "finish": "stop", "content": [],
+            "tokens": {"input": 5_600, "output": 440, "reasoning": 160,
+                       "cache": {"read": 70_000, "write": 0}},
+        })),
+        ("oc-m4", sid, "idle", 4, t + 28_500, t + 28_500, json.dumps({
+            "time": {"created": t + 28_500}, "outcome": "succeeded",
+        })),
+    ]
+    con.executemany("INSERT INTO session_message VALUES (?,?,?,?,?,?,?)", msgs)
+    parts = [
+        ("oc-m2", sid, 0, "tool", "oc-call-1", t + 3500, t + 8000, json.dumps({
+            "type": "tool", "id": "oc-call-1", "name": "shell", "executed": True,
+            "state": {
+                "status": "completed",
+                "input": {"command": "go test ./internal/cache/... -race -count=1"},
+                "content": [{"type": "text", "text": "ok  \torder-service/internal/cache\t1.182s"}],
+                "metadata": {"status": "completed", "exit": 0},
+            },
+        })),
+        ("oc-m3", sid, 0, "tool", "oc-call-2", t + 15_500, t + 26_000, json.dumps({
+            "type": "tool", "id": "oc-call-2", "name": "shell", "executed": True,
+            "state": {
+                "status": "completed",
+                "input": {"command": "k6 run --vus 50 --duration 30s load/checkout.js"},
+                "content": [{"type": "text", "text": "http_req_duration: avg=41.2ms p(95)=82.6ms p(99)=114.3ms\nchecks: 100.00%"}],
+                "metadata": {"status": "completed", "exit": 0},
+            },
+        })),
+        ("oc-m3", sid, 1, "text", None, t + 26_500, t + 28_000, json.dumps({
+            "type": "text",
+            "text": "并发测试通过，50 VU 压测 30s 的 P99 回落到 114.3ms，未再出现击穿抖动。",
+        })),
+    ]
+    con.executemany("INSERT INTO session_part VALUES (?,?,?,?,?,?,?,?)", parts)
+    con.commit()
+    con.close()
+    return dbf
+
+
 def write_ext_sources():
     co = write_codex(day_off=1)
     d1 = _dsh_session("pool-check", day_off=2, depth=0, turns=[
@@ -1127,7 +1218,8 @@ def write_ext_sources():
     ])
     zc = write_zcode(day_off=2)
     ag = write_antigravity(day_off=4)
-    return co, d1, d2, zc, ag
+    oc = write_opencode(day_off=3)
+    return co, d1, d2, zc, ag, oc
 
 
 def main():
@@ -1150,13 +1242,14 @@ def main():
     ext = write_ext_sources()
     print("demo 数据: %s" % OUT)
     print("%d 个 WorkBuddy 会话 / %d 条记录 / %d 次带用量的模型调用" % (len(all_s), total, n - 1))
-    print("外部源: Codex %s / DSH %s / ZCode %s / Antigravity %s" %
+    print("外部源: Codex %s / DSH %s / ZCode %s / Antigravity %s / OpenCode %s" %
           ("ok" if ext[0] else "跳过", "ok" if ext[1] else "跳过（无 zstd）",
-           "ok" if ext[3] else "跳过", "ok" if ext[4] else "跳过"))
+           "ok" if ext[3] else "跳过", "ok" if ext[4] else "跳过",
+           "ok" if ext[5] else "跳过"))
     print("主会话 id: %s" % MAIN["sid"])
     print("启动: WORKBUDDY_HOME=%s CODEX_HOME=%s/codex ZCODE_HOME=%s/zcode "
-          "DSH_HOME=%s/dsh AG_HOME=%s/ag python3 -B trace_server.py --port 8917"
-          % (OUT, OUT, OUT, OUT, OUT))
+          "DSH_HOME=%s/dsh AG_HOME=%s/ag OPENCODE_HOME=%s/opencode python3 -B trace_server.py --port 8917"
+          % (OUT, OUT, OUT, OUT, OUT, OUT))
 
 
 if __name__ == "__main__":

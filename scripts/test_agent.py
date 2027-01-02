@@ -129,10 +129,11 @@ class AgentTests(unittest.TestCase):
 
     def test_readme_trace_matches_the_sample(self):
         from scripts.render_readme import diagram
+        handoff_doc = (ROOT/"docs"/"guide"/"handoff-example.md").read_text(encoding="utf-8")
         for en, path in ((False, "demo-trace.svg"), (True, "demo-trace.en.svg")):
             svg = diagram(en)
             self.assertEqual(svg, (ROOT/"docs"/"figure"/path).read_text(encoding="utf-8"))
-            self.assertIn("docs/figure/"+path, (ROOT/("README.en.md" if en else "README.md")).read_text(encoding="utf-8"))
+            self.assertIn("../figure/"+path, handoff_doc)
             content = " ".join(ET.fromstring(svg).itertext())
             for label in ("#54 → #55", "#57 → #58", "#62 → #63", "#72 → #73", "#79 → #80",
                           "go test ./...", "l.group.Do", "gh run view 18427", "TestBatchGetConcurrent"):
@@ -164,7 +165,7 @@ class AgentTests(unittest.TestCase):
         session = sid("workbuddy")
         workspace = T.STORE.by_id(session)["ws"]
         parser = cli.parser()
-        for filename in ("README.md", "README.en.md"):
+        for filename in ("docs/guide/handoff-example.md",):
             with self.subTest(filename=filename):
                 md = (ROOT/filename).read_text(encoding="utf-8")
                 results = {}

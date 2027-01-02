@@ -23,6 +23,7 @@ figure/overview.en.svg
 figure/overview.svg
 guide/config.md
 guide/features.md
+guide/handoff-example.md
 guide/integrations.md
 guide/relay.md
 reference/architecture.md

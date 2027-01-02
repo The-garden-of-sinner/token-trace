@@ -8,7 +8,7 @@
 | --- | --- |
 | 启动本机服务或安装命令行 | [Linux](INSTALL.md#linux) · [Windows](INSTALL.md#windows) · [命令入口](INSTALL.md#命令入口) |
 | 浏览会话和工具记录 | [使用手册](USAGE.md) · [命令速查](USAGE.md#命令速查) · [功能与界面](guide/features.md) |
-| 继续上次的工作 | [会话接续](USAGE.md#会话接续) · [压缩前后的原文](USAGE.md#压缩前后的原文定位) · [轮次等待](USAGE.md#轮次等待) |
+| 继续上次的工作 | [交接示例](guide/handoff-example.md) · [会话接续](USAGE.md#会话接续) · [压缩前后的原文](USAGE.md#压缩前后的原文定位) · [轮次等待](USAGE.md#轮次等待) |
 | 核对用量 | [数据来源](reference/data.md) · [日期与可见范围](reference/data.md#首页范围与对账) · [用量对照](USAGE.md#用量对照) |
 | 管理可见范围和资源占用 | [隐私模式](guide/config.md#隐私模式) · [端口与缓存](guide/config.md) · [已知限制](reference/limits.md) |
 
